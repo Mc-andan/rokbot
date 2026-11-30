@@ -567,11 +567,12 @@ export async function createSelfHostServer(options = {}) {
     // The display selection is the Host's decision, so the request cannot pick another display itself.
     for (const name of ['token', 'password'])
       url.searchParams.delete(name);
-    // Without a resolved display (the built-in box has no execution node, so no resolver), use the
-    // window the box named in the vncUrl this ticket was issued for; the shared noVNC (6081) refuses a
-    // socket without a token ("Token not present").
+    // The window the box named in the vncUrl this ticket was issued for wins: a box holds one display per
+    // fork window, and a resolved or discovered display (the newest one, #92) need not be the bot's. The
+    // Host's own resolution only fills in a ticket that names no window. The shared noVNC (6081) refuses
+    // a socket without a token ("Token not present").
     const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
-    if (ticketToken && !new URLSearchParams(upstream.search).get('token')) {
+    if (ticketToken) {
       upstream = new URL(upstream.href);
       upstream.search = `?token=${ticketToken}`;
     }

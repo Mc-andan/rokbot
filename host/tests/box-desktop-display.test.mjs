@@ -712,6 +712,74 @@ test('without an execution node the viewer socket carries the window the box nam
   await new Promise(resolve => setTimeout(resolve, 50));
 });
 
+/**
+ * Built-in box discovery (#92) finds the newest display the shared websockify accepts, which is not
+ * necessarily the bot's window: a box holds one display per fork window. A ticket issued from the
+ * box's own vncUrl names the exact window and must win over the discovered display.
+ */
+test('on a built-in box the ticket\'s window wins over the newest discovered display',
+  { skip: !existsSync(new URL('../server/node_modules/ws', import.meta.url)) && 'run npm ci --prefix host/server' }, async t => {
+  const live = new Set(['5', '10']);
+  const upgrades = [];
+  const sockets = [];
+  const shared = http.createServer((request, response) => {
+    response.writeHead(200, { server: 'WebSockify Python/3.13.5', 'content-type': 'text/html' });
+    response.end('<html></html>');
+  });
+  shared.on('upgrade', (request, socket) => {
+    sockets.push(socket);
+    upgrades.push(request.url);
+    const token = new URL(request.url, 'http://x').searchParams.get('token');
+    if (live.has(token)) socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    else socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+  });
+  await listen(shared);
+  const core = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end('null'); });
+  await listen(core);
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-vnc-builtin-ticket-'));
+  const { createSelfHostServer } = await import('../server/index.mjs');
+  const sharedOrigin = `http://127.0.0.1:${shared.address().port}`;
+  const previous = process.env.ROKBOT_BOX_BUILTIN;
+  process.env.ROKBOT_BOX_BUILTIN = '1';
+  let host;
+  try {
+    host = await createSelfHostServer({ dataDir: dir, hostUrl: `http://127.0.0.1:${core.address().port}`,
+      vncUrl: sharedOrigin, forkVncUrl: sharedOrigin, internalToken: 'v'.repeat(40) });
+  } finally {
+    if (previous === undefined) delete process.env.ROKBOT_BOX_BUILTIN; else process.env.ROKBOT_BOX_BUILTIN = previous;
+  }
+  await host.start(0, '127.0.0.1');
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await host.close();
+    shared.close();
+    core.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  assert.equal((await host.executionNode.viewerTarget('fork'))?.state?.display, 10, 'discovery picks the newest display');
+  await host.auth.setup(host.auth.setupKey, 'AdminPass123');
+  const paired = await host.auth.pair({ password: 'AdminPass123', deviceName: 'Caller', platform: 'desktop', clientKind: 'desktop' });
+  const port = host.server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const { vncUrl } = host.tickets.rewrite({ vncUrl: 'http://box:6081/vnc.html?path=websockify%3Ftoken%3D5' }, paired.deviceId, origin);
+  const socketUrl = new URL(new URL(vncUrl).searchParams.get('path'), origin);
+  upgrades.length = 0;
+  let client;
+  const status = await new Promise(resolve => {
+    const request = http.request({ host: '127.0.0.1', port, path: `${socketUrl.pathname}${socketUrl.search}`,
+      headers: { connection: 'Upgrade', upgrade: 'websocket', origin,
+        'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
+    request.on('upgrade', (response, socket) => { client = socket; resolve(response.statusCode); });
+    request.on('response', response => { response.resume(); resolve(response.statusCode); });
+    request.on('error', () => resolve('error'));
+    request.end();
+  });
+  assert.equal(status, 101);
+  assert.equal(upgrades.at(-1), '/websockify?token=5', 'the socket reaches the ticket\'s window, not the discovered :10');
+  client?.destroy();
+  await new Promise(resolve => setTimeout(resolve, 50));
+});
+
 // --- Configuration: the Host default and the shipped compose files name the token instance.
 test('the shipped compose files point both viewer slots at the box token noVNC (6081)', async () => {
   const files = ['../release/compose.yaml', '../release/docker-compose.images.yml'];

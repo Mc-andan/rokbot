@@ -74,7 +74,7 @@ import { DeviceConnections, proxyHttp, proxyWebSocket } from "./proxy.mjs";
 import { proxyLocalExec } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
 import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS } from "./vnc.mjs";
-import { socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
+import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
 import {
@@ -270,8 +270,10 @@ export async function createSelfHostServer(options = {}) {
   // upstream, so the Host names the one these slots need (issue #61).
   const viewerOrigin = (access, request) => {
     if (request.headers.upgrade?.toLowerCase() === 'websocket') {
-      // noVNC's origin for the socket is the page it came from: the same upstream, same display.
-      return new URL(access.target).origin + (access.displayQuery ? `?${access.displayQuery}` : '');
+      // noVNC's origin for the socket is the page it came from. An Origin is a bare scheme://host:port:
+      // the box bridge (box-websockify.py `origin_authority`) refuses one with a query, so the display
+      // token travels only in the socket path.
+      return new URL(access.target).origin;
     }
     const raw = String(request.headers.origin ?? '');
     // The page's own requests carry the Host's proxy address; the upstream meets it as that address.
@@ -517,7 +519,7 @@ export async function createSelfHostServer(options = {}) {
       request.headers.upgrade?.toLowerCase() === "websocket",
     );
     check(route, 404, "桌面资源不存在");
-    let found, ticket, nativeAppTicket = false;
+    let found, ticket, ticketDisplay = null, nativeAppTicket = false;
     if (!web && request.headers.authorization !== undefined) {
       found = device(request, false);
       ticket = tickets.issue(found.id, route.slot);
@@ -528,6 +530,7 @@ export async function createSelfHostServer(options = {}) {
       const value = tickets.validate(ticket, route.slot);
       check(value && (auth.device(value.deviceId)?.platform === "web") === web, 401, "桌面访问票据已失效，请重新打开电脑预览");
       found = { id: value.deviceId };
+      ticketDisplay = value.display ?? null;
       // The official apps' embedded viewers (iOS, and the Android "Bot computer" screen with its
       // take-over button) load noVNC as inline HTML, so their socket carries `Origin: null`. Accept that
       // only for a native app's ticket passed in the socket URL itself.
@@ -549,10 +552,18 @@ export async function createSelfHostServer(options = {}) {
     if (activeRevision !== executionRevision) {
       executionRevision = activeRevision; connections.close();
     }
-    const upstream = (await viewerTargetFor(request, route.slot));
+    let upstream = (await viewerTargetFor(request, route.slot));
     // The display selection is the Host's decision, so the request cannot pick another display itself.
     for (const name of ['token', 'password'])
       url.searchParams.delete(name);
+    // Without a resolved display (the built-in box has no execution node, so no resolver), use the
+    // window the box named in the vncUrl this ticket was issued for; the shared noVNC (6081) refuses a
+    // socket without a token ("Token not present").
+    const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
+    if (ticketToken && !new URLSearchParams(upstream.search).get('token')) {
+      upstream = new URL(upstream.href);
+      upstream.search = `?token=${ticketToken}`;
+    }
     return {
       target: upstream,
       path: `${route.path}${url.search}`,

@@ -54,7 +54,12 @@ export class VncTickets {
     this.ttlMs = ttlMs;
     this.tickets = new Map();
   }
-  issue(deviceId, slot) {
+  /**
+   * `display` is the window token the box itself put in a vncUrl (`websockify?token=N`). The ticket
+   * carries it so a viewer reaches that window even when the Host resolves no display of its own
+   * (the built-in box: no execution node, so no resolver). A ticket never changes its display.
+   */
+  issue(deviceId, slot, display = null) {
     const now = Date.now();
     for (const [ticket, item] of this.tickets) {
       if (item.expiresAt <= now || !this.auth.device(item.deviceId))
@@ -62,12 +67,13 @@ export class VncTickets {
       else if (
         item.deviceId === deviceId &&
         item.slot === slot &&
+        item.display === display &&
         item.expiresAt - now > 30_000
       )
         return ticket;
     }
     const ticket = secret();
-    this.tickets.set(ticket, { deviceId, slot, expiresAt: now + this.ttlMs });
+    this.tickets.set(ticket, { deviceId, slot, display, expiresAt: now + this.ttlMs });
     return ticket;
   }
   validate(ticket, slot) {
@@ -104,7 +110,7 @@ export class VncTickets {
             socket.pathname !== "/websockify"
           )
             return [key, null];
-          const ticket = this.issue(deviceId, slot);
+          const ticket = this.issue(deviceId, slot, windowToken(socket.searchParams.get("token")));
           socket.searchParams.delete("gateway_token");
           socket.searchParams.set("ticket", ticket);
           const result = new URL(`/vnc/${slot}${path}`, origin);
@@ -129,4 +135,10 @@ export class VncTickets {
       }),
     );
   }
+}
+/** A box window token from a vncUrl's socket (`2`..`63`, the X display number), or null. */
+function windowToken(value) {
+  const text = String(value ?? "");
+  const number = Number(text);
+  return /^\d+$/.test(text) && number > 1 && number <= 63 ? String(number) : null;
 }

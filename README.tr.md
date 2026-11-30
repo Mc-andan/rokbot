@@ -28,18 +28,136 @@
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md">English</a> ·
   <strong>Türkçe</strong> ·
-  <a href="#özellikler">Özellikler</a> ·
-  <a href="#yeni-yönelimler--yol-haritası">Yol Haritası</a> ·
   <a href="#hızlı-başlangıç">Hızlı Başlangıç</a> ·
   <a href="#i̇stemcileri-edinin">İstemcileri Edinin</a> ·
+  <a href="#özellikler">Özellikler</a> ·
+  <a href="#yeni-yönelimler--yol-haritası">Yol Haritası</a> ·
   <a href="#rokbot-yukarı-akıştan-nasıl-ayrılır">Yukarı Akış Karşılaştırması</a> ·
   <a href="#belgeler">Belgeler</a> ·
+  <a href="https://rokbot.cosfoc.com">Web Sitesi ve Canlı Demolar</a> ·
   <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">Topluluk</a>
 </p>
 
+## Hızlı Başlangıç
+
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> RokBot iki parçadan oluşur: kendi makinenizde Docker ile çalışan ve Botlarınızın iş gördüğü Linux masaüstünü de içeren **Host** ile ona bağlanan **istemciler** (web, masaüstü, telefon). Aşağıdaki üç adım sizi sıfırdan ilk Botunuzla sohbete götürür; başka bir belgeye bakmanız gerekmez.
+
+### Başlamadan önce
+
+| Gerekenler | Notlar |
+| --- | --- |
+| Bir sunucu veya sürekli açık bir bilgisayar | Linux (amd64) veya macOS. ARM64 Linux ve Apple Silicon için önce aşağıdaki "ARM makineler" bölümünü okuyun |
+| Docker | Docker Engine 26.0+ ve Compose v2.26+ |
+| git ve Python 3.9+ | `host/deploy.py` dağıtım betiğini çalıştırmak için; macOS ile gelen python3 yeterlidir |
+| Bir model hizmetinin API anahtarı | OpenAI Chat Completions, OpenAI Responses veya Anthropic Messages ile uyumlu herhangi bir hizmet |
+| Node.js 22.12+ | Yalnızca web istemcisini oluşturan 3. adım için |
+
+### 1. Host'u dağıtın
+
+```bash
+git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor     # Docker, Compose sürümü, mimari ve masaüstü uyumluluğunu denetle
+python3 deploy.py init       # ~/rokbot/.env dosyasını yaz; varsayılan olarak yalnızca 127.0.0.1:18080 dinlenir
+python3 deploy.py up         # Host'u ve yürütme masaüstünü derleyip başlat
+python3 deploy.py setup-key  # sonraki adım için tek kullanımlık kurulum anahtarını göster
+```
+
+İlk `up`, özgün dosyaları resmî genel kaynaklarından indirir, sıkı biçimde doğrular ve imajları kendi makinenizde derler. Epeyce boş disk alanı ister ve sonraki güncellemelerden uzun sürer. Derleme bittikten sonra her şey yerelde çalışır; komut, yönetici konsolunun ve web istemcisinin adreslerini yazdırır.
+
+Bu Host'a yerel ağdaki veya internetteki başka cihazlardan ulaşmak için `init` komutuna `--public-url <istemcilere girilecek adres>` ve gerekirse `--listen` ekleyin; bkz. [Dağıtım Kılavuzu](docs/deployment.en.md).
+
+### 2. Yönetici parolasını belirleyin ve bir model ekleyin
+
+1. `http://127.0.0.1:18080/admin` adresini açın, 1. adımdaki kurulum anahtarını girin ve bir yönetici parolası belirleyin (12–128 karakter).
+2. **Chat model** sayfasına gidip bir model hizmeti ekleyin: API biçimini seçin, Base URL ile API anahtarını girin.
+3. Model listesini alın, bir model profili oluşturun, bağlantıyı test edin ve bunu varsayılan rota yapın.
+
+### 3. Web istemcisini açın ve sohbete başlayın
+
+Web istemcisi en hızlı çalışır hâle gelen istemcidir ve kurulum paketini kendiniz bulmanız gerekmez. Depo köküne dönüp şunu çalıştırın:
+
+```bash
+cd ..    # host/ klasöründen depo köküne (rokbot-src) dön
+node web/patchers/patch.mjs --upload http://127.0.0.1:18080
+```
+
+Araç, sabitlenmiş resmî yükleyiciyi indirip doğrular, ondan web istemcisi paketini oluşturur ve paketi Host'unuza kurar. Yönetici parolasını terminalde sorar; parolayı `ROKBOT_ADMIN_PASSWORD` ortam değişkenine de koyabilirsiniz.
+
+Ardından yönetici konsoluna dönün, **Web client** sayfasını açın ve sağ üstteki **Open in this browser** düğmesine tıklayın. Bir Bot oluşturun ve sohbete başlayın.
+
+### Sonraki adımlar
+
+| Yapmak istediğiniz | Nasıl |
+| --- | --- |
+| Masaüstü veya telefon istemcisi kullanmak | [İstemcileri Edinin](#i̇stemcileri-edinin) bölümündeki gibi bir istemci oluşturup kurun, yönetici konsolunda **Devices & notifications** altında 6 haneli eşleştirme kodu oluşturun, sonra istemciye Host adresini ve kodu girin |
+| Web istemcisini başka bir cihazda kullanmak | Tarayıcıda `<Host adresi>/web/` adresini açın (Host'un kendisinde `http://127.0.0.1:18081/web/`) ve 6 haneli eşleştirme koduyla oturum açın |
+| Host'unuza dışarıdan ulaşmak | Yönetici konsolunda **Remote access** altında yerleşik Tailcat ağını açın veya Tailscale ya da HTTPS ters vekil kullanın; bkz. [SSS](docs/faq.en.md) |
+| Güncellemek | `rokbot-src` içinde `git pull --ff-only`, ardından `host/` içinde `python3 deploy.py update` çalıştırın. Önce yeni sürümü derler, sonra verilerinizi yedekleyip geçiş yapar |
+| Yedeklemek | `python3 deploy.py backup`; geri yükleme [işletim kılavuzunda](docs/AI-INSTALL.en.md) anlatılır |
+| Durumu ve günlükleri görmek | `python3 deploy.py status` ve `python3 deploy.py logs` |
+| Grok Bot'tan taşınmak | Botlarınızı, anılarınızı ve becerilerinizi [taşıma kılavuzuyla](docs/migrate-from-grokbot.md) (Çince) içe aktarın |
+| Dağıtımı bir yapay zekâ asistanına bırakmak | [docs/AGENT_DEPLOY.en.md](docs/AGENT_DEPLOY.en.md) dosyasını Claude Code, Cursor, Codex veya başka bir kodlama asistanına verin |
+
+<details>
+<summary><strong>ARM makineler (Apple Silicon / ARM64 sunucular)</strong></summary>
+
+Host arm64 üzerinde yerel olarak çalışır; yürütme masaüstü (`box`) ise yukarı akış Cursor resmî imajına (`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`) dayanır ve yalnızca amd64'tür. Bu yüzden amd64 desteği hazır değilse yukarıdaki komutlar mimari denetiminde durur. İki yol vardır:
+
+- **Aynı makinede öykünme (en kolayı, deneysel)**: Linux'ta `qemu-user-static binfmt-support` kurup `sudo update-binfmts --enable qemu-x86_64` çalıştırın; Apple Silicon'da Rosetta'yı etkinleştirin. Ardından `python3 deploy.py doctor` çalıştırın; `desktop` satırı `emulated-amd64` gösterdiğinde hazırsınız, sonra `init` ve `up`. Bu yol deneyseldir ve ağır masaüstü işlemleri belirgin biçimde yavaşlar.
+- **Ayrı dağıtım (daha kararlı)**: ARM makinede yalnızca Host'u çalıştırın. `doctor` ve `init` komutlarına `--host-only` ekleyin (`python3 deploy.py --host-only doctor`, `python3 deploy.py --host-only init`), ardından `python3 deploy.py up` çalıştırın. Yürütme masaüstünü başka bir amd64 Linux makineye [`host/README.md`](host/README.md) içindeki yönergelerle kurun, sonra yönetici konsolunda düğümün adresini ve anahtarını girip etkinleştirin. Düğüm etkinleşene kadar sohbet çekirdeği başlamaz.
+
+Tüm adımlar [docs/AI-INSTALL.en.md](docs/AI-INSTALL.en.md) ve [docs/faq.en.md](docs/faq.en.md) içindedir.
+
+</details>
+
+<details>
+<summary><strong><code>deploy.py</code> yerine <code>rokbot</code> CLI kullanmak</strong></summary>
+
+`rokbot`; dağıtımı, yönetici kurulumunu, ortam denetimlerini, güncelleme ve geri almayı ve yerel paketlemeyi tek komutta toplar. Yalnızca Node.js 20+ ister ve altta aynı `host/deploy.py` betiğini çağırır. Klonladığınız depodan kurun:
+
+```bash
+bash scripts/install-cli.sh        # rokbot komutunu ~/.local/bin içine bağla
+rokbot doctor                      # Node, Docker, portlar, disk ve sertifikaları denetle
+rokbot init --mode source          # sihirbaz: kaynak modu, yapılandırmayı yazar
+rokbot up                          # Host'u ve yürütme masaüstünü başlat
+rokbot admin                       # yönetici parolasını ilk kez ayarla
+```
+
+İmaj modu, kendi sağladığınız Host ve box imajlarını gerektirir (bu depo imaj yayımlamaz); kaynak modu gerektirmez. Diğer her şey için [CLI kılavuzuna](docs/cli.md) (Çince) bakın.
+
+</details>
+
+Diğer seçenekler, çevrimdışı kurulum ve ayrı dağıtım için: [Dağıtım Kılavuzu](docs/deployment.en.md) · [Yapay Zekâ Asistanı Dağıtım Kılavuzu](docs/AGENT_DEPLOY.en.md) · [İşletim ve Yedekleme](docs/AI-INSTALL.en.md).
+
+## İstemcileri Edinin
+
+<!-- clients:start -->
+<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> Her istemci yalnızca kendi Host'unuza bağlanır. Bu depo yükleyici içermez ve dağıtmaz: her istemci, bu depodaki yama araçlarıyla resmî yükleyiciden kendi bilgisayarınızda oluşturulur. Aşağıdaki komutları depo kökünde çalıştırın.
+
+| Platform | Komut | Notlar |
+| --- | --- | --- |
+| Web istemcisi | `node web/patchers/patch.mjs --upload <Host adresi>` | Hızlı Başlangıç'ın 3. adımıdır |
+| macOS (Apple Silicon) | `node mac/patchers/desktop/patch.mjs` | macOS'te çalıştırın; `mac/output.noindex/RokBot.app` oluşturur |
+| Windows (x64) | `node windows/patchers/desktop/patch.mjs` | Windows'ta çalıştırın; yükleyici ve taşınabilir sürüm `windows/output/` içine yazılır |
+| Linux (x64 / arm64) | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`, `.tar.gz` ve taşınabilir klasör `linux/output/` içine yazılır; arm64 için `--arch arm64` |
+| Android | `node android/release/patch-android.mjs --input-apk <resmî.xapk> --output-apk <çıktı.apk> --dev-signing --keystore <anahtar dosyanız>` | Resmî paketi kendiniz sağlarsınız; anahtar dosyası yoksa oluşturulur ve sonraki yükseltmelerde aynısı kullanılmalıdır |
+| iOS | `python3 ios/release/patch-ios.py --input <şifresi çözülmüş.ipa> --output <yeni klasör> --bundle-id dev.rokbot.local` | Şifresi çözülmüş resmî IPA'yı kendiniz sağlarsınız; çıktıyı kendi sertifikanızla imzalayıp kurarsınız |
+
+- `--source` verilmediğinde masaüstü ve web araçları sabitlenmiş resmî yükleyiciyi indirir, boyutunu ve SHA-256 değerini doğrular. Masaüstü araçları Node.js 22.12+ ister.
+- Resmî Android ve iOS paketlerini kendiniz sağlarsınız: Android paketi [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) üzerinden, iOS paketi (IPA) [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) üzerinden edinilebilir.
+- İstemci kurulduktan sonra yönetici konsolunda **Devices & notifications** altında 6 haneli eşleştirme kodu oluşturun ve istemciye Host adresini ve kodu girin.
+- Sonraki yükseltmeler Host üzerinden yapılabilir: yönetici yeni yükleyiciyi **Client updates** altında yükleyip yayımlar. Eşleştirilmiş masaüstü ve Android istemcileri kendiliğinden denetler, doğrular ve yükseltir; iOS, `itms-services` veya bir AltStore / SideStore kaynağı üzerinden kurulur.
+
+Desteklenen resmî sürümler, platforma göre seçenekler ve imzalama ayrıntıları için bkz. [İstemcileri Edinme](docs/clients.en.md).
+<!-- clients:end -->
+
 ## Özellikler
 
-### <img src="docs/images/icons/server.svg" width="22" height="22" alt="" /> Kendi Sunucunuzda Barındırma ve Veri
+Ayrıntılar ve ekran görüntüleri için bir grubu açın.
+
+<details>
+<summary><img src="docs/images/icons/server.svg" width="18" height="18" alt="" /> <strong>Kendi Sunucunuzda Barındırma ve Veri</strong>: verileriniz ve API anahtarlarınız kendi makinenizde kalır; modeli siz seçersiniz, 6 senaryo rotası ve yedekler</summary>
 
 <img src="site/img/admin-models.webp" width="420" align="right" alt="Yönetici konsolu Sohbet modeli sayfası: sağlayıcılar, profiller ve varsayılan rota" />
 
@@ -59,7 +177,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/devices.svg" width="22" height="22" alt="" /> Her Platform
+</details>
+
+<details>
+<summary><img src="docs/images/icons/devices.svg" width="18" height="18" alt="" /> <strong>Her Platform</strong>: web, Mac, Windows, Linux, Android ve iOS tek bir Host’a bağlanır</summary>
 
 <img src="site/img/desktop-chat.webp" width="420" align="right" alt="Masaüstü sohbet penceresi" />
 
@@ -70,7 +191,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/message.svg" width="22" height="22" alt="" /> Sohbet Deneyimi
+</details>
+
+<details>
+<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>Sohbet Deneyimi</strong>: öneriler, satır içi tamamlama, ses, görsel üretimi, boyut sınırı olmayan yüklemeler</summary>
 
 - **Girdi önerileri:** Yazma alanı odaklandığında, mevcut konuşmadan üretilen öneriler üstünde görünür ve tek dokunuşla gönderilir; boş bir sohbette yalnızca Host üzerinde tutulan ve istemciler arasında senkronize edilen hızlı ifadeleriniz gösterilir. Çubuğu tamamen veya yalnızca yapay zeka üretimi kısmını kapatabilirsiniz.
 - **Satır içi tamamlama:** Siz yazarken gri hayalet metin cümlenin geri kalanını önerir; kabul etmek için Tab veya Sağ Ok tuşuna basın. IME uyumludur ve kendi anahtarına sahiptir.
@@ -86,14 +210,20 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/canvas.svg" width="22" height="22" alt="" /> Canvas
+</details>
+
+<details>
+<summary><img src="docs/images/icons/canvas.svg" width="18" height="18" alt="" /> <strong>Canvas</strong>: Botların oluşturduğu, kendi Host’unuzda barınan etkileşimli sayfalar</summary>
 
 - **Bot'larınızdan etkileşimli sayfalar:** Bir Bot, resmî bir bulut olmadan kendi Host'unuz tarafından barındırılan web sayfaları, grafikler ve küçük araçları canvas olarak yazar.
 - **Uygulama içinde açılır:** Web, masaüstü, Android ve iOS canvas'ları doğrudan uygulamanın içinde açar.
 - **Varsayılan olarak özel, istendiğinde herkese açık:** Yeni bir canvas yalnızca size görünür; paylaşmak kopyalayabileceğiniz veya yeniden oluşturabileceğiniz herkese açık bir bağlantı oluşturur ve paylaşımı kaldırmak bağlantıyı anında iptal eder.
 - **Bot ayrıntılarında Canvas listesi:** Bir Bot'un oluşturduğu her canvas'ı ayrıntılar sayfasından görün, açın ve yönetin.
 
-### <img src="docs/images/icons/chart.svg" width="22" height="22" alt="" /> Kullanım İstatistikleri
+</details>
+
+<details>
+<summary><img src="docs/images/icons/chart.svg" width="18" height="18" alt="" /> <strong>Kullanım İstatistikleri</strong>: her model çağrısı kaydedilir, her istemcide görülür, CSV olarak dışa aktarılır</summary>
 
 <img src="docs/images/readme/android-usage.webp" width="200" align="right" alt="Android istemcisi kullanım raporu" />
 
@@ -103,7 +233,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/bot.svg" width="22" height="22" alt="" /> Kendini Yöneten Botlar
+</details>
+
+<details>
+<summary><img src="docs/images/icons/bot.svg" width="18" height="18" alt="" /> <strong>Kendini Yöneten Botlar</strong>: bellek, rutinler, beceriler, yeni Botlar ve sohbet içi formlar</summary>
 
 <img src="docs/images/readme/android-bot-detail.webp" width="200" align="right" alt="Rutinler, kitaplık, Bot'un bilgisayarı ve talimatlarıyla Android istemcisi Bot ayrıntıları" />
 
@@ -118,7 +251,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/users.svg" width="22" height="22" alt="" /> Grup Sohbetleri
+</details>
+
+<details>
+<summary><img src="docs/images/icons/users.svg" width="18" height="18" alt="" /> <strong>Grup Sohbetleri</strong>: tek bir grupta birlikte çalışan en fazla 6 Bot</summary>
 
 - **Çoklu Bot grup sohbetleri:** Birlikte çalışmaları için grup başına en fazla 6 Bot olmak üzere birkaç Bot'u tek bir grupta bir araya getirin.
 - **Android grup oluşturma masaüstüyle eşleşir:** Android artık grupları "Kime:" alıcı çubuğuyla tek sayfada oluşturur ve grupları masaüstüyle aynı şekilde adlandırır.
@@ -132,7 +268,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/palette.svg" width="22" height="22" alt="" /> RokBot'un Kendi Tasarımı
+</details>
+
+<details>
+<summary><img src="docs/images/icons/palette.svg" width="18" height="18" alt="" /> <strong>RokBot'un Kendi Tasarımı</strong>: RokBot’un kendi denetimleri, hareketli avatarları ve simgeleri</summary>
 
 - **RokBot'un kendi seçicileri ve denetimleri:** Model yönlendirme sayfalarındaki yerel sistem açılır menüleri, Android'de alt sayfalar olarak gösterilen RokBot tarzı menülerle değiştirilmiştir.
 - **Açık ve koyu temalar:** Menüler, alt sayfalar ve ayarlar sistem temasını ve Çince veya İngilizce arayüzü izler.
@@ -146,7 +285,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/monitor.svg" width="22" height="22" alt="" /> Uzak Bilgisayar ve Yerel Yürütme
+</details>
+
+<details>
+<summary><img src="docs/images/icons/monitor.svg" width="18" height="18" alt="" /> <strong>Uzak Bilgisayar ve Yerel Yürütme</strong>: Bot için bir Linux masaüstü; onay verdiğinizde kendi bilgisayarınız da</summary>
 
 <img src="site/img/desktop-live-vnc.webp" width="420" align="right" alt="Bot'un bilgisayarını canlı izleyen ve devralan masaüstü istemcisi" />
 
@@ -158,11 +300,16 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/terminal.svg" width="22" height="22" alt="" /> rokbot CLI
+</details>
+
+<details>
+<summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot CLI</strong>: dağıtım, güncelleme, geri alma ve paketleme tek komutta</summary>
 
 - **İşlemler için tek komut:** `rokbot`; dağıtım, yönetici kurulumu, ortam kontrolleri, güncelleme ve geri alma ile yerel paketlemeyi kapsar. Yalnızca Node.js 20+ gerektirir ve üçüncü taraf bağımlılığı yoktur.
-- **Doğrudan çalıştırın:** `npx rokbot --help` ve `npx rokbot doctor`, veya `npm i -g rokbot` ile kurup `rokbot init`, `rokbot up` ve `rokbot update` kullanın.
+- **Bir kez kurun:** Klonladığınız depoda `bash scripts/install-cli.sh` çalıştırarak `rokbot` komutunu `~/.local/bin` içine bağlayın; ardından `rokbot doctor`, `rokbot init`, `rokbot up` ve `rokbot update` komutlarını kullanın.
 - **Geri alabileceğiniz güncellemeler:** Her güncelleme önce yedek alır ve bir geri alma noktası kaydeder; böylece `rokbot rollback` sizi geri götürür; bkz. [CLI kılavuzu](docs/cli.md) (Çince).
+
+</details>
 
 Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fazla ekran için [Ekran Görüntüleri](docs/screenshots.en.md) ve son değişiklikler için [2026-11-27 sürüm notları](docs/releases/2026-11-27.md) (Çince) belgelerine bakın.
 
@@ -173,41 +320,6 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 | Özellik | Açıklama | Durum |
 | --- | --- | --- |
 | iOS özellik eşliği | iOS istemcisinin satır içi tamamlama, uygulama içi canvas ve paylaşım ile diğer yeni özellikleri yakalaması | Geliştirme aşamasında |
-
-## Hızlı Başlangıç
-
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> Docker (Compose v2 dâhil) kurulu bir Linux veya macOS sunucusunda, kaynak koddan (önceden derlenmiş imaj gerekmez):
-
-```bash
-gh repo clone hongfaqiu/rokbot rokbot-src
-mkdir rokbot && cd rokbot
-bash ../rokbot-src/scripts/install-cli.sh
-npx rokbot init --yes --mode source --home "$PWD"
-npx rokbot up
-```
-
-Bu depo hiçbir kapsayıcı imajı yayınlamaz; imaj modu yalnızca kendi ürettiğiniz veya edindiğiniz Host ve box imajlarınız varsa kullanılabilir. Kaynak yolun ayrıntıları [README](README.md) ve [dağıtım kılavuzunda](docs/deployment.md) (Çince).
-
-`http://127.0.0.1:18080/admin` adresini açın, yönetici parolası belirlemek için kurulum anahtarını kullanın, ardından Sohbet modeli altında bir model hizmeti ekleyin ve bunu varsayılan rota yapın.
-
-Dağıtımı; dağıtım, yönetici parolası, ortam kontrolleri, güncelleme ve geri alma ile yerel paketlemeyi yöneten `rokbot` CLI ile de yapabilirsiniz:
-
-```bash
-npx rokbot doctor   # Node, Docker, portlar, disk ve sertifikaları kontrol et
-npx rokbot init     # sihirbaz: görüntü veya kaynak modunu seç ve yapılandırmayı yaz
-npx rokbot up       # Host'u ve yürütme masaüstünü başlat
-npx rokbot admin    # yönetici parolasını ilk kez ayarla
-```
-
-Veya `npm i -g rokbot` ile kurun ya da kaynak kodundan `bash scripts/install-cli.sh` çalıştırın; bkz. [CLI kılavuzu](docs/cli.md) (Çince). Grok Bot'tan mı geliyorsunuz? Dağıtımdan sonra Bot'larınızı, anılarınızı ve becerilerinizi taşımak için [Grok Bot'tan Geçiş](docs/migrate-from-grokbot.md) (Çince) kılavuzunu izleyin.
-
-Seçenekler, çevrimdışı kurulumlar, kaynaktan derlemeler ve yapay zeka destekli dağıtım için [Dağıtım Kılavuzu](docs/deployment.en.md) · [Yapay Zeka Ajanı Dağıtım Kılavuzu](docs/AGENT_DEPLOY.en.md) · [İşlemler ve Yedekleme](docs/AI-INSTALL.en.md) belgelerine bakın.
-
-## İstemcileri Edinin
-
-<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> Bu depo yükleyici dağıtmaz. [İstemcileri Edinme](docs/clients.en.md) kılavuzunu izleyerek resmî yükleyicileri kendiniz yamalayın veya dağıtılmış bir Host'taki İstemci güncellemeleri bölümünden indirin, ardından yönetici konsolundan alınan 6 haneli bir kodla eşleştirin.
-
-Yamalama (`rokbot pack` dâhil) kendi sağladığınız orijinal resmî yükleyiciyi gerektirir: orijinal Android paketi [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) üzerinden, orijinal iOS paketi (IPA) ise [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) üzerinden edinilebilir.
 
 ## RokBot Yukarı Akıştan Nasıl Ayrılır
 

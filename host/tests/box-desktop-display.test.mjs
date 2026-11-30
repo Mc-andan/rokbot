@@ -641,11 +641,70 @@ test('the Host forwards the viewer socket with the display token and the sharing
   const received = await Promise.race([seen, new Promise(resolve => setTimeout(() => resolve(null), 2000))]);
   if (received) {
     assert.equal(received.url, '/websockify?token=2', 'the socket names the session display');
-    assert.equal(received.headers.origin, `${sharedOrigin}?token=2`, 'the Origin is the page the socket came from');
+    assert.equal(received.headers.origin, sharedOrigin, 'the Origin is the bare origin of the page the socket came from');
   } else {
     // The Host refused before reaching the box; the test then says so instead of passing silently.
     assert.fail(`the viewer socket did not reach the shared noVNC (Host answered ${status})`);
   }
+  client?.destroy();
+  stubbed?.destroy();
+  await new Promise(resolve => setTimeout(resolve, 50));
+});
+
+/**
+ * The built-in box has no execution node, so the Host resolves no display. The window token the box
+ * itself put in the vncUrl travels with the ticket; without it the shared websockify (6081) refuses
+ * the socket ("Token not present") and the viewer never shows anything.
+ */
+test('without an execution node the viewer socket carries the window the box named in its vncUrl',
+  { skip: !existsSync(new URL('../server/node_modules/ws', import.meta.url)) && 'run npm ci --prefix host/server' }, async t => {
+  const shared = http.createServer((request, response) => {
+    response.writeHead(200, { server: 'WebSockify Python/3.13.5', 'content-type': 'text/html' });
+    response.end('<html></html>');
+  });
+  await listen(shared);
+  const core = http.createServer((request, response) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end('null'); });
+  await listen(core);
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-vnc-builtin-'));
+  const { createSelfHostServer } = await import('../server/index.mjs');
+  const sharedOrigin = `http://127.0.0.1:${shared.address().port}`;
+  const host = await createSelfHostServer({ dataDir: dir, hostUrl: `http://127.0.0.1:${core.address().port}`,
+    vncUrl: sharedOrigin, forkVncUrl: sharedOrigin, internalToken: 'v'.repeat(40) });
+  await host.start(0, '127.0.0.1');
+  assert.equal(await host.executionNode.viewerTarget('fork'), null, 'the built-in box has no resolver');
+  let stubbed;
+  t.after(async () => {
+    stubbed?.destroy?.();
+    await host.close();
+    shared.close();
+    core.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await host.auth.setup(host.auth.setupKey, 'AdminPass123');
+  const paired = await host.auth.pair({ password: 'AdminPass123', deviceName: 'Caller', platform: 'desktop', clientKind: 'desktop' });
+  const port = host.server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  // What the box reports for a bot's fork window on :5 (host-main.cjs: `vnc.html?path=websockify?token=5`).
+  const { vncUrl } = host.tickets.rewrite({ vncUrl: 'http://box:6081/vnc.html?path=websockify%3Ftoken%3D5' }, paired.deviceId, origin);
+  const socketUrl = new URL(new URL(vncUrl).searchParams.get('path'), origin);
+  assert.equal(socketUrl.pathname, '/vnc/fork/websockify');
+  // A caller cannot pick another display: the request's own token is dropped, the ticket's window is used.
+  socketUrl.searchParams.set('token', '9');
+  const seen = new Promise(resolve => shared.once('upgrade', (request, socket) => { stubbed = socket; resolve(request); }));
+  let client;
+  const status = await new Promise(resolve => {
+    const request = http.request({ host: '127.0.0.1', port, path: `${socketUrl.pathname}${socketUrl.search}`,
+      headers: { connection: 'Upgrade', upgrade: 'websocket', origin,
+        'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
+    request.on('upgrade', (response, socket) => { client = socket; resolve(response.statusCode); });
+    request.on('response', response => { response.resume(); resolve(response.statusCode); });
+    request.on('error', () => resolve('error'));
+    request.end();
+  });
+  const received = await Promise.race([seen, new Promise(resolve => setTimeout(() => resolve(null), 2000))]);
+  if (!received) assert.fail(`the viewer socket did not reach the shared noVNC (Host answered ${status})`);
+  assert.equal(received.url, '/websockify?token=5', 'the socket names the window from the vncUrl');
+  assert.equal(received.headers.origin, sharedOrigin);
   client?.destroy();
   stubbed?.destroy();
   await new Promise(resolve => setTimeout(resolve, 50));

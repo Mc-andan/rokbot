@@ -35,6 +35,7 @@ import {
   wrapInferenceForSelfHosted,
 } from './local-state-tools.mjs';
 import { createLocalCanvasTools } from './local-canvas-tools.mjs';
+import { createLocalGroupTools } from './local-group-tools.mjs';
 import { createLocalNotesTools } from './local-notes-tools.mjs';
 import { createLocalRoutineTools } from './local-routine-tools.mjs';
 import { createLocalSystemTools } from './local-system-tools.mjs';
@@ -733,7 +734,7 @@ export function remoteBoxDesktopOptions(remoteBox, env = process.env) {
   };
 }
 
-export function createRunnerForSession(library, tm, session, { extensions, emitGatewayEvent } = {}) {
+export function createRunnerForSession(library, tm, session, { extensions, emitGatewayEvent, createGroup, canReachAgent } = {}) {
   const RunnerClass = withLocalLibraryRunner(library.SandAgentRunner, library);
   const extApi = (id) => extensions?.(id);
   const inferenceExt = extApi('inference');
@@ -1042,6 +1043,23 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
   const trackedTasks = agentDir ? createLocalTrackedTasksPort({ library, agentDir }) : undefined;
   const agentManagement = createLocalAgentManagementPort({ tm, dataDir });
   const { messagingGroupBots, messagingGroupRead, messagingGroupPost } = createLocalGroupChatPorts({ tm, agentId });
+  // CreateGroupChat asks the same local `createGroup` the clients' "+ 创建群聊" sends, through the
+  // caller's owned gateway API (installLocalGroups patches that API), so the room is an ordinary local
+  // group. The owner is read per call: a runner is usually built by the first caller to need it
+  // (onboarding runs before the Host API exists), and a captured owner would then be missing forever.
+  const reachable = typeof canReachAgent === 'function' ? canReachAgent : () => true;
+  const groupTools = createLocalGroupTools({
+    library, agentId, tm, canReach: reachable,
+    createGroup: typeof createGroup === 'function'
+      ? createGroup
+      : (...args) => {
+        const owner = groupOwner(tm);
+        if (typeof owner !== 'function') {
+          throw new Error('This Bot cannot create a group chat yet: the Host is still starting up.');
+        }
+        return owner(...args);
+      },
+  }).tools;
   const transcriptReader = createLocalTranscriptReaderPort({ tm, session, agentId });
   const agentActivity = createLocalAgentActivityPort({ tm, agentId });
   const boxHandoff = createLocalBoxHandoffPort({ sessionExt });
@@ -1070,6 +1088,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     ...notesTools,
     ...routineTools,
     ...systemTools,
+    ...groupTools,
     createCurrentModelTool(library, servedModels, { configured: () => describeRouteSummary(liveRouting?.summary?.(agentId)) }),
     createProposeModelChangeTool(library, {
       controller: modelChange, provenance: turnProvenance, agentId,
@@ -1285,6 +1304,18 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
 }
 
 const modelChangeControllers = new WeakMap();
+
+/**
+ * The Host API that owns a transcript manager's group store. CreateGroupChat creates through that
+ * API's own `createGroup` (the local one installLocalGroups restores), so a Bot-made room is the same
+ * kind of room the clients' "+ 创建群聊" makes. Tracked weakly: a Host that is gone takes it with it.
+ */
+const groupOwners = new WeakMap();
+
+/** The owner of the group store behind `tm`, or undefined before any Host API was seen for it. */
+export function groupOwner(tm) {
+  return groupOwners.get(tm) ?? groupOwners.get(groupOwners.get(tm));
+}
 
 /**
  * One ProposeModelChange controller per transcript manager. It installs the confirmation hook on
@@ -2212,6 +2243,16 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     return api;
   }
   if (extension.id === 'transcript') {
+    // This API owns the group store; CreateGroupChat creates through its `createGroup`
+    // (installLocalGroups restored the local one above). Name it on the API and on the manager it
+    // hands out (the object ensureRunnerRegistry answers), so every runner of this Host finds it.
+    const apiTm = api.transcript;
+    if (typeof api.createGroup === 'function') {
+      const owner = (args) => api.createGroup(args);
+      for (const holder of [api, apiTm]) {
+        if (holder && typeof holder === 'object' && !groupOwners.has(holder)) groupOwners.set(holder, owner);
+      }
+    }
     installLocalHarnessBridge(library, {
       extensions: (id) => apis.get(id),
       isInferenceReady: getInferenceReady,

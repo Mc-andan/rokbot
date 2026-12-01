@@ -28,18 +28,136 @@
   <strong>简体中文</strong> ·
   <a href="README.en.md">English</a> ·
   <a href="README.tr.md">Türkçe</a> ·
-  <a href="#功能介绍">功能介绍</a> ·
-  <a href="#新方向与路线图">路线图</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#获取客户端">获取客户端</a> ·
+  <a href="#功能介绍">功能介绍</a> ·
+  <a href="#新方向与路线图">路线图</a> ·
   <a href="#与上游的区别">与上游的区别</a> ·
   <a href="#完整文档">完整文档</a> ·
+  <a href="https://rokbot.cosfoc.com">官网与在线演示</a> ·
   <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">交流群</a>
 </p>
 
+## 快速开始
+
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> RokBot 由两部分组成：跑在你自己机器上的 **Host**（Docker，含 Bot 干活用的 Linux 桌面），和连接它的**客户端**（网页、桌面、手机）。下面三步从零走到和第一个 Bot 对话，中途不用翻别的文档。
+
+### 开始之前
+
+| 需要 | 说明 |
+| --- | --- |
+| 一台服务器或常开的电脑 | Linux（amd64）或 macOS。ARM64 Linux 和 Apple Silicon 先看下方「ARM 机器」 |
+| Docker | Docker Engine 26.0+，Compose v2.26+ |
+| git 和 Python 3.9+ | 运行部署脚本 `host/deploy.py`，macOS 自带的 python3 就可以 |
+| 模型服务的 API Key | 兼容 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 的任意服务 |
+| Node.js 22.12+ | 只有第 3 步生成网页版界面时用到 |
+
+### 1. 部署 Host
+
+```bash
+git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor     # 检查 Docker、Compose 版本、架构和桌面兼容性
+python3 deploy.py init       # 写入 ~/rokbot/.env，默认只监听 127.0.0.1:18080
+python3 deploy.py up         # 构建并启动 Host 和执行桌面
+python3 deploy.py setup-key  # 显示一次性初始化密钥，下一步要用
+```
+
+第一次 `up` 会从官方公开来源下载原版文件，严格校验后在本机构建镜像，需要较多磁盘空间，耗时也比之后的更新长。构建完成后一切都在本机，结束时会打印管理页和网页版的地址。
+
+要让别的设备（局域网或外网）连上这台 Host，`init` 时加 `--public-url <客户端里要填的地址>`，需要时再加 `--listen`，参数说明见[部署指南](docs/deployment.md)。
+
+### 2. 设置管理员，接上模型
+
+1. 用浏览器打开 `http://127.0.0.1:18080/admin`，输入上一步的初始化密钥，设置管理员密码（12–128 位）。
+2. 进入「对话模型」，添加模型服务：选择接口格式，填写 Base URL 和 API Key。
+3. 读取模型列表，创建模型档案并测试连接，再把它设为默认路由。
+
+### 3. 打开网页版，开始对话
+
+网页版是最快能用上的客户端，不需要自己找安装包。回到仓库根目录运行：
+
+```bash
+cd ..    # 从 host/ 回到仓库根目录 rokbot-src
+node web/patchers/patch.mjs --upload http://127.0.0.1:18080
+```
+
+工具会自动下载并校验锁定版本的官方安装包，从中生成网页版界面包，再安装到你的 Host。管理员密码在终端里输入，也可以放在环境变量 `ROKBOT_ADMIN_PASSWORD` 里。
+
+装好后回到管理页，打开「网页版」，点右上角的「在此浏览器打开」，创建一个 Bot 就可以开始对话了。
+
+### 接下来
+
+| 想做的事 | 做法 |
+| --- | --- |
+| 用桌面或手机客户端 | 按下方[获取客户端](#获取客户端)生成并安装，再到管理页「设备与通知」创建 6 位配对码，在客户端里填 Host 地址和配对码 |
+| 在别的设备上用网页版 | 浏览器打开 `Host 地址/web/`（本机是 `http://127.0.0.1:18081/web/`），用 6 位配对码登录 |
+| 从外面连回自己的 Host | 在管理页「远程访问」开启内置的 Tailcat 组网，或使用 Tailscale、HTTPS 反向代理，见[常见问题](docs/faq.md) |
+| 更新 | 在 `rokbot-src` 里 `git pull --ff-only`，再到 `host/` 运行 `python3 deploy.py update`，它先构建新版本，再备份数据并切换 |
+| 备份 | `python3 deploy.py backup`，恢复步骤见[运维手册](docs/AI-INSTALL.md) |
+| 查看状态和日志 | `python3 deploy.py status`、`python3 deploy.py logs` |
+| 从 Grok Bot 搬过来 | 按[迁移指南](docs/migrate-from-grokbot.md)导入 Bot、记忆和技能 |
+| 让 AI 助手替你部署 | 把 [docs/AGENT_DEPLOY.md](docs/AGENT_DEPLOY.md) 发给 Claude Code、Cursor、Codex 等编程助手 |
+
+<details>
+<summary><strong>ARM 机器（Apple Silicon / ARM64 服务器）</strong></summary>
+
+Host 能在 arm64 上原生运行；执行桌面 `box` 基于上游 Cursor 官方镜像（`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`），只有 amd64，所以照上面的命令走会在架构检查这一步停下，除非先把 amd64 支持备好，否则桌面起不来。两条路：
+
+- **同机模拟（省事，实验）**：Linux 先装 `qemu-user-static binfmt-support`，运行 `sudo update-binfmts --enable qemu-x86_64`；Apple Silicon 上启用 Rosetta。再照上面的命令跑 `python3 deploy.py doctor`，只有 `desktop` 显示 `emulated-amd64` 才算就绪，然后 `init`、`up`。这条路标为实验，实际速度取决于具体任务，重的桌面操作会明显变慢。
+- **分开部署（更稳）**：ARM 那台只跑 Host，`doctor` 和 `init` 都加 `--host-only`（`python3 deploy.py --host-only doctor`、`python3 deploy.py --host-only init`），再 `python3 deploy.py up`；执行桌面放在另一台 amd64 Linux 上，按 [`host/README.md`](host/README.md) 的「分开部署执行电脑」一节部署执行节点，再到管理页点「配置节点」填写节点地址和密钥并启用。节点没启用前，管理页能打开、容器也可能显示健康，但聊天核心不会启动。
+
+详细步骤见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md) 和 [docs/faq.md](docs/faq.md)。
+
+</details>
+
+<details>
+<summary><strong>用 <code>rokbot</code> 命令行代替 <code>deploy.py</code></strong></summary>
+
+`rokbot` 把部署、管理员初始化、环境检查、更新与回滚、本地打包收进一个命令，只需要 Node.js 20+，底下调用的仍是同一个 `host/deploy.py`。在克隆下来的仓库里安装：
+
+```bash
+bash scripts/install-cli.sh        # 把 rokbot 链接到 ~/.local/bin
+rokbot doctor                      # 检查 Node、Docker、端口、磁盘和证书
+rokbot init --mode source          # 向导：源码模式，写入配置
+rokbot up                          # 启动 Host 和执行桌面
+rokbot admin                       # 首次设置管理员密码
+```
+
+镜像模式需要你自己提供 Host 和 box 两个镜像（本仓库不发布镜像），源码模式不用管这些。完整用法见[命令行工具](docs/cli.md)。
+
+</details>
+
+更多参数、离线安装和分机部署见[部署指南](docs/deployment.md) · [AI 助手部署手册](docs/AGENT_DEPLOY.md) · [高级运维与备份](docs/AI-INSTALL.md)。
+
+## 获取客户端
+
+<!-- clients:start -->
+<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> 所有客户端都只连接你自己的 Host。本仓库不包含、也不分发安装包：各端都用仓库里的补丁工具，在你自己的电脑上从官方原版安装包生成。下面的命令都在仓库根目录运行。
+
+| 平台 | 命令 | 说明 |
+| --- | --- | --- |
+| 网页版 | `node web/patchers/patch.mjs --upload <Host 地址>` | 就是快速开始的第 3 步 |
+| macOS（Apple Silicon） | `node mac/patchers/desktop/patch.mjs` | 在 macOS 上运行，生成 `mac/output.noindex/RokBot.app` |
+| Windows（x64） | `node windows/patchers/desktop/patch.mjs` | 在 Windows 上运行，安装版和便携版输出到 `windows/output/` |
+| Linux（x64 / arm64） | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`、`.tar.gz` 和便携目录输出到 `linux/output/`，arm64 用 `--arch arm64` |
+| Android | `node android/release/patch-android.mjs --input-apk <原版.xapk> --output-apk <输出.apk> --dev-signing --keystore <你的密钥文件>` | 需要自备原版安装包；密钥文件不存在时自动创建，以后升级要用同一个 |
+| iOS | `python3 ios/release/patch-ios.py --input <已解密.ipa> --output <新目录> --bundle-id dev.rokbot.local` | 需要自备已解密的原版 IPA，生成后用你自己的证书签名安装 |
+
+- 桌面端和网页版不带 `--source` 时，工具会自动下载锁定版本的官方安装包并校验大小和 SHA-256；桌面端需要 Node.js 22.12+。
+- Android 和 iOS 的原版安装包要自己准备：安卓可从 [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) 获取，iOS（IPA）可从 [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) 获取。
+- 装好后，在管理页「设备与通知」创建 6 位配对码，在客户端里填 Host 地址和配对码即可接入。
+- 之后的升级可以交给 Host：管理员把新安装包上传到管理页「客户端更新」并发布，已配对的桌面端和安卓会自动检查、校验并升级，iOS 通过 `itms-services` 或 AltStore / SideStore 源安装。
+
+支持的官方版本、各平台的参数和签名细节见[客户端构建与获取指南](docs/clients.md)。
+<!-- clients:end -->
+
 ## 功能介绍
 
-### <img src="docs/images/icons/server.svg" width="22" height="22" alt="" /> 自部署与数据
+点开每一组查看细节和截图。
+
+<details>
+<summary><img src="docs/images/icons/server.svg" width="18" height="18" alt="" /> <strong>自部署与数据</strong>：数据和 API Key 都留在自己的机器上，模型自选，6 个场景路由加备用模型</summary>
 
 <img src="site/img/admin-models.webp" width="420" align="right" alt="管理页「对话模型」：模型服务、档案与默认路由" />
 
@@ -59,7 +177,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/devices.svg" width="22" height="22" alt="" /> 多端
+</details>
+
+<details>
+<summary><img src="docs/images/icons/devices.svg" width="18" height="18" alt="" /> <strong>多端</strong>：网页、Mac、Windows、Linux、安卓和 iOS 连同一台 Host</summary>
 
 <img src="site/img/desktop-chat.webp" width="420" align="right" alt="桌面端对话界面" />
 
@@ -70,7 +191,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/message.svg" width="22" height="22" alt="" /> 对话体验
+</details>
+
+<details>
+<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>对话体验</strong>：输入建议、行内补全、语音、生图、不限大小的文件上传</summary>
 
 - **输入建议**：输入框获得焦点时，上方出现按当前对话生成的建议，点一下直接发送；空白会话只显示你的常用语，常用语存在 Host 上、多端同步。可以整体关闭，也可以只关掉 AI 生成。
 - **行内补全**：打字时用浅色文字提示后半句，按 Tab 或右方向键接受，兼容输入法组字，可单独关闭。
@@ -86,14 +210,20 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/canvas.svg" width="22" height="22" alt="" /> 画布
+</details>
+
+<details>
+<summary><img src="docs/images/icons/canvas.svg" width="18" height="18" alt="" /> <strong>画布</strong>：Bot 生成可交互页面，由你自己的 Host 托管</summary>
 
 - **Bot 生成可交互页面**：Bot 把网页、图表、小工具写成画布，由你自己的 Host 托管，不依赖官方云端。
 - **App 内打开**：网页、桌面端、安卓和 iOS 都在应用内直接打开画布。
 - **默认私有，按需公开**：新画布默认只有你能看；分享后生成公开链接，可复制或重新生成，取消分享后链接立即失效。
 - **Bot 详情里的画布列表**：在 Bot 详情页查看、打开和管理这个 Bot 创建的所有画布。
 
-### <img src="docs/images/icons/chart.svg" width="22" height="22" alt="" /> 用量统计
+</details>
+
+<details>
+<summary><img src="docs/images/icons/chart.svg" width="18" height="18" alt="" /> <strong>用量统计</strong>：每次模型调用都有记录，各端都能看，可导出 CSV</summary>
 
 <img src="docs/images/readme/android-usage.webp" width="200" align="right" alt="安卓客户端用量报表" />
 
@@ -103,7 +233,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/bot.svg" width="22" height="22" alt="" /> Bot 自管理
+</details>
+
+<details>
+<summary><img src="docs/images/icons/bot.svg" width="18" height="18" alt="" /> <strong>Bot 自管理</strong>：记忆、例程、技能、新建 Bot、对话里弹表单</summary>
 
 <img src="docs/images/readme/android-bot-detail.webp" width="200" align="right" alt="安卓客户端 Bot 详情：例行任务、资料库、Bot 的电脑和说明" />
 
@@ -118,7 +251,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/users.svg" width="22" height="22" alt="" /> 群聊
+</details>
+
+<details>
+<summary><img src="docs/images/icons/users.svg" width="18" height="18" alt="" /> <strong>群聊</strong>：最多 6 个 Bot 在同一个群里协作</summary>
 
 - **多 bot 群聊**：把多个 Bot 拉进同一个群协作，一个群最多 6 个 Bot。
 - **安卓建群和桌面端一致**：安卓建群改为单页流程，用顶部「To:」栏选成员，群名规则与桌面端相同。
@@ -132,7 +268,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/palette.svg" width="22" height="22" alt="" /> 自有设计
+</details>
+
+<details>
+<summary><img src="docs/images/icons/palette.svg" width="18" height="18" alt="" /> <strong>自有设计</strong>：RokBot 自己的控件、动态头像和图标</summary>
 
 - **RokBot 自己的选择器和控件**：模型路由等页面的系统原生下拉框换成了 RokBot 风格的下拉菜单，安卓上以底部选择面板呈现。
 - **深浅色都适配**：菜单、底部面板和设置页跟随系统深浅色和中英文界面。
@@ -146,7 +285,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/monitor.svg" width="22" height="22" alt="" /> 远程电脑与本机执行
+</details>
+
+<details>
+<summary><img src="docs/images/icons/monitor.svg" width="18" height="18" alt="" /> <strong>远程电脑与本机执行</strong>：Bot 有自己的 Linux 桌面，经你审批后也能操作你的电脑</summary>
 
 <img src="site/img/desktop-live-vnc.webp" width="420" align="right" alt="桌面端实时查看并接管 Bot 的电脑" />
 
@@ -158,11 +300,16 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/terminal.svg" width="22" height="22" alt="" /> rokbot 命令行
+</details>
+
+<details>
+<summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot 命令行</strong>：部署、更新、回滚、打包收进一个命令</summary>
 
 - **一个命令管部署**：`rokbot` 把部署、管理员初始化、环境检查、更新与回滚、本地打包收进一个命令，只需要 Node.js 20+，没有第三方依赖。
-- **直接运行**：`npx rokbot --help`、`npx rokbot doctor`，或 `npm i -g rokbot` 全局安装后用 `rokbot init`、`rokbot up`、`rokbot update`。
+- **装一次就能用**：在克隆下来的仓库里运行 `bash scripts/install-cli.sh`，把 `rokbot` 链接到 `~/.local/bin`，之后用 `rokbot doctor`、`rokbot init`、`rokbot up`、`rokbot update`。
 - **更新可回滚**：更新前自动备份并记下回滚点，出问题用 `rokbot rollback` 退回；用法见 [命令行工具](docs/cli.md)。
+
+</details>
 
 完整功能说明见 [docs/features.md](docs/features.md)，更多截图见 [界面截图](docs/screenshots.md)，最近的更新见 [2026-11-27 更新说明](docs/releases/2026-11-27.md)。
 
@@ -173,53 +320,6 @@
 | 功能 | 说明 | 状态 |
 | --- | --- | --- |
 | iOS 功能同步 | iOS 客户端同步输入补全、画布 App 内打开与分享等新功能 | 开发中 |
-
-## 快速开始
-
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> 准备一台装有 Docker 的 Linux（amd64，ARM 机器见下文「ARM 机器」）或 macOS 服务器（Docker Engine 26.0+、Compose v2.26+），用源码模式部署：从你的 Host 上构建 Host 和执行桌面两个容器，不依赖任何预构建镜像：
-
-```bash
-git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
-cd rokbot-src/host
-python3 deploy.py doctor   # 检查 Docker、Compose 版本、架构和桌面兼容性
-python3 deploy.py init     # 写入 ~/rokbot/.env，默认只监听 127.0.0.1:18080
-python3 deploy.py up       # 构建并启动 Host 和执行桌面
-python3 deploy.py setup-key  # 读取一次性初始化密钥
-```
-
-首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.9+（`deploy.py` 在 3.9 上实测可用，官方推荐 3.10+；macOS 自带的 python3 就是 3.9.6）、Docker Engine 26.0+、Compose v2.26+，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；首次构建耗时会比之后的更新长。构建期间需要能访问原版文件来源；构建完成后的一切都在本机。
-
-架构方面：Linux 上 Host 支持 amd64 和 arm64，执行桌面用的上游 Cursor 官方镜像本身只有 amd64；macOS 支持 Apple Silicon，但执行桌面是在模拟 amd64 下运行，会比原生慢（`deploy.py doctor` 会把这种情形标成 `emulated-amd64`）。ARM64 或 Apple Silicon 的机器请先看下文的「ARM 机器（Apple Silicon / ARM64 服务器）」。
-
-**ARM 机器（Apple Silicon / ARM64 服务器）**
-
-Host 能在 arm64 上原生运行；执行桌面 `box` 基于上游 Cursor 官方镜像（`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`），只有 amd64，所以照上面的命令走会在架构检查这一步停下，除非先把 amd64 支持备好，否则桌面起不来。两条路：
-
-- **同机模拟（省事，实验）**：Linux 先装 `qemu-user-static binfmt-support`，运行 `sudo update-binfmts --enable qemu-x86_64`；Apple Silicon 上启用 Rosetta。再照上面的命令跑 `python3 deploy.py doctor`，只有 `desktop` 显示 `emulated-amd64` 才算就绪，然后 `init`、`up`。这条路标为实验，实际速度取决于具体任务，重的桌面操作会明显变慢。
-- **分开部署（更稳）**：ARM 那台只跑 Host，`doctor` 和 `init` 都加 `--host-only`（`python3 deploy.py --host-only doctor`、`python3 deploy.py --host-only init`），再 `python3 deploy.py up`；执行桌面放在另一台 amd64 Linux 上，按 [`host/README.md`](host/README.md) 的「分开部署执行电脑」一节部署执行节点，再到管理页点「配置节点」填写节点地址和密钥并启用。节点没启用前，管理页能打开、容器也可能显示健康，但聊天核心不会启动。
-
-详细步骤见 [docs/AI-INSTALL.md](docs/AI-INSTALL.md) 和 [docs/faq.md](docs/faq.md)。
-
-打开 `http://127.0.0.1:18080/admin`，用初始化密钥设置管理员密码，再到「对话模型」添加模型服务并设为默认路由。网页版地址是 `http://127.0.0.1:18081/web/`，但网页版界面包不在默认构建里，要先按 [`web/README.md`](web/README.md) 生成界面包并在管理页「网页版」上传（也可以在 `deploy.py up` 时加 `--web-bundle` 直接打进镜像），否则网页版打开是空的。需要局域网或外网访问时，在 `init` 时加 `--public-url`（以及需要的 `--listen`），参数说明见[部署指南](docs/deployment.md)和[部署手册](docs/AI-INSTALL.md)。
-
-也可以直接用命令行工具 `rokbot`，它会帮你 clone 仓库并调用同样的 `host/deploy.py`：
-
-```bash
-npx rokbot doctor                        # 检查 Node、Docker、端口、磁盘和证书
-npx rokbot init --mode source            # 向导：源码模式，写入配置
-npx rokbot up                            # 启动 Host 和执行桌面
-npx rokbot admin                         # 首次设置管理员密码
-```
-
-也可以 `npm i -g rokbot` 全局安装，或在源码目录运行 `bash scripts/install-cli.sh`，见 [命令行工具](docs/cli.md)。也可以切到镜像模式，但那需要你自己提供 Host 和 box 两个镜像（本仓库不发布镜像），源码模式不用管这些。已在用 Grok Bot 的话，部署后按 [从 Grok Bot 迁移](docs/migrate-from-grokbot.md) 把 Bot、记忆和技能搬过来。
-
-参数说明、离线安装、源码构建和 AI 助手自动部署见 [部署指南](docs/deployment.md) · [AI 助手部署手册](docs/AGENT_DEPLOY.md) · [高级运维与备份](docs/AI-INSTALL.md)。
-
-## 获取客户端
-
-<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> 本仓库不直接分发安装包。按 [客户端构建与获取指南](docs/clients.md) 用官方安装包自行打补丁，或从已部署的 Host「客户端更新」获取，然后在管理页生成 6 位配对码接入。
-
-打补丁（含 `rokbot pack`）需要你自备官方原版安装包：原版安卓安装包可从 [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) 获取，原版 iOS 安装包（IPA）可从 [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) 获取。
 
 ## 与上游的区别
 

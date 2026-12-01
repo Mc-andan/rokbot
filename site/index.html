@@ -37,10 +37,10 @@
 <link rel="icon" href="/favicon.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="/theme.js?v=4"></script>
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=5">
 <link rel="stylesheet" href="/demos.css?v=4">
 <script src="/lang.js?v=4" defer></script>
-<script src="/site.js?v=4" defer></script>
+<script src="/site.js?v=5" defer></script>
 <script src="/demos.js?v=4" defer></script>
 </head>
 <body>
@@ -119,11 +119,11 @@
       <span class="brand-tag"><span lang="zh">私有自托管</span><span lang="en">Self-Hosted</span></span>
     </a>
     <nav class="primary-nav" aria-label="主导航 Main navigation">
+      <a href="#quickstart"><span lang="zh">快速开始</span><span lang="en">Quick Start</span></a>
       <a href="#whatsnew"><span lang="zh">新功能</span><span lang="en">What’s New</span></a>
       <a href="#demos"><span lang="zh">交互演示</span><span lang="en">Live Demos</span></a>
       <a href="#workflow"><span lang="zh">工作流</span><span lang="en">Workflow</span></a>
       <a href="#gallery"><span lang="zh">界面画廊</span><span lang="en">Gallery</span></a>
-      <a href="#quickstart"><span lang="zh">部署</span><span lang="en">Quick Start</span></a>
       <a href="#clients"><span lang="zh">客户端</span><span lang="en">Clients</span></a>
       <a href="https://github.com/hongfaqiu/rokbot" rel="noopener">GitHub<svg class="ico ico-13" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
     </nav>
@@ -149,13 +149,13 @@
   </div>
   <div class="mobile-drawer" id="mobileDrawer">
     <nav>
+      <a href="#quickstart"><span lang="zh">快速开始</span><span lang="en">Quick Start</span></a>
       <a href="#whatsnew"><span lang="zh">新功能</span><span lang="en">What’s New</span></a>
       <a href="#demos"><span lang="zh">交互演示</span><span lang="en">Live Demos</span></a>
       <a href="#workflow"><span lang="zh">工作流</span><span lang="en">Workflow</span></a>
       <a href="#gallery"><span lang="zh">界面画廊</span><span lang="en">Gallery</span></a>
       <a href="#video"><span lang="zh">宣传片</span><span lang="en">Video</span></a>
       <a href="#platforms"><span lang="zh">支持平台</span><span lang="en">Platforms</span></a>
-      <a href="#quickstart"><span lang="zh">快速部署</span><span lang="en">Quick Start</span></a>
       <a href="#clients"><span lang="zh">获取客户端</span><span lang="en">Get Clients</span></a>
       <a href="https://github.com/hongfaqiu/rokbot" rel="noopener">GitHub<svg class="ico ico-13" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
     </nav>
@@ -190,7 +190,7 @@
         </p>
         <div class="hero-ctas">
           <a class="btn-primary-panel" href="#quickstart">
-            <span class="btn-panel-main"><span lang="zh">三步部署私有 Host</span><span lang="en">Deploy your Host</span></span>
+            <span class="btn-panel-main"><span lang="zh">三步开始使用</span><span lang="en">Get started in 3 steps</span></span>
             <span class="btn-panel-sub mono">Docker Compose · amd64 / arm64</span>
             <i class="btn-led" aria-hidden="true"></i>
           </a>
@@ -280,6 +280,114 @@
       </div>
     </div>
   </div>
+
+  <!-- ==================== QUICK START ==================== -->
+  <!-- Keep in sync with the "快速开始 / Quick Start" section of README.md and README.en.md. -->
+  <section class="section" id="quickstart" aria-labelledby="qsHeading">
+    <div class="container">
+      <div class="section-head">
+        <span class="section-kicker">Quick Start</span>
+        <h2 id="qsHeading"><span lang="zh">三步，从零到第一次对话</span><span lang="en">Three steps from zero to your first chat</span></h2>
+        <p>
+          <span lang="zh">部署 Host，接上模型，打开网页版，照着这一段做就能跑起来。也可以把 <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.md" rel="noopener">AI 部署手册</a> 发给编程助手代劳。</span>
+          <span lang="en">Deploy the Host, add a model, open the web client. Everything you need is in this section, or hand the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.en.md" rel="noopener">AI agent deployment guide</a> to your coding assistant.</span>
+        </p>
+        <ul class="prereq-list" aria-label="开始之前 Before you start">
+          <li><svg class="ico ico-14" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">Linux（amd64）或 macOS，建议 4 核 8 GB</span><span lang="en">Linux (amd64) or macOS, 4C8G recommended</span></li>
+          <li><svg class="ico ico-14" aria-hidden="true"><use href="#i-check"></use></svg><span>Docker Engine 26.0+ · Compose v2.26+</span></li>
+          <li><svg class="ico ico-14" aria-hidden="true"><use href="#i-check"></use></svg><span>git · Python 3.9+</span></li>
+          <li><svg class="ico ico-14" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">模型 API Key（OpenAI 或 Anthropic 兼容）</span><span lang="en">A model API key (OpenAI- or Anthropic-compatible)</span></li>
+          <li><svg class="ico ico-14" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">Node.js 22.12+（只有第 3 步用到）</span><span lang="en">Node.js 22.12+ (step 3 only)</span></li>
+        </ul>
+      </div>
+
+      <ol class="timeline">
+        <li class="timeline-item reveal">
+          <div class="timeline-left">
+            <span class="step-tag">01</span>
+            <h3><span lang="zh">部署 Host 与云电脑</span><span lang="en">Deploy the Host &amp; box</span></h3>
+          </div>
+          <div class="timeline-right">
+            <p>
+              <span lang="zh">克隆仓库，用部署工具 <code>host/deploy.py</code> 依次检查环境、写入配置、构建并启动。第一次构建会下载并校验原版文件，耗时比之后的更新长；完成后会打印管理页和网页版的地址。</span>
+              <span lang="en">Clone the repo and let the deploy tool <code>host/deploy.py</code> check the environment, write the config, then build and start everything. The first build downloads and verifies the original files, so it takes longer than later updates; when it finishes it prints the admin and web client addresses.</span>
+            </p>
+            <div class="code-wrap">
+              <pre><code>git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor
+python3 deploy.py init
+python3 deploy.py up
+python3 deploy.py setup-key</code></pre>
+              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+            </div>
+            <p>
+              <span lang="zh">默认只监听 <code>127.0.0.1:18080</code>。要让其他设备连上，<code>init</code> 时加 <code>--public-url</code>；ARM 机器和离线构建见<a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.md" rel="noopener">部署指南</a>。</span>
+              <span lang="en">It listens on <code>127.0.0.1:18080</code> only by default. Pass <code>--public-url</code> to <code>init</code> to let other devices connect; ARM machines and offline builds are covered in the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.en.md" rel="noopener">deployment guide</a>.</span>
+            </p>
+          </div>
+        </li>
+
+        <li class="timeline-item reveal">
+          <div class="timeline-left">
+            <span class="step-tag">02</span>
+            <h3><span lang="zh">设置管理员，接上模型</span><span lang="en">Set the admin &amp; add a model</span></h3>
+          </div>
+          <div class="timeline-right">
+            <p>
+              <span lang="zh">浏览器打开 <code>http://127.0.0.1:18080/admin</code>，输入上一步最后显示的初始化密钥，设置管理员密码（12–128 位）。</span>
+              <span lang="en">Open <code>http://127.0.0.1:18080/admin</code>, enter the setup key printed at the end of step 1 and set an admin password (12–128 characters).</span>
+            </p>
+            <p>
+              <span lang="zh">然后在「对话模型」添加 OpenAI Chat、OpenAI Responses 或 Anthropic 格式的模型服务和 API Key，读取模型列表、测试连接，并设为默认路由。</span>
+              <span lang="en">Then open Chat model, add your OpenAI Chat, OpenAI Responses or Anthropic service and API key, fetch the model list, test the connection and make it the default route.</span>
+            </p>
+          </div>
+        </li>
+
+        <li class="timeline-item reveal">
+          <div class="timeline-left">
+            <span class="step-tag">03</span>
+            <h3><span lang="zh">打开网页版，开始对话</span><span lang="en">Open the web client &amp; chat</span></h3>
+          </div>
+          <div class="timeline-right">
+            <p>
+              <span lang="zh">网页版是最快能用上的客户端，不需要自己找安装包：工具会自动下载并校验锁定版本的官方安装包，生成界面包并安装到你的 Host，管理员密码在终端里输入。</span>
+              <span lang="en">The web client is the quickest one to get running, and you do not need to find an installer: the tool downloads and verifies the pinned official installer, builds the web bundle and installs it on your Host. It asks for the admin password in the terminal.</span>
+            </p>
+            <div class="code-wrap">
+              <pre><code>cd ..
+node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
+              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+            </div>
+            <p>
+              <span lang="zh">装好后回到管理页，打开「网页版」，点右上角的「在此浏览器打开」，创建一个 Bot 就可以开始对话了。</span>
+              <span lang="en">Then go back to the admin console, open Web client and click “Open in this browser” in the top right. Create a Bot and start chatting.</span>
+            </p>
+          </div>
+        </li>
+      </ol>
+
+      <div class="next-grid">
+        <a class="next-card reveal" href="#clients">
+          <h3><span lang="zh">接入更多设备</span><span lang="en">Add more devices</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></h3>
+          <p><span lang="zh">桌面端与手机客户端，用 6 位配对码接入同一台 Host。</span><span lang="en">Desktop and phone clients join the same Host with a 6-digit pairing code.</span></p>
+        </a>
+        <a class="next-card reveal" href="#compliance">
+          <h3><span lang="zh">从外面连回来</span><span lang="en">Connect from outside</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></h3>
+          <p><span lang="zh">没有公网 IP 也可以，在管理页「远程访问」开启内置的 Tailcat 组网。</span><span lang="en">No public IP needed: turn on the built-in Tailcat network under Remote access.</span></p>
+        </a>
+        <a class="next-card reveal" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AI-INSTALL.md" rel="noopener" data-href-en="https://github.com/hongfaqiu/rokbot/blob/main/docs/AI-INSTALL.en.md">
+          <h3><span lang="zh">更新与备份</span><span lang="en">Update &amp; back up</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></h3>
+          <p><span lang="zh"><code>deploy.py update</code> 先构建再备份切换，<code>deploy.py backup</code> 打包数据卷。</span><span lang="en"><code>deploy.py update</code> builds first, then backs up and switches; <code>deploy.py backup</code> archives the volumes.</span></p>
+        </a>
+        <a class="next-card reveal" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/migrate-from-grokbot.md" rel="noopener">
+          <h3><span lang="zh">从 Grok Bot 迁移</span><span lang="en">Move from Grok Bot</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></h3>
+          <p><span lang="zh">把 Bot、记忆、技能和例程搬过来，可预览、可重复执行。</span><span lang="en">Bring your Bots, memories, skills and routines over, with a preview and safe re-runs.</span></p>
+        </a>
+      </div>
+    </div>
+  </section>
 
   <!-- ==================== WHAT'S NEW (2026-11-28) — BENTO ==================== -->
   <!-- Source: docs/releases/2026-11-28.md and the v2026.11.28 / v2026.11.28.2 release notes. Only what shipped in v2026.11.28.2. -->
@@ -1474,111 +1582,17 @@
     </div>
   </section>
 
-  <!-- ==================== QUICK START ==================== -->
-  <section class="section" id="quickstart" aria-labelledby="qsHeading">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">Quick Start</span>
-        <h2 id="qsHeading"><span lang="zh">三步部署你的私有 Host</span><span lang="en">Deploy your private Host in three steps</span></h2>
-        <p>
-          <span lang="zh">准备一台装好 Docker（含 Compose v2）的 Linux 或 macOS 服务器（建议 4 核 8 GB）。也可以直接把 <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.md" rel="noopener">AI 部署手册</a> 发给编程助手自动完成。</span>
-          <span lang="en">Requires any Linux or macOS machine with Docker &amp; Compose v2 (4C8G recommended), or hand the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.en.md" rel="noopener">AI agent deployment guide</a> to your coding assistant.</span>
-        </p>
-      </div>
-
-      <ol class="timeline">
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">01</span>
-            <h3><span lang="zh">启动 Host 与云电脑容器</span><span lang="en">Launch Host &amp; box</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">克隆仓库后用部署工具 <code>host/deploy.py</code>：<code>doctor</code> 检查环境，<code>init</code> 写入一次 <code>~/rokbot/.env</code>（权限 <code>0600</code>），<code>up</code> 调用项目构建脚本 <code>host/release/build-docker.py</code> 在本地构建 Host 镜像并启动 <code>host</code> 与 <code>box</code>。已下载的固定输入可用 <code>up --host-archive</code> / <code>--box-archive</code> 离线使用，详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AI-INSTALL.md" rel="noopener">部署手册</a>。</span>
-              <span lang="en">Clone the repo and use the deploy tool <code>host/deploy.py</code>: <code>doctor</code> checks the environment, <code>init</code> writes <code>~/rokbot/.env</code> once (mode 0600), and <code>up</code> builds the Host image locally with the project build script <code>host/release/build-docker.py</code> and starts <code>host</code> &amp; <code>box</code>. Already-downloaded pinned inputs can be used offline with <code>up --host-archive</code> / <code>--box-archive</code>; see the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AI-INSTALL.en.md" rel="noopener">deployment guide</a>.</span>
-            </p>
-            <div class="code-wrap">
-              <pre><code>git clone https://github.com/hongfaqiu/rokbot.git "$HOME/rokbot/src"
-cd "$HOME/rokbot/src"
-python3 host/deploy.py doctor &lt; /dev/null
-python3 host/deploy.py init &lt; /dev/null
-python3 host/deploy.py up &lt; /dev/null</code></pre>
-              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
-            </div>
-          </div>
-        </li>
-
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">02</span>
-            <h3><span lang="zh">初始化管理密码与配对</span><span lang="en">Initialize &amp; pair</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">读取一次性初始化密钥，打开管理页 <code>http://127.0.0.1:18080/admin</code> 设置管理员密码（12–128 位），并在「设备与通知」生成 6 位配对码连接客户端。</span>
-              <span lang="en">Read the one-time setup key, open <code>http://127.0.0.1:18080/admin</code> to set your admin password (12–128 chars), and generate a 6-digit pairing code for your clients.</span>
-            </p>
-            <div class="code-wrap">
-              <pre><code>python3 host/deploy.py setup-key</code></pre>
-              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
-            </div>
-          </div>
-        </li>
-
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">03</span>
-            <h3><span lang="zh">配置自选模型与备用链</span><span lang="en">Configure models</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">在管理页「对话模型」（<code>/admin?view=model</code>）添加 OpenAI Chat、OpenAI Responses 或 Anthropic 服务商与 API Key，拉取模型列表、测试连接并设定主/备路由，即可创建 Bot 开始工作。</span>
-              <span lang="en">Open Chat Models (<code>/admin?view=model</code>), add your OpenAI Chat, OpenAI Responses, or Anthropic provider &amp; API key, test the connection, set your primary and fallback chain, and create your first Bot.</span>
-            </p>
-          </div>
-        </li>
-      </ol>
-    </div>
-  </section>
-
   <!-- ==================== GET CLIENTS (NO INSTALLER DOWNLOAD BUTTONS) ==================== -->
   <section class="section" id="clients" aria-labelledby="clientsHeading">
     <div class="container">
       <div class="section-head">
-        <span class="section-kicker">Client Distribution</span>
-        <h2 id="clientsHeading"><span lang="zh">发布渠道与下载说明</span><span lang="en">Release channels &amp; downloads</span></h2>
+        <span class="section-kicker">Get Clients</span>
+        <h2 id="clientsHeading"><span lang="zh">获取客户端</span><span lang="en">Get the clients</span></h2>
         <p>
-          <span lang="zh">安装包只从你自己的 Host 分发。发布一次，已配对的设备都会收到更新。</span>
-          <span lang="en">Installers are distributed only from your own Host. Publish once and every paired device gets the update.</span>
+          <span lang="zh">网页版在<a href="#quickstart">快速开始</a>的第 3 步已经装好。桌面端和手机客户端在你自己的电脑上用补丁工具生成，装好后用 6 位配对码接入，之后的升级交给你的 Host。</span>
+          <span lang="en">The web client is already installed in step 3 of the <a href="#quickstart">Quick Start</a>. Build desktop and phone clients on your own computer with the patch tools, pair them with a 6-digit code, and let your Host handle upgrades from then on.</span>
         </p>
       </div>
-
-      <ol class="channel-list reveal">
-        <li class="channel">
-          <span class="channel-ico" aria-hidden="true"><svg class="ico ico-18"><use href="#i-plat-docker"></use></svg></span>
-          <div>
-            <h3><span lang="zh">服务端：本地构建 Host 镜像</span><span lang="en">Server: build the Host image locally</span></h3>
-            <p><span lang="zh">使用项目构建脚本 <code>host/release/build-docker.py</code> 从仓库在本地构建 <code>host</code> 镜像（amd64 / arm64），<code>box</code>（amd64）使用按摘要校验的上游原版镜像；已有输入也可离线导入。仓库与本站均不提供现成镜像。</span><span lang="en">Build the <code>host</code> image (amd64 / arm64) locally from the repository with the project build script <code>host/release/build-docker.py</code>; <code>box</code> (amd64) uses the digest-verified original upstream image. Inputs you already have can be imported offline. Neither the repository nor this site provides ready-made images.</span></p>
-          </div>
-          <span class="channel-tag mono">build-docker</span>
-        </li>
-        <li class="channel">
-          <span class="channel-ico" aria-hidden="true"><svg class="ico ico-18"><use href="#i-rotate-cw"></use></svg></span>
-          <div>
-            <h3><span lang="zh">客户端：从你的 Host 下载与自动更新</span><span lang="en">Clients: download &amp; auto-update from your Host</span></h3>
-            <p><span lang="zh">管理页「客户端更新」发布后，桌面端（1.3.5）与 Android 自动检查并校验更新；Android 正式签名一致即可覆盖升级，iOS 走 <code>itms-services</code> 或 AltStore / SideStore 源。</span><span lang="en">Publish in Admin → Client updates; desktop (1.3.5) and Android check and verify automatically. Android upgrades in place when the release certificate matches; iOS uses <code>itms-services</code> or AltStore / SideStore feeds.</span></p>
-          </div>
-          <span class="channel-tag mono">/admin · updates</span>
-        </li>
-        <li class="channel">
-          <span class="channel-ico" aria-hidden="true"><svg class="ico ico-18"><use href="#i-terminal"></use></svg></span>
-          <div>
-            <h3><span lang="zh">自行构建：补丁工具 + 锁定的官方版本</span><span lang="en">Build it yourself: patch tools + pinned official builds</span></h3>
-            <p><span lang="zh">在仓库根目录运行对应平台的补丁脚本，输入按大小与 SHA-256 严格校验，产物再上传到自己的 Host 分发。</span><span lang="en">Run the platform patcher from the repo root; inputs are verified by size and SHA-256, and the outputs are uploaded to your Host for distribution.</span></p>
-          </div>
-          <span class="channel-tag mono">node · python3</span>
-        </li>
-      </ol>
 
       <div class="notice-banner reveal">
         <span class="notice-ico" aria-hidden="true"><svg class="ico ico-18" aria-hidden="true"><use href="#i-info"></use></svg></span>
@@ -1592,8 +1606,8 @@ python3 host/deploy.py up &lt; /dev/null</code></pre>
         <div class="client-card reveal">
           <h3><span class="mono">01</span><span lang="zh">使用补丁工具自行构建</span><span lang="en">Build yourself with patch tools</span></h3>
           <p>
-            <span lang="zh">自备锁定的官方客户端安装包，在仓库根目录运行对应平台补丁脚本。工具会严格校验文件大小与 SHA-256，仅做字节复制与追加，不反编译、不重写原版程序。</span>
-            <span lang="en">Bring the pinned official installer and run the platform patcher from the repo root. Patchers verify size and SHA-256 strictly and apply copy/append-only patches without decompiling.</span>
+            <span lang="zh">在仓库根目录运行对应平台的补丁脚本。桌面端和网页版会自动下载锁定版本的官方安装包，Android 和 iOS 需要自备。工具会严格校验文件大小与 SHA-256，仅做字节复制与追加，不反编译、不重写原版程序。</span>
+            <span lang="en">Run the platform patcher from the repo root. Desktop and web download the pinned official installer for you; bring your own for Android and iOS. Patchers verify size and SHA-256 strictly and apply copy/append-only patches without decompiling.</span>
           </p>
 
           <div class="patch-tabs" id="patchTabs" role="tablist" aria-label="补丁命令平台 Patch platforms">
@@ -1609,10 +1623,11 @@ python3 host/deploy.py up &lt; /dev/null</code></pre>
             <div class="code-wrap">
               <pre><code>node android/release/patch-android.mjs \
   --input-apk /path/to/official-1.26.0.xapk \
-  --output-apk android/output/rokbot-android-patched.apk</code></pre>
+  --output-apk android/output/rokbot-android-patched.apk \
+  --dev-signing --keystore ~/.rokbot-local/android-dev-signing.json</code></pre>
               <button class="copy-btn" type="button" aria-label="复制 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
             </div>
-            <p><small><span lang="zh">Node.js 20+ · 输出 16KB 对齐、使用 RokBot 正式签名证书的 APK，缺少密钥或证书不符会直接报错。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/android/README.md" rel="noopener">android/README.md</a></span><span lang="en">Node.js 20+ · Outputs a 16KB-aligned APK signed with the RokBot release certificate; a missing or mismatched key fails the build. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/android/README.en.md" rel="noopener">android/README.en.md</a></span></small></p>
+            <p><small><span lang="zh">Node.js 20+ · 输出 16KB 对齐的 APK。<code>--dev-signing</code> 用你自己的密钥签名，密钥文件首次运行时自动创建，以后升级要用同一个；RokBot 正式签名密钥只由维护者持有。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/android/README.md" rel="noopener">android/README.md</a></span><span lang="en">Node.js 20+ · Outputs a 16KB-aligned APK. <code>--dev-signing</code> signs with your own key; the key file is created on first run and later upgrades must reuse it. Only the maintainer holds the RokBot release key. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/android/README.en.md" rel="noopener">android/README.en.md</a></span></small></p>
           </div>
 
           <div data-patch-panel="p-ios" hidden>
@@ -1628,22 +1643,18 @@ python3 host/deploy.py up &lt; /dev/null</code></pre>
 
           <div data-patch-panel="p-mac" hidden>
             <div class="code-wrap">
-              <pre><code>node mac/patchers/desktop/patch.mjs \
-  --source /path/to/official-1.3.0.dmg \
-  --app-version 1.3.5</code></pre>
+              <pre><code>node mac/patchers/desktop/patch.mjs --app-version 1.3.5</code></pre>
               <button class="copy-btn" type="button" aria-label="复制 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
             </div>
-            <p><small><span lang="zh">macOS · Node.js 22.12+ · 生成 <code>mac/output.noindex/RokBot.app</code>。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/mac/README.md" rel="noopener">mac/README.md</a></span><span lang="en">macOS · Node.js 22.12+ · Builds <code>mac/output.noindex/RokBot.app</code>. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/mac/README.en.md" rel="noopener">mac/README.en.md</a></span></small></p>
+            <p><small><span lang="zh">macOS · Node.js 22.12+ · 自动下载并校验官方安装包，生成 <code>mac/output.noindex/RokBot.app</code>；已有安装包时用 <code>--source</code> 指定。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/mac/README.md" rel="noopener">mac/README.md</a></span><span lang="en">macOS · Node.js 22.12+ · Downloads and verifies the official build, then writes <code>mac/output.noindex/RokBot.app</code>; pass <code>--source</code> to use a file you already have. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/mac/README.en.md" rel="noopener">mac/README.en.md</a></span></small></p>
           </div>
 
           <div data-patch-panel="p-win" hidden>
             <div class="code-wrap">
-              <pre><code>node windows/patchers/desktop/patch.mjs `
-  --source C:\path\to\official-1.3.0-setup.exe `
-  --app-version 1.3.5</code></pre>
+              <pre><code>node windows/patchers/desktop/patch.mjs --app-version 1.3.5</code></pre>
               <button class="copy-btn" type="button" aria-label="复制 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
             </div>
-            <p><small><span lang="zh">Windows x64 · Node.js 22.12+ · 生成安装版与便携 ZIP。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/windows/README.md" rel="noopener">windows/README.md</a></span><span lang="en">Windows x64 · Node.js 22.12+ · Builds installer &amp; portable ZIP. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/windows/README.en.md" rel="noopener">windows/README.en.md</a></span></small></p>
+            <p><small><span lang="zh">Windows x64 · Node.js 22.12+ · 自动下载并校验官方安装包，生成安装版与便携 ZIP；已有安装包时用 <code>--source</code> 指定。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/windows/README.md" rel="noopener">windows/README.md</a></span><span lang="en">Windows x64 · Node.js 22.12+ · Downloads and verifies the official build, then writes the installer &amp; portable ZIP; pass <code>--source</code> to use a file you already have. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/windows/README.en.md" rel="noopener">windows/README.en.md</a></span></small></p>
           </div>
 
           <div data-patch-panel="p-linux" hidden>
@@ -1657,12 +1668,10 @@ node linux/patchers/desktop/patch.mjs --arch x64 --app-version 1.3.5</code></pre
 
           <div data-patch-panel="p-web" hidden>
             <div class="code-wrap">
-              <pre><code>node web/patchers/patch.mjs \
-  --source /path/to/official-1.3.0-setup.exe \
-  --app-version 1.3.5</code></pre>
+              <pre><code>node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
               <button class="copy-btn" type="button" aria-label="复制 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
             </div>
-            <p><small><span lang="zh">生成界面 ZIP 包后在 Host 管理页「网页版」上传，或加 <code>--upload &lt;Host&gt;</code> 直传。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.md" rel="noopener">web/README.md</a></span><span lang="en">Upload the generated UI bundle in Admin → Web, or pass <code>--upload &lt;Host&gt;</code>. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.en.md" rel="noopener">web/README.en.md</a></span></small></p>
+            <p><small><span lang="zh">Node.js 22.12+ · 生成界面包并直接安装到 Host；不加 <code>--upload</code> 时只生成 ZIP，再到管理页「网页版」上传。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.md" rel="noopener">web/README.md</a></span><span lang="en">Node.js 22.12+ · Builds the UI bundle and installs it on the Host; without <code>--upload</code> it only writes the ZIP for Admin → Web client. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.en.md" rel="noopener">web/README.en.md</a></span></small></p>
           </div>
         </div>
 

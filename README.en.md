@@ -28,18 +28,136 @@
   <a href="README.md">简体中文</a> ·
   <strong>English</strong> ·
   <a href="README.tr.md">Türkçe</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#new-directions--roadmap">Roadmap</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#get-the-clients">Get the Clients</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#new-directions--roadmap">Roadmap</a> ·
   <a href="#how-rokbot-differs-from-upstream">Upstream Comparison</a> ·
   <a href="#documentation">Documentation</a> ·
+  <a href="https://rokbot.cosfoc.com">Website & Live Demos</a> ·
   <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">Community</a>
 </p>
 
+## Quick Start
+
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> RokBot has two parts: the **Host**, which runs in Docker on your own machine together with the Linux desktop your Bots work in, and the **clients** (web, desktop, phone) that connect to it. The three steps below take you from nothing to chatting with your first Bot without leaving this page.
+
+### Before you start
+
+| You need | Notes |
+| --- | --- |
+| A server or an always-on computer | Linux (amd64) or macOS. For ARM64 Linux and Apple Silicon, read "ARM machines" below first |
+| Docker | Docker Engine 26.0+ and Compose v2.26+ |
+| git and Python 3.9+ | To run the deploy script `host/deploy.py`; the python3 that ships with macOS works |
+| An API key for a model service | Any service compatible with OpenAI Chat Completions, OpenAI Responses or Anthropic Messages |
+| Node.js 22.12+ | Only for step 3, which builds the web client |
+
+### 1. Deploy the Host
+
+```bash
+git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor     # check Docker, Compose version, architecture and desktop compatibility
+python3 deploy.py init       # write ~/rokbot/.env; listens on 127.0.0.1:18080 only by default
+python3 deploy.py up         # build and start the Host and the execution desktop
+python3 deploy.py setup-key  # print the one-time setup key for the next step
+```
+
+The first `up` downloads the original files from their official public sources, verifies them strictly and builds the images on your machine. It needs a fair amount of free disk space and takes longer than later updates. Once the build is done everything runs locally, and the command prints the admin and web client addresses.
+
+To reach this Host from other devices on your LAN or over the internet, pass `--public-url <the address clients will enter>` to `init`, plus `--listen` when needed; see the [Deployment Guide](docs/deployment.en.md).
+
+### 2. Set the admin password and add a model
+
+1. Open `http://127.0.0.1:18080/admin`, enter the setup key from step 1 and set an admin password (12–128 characters).
+2. Go to **Chat model** and add a model service: pick the API format, then fill in the Base URL and API key.
+3. Fetch the model list, create a model profile, test the connection and make it the default route.
+
+### 3. Open the web client and start chatting
+
+The web client is the quickest one to get running, and you do not have to find an installer yourself. Go back to the repository root and run:
+
+```bash
+cd ..    # from host/ back to the repository root, rokbot-src
+node web/patchers/patch.mjs --upload http://127.0.0.1:18080
+```
+
+The tool downloads and verifies the pinned official installer, builds the web client bundle from it and installs the bundle on your Host. It asks for the admin password in the terminal; you can also put it in the `ROKBOT_ADMIN_PASSWORD` environment variable.
+
+Then go back to the admin console, open **Web client** and click **Open in this browser** in the top right. Create a Bot and start chatting.
+
+### Next steps
+
+| You want to | Do this |
+| --- | --- |
+| Use a desktop or phone client | Build and install one as described in [Get the Clients](#get-the-clients), create a 6-digit pairing code under **Devices & notifications** in the admin console, then enter the Host address and the code in the client |
+| Use the web client on another device | Open `<Host address>/web/` in a browser (`http://127.0.0.1:18081/web/` on the Host itself) and sign in with a 6-digit pairing code |
+| Reach your Host from outside | Turn on the built-in Tailcat network under **Remote access** in the admin console, or use Tailscale or an HTTPS reverse proxy; see the [FAQ](docs/faq.en.md) |
+| Update | Run `git pull --ff-only` in `rokbot-src`, then `python3 deploy.py update` in `host/`. It builds the new version first, then backs up your data and switches over |
+| Back up | `python3 deploy.py backup`; restoring is covered in the [operations guide](docs/AI-INSTALL.en.md) |
+| Check status and logs | `python3 deploy.py status` and `python3 deploy.py logs` |
+| Move over from Grok Bot | Import your Bots, memories and skills with the [migration guide](docs/migrate-from-grokbot.md) (Chinese) |
+| Let an AI assistant deploy it | Hand [docs/AGENT_DEPLOY.en.md](docs/AGENT_DEPLOY.en.md) to Claude Code, Cursor, Codex or another coding assistant |
+
+<details>
+<summary><strong>ARM machines (Apple Silicon / ARM64 servers)</strong></summary>
+
+Host runs natively on arm64; the execution desktop (`box`) is built on the upstream Cursor official image (`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`), which is amd64 only, so the commands above stop at the architecture check unless amd64 support is prepared first, and the desktop never starts. There are two ways out:
+
+- **Emulate on the same machine (simplest, experimental)**: on Linux, install `qemu-user-static binfmt-support` and run `sudo update-binfmts --enable qemu-x86_64`; on Apple Silicon, enable Rosetta. Then run `python3 deploy.py doctor` as above: it is ready only when `desktop` reports `emulated-amd64`, after which run `init` and `up`. This path is marked experimental; the actual speed depends on the workload, and heavy desktop work is noticeably slower.
+- **Split deployment (more reliable)**: let the ARM machine run only the Host, adding `--host-only` to both `doctor` and `init` (`python3 deploy.py --host-only doctor`, `python3 deploy.py --host-only init`), then `python3 deploy.py up`. Put the execution desktop on a separate amd64 Linux machine: follow "Separate execution computer" in [`host/README.md`](host/README.md) to deploy the execution node, then open the node configuration in the admin page, enter the node address and key, and enable it. Until the node is enabled, the admin page opens and the containers may look healthy, but the chat core does not start.
+
+Full steps are in [docs/AI-INSTALL.en.md](docs/AI-INSTALL.en.md) and [docs/faq.en.md](docs/faq.en.md).
+
+</details>
+
+<details>
+<summary><strong>Use the <code>rokbot</code> CLI instead of <code>deploy.py</code></strong></summary>
+
+`rokbot` puts deployment, admin setup, environment checks, update and rollback, and local packing behind one command. It needs only Node.js 20+ and calls the same `host/deploy.py` underneath. Install it from your clone:
+
+```bash
+bash scripts/install-cli.sh        # link rokbot into ~/.local/bin
+rokbot doctor                      # check Node, Docker, ports, disk and certificates
+rokbot init --mode source          # wizard: source mode, writes the config
+rokbot up                          # start the Host and the execution desktop
+rokbot admin                       # set the admin password for the first time
+```
+
+Image mode needs Host and box images that you supply yourself (this repository publishes no images); source mode does not. See the [CLI guide](docs/cli.md) (Chinese) for everything else.
+
+</details>
+
+More options, offline installs and split deployments are in the [Deployment Guide](docs/deployment.en.md) · [AI Assistant Deployment Guide](docs/AGENT_DEPLOY.en.md) · [Operations & Backup](docs/AI-INSTALL.en.md).
+
+## Get the Clients
+
+<!-- clients:start -->
+<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> Every client connects only to your own Host. This repository neither contains nor distributes installers: each client is built on your own computer from the official installer with the patch tools in this repository. Run the commands below from the repository root.
+
+| Platform | Command | Notes |
+| --- | --- | --- |
+| Web client | `node web/patchers/patch.mjs --upload <Host address>` | This is step 3 of the Quick Start |
+| macOS (Apple Silicon) | `node mac/patchers/desktop/patch.mjs` | Run on macOS; builds `mac/output.noindex/RokBot.app` |
+| Windows (x64) | `node windows/patchers/desktop/patch.mjs` | Run on Windows; the installer and the portable build go to `windows/output/` |
+| Linux (x64 / arm64) | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`, `.tar.gz` and a portable folder go to `linux/output/`; use `--arch arm64` for arm64 |
+| Android | `node android/release/patch-android.mjs --input-apk <official.xapk> --output-apk <output.apk> --dev-signing --keystore <your key file>` | Bring the official package yourself; the key file is created if it does not exist, and later upgrades must use the same one |
+| iOS | `python3 ios/release/patch-ios.py --input <decrypted.ipa> --output <new folder> --bundle-id dev.rokbot.local` | Bring a decrypted official IPA yourself, then sign and install the output with your own certificate |
+
+- Without `--source`, the desktop and web tools download the pinned official installer and verify its size and SHA-256. The desktop tools need Node.js 22.12+.
+- You supply the official Android and iOS packages yourself: the Android package can be obtained from [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) and the iOS package (IPA) from [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026).
+- Once a client is installed, create a 6-digit pairing code under **Devices & notifications** in the admin console and enter the Host address and the code in the client.
+- Later upgrades can go through the Host: the admin uploads the new installer under **Client updates** and publishes it. Paired desktop and Android clients then check, verify and upgrade by themselves; iOS installs through `itms-services` or an AltStore / SideStore source.
+
+Supported official versions, per-platform options and signing details are in [Getting the Clients](docs/clients.en.md).
+<!-- clients:end -->
+
 ## Features
 
-### <img src="docs/images/icons/server.svg" width="22" height="22" alt="" /> Self-hosting & Data
+Open a group for the details and screenshots.
+
+<details>
+<summary><img src="docs/images/icons/server.svg" width="18" height="18" alt="" /> <strong>Self-hosting & Data</strong>: your data and API keys stay on your machine; pick any model, six scenario routes with fallbacks</summary>
 
 <img src="site/img/admin-models.webp" width="420" align="right" alt="Admin console Chat model page: providers, profiles and default route" />
 
@@ -59,7 +177,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/devices.svg" width="22" height="22" alt="" /> Every Platform
+</details>
+
+<details>
+<summary><img src="docs/images/icons/devices.svg" width="18" height="18" alt="" /> <strong>Every Platform</strong>: web, Mac, Windows, Linux, Android and iOS on one Host</summary>
 
 <img src="site/img/desktop-chat.webp" width="420" align="right" alt="Desktop chat window" />
 
@@ -70,7 +191,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/message.svg" width="22" height="22" alt="" /> Chat Experience
+</details>
+
+<details>
+<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>Chat Experience</strong>: suggestions, inline completion, voice, image generation, uploads of any size</summary>
 
 - **Input suggestions:** when the composer has focus, suggestions written from the current conversation appear above it and send with one tap; a blank chat shows only your quick phrases, which live on the Host and sync across clients. Turn the bar off entirely, or only the AI-generated part.
 - **Inline completion:** gray ghost text suggests the rest of the sentence as you type; press Tab or the Right Arrow to accept. IME-aware, and it has its own switch.
@@ -86,14 +210,20 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/canvas.svg" width="22" height="22" alt="" /> Canvas
+</details>
+
+<details>
+<summary><img src="docs/images/icons/canvas.svg" width="18" height="18" alt="" /> <strong>Canvas</strong>: interactive pages built by Bots and hosted on your own Host</summary>
 
 - **Interactive pages from your Bots:** a Bot writes web pages, charts and small tools as canvases, hosted by your own Host with no official cloud involved.
 - **Opens inside the app:** web, desktop, Android and iOS open canvases in the app itself.
 - **Private by default, public on demand:** a new canvas is visible only to you; sharing creates a public link you can copy or regenerate, and unsharing kills the link at once.
 - **Canvas list in Bot details:** see, open and manage every canvas a Bot has created from its details page.
 
-### <img src="docs/images/icons/chart.svg" width="22" height="22" alt="" /> Usage Statistics
+</details>
+
+<details>
+<summary><img src="docs/images/icons/chart.svg" width="18" height="18" alt="" /> <strong>Usage Statistics</strong>: every model call recorded, visible on every client, CSV export</summary>
 
 <img src="docs/images/readme/android-usage.webp" width="200" align="right" alt="Android client usage report" />
 
@@ -103,7 +233,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/bot.svg" width="22" height="22" alt="" /> Bots That Manage Themselves
+</details>
+
+<details>
+<summary><img src="docs/images/icons/bot.svg" width="18" height="18" alt="" /> <strong>Bots That Manage Themselves</strong>: memory, routines, skills, new Bots and in-chat forms</summary>
 
 <img src="docs/images/readme/android-bot-detail.webp" width="200" align="right" alt="Android client Bot details with routines, library, the Bot's computer and instructions" />
 
@@ -118,7 +251,10 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/users.svg" width="22" height="22" alt="" /> Group Chats
+</details>
+
+<details>
+<summary><img src="docs/images/icons/users.svg" width="18" height="18" alt="" /> <strong>Group Chats</strong>: up to 6 Bots working together in one group</summary>
 
 - **Multi-Bot group chats:** bring several Bots into one group to work together, up to 6 Bots per group.
 - **Android group creation matches desktop:** Android now creates groups on a single page with a "To:" recipient bar, and names groups the same way desktop does.
@@ -132,7 +268,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/palette.svg" width="22" height="22" alt="" /> RokBot's Own Design
+</details>
+
+<details>
+<summary><img src="docs/images/icons/palette.svg" width="18" height="18" alt="" /> <strong>RokBot's Own Design</strong>: RokBot’s own controls, animated avatars and icons</summary>
 
 - **RokBot's own pickers and controls:** native system drop-downs on model routing pages are replaced by RokBot-style menus, shown as bottom sheets on Android.
 - **Light and dark themes:** menus, bottom sheets and settings follow the system theme and the Chinese or English interface.
@@ -146,7 +285,10 @@
   </tr>
 </table>
 
-### <img src="docs/images/icons/monitor.svg" width="22" height="22" alt="" /> Remote Computer & Local Execution
+</details>
+
+<details>
+<summary><img src="docs/images/icons/monitor.svg" width="18" height="18" alt="" /> <strong>Remote Computer & Local Execution</strong>: a Linux desktop for the Bot, plus your own computer once you approve</summary>
 
 <img src="site/img/desktop-live-vnc.webp" width="420" align="right" alt="Desktop client watching and taking over the Bot's computer live" />
 
@@ -158,11 +300,16 @@
 
 <br clear="right" />
 
-### <img src="docs/images/icons/terminal.svg" width="22" height="22" alt="" /> rokbot CLI
+</details>
+
+<details>
+<summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot CLI</strong>: deploy, update, roll back and pack with one command</summary>
 
 - **One command for operations:** `rokbot` covers deployment, admin setup, environment checks, update and rollback, and local packing. It needs only Node.js 20+ and has no third-party dependencies.
-- **Run it directly:** `npx rokbot --help` and `npx rokbot doctor`, or install it with `npm i -g rokbot` and use `rokbot init`, `rokbot up` and `rokbot update`.
+- **Install once:** run `bash scripts/install-cli.sh` in your clone to link `rokbot` into `~/.local/bin`, then use `rokbot doctor`, `rokbot init`, `rokbot up` and `rokbot update`.
 - **Updates you can undo:** each update backs up first and records a rollback point, so `rokbot rollback` takes you back; see the [CLI guide](docs/cli.md) (Chinese).
+
+</details>
 
 See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Screenshots](docs/screenshots.en.md) for more screens, and the [2026-11-27 release notes](docs/releases/2026-11-27.md) (Chinese) for recent changes.
 
@@ -173,51 +320,6 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 | Feature | Description | Status |
 | --- | --- | --- |
 | iOS feature parity | The iOS client catches up on inline completion, in-app canvas and sharing, and other new features | In development |
-
-## Quick Start
-
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux (amd64; see the ARM note below) or macOS server with Docker (Engine 26.0+ and Compose v2.26+), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
-
-```bash
-git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
-cd rokbot-src/host
-python3 deploy.py doctor    # check Docker, Compose version, architecture and desktop compatibility
-python3 deploy.py init      # write ~/rokbot/.env; listens on 127.0.0.1:18080 only by default
-python3 deploy.py up        # build and start the Host and the execution desktop
-python3 deploy.py setup-key # print the one-time setup key
-```
-
-The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9, which is what macOS ships; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and the first build takes longer than later updates. Network access to the original file sources is needed during the build; after that everything runs locally.
-
-On architecture: on Linux the Host runs on both amd64 and arm64, and the upstream Cursor official image behind the execution desktop is amd64 only; macOS supports Apple Silicon, but the execution desktop runs as emulated amd64 there and is slower than native (`deploy.py doctor` reports that case as `emulated-amd64`). On an ARM64 machine or Apple Silicon, read the next section first.
-
-**ARM machines (Apple Silicon / ARM64 servers)**
-
-Host runs natively on arm64; the execution desktop (`box`) is built on the upstream Cursor official image (`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`), which is amd64 only, so the commands above stop at the architecture check unless amd64 support is prepared first, and the desktop never starts. There are two ways out:
-
-- **Emulate on the same machine (simplest, experimental)**: on Linux, install `qemu-user-static binfmt-support` and run `sudo update-binfmts --enable qemu-x86_64`; on Apple Silicon, enable Rosetta. Then run `python3 deploy.py doctor` as above: it is ready only when `desktop` reports `emulated-amd64`, after which run `init` and `up`. This path is marked experimental; the actual speed depends on the workload, and heavy desktop work is noticeably slower.
-- **Split deployment (more reliable)**: let the ARM machine run only the Host, adding `--host-only` to both `doctor` and `init` (`python3 deploy.py --host-only doctor`, `python3 deploy.py --host-only init`), then `python3 deploy.py up`. Put the execution desktop on a separate amd64 Linux machine: follow "Separate execution computer" in [`host/README.md`](host/README.md) to deploy the execution node, then open the node configuration in the admin page, enter the node address and key, and enable it. Until the node is enabled, the admin page opens and the containers may look healthy, but the chat core does not start.
-
-Full steps are in [docs/AI-INSTALL.md](docs/AI-INSTALL.md) and [docs/faq.md](docs/faq.md).
-
-Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route. The web client lives at `http://127.0.0.1:18081/web/`, but its interface bundle is not part of the default build: generate one with [`web/README.md`](web/README.md) and upload it under Web in the admin console (or pass `--web-bundle` to `deploy.py up` to build it into the image), otherwise the page opens empty. For LAN or remote access, pass `--public-url` (and `--listen` if needed) to `init`; see the [deployment guide](docs/deployment.md) and the [AI install manual](docs/AI-INSTALL.md).
-
-You can also use the `rokbot` CLI, which clones the repository for you and calls the same `host/deploy.py`:
-
-```bash
-npx rokbot doctor                        # check Node, Docker, ports, disk and certificates
-npx rokbot init --mode source            # wizard: source mode, writes the config
-npx rokbot up                            # start the Host and the execution desktop
-npx rokbot admin                         # set the admin password for the first time
-```
-
-Or install it with `npm i -g rokbot`, or run `bash scripts/install-cli.sh` from a source checkout; see the [CLI guide](docs/cli.md) (Chinese). Prebuilt images are also available (access must be requested from the author); this does not affect the source-mode steps above. Coming from Grok Bot? After deploying, follow [Migrate from Grok Bot](docs/migrate-from-grokbot.md) (Chinese) to bring over your Bots, memories and skills.
-
-## Get the Clients
-
-<img src="docs/images/icons/download.svg" width="22" height="22" alt="" /> This repository does not distribute installers. Patch the official installers yourself following [Getting the Clients](docs/clients.en.md), or download them from Client updates on a deployed Host, then pair with a 6-digit code from the admin console.
-
-Patching (including `rokbot pack`) needs the original official installer, which you supply yourself: the original Android package can be obtained from [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot), and the original iOS package (IPA) from [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026).
 
 ## How RokBot Differs from Upstream
 

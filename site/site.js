@@ -444,6 +444,17 @@
     });
   });
 
+  // ---------- 9b. Links whose target document differs per language ----------
+  var localizedLinks = $$('a[data-href-en]');
+  function applyLocalizedLinks(lang) {
+    localizedLinks.forEach(function (a) {
+      if (!a.dataset.hrefZh) a.dataset.hrefZh = a.getAttribute('href');
+      a.setAttribute('href', lang === 'en' ? a.dataset.hrefEn : a.dataset.hrefZh);
+    });
+  }
+  applyLocalizedLinks(root.dataset.lang === 'en' ? 'en' : 'zh');
+  document.addEventListener('rokbot:lang', function (e) { applyLocalizedLinks(e.detail); });
+
   // ---------- 10. Strata-Style Capability Micro-Tiles (pause when offscreen) ----------
   var capGrid = $('#capTiles');
   if (capGrid) {

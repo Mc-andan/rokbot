@@ -259,7 +259,7 @@ func browseForInstallFolder(owner uintptr, current string) string {
 		}
 		return 0
 	})
-	titlePtr, _ := syscall.UTF16PtrFromString(text("选择 RokBot Local 安装目录", "Choose RokBot Local installation folder"))
+	titlePtr, _ := syscall.UTF16PtrFromString(text("选择 RokBot 安装目录", "Choose RokBot installation folder"))
 	displayBuf := make([]uint16, 32768)
 	bi := browseInfoW{
 		hwndOwner:      owner,
@@ -506,7 +506,7 @@ func (w *wizardState) handleInstallDone() {
 		w.setControlsEnabled(true)
 		w.postProgress(0, text("安装未完成，可修改目录后重试", "Installation did not finish. Adjust the folder and retry."))
 		if errors.Is(err, errInUse) {
-			tell(text("RokBot Local 正在运行，请先退出。", errInUse.Error()), mbIconError)
+			tell(text("RokBot 正在运行，请先退出。", errInUse.Error()), mbIconError)
 		} else {
 			tell(text("操作未完成：", "The operation did not finish: ")+err.Error(), mbIconError)
 		}

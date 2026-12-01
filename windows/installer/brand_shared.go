@@ -26,4 +26,4 @@ var InstallerBrandWords = []string{"RokBot", "Install", "Finish"}
 
 // WindowsAppDisplayName mirrors APP_DISPLAY_NAME in
 // windows/patchers/desktop/brand-assets.mjs.
-const WindowsAppDisplayName = "RokBot Local"
+const WindowsAppDisplayName = "RokBot"

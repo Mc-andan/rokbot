@@ -37,7 +37,7 @@ const clientRoot = path.dirname(fileURLToPath(import.meta.url));
 const payload = path.join(clientRoot, '../dist');
 const { isolatedProfile, profile, debugPort } = resolveDesktopProfile({ appDataDir: app.getPath('appData') });
 app.setPath('userData', profile);
-app.setName('RokBot Local');
+app.setName('RokBot');
 // Windows groups windows and delivers toasts by this ID; it matches the Start menu shortcut.
 if (isWindows) app.setAppUserModelId(APP_USER_MODEL_ID);
 const clientSettings = loadSettings(profile);

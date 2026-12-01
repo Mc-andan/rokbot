@@ -13,6 +13,7 @@ export const MAIN_HELP = `rokbot：RokBot 自部署与本地打包命令行工�
   update      更新：先打回滚标签并备份数据卷，再拉新代码或新镜像并重启
   rollback    镜像模式下切回上一次 update 之前的镜像
   admin       管理员密码：首次设置（强随机或自己输入）、重置
+  tenants     多用户部署：查看或回滚多租户数据迁移
 
 检查与打包
   doctor      检查 Node、Docker、磁盘、端口、证书、安卓签名密钥
@@ -117,6 +118,16 @@ Host 只保存 scrypt 哈希；密码不会作为命令行参数、不写日志�
   -y, --yes             不询问，直接生成随机密码
 
 密码需要 12–128 个字符。输出不是终端时不会打印生成的密码。`,
+
+  tenants: `用法：rokbot tenants [status|rollback] [选项]
+
+多次安装的 Host 会把数据按用户隔离存放，并把老数据迁移到各用户名下。
+  status     查看迁移状态（completed / rolled_back / pending）与已归属的 Bot 数
+  rollback   把各用户的数据合并回旧路径，并把迁移标记为 rolled_back（默认；需 --yes 或交互确认）
+rollback 会先停止 Host，用同一镜像的临时容器完成合并，再重新启动；各用户的数据仍保留在 tenants/<id>/。
+只支持镜像模式；源码模式请在 Host 上运行 node host/tools/host-tenant.mjs <status|rollback>。
+
+  -y, --yes             不询问，直接回滚`,
 
   doctor: `用法：rokbot doctor [选项]
 

@@ -269,6 +269,15 @@ test('admin: needs an instance', () => {
   assert.match(result.stderr, /rokbot init/);
 });
 
+test('tenants: unknown subcommand is refused and status needs an instance', () => {
+  const home = path.join(os.tmpdir(), `rokbot-no-instance-${process.pid}`);
+  const unknown = cli(['tenants', 'bogus', '--home', home]);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.stderr, /未知子命令/);
+  // requireState fails before any Docker call when the instance is missing.
+  assert.equal(cli(['tenants', 'status', '--home', home]).code, 1);
+});
+
 // ---------- pack ----------
 
 test('pack: missing --input explains where the official package comes from, without a download', () => {

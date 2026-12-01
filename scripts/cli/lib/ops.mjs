@@ -10,7 +10,7 @@ import {
 } from './config.mjs';
 import { docker, imageExists, inspect, requireDocker, serviceContainer, waitHealthy } from './docker.mjs';
 import {
-  capture, defaultHome, err, expandHome, fail, out, run, runChecked, stamp, writePrivateFile,
+  capture, confirm, defaultHome, err, expandHome, fail, isInteractive, out, run, runChecked, stamp, writePrivateFile,
 } from './util.mjs';
 
 function instance(values) {
@@ -200,4 +200,82 @@ export async function rollbackCommand(argv) {
   await writePrivateFile(envFile, rewriteImages(before, record.tags));
   await runChecked('bash', [path.join(RELEASE_DIR, 'install-images.sh'), '--local', '--pull-never'], { cwd: home, input: '' }, '回滚启动');
   out('已回滚。之后要恢复跟随最新镜像，把 .env 中的 ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE 改回原值，再运行 rokbot update。');
+}
+
+// ---------- tenants (multi-tenant migration status / rollback) ----------
+// Image mode only: the tenant data lives in the Host's /data volume, and host/tools/host-tenant.mjs
+// runs inside the Host image next to the same tenant store. `status` reads while the Host runs;
+// `rollback` stops the Host first so nothing writes tenants.json or the per-user copies mid-merge,
+// runs the merge in a one-shot container on the same image and volume (as `admin --reset` does),
+// then restarts. Source mode is not covered: its data lives where `host/deploy.py` put it and the
+// operator can run node host/tools/host-tenant.mjs directly.
+export const TENANTS_OPTIONS = { yes: { type: 'boolean', short: 'y' } };
+
+const TENANT_HOST_TOOL = 'tools/host-tenant.mjs';
+
+/** Runs host/tools/host-tenant.mjs inside the Host image against the /data volume; returns parsed JSON. */
+function runTenantTool({ image, volume, container, command, live }) {
+  const scriptArg = ['--data-dir', '/data'];
+  if (live) {
+    const result = capture('docker', [...composeCommand(...live), 'exec', '-T', 'host', '/exec-daemon/node', TENANT_HOST_TOOL, command, ...scriptArg]);
+    return JSON.parse(result || '{}');
+  }
+  const result = capture('docker', ['run', '--rm', '--pull=never', '--network', 'none', '--entrypoint', '/exec-daemon/node',
+    '--mount', `type=volume,src=${volume},dst=/data`, image, TENANT_HOST_TOOL, command, ...scriptArg]);
+  return JSON.parse(result || '{}');
+}
+
+function hostVolumeOrFail(state) {
+  const id = serviceContainer(state.project, 'host');
+  if (!id) fail(`找不到项目 ${state.project} 的 Host 容器。先运行 rokbot up。`);
+  const info = inspect(id);
+  const volume = info?.Mounts?.find(mount => mount.Destination === '/data' && mount.Type === 'volume')?.Name;
+  if (!volume) fail('Host 容器没有挂载 /data 数据卷，无法读取或回滚租户数据。');
+  return { id, info, volume };
+}
+
+export async function tenantsCommand(argv) {
+  const { values, positionals } = parseCommandArgs(argv, TENANTS_OPTIONS, { positionals: 1 });
+  const action = positionals[0] ?? 'status';
+  if (action !== 'status' && action !== 'rollback') fail(`未知子命令：${action}（可用 status、rollback）`, 2);
+  const { home, state } = instance(values);
+  if (state.mode !== 'image')
+    fail('源码模式请在 Host 上直接运行 node host/tools/host-tenant.mjs <status|rollback>（数据在 host/deploy.py 的卷里）。', 2);
+
+  if (action === 'status') {
+    const status = runTenantTool({ live: [home, state], command: 'status' });
+    out(`多租户迁移状态：${status.status}`,
+      `  主管理员：${status.primaryUserId ?? '-'}，默认租户：${status.defaultTenantId ?? '-'}`,
+      `  已记录归属的 Bot：${status.ownedBots ?? 0}`,
+      status.completedAt ? `  迁移完成于：${status.completedAt}` : '',
+      status.rolledBackAt ? `  回滚于：${status.rolledBackAt}` : '');
+    return;
+  }
+
+  // rollback
+  requireDocker();
+  const { id, info, volume } = hostVolumeOrFail(state);
+  if (!values.yes && isInteractive()) {
+    const ok = await confirm('回滚多租户迁移会把各用户的数据合并回旧路径，并标记为 rolled_back。确认继续？', false);
+    if (!ok) fail('已取消。', 1);
+  }
+  const wasRunning = Boolean(info.State?.Running);
+  if (wasRunning) {
+    out('正在停止 Host，避免回滚过程中有写入…');
+    if (docker(['stop', '-t', '25', id], { timeout: 120_000 }).status !== 0) fail('无法停止 Host 容器');
+  }
+  let result;
+  try {
+    result = runTenantTool({ image: info.Image, volume, command: 'rollback' });
+  } finally {
+    if (wasRunning) docker(['start', id], { timeout: 60_000 });
+  }
+  if (result.alreadyRolledBack) {
+    out('多租户迁移此前已经回滚过，未做改动。');
+  } else {
+    out(`已回滚多租户迁移（${result.rolledBackAt}）。`,
+      `  合并回旧路径的记忆文件：${result.mergedMemoryFiles ?? 0}，资料库文件：${result.mergedLibraryFiles ?? 0}。`,
+      '  各用户的数据仍保留在 tenants/<id>/，没有删除；再次升级会自动重新迁移。');
+  }
+  if (wasRunning) out('Host 已重新启动。必要时运行 rokbot status 确认健康。');
 }

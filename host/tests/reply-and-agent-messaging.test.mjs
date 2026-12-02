@@ -180,6 +180,39 @@ test('SendToAgent delivers to a local teammate instead of the federation service
   assert.equal(h.wakes[0].messages[0].text, '把这个 bug 告诉 cc');
 });
 
+test('SendToAgent to a member of the room during a room turn is an @mention post in the room, not a private wake', async () => {
+  const h = agentMessagingHarness();
+  const posts = [];
+  const turn = { room: { id: 'group-1', members: [{ id: ROKBOT, name: 'rokbot' }, { id: IKUN, name: 'ikun 总管' }] },
+    onRoomPost: (message) => posts.push(message) };
+  const send = createAgentMessageSender({ tm: h.tm, fromAgentId: ROKBOT, federation: h.federation, groupTurn: () => turn });
+  const ack = await send(IKUN, ' 去查一下今天的资讯 ', undefined, false);
+  assert.deepEqual(posts, [{ type: 'text', content: '@ikun 总管 去查一下今天的资讯' }]);
+  assert.match(ack, /posted to the room as "@ikun 总管/);
+  assert.equal(h.inbound.length + h.wakes.length + h.outbound.length, 0, 'nothing went to the private 1:1');
+  assert.match(await send(IKUN, '   ', undefined, false), /empty/);
+  assert.equal(posts.length, 1);
+
+  // A teammate outside this room, or an image the room post cannot carry, keeps the private path.
+  const outside = { ...turn, room: { id: 'group-1', members: [{ id: ROKBOT, name: 'rokbot' }] } };
+  const sendOutside = createAgentMessageSender({ tm: h.tm, fromAgentId: ROKBOT, groupTurn: () => outside });
+  assert.match(await sendOutside(IKUN, 'private', undefined, false), /^Delivered to ikun 总管/);
+  assert.match(await send(IKUN, 'with image', [{ url: 'https://x/a.png' }], false), /^Delivered to ikun 总管/);
+  assert.equal(posts.length, 1);
+});
+
+test('SendToAgent outside a room turn points at a group the two Bots share', async () => {
+  const h = agentMessagingHarness();
+  h.tm.sessionStore = { getAgentDir: (id) => `/agents/${id}` };
+  h.tm.groupChat = { localGroupConfig: (dir) => (dir === '/agents/group-1' ? { memberIds: [ROKBOT, IKUN] } : null) };
+  const send = createAgentMessageSender({ tm: h.tm, fromAgentId: ROKBOT });
+  const ack = await send(IKUN, 'daily run', undefined, false);
+  assert.match(ack, /^Delivered to ikun 总管/);
+  assert.match(ack, /both in the group "room" \(group-1\).*PostToGroupChat \{ groupBotId: "group-1" \}.*"@ikun 总管/);
+  h.tm.groupChat = { localGroupConfig: () => ({ memberIds: [ROKBOT] }) };
+  assert.doesNotMatch(await send(IKUN, 'again', undefined, false), /PostToGroupChat/);
+});
+
 test('SendToAgent sends peer addresses to federation with the expected argument object', async () => {
   const h = agentMessagingHarness();
   const send = createAgentMessageSender({ tm: h.tm, fromAgentId: ROKBOT, federation: h.federation });

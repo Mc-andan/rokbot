@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  GROUP_APPROVAL_NOTE, captureGroupSend, createPostingOrder, groupApprovalNotice, installLocalGroupTurns,
+  GROUP_APPROVAL_NOTE, GROUP_COORDINATION_NOTE, MAX_ROOM_RELAY_CONTINUATIONS, captureGroupSend, continueRoomRelay,
+  createPostingOrder, groupApprovalNotice, installLocalGroupTurns,
   runLocalGroupMemberTurn,
 } from '../runtime/local-group-turns.mjs';
 
@@ -204,4 +205,88 @@ test('runLocalGroupMemberTurn: members get their own copy of the attachment list
     },
   });
   assert.deepEqual(textOnly, { kind: 'shown', posts: [] });
+});
+
+test('runLocalGroupMemberTurn: the capture names the room and its members, and the prompt says to hand work over in the room', async () => {
+  const glue = fakeGlue();
+  glue.localGroupConfig = (dir) => (dir === '/agents/room-1' ? { memberIds: ['alpha', 'beta'] } : null);
+  glue.resolveGroupMembers = async (ids) => ids.map((id) => ({ id, name: `Bot ${id}`, description: 'x' }));
+  let seen;
+  await runLocalGroupMemberTurn(glue, { id: 'room-1', dbPath: '/agents/room-1/store.db' }, request('alpha'), () => true, {
+    order: createPostingOrder(),
+    runMember: async (_id, prompt, capture) => { seen = { prompt, room: capture.room }; return { result: {} }; },
+  });
+  assert.deepEqual(seen.room, { id: 'room-1', members: [{ id: 'alpha', name: 'Bot alpha' }, { id: 'beta', name: 'Bot beta' }] });
+  assert.ok(seen.prompt.includes(GROUP_COORDINATION_NOTE));
+});
+
+/** A GroupChatGlue stand-in whose room has `memberIds` and a delivery record that says who is due. */
+function relayGlue({ due = new Set(), userLines = 1 } = {}) {
+  const runs = [];
+  let epoch = 1;
+  const glue = {
+    due,
+    userLines,
+    logs: [],
+    tm: {
+      sendPipeline: { currentTurnEpoch: () => epoch, nextTurnEpoch: () => { epoch += 1; return epoch; } },
+      runLifecycle: {
+        begun: 0,
+        beginSessionRun() { this.begun += 1; },
+        enqueueExclusiveRun: async (_id, task) => task(),
+        activeRequestSources: new Map(),
+      },
+      sessions: { deletedAgentIds: new Set() },
+    },
+    localGroupConfig: () => ({ memberIds: ['lead', 'researcher', 'editor'] }),
+    deliveryFor: () => ({ isDue: (id) => glue.due.has(id) }),
+    readGroupHistory: () => Array.from({ length: glue.userLines }, () => ({ speaker: { kind: 'user' }, content: 'go' })),
+    runGroupTurn: async (_session, next) => { runs.push(next); },
+  };
+  return { glue, runs, epoch: () => epoch, supersede: () => { epoch += 1; } };
+}
+const roomSession = { id: 'room-1', dbPath: '/agents/room-1/store.db' };
+
+test('continueRoomRelay starts another room run while a member is still addressed, and only then', async () => {
+  const relays = new Map();
+  const r = relayGlue({ due: new Set(['researcher']) });
+  assert.equal(continueRoomRelay(r.glue, roomSession, 1, relays), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(r.runs, [2], 'a fresh epoch, so the kernel round budget starts over');
+  assert.equal(r.glue.tm.runLifecycle.begun, 1);
+
+  r.glue.due.clear();
+  assert.equal(continueRoomRelay(r.glue, roomSession, 2, relays), false, 'nobody addressed: the room rests');
+  assert.equal(relays.size, 0);
+
+  const stale = relayGlue({ due: new Set(['editor']) });
+  stale.supersede();
+  assert.equal(continueRoomRelay(stale.glue, roomSession, 1, new Map()), false, 'a newer run owns the room');
+});
+
+test('continueRoomRelay stops after the bounded number of runs per user message and starts over on a new one', async () => {
+  const relays = new Map();
+  const r = relayGlue({ due: new Set(['researcher']) });
+  for (let i = 0; i < MAX_ROOM_RELAY_CONTINUATIONS; i++) {
+    assert.equal(continueRoomRelay(r.glue, roomSession, r.epoch(), relays), true, `run ${i + 1}`);
+  }
+  const logs = [];
+  assert.equal(continueRoomRelay(r.glue, roomSession, r.epoch(), relays, { log: (line) => logs.push(line) }), false);
+  assert.match(logs[0], /still addressed after 8 continued runs/);
+  r.glue.userLines += 1;
+  assert.equal(continueRoomRelay(r.glue, roomSession, r.epoch(), relays), true, 'a new user message resets the budget');
+});
+
+test('installLocalGroupTurns continues a room run through the patched runGroupTurn', async () => {
+  const r = relayGlue({ due: new Set(['editor']) });
+  const kernelRuns = [];
+  class GroupChatGlue {
+    async runGroupMemberTurn() { return { kind: 'not_shown' }; }
+    async runGroupTurn(_session, epoch) { kernelRuns.push(epoch); if (kernelRuns.length === 2) r.glue.due.clear(); }
+  }
+  installLocalGroupTurns(GroupChatGlue, { runMember: async () => ({ result: {} }) });
+  const glue = Object.assign(new GroupChatGlue(), { ...r.glue, runGroupTurn: GroupChatGlue.prototype.runGroupTurn });
+  await glue.runGroupTurn(roomSession, 1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(kernelRuns, [1, 2], 'the editor still addressed after the first run got a second run, then the room rested');
 });

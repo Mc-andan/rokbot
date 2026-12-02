@@ -174,8 +174,11 @@ function agentInboundWakeText(message) {
 /**
  * SendToAgent transport for the local runner: teammates on this Host are delivered
  * locally and woken; only federation `peer:` addresses go to the remote Host service.
+ * `groupTurn()` is the sender's current room turn (local-group-turns.mjs), if any: a message to a
+ * member of that room is posted to the room as an @mention, so the hand-off happens where the user
+ * can follow it and the member answers there on its own turn, instead of in a private 1:1.
  */
-export function createAgentMessageSender({ tm, fromAgentId, federation, canReach = () => true }) {
+export function createAgentMessageSender({ tm, fromAgentId, federation, canReach = () => true, groupTurn = () => null }) {
   return async function sendToAgent(toAgentId, text, images, priority) {
     const targetId = typeof toAgentId === 'string' ? toAgentId.trim() : '';
     const attached = Array.isArray(images) && images.length > 0 ? images : undefined;
@@ -198,6 +201,15 @@ export function createAgentMessageSender({ tm, fromAgentId, federation, canReach
     if (tm.sessions?.isServerHostedAgent?.(targetId)) {
       return `Cannot message ${target.name}: it is hosted on the server, not on this Host.`;
     }
+    const turn = groupTurn();
+    const roomMember = turn?.room?.members?.find?.((member) => member?.id === targetId);
+    if (roomMember && typeof turn.onRoomPost === 'function' && !attached) {
+      const body = typeof text === 'string' ? text.trim() : '';
+      if (!body) return 'The message is empty, so nothing was sent.';
+      turn.onRoomPost({ type: 'text', content: `@${roomMember.name} ${body}` });
+      return `${roomMember.name} is in this group, so this was posted to the room as "@${roomMember.name} ..." `
+        + 'instead of a private message. They will answer in the room on their own turn.';
+    }
     const agentToAgent = tm.backgroundWakes?.agentToAgent;
     if (typeof agentToAgent?.receiveFromPeer !== 'function' || typeof agentToAgent.runAgentInboundWake !== 'function') {
       return 'Cannot message this agent: agent messaging is unavailable on this Host.';
@@ -218,8 +230,28 @@ export function createAgentMessageSender({ tm, fromAgentId, federation, canReach
       : wake()).catch((error) => {
       tm.hostLog?.(`agent message wake for ${targetId} failed: ${error?.message ?? error}`, 'error');
     });
-    return `Delivered to ${target.name} (id: ${targetId}). Delivery is asynchronous; a reply, if any, arrives in this conversation.`;
+    const delivered = `Delivered to ${target.name} (id: ${targetId}). Delivery is asynchronous; a reply, if any, arrives in this conversation.`;
+    const shared = sharedGroupRooms(tm, roster.filter((agent) => canReach(agent.id)), fromAgentId, targetId);
+    if (shared.length === 0) return delivered;
+    const room = shared[0];
+    return `${delivered} You and ${target.name} are both in the group "${room.name}" (${room.id}): for work the user `
+      + `should follow there, use PostToGroupChat { groupBotId: "${room.id}" } with "@${target.name} ..." instead.`;
   };
+}
+
+/** Local group rooms on the roster that hold both agents (none when the glue cannot say). */
+function sharedGroupRooms(tm, roster, a, b) {
+  const glue = tm.groupChat;
+  if (typeof glue?.localGroupConfig !== 'function' || typeof tm.sessionStore?.getAgentDir !== 'function') return [];
+  const rooms = [];
+  for (const agent of roster) {
+    if (!agent?.isGroup) continue;
+    try {
+      const memberIds = glue.localGroupConfig(tm.sessionStore.getAgentDir(agent.id))?.memberIds ?? [];
+      if (memberIds.includes(a) && memberIds.includes(b)) rooms.push({ id: agent.id, name: agent.name });
+    } catch {}
+  }
+  return rooms;
 }
 
 const VISION_IMAGE_MIME_BY_EXT = {
@@ -1297,7 +1329,8 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
       }),
       resolveRules: async () => (await skillsExt?.resolveTeamRules?.()) ?? [],
     },
-    sendToAgent: createAgentMessageSender({ tm, fromAgentId: agentId, federation: federationExt, canReach: reachable }),
+    sendToAgent: createAgentMessageSender({ tm, fromAgentId: agentId, federation: federationExt, canReach: reachable,
+      groupTurn: () => groupTurn }),
     transport,
   });
   // Record who started each run; ProposeModelChange refuses outside a client-sent user turn.

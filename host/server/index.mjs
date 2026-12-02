@@ -350,7 +350,8 @@ export async function createSelfHostServer(options = {}) {
   // shared noVNC named by ROKBOT_VNC_URL, the same origin the desktop slot already forwards to.
   const executionNode = await new ExecutionNode(dataDir, { network,
     boxViewerOrigin: targets.desktop.origin,
-    builtinBox: /^(1|true|yes|on)$/i.test(String(process.env.ROKBOT_BOX_BUILTIN ?? '')) }).load();
+    builtinBox: /^(1|true|yes|on)$/i.test(String(process.env.ROKBOT_BOX_BUILTIN ?? '')),
+    instaboxFactory: options.instaboxFactory ?? null }).load();
   const profile = await new Profile(dataDir).load();
   const userProfilePhoto = new UserProfilePhoto({ profile, origin: request => requestOrigin(request) });
   const connectors = await new Connectors(dataDir, {

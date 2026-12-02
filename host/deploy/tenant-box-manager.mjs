@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { check } from "../server/security.mjs";
+import { check, HttpError } from "../server/security.mjs";
 import {
   BOX_QUOTA_PRESETS,
   DEFAULT_BOX_QUOTA,
   defaultTenantBoxSettings,
   normalizeTenantBoxSettings,
+  sanitizeBoxServiceUrl,
   validateUserId,
 } from "../server/tenants.mjs";
 
@@ -14,6 +15,65 @@ const DEFAULT_BOX_IMAGE = "rokbot-box:latest";
 const DEFAULT_CONTAINER_PREFIX = "rokbot-tenant-box";
 const DEFAULT_NETWORK_PREFIX = "rokbot-tenant-net";
 const SAFE_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/;
+const PROBE_TTL_MS = 15_000;
+
+export function sanitizeManagerUrl(url) {
+  return sanitizeBoxServiceUrl(url, "ROKBOT_BOX_MANAGER_URL");
+}
+
+export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
+  const text = `${error?.stderr || ""} ${error?.message || ""}`.trim();
+  if (error?.code === "ENOENT" || (/\bENOENT\b|not found/i.test(text) && /spawn docker/i.test(text))) {
+    return {
+      status: 503,
+      reasonCode: "docker-cli-missing",
+      message:
+        "当前 Host 容器内未安装 Docker CLI，无法直接启停每用户独立 Box。请配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL），或在宿主机源码模式运行；若需容器内直连 Docker，请按排障文档提供 docker CLI 并挂载 Docker socket。",
+      remediation:
+        "设置 ROKBOT_BOX_MANAGER_URL 指向宿主机/远端 Box 管理服务，或改用宿主机源码模式部署；参见 docs/multi-tenant-troubleshooting.md。",
+    };
+  }
+  if (/permission denied|EACCES/i.test(text)) {
+    return {
+      status: 503,
+      reasonCode: "docker-socket-permission",
+      message:
+        "Host 无权限访问 Docker socket（permission denied），无法管理每用户独立 Box。请检查容器用户对 /var/run/docker.sock 的权限，或改用外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
+      remediation:
+        "调整 /var/run/docker.sock 访问权限，或改用 ROKBOT_BOX_MANAGER_URL 外部管理服务。",
+    };
+  }
+  if (
+    /cannot connect to the docker daemon|is the docker daemon running|connect: no such file or directory|dial unix/i.test(
+      text,
+    )
+  ) {
+    return {
+      status: 503,
+      reasonCode: "docker-daemon-unreachable",
+      message:
+        "无法连接 Docker 守护进程（未挂载 /var/run/docker.sock 或 Docker 未运行），无法启停每用户独立 Box。请确认 Docker 正在运行并按文档挂载 socket，或配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
+      remediation:
+        "确认宿主机 Docker 守护进程正在运行并挂载 /var/run/docker.sock，或配置 ROKBOT_BOX_MANAGER_URL。",
+    };
+  }
+  if (/unable to find image|no such image|pull access denied|manifest unknown/i.test(text)) {
+    return {
+      status: 503,
+      reasonCode: "box-image-missing",
+      message: `找不到 Box 镜像（${boxImage}），请先在宿主机拉取或构建该镜像，并核对 .env 中的 ROKBOT_BOX_IMAGE 配置。`,
+      remediation: `在宿主机确认 docker image inspect ${boxImage} 存在，并检查 .env 中的 ROKBOT_BOX_IMAGE。`,
+    };
+  }
+  return {
+    status: 503,
+    reasonCode: "docker-error",
+    message: text
+      ? `Box 容器操作失败（${text.slice(0, 180)}）。请检查 Docker 环境与 Host 日志。`
+      : "Box 容器操作失败，请检查 Docker 环境与 Host 日志。",
+    remediation: "查看 Host 服务日志并核对 Docker 与 ROKBOT_BOX_IMAGE 配置。",
+  };
+}
 
 function defaultDockerRunner(args, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -80,7 +140,10 @@ export class TenantBoxManager {
     tenants,
     tenantBox = null,
     boxImage = process.env.ROKBOT_BOX_IMAGE || process.env.GROKBOT_BOX_IMAGE || DEFAULT_BOX_IMAGE,
-    docker = defaultDockerRunner,
+    docker,
+    managerUrl = process.env.ROKBOT_BOX_MANAGER_URL || process.env.GROKBOT_BOX_MANAGER_URL || "",
+    managerToken = process.env.ROKBOT_BOX_MANAGER_TOKEN || process.env.GROKBOT_BOX_MANAGER_TOKEN || "",
+    fetchImpl = fetch,
     now = () => Date.now(),
     containerPrefix = DEFAULT_CONTAINER_PREFIX,
     networkPrefix = DEFAULT_NETWORK_PREFIX,
@@ -90,7 +153,11 @@ export class TenantBoxManager {
     this.tenants = tenants;
     this.boxImage = sanitizeBoxImage(boxImage);
     this.localSettings = normalizeTenantBoxSettings(tenantBox, { defaultImage: this.boxImage });
-    this.docker = docker;
+    this.usingCustomDocker = typeof docker === "function";
+    this.docker = docker ?? defaultDockerRunner;
+    this.managerUrl = sanitizeManagerUrl(managerUrl);
+    this.managerToken = String(managerToken ?? "").trim();
+    this.fetchImpl = fetchImpl;
     this.now = now;
     this.containerPrefix = containerPrefix;
     this.networkPrefix = networkPrefix;
@@ -101,6 +168,11 @@ export class TenantBoxManager {
     this.sharedRuntime = null;
     this.sharedInFlight = null;
     this.sharedUsers = new Map();
+    this.waitQueue = [];
+    this.waiters = new Map();
+    this.draining = null;
+    this.drainRequested = false;
+    this.probeCache = null;
     this.transitionTail = Promise.resolve();
     this.sweepTimer = null;
   }
@@ -115,6 +187,128 @@ export class TenantBoxManager {
   setLocalSettings(next) {
     this.localSettings = normalizeTenantBoxSettings(next, { defaultImage: this.boxImage });
     return this.localSettings;
+  }
+
+  async probeAvailability({ force = false } = {}) {
+    const settings = this.getSettings();
+    const isExternal =
+      (settings.mode === "advanced" && settings.advanced.provider === "external") ||
+      (settings.mode === "per-user" && Boolean(this.managerUrl));
+
+    if (isExternal) {
+      const url =
+        settings.mode === "advanced"
+          ? settings.advanced.externalUrl || this.managerUrl
+          : this.managerUrl;
+      if (!url) {
+        return {
+          mode: settings.mode,
+          provider: "external",
+          available: false,
+          managerUrl: null,
+          reasonCode: "external-url-missing",
+          message: "未配置外部 Box 管理服务地址（externalUrl / ROKBOT_BOX_MANAGER_URL）。",
+          remediation: "请在配置中填写 externalUrl 或设置环境变量 ROKBOT_BOX_MANAGER_URL。",
+        };
+      }
+      return {
+        mode: settings.mode,
+        provider: "external",
+        available: true,
+        managerUrl: url,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    }
+
+    if (this.usingCustomDocker) {
+      return {
+        mode: settings.mode,
+        provider: "local-docker",
+        available: true,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    }
+
+    const now = this.now();
+    if (!force && this.probeCache && now - this.probeCache.at < PROBE_TTL_MS && this.probeCache.mode === settings.mode) {
+      return this.probeCache.value;
+    }
+
+    const targetImage =
+      settings.mode === "shared"
+        ? sanitizeBoxImage(settings.shared.image || this.boxImage)
+        : this.boxImage;
+
+    let value;
+    try {
+      const { stdout } = await this.docker(["version", "--format", "{{.Server.Version}}"], { timeoutMs: 3_000 });
+      value = {
+        mode: settings.mode,
+        provider: "local-docker",
+        available: true,
+        dockerVersion: stdout.trim() || null,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    } catch (error) {
+      const info = classifyDockerError(error, targetImage);
+      value = {
+        mode: settings.mode,
+        provider: "local-docker",
+        available: false,
+        dockerVersion: null,
+        reasonCode: info.reasonCode,
+        message: info.message,
+        remediation: info.remediation,
+      };
+    }
+    this.probeCache = { at: now, mode: settings.mode, value };
+    return value;
+  }
+
+  async requestManager(baseUrl, path, body) {
+    const cleanBase = sanitizeManagerUrl(baseUrl);
+    check(cleanBase, 503, "未配置外部 Box 管理服务地址（ROKBOT_BOX_MANAGER_URL / externalUrl）");
+    const headers = { "content-type": "application/json" };
+    if (this.managerToken) headers.authorization = `Bearer ${this.managerToken}`;
+    let res;
+    try {
+      res = await this.fetchImpl(`${cleanBase}${path}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body ?? {}),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new HttpError(
+        503,
+        `无法连接外部 Box 管理服务（${cleanBase}）：${error?.message ?? error}`,
+        { appCode: "tenant-box-unavailable" },
+      );
+    }
+    const text = await res.text().catch(() => "");
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      const reason =
+        (typeof data?.error === "string" ? data.error : data?.error?.error) ||
+        data?.message ||
+        text.trim() ||
+        `HTTP ${res.status}`;
+      throw new HttpError(503, `外部 Box 管理服务返回失败（${reason}）。`, {
+        appCode: "tenant-box-unavailable",
+      });
+    }
+    return data ?? {};
   }
 
   namesFor(userId) {
@@ -152,15 +346,143 @@ export class TenantBoxManager {
       return this.tenants.boxConfigForUser(safeId);
     }
     const settings = this.getSettings();
-    const defaultPreset = settings.perUser?.defaultPreset;
+    const defaultPreset =
+      settings.mode === "advanced"
+        ? settings.advanced?.pool?.defaultPreset
+        : settings.perUser?.defaultPreset;
     const presetObj = BOX_QUOTA_PRESETS[defaultPreset] ?? DEFAULT_BOX_QUOTA;
     return { ...presetObj, idleStopMinutes: 30, enabled: true, onDemand: true, updatedAt: null };
+  }
+
+  resolveUserPlan(userId) {
+    const safeId = validateUserId(userId);
+    const settings = this.getSettings();
+    const baseQuota = this.quotaFor(safeId);
+
+    if (settings.mode === "shared") {
+      const memGb = Math.round((settings.shared.memoryMb / 1024) * 10) / 10;
+      return {
+        effectiveMode: "shared",
+        provider: "shared-docker",
+        targetUrl: null,
+        dedicatedHost: null,
+        override: null,
+        consumesPoolSlot: false,
+        maxContainers: 1,
+        quota: {
+          preset: "shared",
+          label: `${settings.shared.cpuLimit}核 ${memGb}G（共享）`,
+          cpus: settings.shared.cpuLimit,
+          memoryMb: settings.shared.memoryMb,
+          idleStopMinutes: settings.shared.idleStopMinutes,
+          enabled: baseQuota.enabled !== false,
+        },
+      };
+    }
+
+    if (settings.mode === "per-user") {
+      const provider = this.managerUrl ? "external" : "local-docker";
+      return {
+        effectiveMode: "per-user",
+        provider,
+        targetUrl: this.managerUrl || null,
+        dedicatedHost: null,
+        override: null,
+        consumesPoolSlot: true,
+        maxContainers: settings.perUser?.maxRunning ?? 8,
+        quota: baseQuota,
+      };
+    }
+
+    const override = settings.advanced?.perUserOverrides?.[safeId] ?? null;
+    const overridePreset =
+      typeof override === "string"
+        ? override
+        : override && typeof override === "object"
+          ? override.preset ?? null
+          : null;
+    let quota = baseQuota;
+    if (overridePreset && Object.hasOwn(BOX_QUOTA_PRESETS, overridePreset)) {
+      const chosen = BOX_QUOTA_PRESETS[overridePreset];
+      quota = {
+        ...baseQuota,
+        preset: chosen.id,
+        cpus: chosen.cpus,
+        memoryMb: chosen.memoryMb,
+      };
+    }
+    const dedicatedHost =
+      override && typeof override === "object" && override.dedicatedHost
+        ? override.dedicatedHost
+        : null;
+    if (dedicatedHost) {
+      return {
+        effectiveMode: "advanced",
+        provider: "dedicated-host",
+        targetUrl: dedicatedHost,
+        dedicatedHost,
+        override,
+        consumesPoolSlot: false,
+        maxContainers: settings.advanced?.pool?.maxContainers ?? 8,
+        quota,
+      };
+    }
+    const provider = settings.advanced?.provider === "external" ? "external" : "local-docker";
+    const targetUrl =
+      provider === "external"
+        ? settings.advanced?.externalUrl || this.managerUrl || null
+        : null;
+    return {
+      effectiveMode: "advanced",
+      provider,
+      targetUrl,
+      dedicatedHost: null,
+      override,
+      consumesPoolSlot: true,
+      maxContainers: settings.advanced?.pool?.maxContainers ?? 8,
+      quota,
+    };
+  }
+
+  activePoolCount() {
+    let count = 0;
+    for (const entry of this.runtime.values()) {
+      if ((entry.state === "running" || entry.state === "starting") && entry.consumesPoolSlot !== false) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  queuePositionFor(userId) {
+    const idx = this.waitQueue.indexOf(userId);
+    return idx >= 0 ? idx + 1 : null;
+  }
+
+  queueStatus() {
+    const settings = this.getSettings();
+    const maxContainers =
+      settings.mode === "advanced"
+        ? settings.advanced.pool.maxContainers
+        : settings.mode === "per-user"
+          ? settings.perUser.maxRunning
+          : 1;
+    const runningCount = this.activePoolCount();
+    return this.waitQueue.map((uid, idx) => ({
+      userId: uid,
+      position: idx + 1,
+      totalQueued: this.waitQueue.length,
+      runningCount,
+      maxContainers,
+      queuedAt: this.runtime.get(uid)?.queuedAt ?? null,
+    }));
   }
 
   statusForUser(userId) {
     const safeId = validateUserId(userId);
     const settings = this.getSettings();
-    const quota = this.quotaFor(safeId);
+    const plan = this.resolveUserPlan(safeId);
+    const quota = plan.quota;
 
     if (settings.mode === "shared") {
       const { containerName, networkName, volumeName } = this.sharedNames();
@@ -168,10 +490,10 @@ export class TenantBoxManager {
       const sharedState = this.sharedRuntime;
       const userEntry = this.sharedUsers.get(safeId);
       const sharedImage = sanitizeBoxImage(settings.shared.image || this.boxImage);
-      const memGb = Math.round((settings.shared.memoryMb / 1024) * 10) / 10;
       return {
         userId: safeId,
         effectiveMode: "shared",
+        provider: "shared-docker",
         shared: true,
         state: sharedState?.state ?? "stopped",
         onDemand: true,
@@ -190,14 +512,12 @@ export class TenantBoxManager {
         },
         image: sharedImage,
         imageLockedToHost: true,
-        quota: {
-          preset: "shared",
-          label: `${settings.shared.cpuLimit}核 ${memGb}G（共享）`,
-          cpus: settings.shared.cpuLimit,
-          memoryMb: settings.shared.memoryMb,
-          idleStopMinutes: settings.shared.idleStopMinutes,
-          enabled: quota.enabled !== false,
-        },
+        endpoint: null,
+        port: null,
+        override: null,
+        dedicatedHost: null,
+        queue: null,
+        quota,
         startedAt: sharedState?.startedAt ?? null,
         lastActivityAt: userEntry?.lastActivityAt ?? sharedState?.lastActivityAt ?? null,
         appliedQuota: sharedState?.appliedQuota ?? null,
@@ -207,18 +527,36 @@ export class TenantBoxManager {
 
     const { containerName, networkName } = this.namesFor(safeId);
     const state = this.runtime.get(safeId);
+    const pos = this.queuePositionFor(safeId);
+    const queue =
+      state?.state === "queued" && pos !== null
+        ? {
+            queued: true,
+            position: pos,
+            totalQueued: this.waitQueue.length,
+            runningCount: this.activePoolCount(),
+            maxContainers: plan.maxContainers,
+            queuedAt: state.queuedAt ?? null,
+          }
+        : null;
     return {
       userId: safeId,
-      effectiveMode: settings.mode,
+      effectiveMode: plan.effectiveMode,
+      provider: state?.provider ?? plan.provider,
       shared: false,
       state: state?.state ?? "stopped",
       onDemand: true,
       resident: false,
-      containerName,
-      networkName,
+      containerName: state?.containerName ?? containerName,
+      networkName: state?.networkName ?? networkName,
       workdir: "/workspace",
       image: this.boxImage,
       imageLockedToHost: true,
+      endpoint: state?.endpoint ?? null,
+      port: state?.port ?? null,
+      override: plan.override,
+      dedicatedHost: plan.dedicatedHost,
+      queue,
       quota: {
         preset: quota.preset,
         label: BOX_QUOTA_PRESETS[quota.preset]?.label ?? `${quota.cpus}核 ${Math.round(quota.memoryMb / 1024)}G`,
@@ -237,24 +575,33 @@ export class TenantBoxManager {
   summary() {
     const settings = this.getSettings();
     const { containerName, networkName, volumeName } = this.sharedNames();
-    const runningEntries = [...this.runtime.values()].filter(
-      (entry) => entry.state === "running" || entry.state === "starting",
-    );
+    const runningCount =
+      settings.mode === "shared"
+        ? this.sharedRuntime?.state === "running"
+          ? 1
+          : 0
+        : this.activePoolCount();
     const maxRunning =
       settings.mode === "advanced"
         ? settings.advanced.pool.maxContainers
         : settings.mode === "per-user"
           ? settings.perUser.maxRunning
           : 1;
+    const provider =
+      settings.mode === "shared"
+        ? "shared-docker"
+        : settings.mode === "advanced"
+          ? settings.advanced.provider
+          : this.managerUrl
+            ? "external"
+            : "local-docker";
     return {
       mode: settings.mode,
-      runningCount:
-        settings.mode === "shared"
-          ? this.sharedRuntime?.state === "running"
-            ? 1
-            : 0
-          : runningEntries.length,
+      provider,
+      runningCount,
       maxRunning,
+      queuedCount: settings.mode === "shared" ? 0 : this.waitQueue.length,
+      queue: settings.mode === "shared" ? [] : this.queueStatus(),
       shared: {
         containerName,
         networkName,
@@ -427,6 +774,15 @@ export class TenantBoxManager {
           };
           this.sharedUsers.clear();
         } catch (error) {
+          const translated =
+            error instanceof HttpError
+              ? error
+              : (() => {
+                  const info = classifyDockerError(error, sharedImage);
+                  return new HttpError(info.status, info.message, {
+                    appCode: "tenant-box-unavailable",
+                  });
+                })();
           this.sharedRuntime = {
             state: "error",
             startedAt: null,
@@ -436,9 +792,9 @@ export class TenantBoxManager {
             image: sharedImage,
             cpuLimit: sharedCfg.cpuLimit,
             memoryMb: sharedCfg.memoryMb,
-            error: error?.message ?? "启动共享 Box 失败",
+            error: translated.message ?? "启动共享 Box 失败",
           };
-          throw error;
+          throw translated;
         } finally {
           this.sharedInFlight = null;
         }
@@ -549,55 +905,80 @@ export class TenantBoxManager {
     return args;
   }
 
-  async ensureBox(userId) {
-    const safeId = validateUserId(userId);
-    const quota = this.quotaFor(safeId);
-    check(quota.enabled !== false, 403, "当前用户的 Box 执行容器已被管理员禁用");
-
-    const settings = this.getSettings();
-    if (settings.mode === "shared") {
-      return this.ensureSharedBox(safeId, settings);
-    }
-
-    const existing = this.runtime.get(safeId);
-    if (
-      existing?.state === "running" &&
-      existing.appliedQuota?.cpus === quota.cpus &&
-      existing.appliedQuota?.memoryMb === quota.memoryMb &&
-      existing.image === this.boxImage
-    ) {
-      this.touchBox(safeId);
-      return this.statusForUser(safeId);
-    }
-
-    if (this.inFlight.has(safeId)) {
-      return this.inFlight.get(safeId);
-    }
+  launchUserBox(safeId, plan) {
+    const quota = plan.quota;
+    const { containerName, networkName } = this.namesFor(safeId);
+    this.runtime.set(safeId, {
+      state: "starting",
+      startedAt: null,
+      lastActivityAt: null,
+      lastActivityMs: this.now(),
+      appliedQuota: null,
+      image: this.boxImage,
+      containerName,
+      networkName,
+      endpoint: null,
+      port: null,
+      provider: plan.provider,
+      targetUrl: plan.targetUrl,
+      consumesPoolSlot: plan.consumesPoolSlot,
+      error: null,
+    });
 
     const task = (async () => {
-      const { containerName } = this.namesFor(safeId);
-      this.runtime.set(safeId, {
-        state: "starting",
-        startedAt: null,
-        lastActivityAt: null,
-        lastActivityMs: this.now(),
-        appliedQuota: null,
-        image: this.boxImage,
-        error: null,
-      });
-
       try {
+        let resolvedContainer = containerName;
+        let resolvedNetwork = networkName;
+        let endpoint = null;
+        let port = null;
+
         if (this.tenants?.userBoxWorkspaceDir) {
           await mkdir(this.tenants.userBoxWorkspaceDir(safeId), {
             recursive: true,
             mode: 0o700,
           });
         }
-        await this.ensureNetwork(safeId);
-        // Remove any stale container with the same name before launching cleanly with current quota.
-        await this.docker(["rm", "-f", containerName]).catch(() => {});
-        const runArgs = this.buildRunArgs(safeId, quota);
-        await this.docker(runArgs);
+
+        if (plan.targetUrl) {
+          const remote = await this.requestManager(
+            plan.targetUrl,
+            `/boxes/${encodeURIComponent(safeId)}/start`,
+            {
+              userId: safeId,
+              containerName,
+              networkName,
+              image: this.boxImage,
+              effectiveMode: plan.effectiveMode,
+              dedicatedHost: plan.dedicatedHost,
+              quota: {
+                preset: quota.preset,
+                cpus: quota.cpus,
+                memoryMb: quota.memoryMb,
+                idleStopMinutes: quota.idleStopMinutes,
+              },
+              workspaceDir: this.tenants?.userBoxWorkspaceDir?.(safeId) ?? null,
+            },
+          );
+          if (typeof remote?.endpoint === "string" && remote.endpoint.trim()) {
+            endpoint = remote.endpoint.trim();
+          }
+          if (Number.isInteger(Number(remote?.port)) && Number(remote.port) > 0) {
+            port = Number(remote.port);
+          }
+          if (typeof remote?.containerName === "string" && remote.containerName.trim()) {
+            resolvedContainer = remote.containerName.trim();
+          }
+          if (typeof remote?.networkName === "string" && remote.networkName.trim()) {
+            resolvedNetwork = remote.networkName.trim();
+          }
+        } else {
+          await this.ensureNetwork(safeId);
+          // Remove any stale container with the same name before launching cleanly with current quota.
+          await this.docker(["rm", "-f", containerName]).catch(() => {});
+          const runArgs = this.buildRunArgs(safeId, quota);
+          await this.docker(runArgs);
+        }
+
         const ts = this.now();
         const iso = new Date(ts).toISOString();
         this.runtime.set(safeId, {
@@ -607,10 +988,26 @@ export class TenantBoxManager {
           lastActivityMs: ts,
           appliedQuota: { preset: quota.preset, cpus: quota.cpus, memoryMb: quota.memoryMb },
           image: this.boxImage,
+          containerName: resolvedContainer,
+          networkName: resolvedNetwork,
+          endpoint,
+          port,
+          provider: plan.provider,
+          targetUrl: plan.targetUrl,
+          consumesPoolSlot: plan.consumesPoolSlot,
           error: null,
         });
         return this.statusForUser(safeId);
       } catch (error) {
+        const translated =
+          error instanceof HttpError
+            ? error
+            : (() => {
+                const info = classifyDockerError(error, this.boxImage);
+                return new HttpError(info.status, info.message, {
+                  appCode: "tenant-box-unavailable",
+                });
+              })();
         this.runtime.set(safeId, {
           state: "error",
           startedAt: null,
@@ -618,9 +1015,17 @@ export class TenantBoxManager {
           lastActivityMs: this.now(),
           appliedQuota: null,
           image: this.boxImage,
-          error: error?.message ?? "启动 Box 失败",
+          containerName,
+          networkName,
+          endpoint: null,
+          port: null,
+          provider: plan.provider,
+          targetUrl: plan.targetUrl,
+          consumesPoolSlot: false,
+          error: translated.message ?? "启动 Box 失败",
         });
-        throw error;
+        void this.drainQueue().catch(() => {});
+        throw translated;
       } finally {
         this.inFlight.delete(safeId);
       }
@@ -628,6 +1033,150 @@ export class TenantBoxManager {
 
     this.inFlight.set(safeId, task);
     return task;
+  }
+
+  enqueueWaiter(safeId) {
+    return new Promise((resolve, reject) => {
+      const list = this.waiters.get(safeId) ?? [];
+      list.push({ resolve, reject });
+      this.waiters.set(safeId, list);
+    });
+  }
+
+  settleWaiters(safeId, { value = null, error = null } = {}) {
+    const list = this.waiters.get(safeId);
+    if (!list) return;
+    this.waiters.delete(safeId);
+    for (const waiter of list) {
+      if (error) waiter.reject(error);
+      else waiter.resolve(value);
+    }
+  }
+
+  drainQueue() {
+    if (this.draining) {
+      this.drainRequested = true;
+      return this.draining;
+    }
+    let settled = false;
+    const run = (async () => {
+      try {
+        do {
+          this.drainRequested = false;
+          while (this.waitQueue.length > 0) {
+            const settings = this.getSettings();
+            if (settings.mode === "shared") break;
+            const nextId = this.waitQueue[0];
+            const plan = this.resolveUserPlan(nextId);
+            if (plan.consumesPoolSlot && this.activePoolCount() >= plan.maxContainers) {
+              break;
+            }
+            this.waitQueue.shift();
+            if (plan.quota.enabled === false) {
+              this.runtime.set(nextId, {
+                state: "stopped",
+                startedAt: null,
+                lastActivityAt: null,
+                lastActivityMs: 0,
+                appliedQuota: null,
+                image: this.boxImage,
+                ...this.namesFor(nextId),
+                endpoint: null,
+                port: null,
+                provider: plan.provider,
+                targetUrl: plan.targetUrl,
+                consumesPoolSlot: false,
+                error: null,
+              });
+              this.settleWaiters(nextId, {
+                error: new HttpError(403, "当前用户的 Box 执行容器已被管理员禁用"),
+              });
+              continue;
+            }
+            try {
+              const box = await this.launchUserBox(nextId, plan);
+              this.settleWaiters(nextId, { value: box });
+            } catch (error) {
+              this.settleWaiters(nextId, { error });
+            }
+          }
+        } while (this.drainRequested);
+      } finally {
+        settled = true;
+        this.draining = null;
+      }
+    })();
+    if (!settled) this.draining = run;
+    return run;
+  }
+
+  async ensureBox(userId, { wait = false } = {}) {
+    const safeId = validateUserId(userId);
+    const settings = this.getSettings();
+    if (settings.mode === "shared") {
+      const quota = this.quotaFor(safeId);
+      check(quota.enabled !== false, 403, "当前用户的 Box 执行容器已被管理员禁用");
+      return this.ensureSharedBox(safeId, settings);
+    }
+
+    const plan = this.resolveUserPlan(safeId);
+    const quota = plan.quota;
+    check(quota.enabled !== false, 403, "当前用户的 Box 执行容器已被管理员禁用");
+
+    const existing = this.runtime.get(safeId);
+    if (
+      existing?.state === "running" &&
+      existing.appliedQuota?.cpus === quota.cpus &&
+      existing.appliedQuota?.memoryMb === quota.memoryMb &&
+      existing.image === this.boxImage &&
+      existing.provider === plan.provider &&
+      existing.targetUrl === plan.targetUrl
+    ) {
+      this.touchBox(safeId);
+      return this.statusForUser(safeId);
+    }
+
+    if (this.inFlight.has(safeId)) {
+      return this.inFlight.get(safeId);
+    }
+
+    const holdsSlot =
+      existing &&
+      (existing.state === "running" || existing.state === "starting") &&
+      existing.consumesPoolSlot !== false;
+
+    if (plan.consumesPoolSlot && !holdsSlot && this.activePoolCount() >= plan.maxContainers) {
+      if (!this.waitQueue.includes(safeId)) {
+        this.waitQueue.push(safeId);
+      }
+      const ts = this.now();
+      this.runtime.set(safeId, {
+        state: "queued",
+        queuedAt: existing?.state === "queued" && existing.queuedAt ? existing.queuedAt : new Date(ts).toISOString(),
+        queuedAtMs: existing?.state === "queued" && existing.queuedAtMs ? existing.queuedAtMs : ts,
+        startedAt: null,
+        lastActivityAt: null,
+        lastActivityMs: ts,
+        appliedQuota: null,
+        image: this.boxImage,
+        ...this.namesFor(safeId),
+        endpoint: null,
+        port: null,
+        provider: plan.provider,
+        targetUrl: plan.targetUrl,
+        consumesPoolSlot: false,
+        error: null,
+      });
+      if (wait) {
+        return this.enqueueWaiter(safeId);
+      }
+      return this.statusForUser(safeId);
+    }
+
+    const qIdx = this.waitQueue.indexOf(safeId);
+    if (qIdx >= 0) this.waitQueue.splice(qIdx, 1);
+
+    return this.launchUserBox(safeId, plan);
   }
 
   async stopBox(userId, { removeNetwork = false, userOnly = false } = {}) {
@@ -656,11 +1205,31 @@ export class TenantBoxManager {
       return this.statusForUser(safeId);
     }
 
+    const qIdx = this.waitQueue.indexOf(safeId);
+    if (qIdx >= 0) this.waitQueue.splice(qIdx, 1);
+    this.settleWaiters(safeId, { error: new HttpError(409, "Box 启动排队已取消") });
+
+    const existing = this.runtime.get(safeId);
+    const plan = this.resolveUserPlan(safeId);
     const { containerName, networkName } = this.namesFor(safeId);
-    await this.docker(["rm", "-f", containerName]).catch(() => {});
-    if (removeNetwork) {
-      await this.docker(["network", "rm", networkName]).catch(() => {});
+    const resolvedContainer = existing?.containerName ?? containerName;
+    const resolvedNetwork = existing?.networkName ?? networkName;
+    const targetUrl = existing?.targetUrl ?? plan.targetUrl;
+
+    if (targetUrl) {
+      await this.requestManager(targetUrl, `/boxes/${encodeURIComponent(safeId)}/stop`, {
+        userId: safeId,
+        containerName: resolvedContainer,
+        networkName: resolvedNetwork,
+        removeNetwork: Boolean(removeNetwork),
+      });
+    } else {
+      await this.docker(["rm", "-f", resolvedContainer]).catch(() => {});
+      if (removeNetwork) {
+        await this.docker(["network", "rm", resolvedNetwork]).catch(() => {});
+      }
     }
+
     this.runtime.set(safeId, {
       state: "stopped",
       startedAt: null,
@@ -668,9 +1237,73 @@ export class TenantBoxManager {
       lastActivityMs: 0,
       appliedQuota: null,
       image: this.boxImage,
+      containerName,
+      networkName,
+      endpoint: null,
+      port: null,
+      provider: plan.provider,
+      targetUrl: plan.targetUrl,
+      consumesPoolSlot: false,
       error: null,
     });
+    await this.drainQueue().catch(() => {});
     return this.statusForUser(safeId);
+  }
+
+  async stopTrackedEntry(uid, entry, { removeNetwork = true } = {}) {
+    const { containerName, networkName } = this.namesFor(uid);
+    const resolvedContainer = entry?.containerName ?? containerName;
+    const resolvedNetwork = entry?.networkName ?? networkName;
+    if (entry?.targetUrl) {
+      await this.requestManager(entry.targetUrl, `/boxes/${encodeURIComponent(uid)}/stop`, {
+        userId: uid,
+        containerName: resolvedContainer,
+        networkName: resolvedNetwork,
+        removeNetwork: Boolean(removeNetwork),
+      }).catch(() => {});
+    } else {
+      await this.docker(["rm", "-f", resolvedContainer]).catch(() => {});
+      if (removeNetwork) {
+        await this.docker(["network", "rm", resolvedNetwork]).catch(() => {});
+      }
+    }
+    this.runtime.set(uid, {
+      state: "stopped",
+      startedAt: null,
+      lastActivityAt: null,
+      lastActivityMs: 0,
+      appliedQuota: null,
+      image: this.boxImage,
+      containerName,
+      networkName,
+      endpoint: null,
+      port: null,
+      error: null,
+    });
+    return { containerName: resolvedContainer, networkName: resolvedNetwork };
+  }
+
+  cancelAllQueued(reason = "Box 模式已切换，排队已取消") {
+    const cancelled = [...this.waitQueue];
+    this.waitQueue.length = 0;
+    for (const uid of cancelled) {
+      this.settleWaiters(uid, { error: new HttpError(409, reason) });
+      const { containerName, networkName } = this.namesFor(uid);
+      this.runtime.set(uid, {
+        state: "stopped",
+        startedAt: null,
+        lastActivityAt: null,
+        lastActivityMs: 0,
+        appliedQuota: null,
+        image: this.boxImage,
+        containerName,
+        networkName,
+        endpoint: null,
+        port: null,
+        error: null,
+      });
+    }
+    return cancelled;
   }
 
   async applySettings(nextSettings, prevSettings = null) {
@@ -680,28 +1313,19 @@ export class TenantBoxManager {
         : this.getSettings();
       const next = normalizeTenantBoxSettings(nextSettings, { defaultImage: this.boxImage });
       this.localSettings = next;
+      this.probeCache = null;
 
       const stoppedContainers = [];
       const removedNetworks = [];
-      const cancelledQueued = [];
+      let cancelledQueued = [];
 
       if (prev.mode !== "shared" && next.mode === "shared") {
+        cancelledQueued = this.cancelAllQueued("已切换到共享 Box 模式，排队已取消");
         for (const [uid, entry] of [...this.runtime.entries()]) {
           if (entry.state === "running" || entry.state === "starting") {
-            const { containerName, networkName } = this.namesFor(uid);
-            await this.docker(["rm", "-f", containerName]).catch(() => {});
-            await this.docker(["network", "rm", networkName]).catch(() => {});
-            stoppedContainers.push(containerName);
-            removedNetworks.push(networkName);
-            this.runtime.set(uid, {
-              state: "stopped",
-              startedAt: null,
-              lastActivityAt: null,
-              lastActivityMs: 0,
-              appliedQuota: null,
-              image: this.boxImage,
-              error: null,
-            });
+            const stopped = await this.stopTrackedEntry(uid, entry, { removeNetwork: true });
+            stoppedContainers.push(stopped.containerName);
+            removedNetworks.push(stopped.networkName);
           }
         }
       } else if (prev.mode === "shared" && next.mode !== "shared") {
@@ -721,6 +1345,23 @@ export class TenantBoxManager {
           await this.stopSharedBox({ removeNetwork: false });
           stoppedContainers.push(containerName);
         }
+      } else {
+        const providerChanged =
+          prev.advanced.provider !== next.advanced.provider ||
+          prev.advanced.externalUrl !== next.advanced.externalUrl;
+        if (providerChanged) {
+          cancelledQueued = this.cancelAllQueued("Box 提供方已变更，排队已取消");
+        }
+        for (const [uid, entry] of [...this.runtime.entries()]) {
+          if (entry.state !== "running" && entry.state !== "starting") continue;
+          const nextPlan = this.resolveUserPlan(uid);
+          if (entry.provider !== nextPlan.provider || entry.targetUrl !== nextPlan.targetUrl) {
+            const stopped = await this.stopTrackedEntry(uid, entry, { removeNetwork: true });
+            stoppedContainers.push(stopped.containerName);
+            removedNetworks.push(stopped.networkName);
+          }
+        }
+        await this.drainQueue().catch(() => {});
       }
 
       return {

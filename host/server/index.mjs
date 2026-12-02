@@ -375,6 +375,9 @@ export async function createSelfHostServer(options = {}) {
       tenants,
       ...(options.boxImage ? { boxImage: options.boxImage } : {}),
       ...(options.boxDocker ? { docker: options.boxDocker } : {}),
+      ...(options.boxManagerUrl ? { managerUrl: options.boxManagerUrl } : {}),
+      ...(options.boxManagerToken ? { managerToken: options.boxManagerToken } : {}),
+      ...(options.boxManagerFetch ? { fetchImpl: options.boxManagerFetch } : {}),
     });
   // A built-in box has no execution node (issue #92): the viewer's display is resolved against the
   // shared noVNC named by ROKBOT_VNC_URL, the same origin the desktop slot already forwards to.
@@ -856,6 +859,7 @@ export async function createSelfHostServer(options = {}) {
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           summary: tenantBoxes.summary(),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (method === "PUT") {
@@ -873,6 +877,7 @@ export async function createSelfHostServer(options = {}) {
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           summary: tenantBoxes.summary(),
+          boxRuntime: await tenantBoxes.probeAvailability({ force: true }),
         });
       }
       throw new HttpError(405, "Method not allowed");
@@ -892,6 +897,7 @@ export async function createSelfHostServer(options = {}) {
           boxSummary: tenantBoxes.summary(),
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (method === "POST") {
@@ -925,6 +931,7 @@ export async function createSelfHostServer(options = {}) {
           box: tenantBoxes.statusForUser(targetId),
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (!action && (method === "PUT" || method === "PATCH")) {
@@ -933,10 +940,11 @@ export async function createSelfHostServer(options = {}) {
         return sendJson(response, 200, { box: tenantBoxes.statusForUser(targetId) });
       }
       if (action === "start" && method === "POST") {
-        return sendJson(response, 200, { box: await tenantBoxes.ensureBox(targetId) });
+        const box = await tenantBoxes.ensureBox(targetId);
+        return sendJson(response, box.state === "queued" ? 202 : 200, { box });
       }
       if (action === "stop" && method === "POST") {
-        return sendJson(response, 200, { box: await tenantBoxes.stopBox(targetId) });
+        return sendJson(response, 200, { box: await tenantBoxes.stopBox(targetId, { removeNetwork: true }) });
       }
       throw new HttpError(405, "Method not allowed");
     }

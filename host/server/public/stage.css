@@ -223,3 +223,6 @@ a.stat:focus-visible, .section-link:focus-visible { outline: 2px solid var(--san
 .overview a.row.link, .overview a.row.link:hover { text-decoration: none; }
 @media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .overview a.row.link .row-copy { flex: 1 1 auto; min-width: 0; }
+#tenant-box-mode-card .row-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#user-box-runtime-hint { padding: 8px 12px; border-radius: var(--radius-md); background: var(--sand-bg-elevated); color: var(--sand-text-warn-primary); }
+#tenant-box-mode-form textarea { width: 100%; font-family: var(--font-mono, monospace); font-size: 12px; }

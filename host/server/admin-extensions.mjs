@@ -43,6 +43,9 @@ export async function adminExtensions(request, response, path, { harness, skills
     check(isAdmin, 403, adminOnlyMessage);
     sendJson(response, 200, await executionNode.test(await jsonBody(request))); return true;
   }
+  if (path === '/admin/api/execution/instabox' && method === 'POST') {
+    sendJson(response, 200, await executionNode.onboardInstabox(await jsonBody(request))); return true;
+  }
   if (path === '/admin/api/harness') {
     if (method === 'GET') { sendInherited(response, 200, harness.current(), isAdmin); return true; }
     if (method === 'PUT') { check(isAdmin, 403, adminOnlyMessage); sendJson(response, 200, await harness.save(await jsonBody(request))); return true; }

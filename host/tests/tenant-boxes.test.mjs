@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -251,6 +251,12 @@ test("admin API exposes per-user box status, quota management, lifecycle control
   const stopped = await adminReq("POST", `/admin/api/users/${aliceRow.id}/box/stop`, {});
   assert.equal(stopped.status, 200);
   assert.equal(stopped.json.box.state, "stopped");
+  assert.equal(docker.networks.has(started.json.box.networkName), false, "box/stop removes isolated Docker network");
+
+  // Starting again recreates the network, and deleting user removes it too.
+  const restarted = await adminReq("POST", `/admin/api/users/${aliceRow.id}/box/start`, {});
+  assert.equal(restarted.status, 200);
+  assert.ok(docker.networks.has(restarted.json.box.networkName));
 
   // Deleting user removes their isolated Docker network as well.
   const deleted = await adminReq("DELETE", `/admin/api/users/${aliceRow.id}`);
@@ -428,4 +434,12 @@ test("TenantBoxManager supports external box manager HTTP API (ROKBOT_BOX_MANAGE
   assert.equal(failed.status, 503);
   const failBody = await failed.json();
   assert.match(failBody.error, /backend overloaded/);
+});
+
+test("compose templates forward ROKBOT_BOX_IMAGE into the host container environment", () => {
+  const imagesCompose = readFileSync(join(HERE, "../release/docker-compose.images.yml"), "utf8");
+  const sourceCompose = readFileSync(join(HERE, "../release/compose.yaml"), "utf8");
+  const hostSection = (text) => text.split(/\n  box:/)[0];
+  assert.match(hostSection(imagesCompose), /^\s+ROKBOT_BOX_IMAGE:\s+\$\{ROKBOT_BOX_IMAGE:-/m);
+  assert.match(hostSection(sourceCompose), /^\s+ROKBOT_BOX_IMAGE:\s+\$\{ROKBOT_BOX_IMAGE:-/m);
 });

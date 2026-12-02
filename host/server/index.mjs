@@ -938,7 +938,7 @@ export async function createSelfHostServer(options = {}) {
         return sendJson(response, 200, { box: await tenantBoxes.ensureBox(targetId) });
       }
       if (action === "stop" && method === "POST") {
-        return sendJson(response, 200, { box: await tenantBoxes.stopBox(targetId) });
+        return sendJson(response, 200, { box: await tenantBoxes.stopBox(targetId, { removeNetwork: true }) });
       }
       throw new HttpError(405, "Method not allowed");
     }

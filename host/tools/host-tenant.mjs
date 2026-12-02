@@ -10,22 +10,26 @@
 // is not "completed", which would silently undo a rollback. It loads the raw JSON store and calls
 // rollbackMigration() directly, so `status` and `rollback` observe and change only what is on disk.
 //
-// Usage: node tools/host-tenant.mjs <status|rollback> [--data-dir <dir>]
-import { resolve } from "node:path";
+// Usage: node tools/host-tenant.mjs <status|rollback|migrate> [--data-dir <dir>] [--host-data-dir <dir>]
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { TenantStore } from "../server/tenants.mjs";
 import { readJson } from "../server/storage.mjs";
 
-const HELP = `用法：node tools/host-tenant.mjs <status|rollback> [--data-dir <dir>]
+const HELP = `用法：node tools/host-tenant.mjs <status|rollback|migrate> [--data-dir <dir>] [--host-data-dir <dir>]
 
   status     显示多租户迁移状态（completed / rolled_back / pending）
   rollback   把各用户的数据合并回旧路径，并把迁移标记为 rolled_back
+  migrate    显式重新执行迁移（例如在 rollback 后切回多租户模式）
 
---data-dir   数据目录，默认 ROKBOT_DATA_DIR / GROKBOT_DATA_DIR / /data`;
+--data-dir       数据目录，默认 ROKBOT_DATA_DIR / GROKBOT_DATA_DIR / /data
+--host-data-dir  运行时数据目录，默认 ROKBOT_HOST_DATA_DIR / GROKBOT_HOST_DATA_DIR / <ROKBOT_STATE_DIR>/host-data / <dataDir>/runtime/host-data`;
 
 function parseArgs(argv) {
-  const args = { command: argv[0] ?? "help", dataDir: null };
+  const args = { command: argv[0] ?? "help", dataDir: null, hostDataDir: null };
   for (let i = 1; i < argv.length; i += 1) {
     if (argv[i] === "--data-dir") args.dataDir = argv[++i];
+    else if (argv[i] === "--host-data-dir") args.hostDataDir = argv[++i];
   }
   return args;
 }
@@ -39,10 +43,26 @@ function dataDirOf(args) {
   );
 }
 
+function hostDataDirOf(explicitHostDataDir, dataDir) {
+  const raw = explicitHostDataDir?.trim()
+    || process.env.ROKBOT_HOST_DATA_DIR?.trim()
+    || process.env.GROKBOT_HOST_DATA_DIR?.trim();
+  if (raw) return resolve(raw);
+  const stateDir = process.env.ROKBOT_STATE_DIR?.trim() || process.env.GROKBOT_STATE_DIR?.trim();
+  if (stateDir) return join(resolve(stateDir), "host-data");
+  const runtimeHostData = join(dataDir, "runtime", "host-data");
+  const legacyHostData = join(dataDir, "host-data");
+  if (existsSync(runtimeHostData) && !existsSync(legacyHostData)) return runtimeHostData;
+  return legacyHostData;
+}
+
+let configuredHostDataDir = null;
+
 // Reads tenants.json and tenants-migration.json without migrating. The store value is what
 // rollbackMigration() mutates, so we must hand it a loaded JsonStore.
 async function openStore(dataDir) {
-  const store = new TenantStore(dataDir);
+  const hostDataDir = hostDataDirOf(configuredHostDataDir, dataDir);
+  const store = new TenantStore(dataDir, { hostDataDir });
   await store.store.load();
   return store;
 }
@@ -67,14 +87,39 @@ async function rollback(dataDir) {
   const store = await openStore(dataDir);
   const before = store.store.value.migration?.status ?? "pending";
   if (before === "rolled_back") {
-    return { dataDir, status: "rolled_back", alreadyRolledBack: true };
+    return { dataDir, hostDataDir: store.hostDataDir, status: "rolled_back", alreadyRolledBack: true };
   }
   const result = await store.rollbackMigration();
-  return { dataDir, ...result, alreadyRolledBack: false };
+  return { dataDir, hostDataDir: store.hostDataDir, ...result, alreadyRolledBack: false };
+}
+
+async function migrate(dataDir) {
+  const store = await openStore(dataDir);
+  const before = store.store.value.migration?.status ?? "pending";
+  if (before === "completed") {
+    return {
+      dataDir,
+      hostDataDir: store.hostDataDir,
+      status: "completed",
+      migratedAt: store.store.value.migration?.migratedAt ?? null,
+      alreadyCompleted: true,
+    };
+  }
+  const migration = await store.migrateLegacyData({ mergeNewer: before === "rolled_back" });
+  return {
+    dataDir,
+    hostDataDir: store.hostDataDir,
+    status: migration.status,
+    previousStatus: before,
+    migratedAt: migration.migratedAt ?? null,
+    migratedAgentIds: migration.migratedAgentIds ?? [],
+    alreadyCompleted: false,
+  };
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  configuredHostDataDir = args.hostDataDir;
   if (args.command === "help" || args.command === "--help" || args.command === "-h") {
     console.log(HELP);
     return 0;
@@ -86,6 +131,10 @@ async function main() {
   }
   if (args.command === "rollback") {
     console.log(JSON.stringify(await rollback(dataDir), null, 2));
+    return 0;
+  }
+  if (args.command === "migrate") {
+    console.log(JSON.stringify(await migrate(dataDir), null, 2));
     return 0;
   }
   console.error(`未知命令：${args.command}\n\n${HELP}`);

@@ -155,3 +155,83 @@ test("the runtime's ownership mirror is repaired on start and never disagrees af
   await restarted.assignAgentOwner(AGENT_C, ALICE);
   assert.equal(readAgentOwnerSync(hostDataDir, AGENT_C), ALICE);
 });
+
+test("rollback merges every user's data and colliding member files do not overwrite the primary user's", async (t) => {
+  const { dir, hostDataDir } = await freshDir(t);
+  await seedLegacy(dir, hostDataDir);
+  const tenants = await new TenantStore(dir, { hostDataDir }).load();
+  await tenants.ensureUserWorkspace(ALICE);
+  const BOB = "u_bob000000000002";
+  await tenants.ensureUserWorkspace(BOB);
+  await tenants.assignAgentOwner(AGENT_B, ALICE);
+
+  // Default user updates profile.md; Alice creates a unique memory file AND a colliding profile.md;
+  // Bob creates a unique notes file and colliding notes file.
+  await new Promise((done) => setTimeout(done, 20));
+  await writeFile(join(tenants.userMemoryDir(PRIMARY_USER_ID), "profile.md"), "# Default memory\n");
+  await writeFile(join(tenants.userMemoryDir(ALICE), "alice-only.md"), "# Alice only\n");
+  await writeFile(join(tenants.userMemoryDir(ALICE), "profile.md"), "# Alice profile\n");
+  await writeFile(join(tenants.userMemoryDir(BOB), "bob-only.md"), "# Bob only\n");
+
+  await mkdir(join(tenants.userDataDir(ALICE), "notes"), { recursive: true });
+  await writeFile(join(tenants.userDataDir(ALICE), "notes", "todo.md"), "alice todo\n");
+  await mkdir(join(dir, "notes"), { recursive: true });
+  await writeFile(join(dir, "notes", "shared.md"), "default note\n");
+  await writeFile(join(tenants.userDataDir(ALICE), "notes", "shared.md"), "alice conflicting note\n");
+
+  const libAlice = await (await new Library(dir).load()).forUser(ALICE);
+  await libAlice.upload({
+    agentId: AGENT_B,
+    fileName: "alice-spec.txt",
+    contentType: "text/plain",
+    base64: Buffer.from("alice library doc").toString("base64"),
+  });
+
+  const result = await tenants.rollbackMigration();
+  assert.equal(result.status, "rolled_back");
+  assert.ok(result.mergedMemoryFiles >= 4);
+  assert.equal(result.mergedLibraryFiles, 1);
+  assert.equal(result.mergedNotesFiles, 2);
+  assert.deepEqual(
+    result.users.map((u) => u.userId),
+    [PRIMARY_USER_ID, ALICE, BOB],
+  );
+  const aliceRow = result.users.find((u) => u.userId === ALICE);
+  assert.equal(aliceRow.mergedMemoryFiles, 2);
+  assert.equal(aliceRow.mergedLibraryFiles, 1);
+  assert.equal(aliceRow.mergedNotesFiles, 2);
+  assert.equal(aliceRow.conflictFiles, 2);
+
+  // Non-colliding member files merge straight into legacy paths; colliding files preserve default and write merged-from-<uid>/.
+  assert.equal(await readFile(join(hostDataDir, "user-memory", "profile.md"), "utf8"), "# Default memory\n");
+  assert.equal(await readFile(join(hostDataDir, "user-memory", "alice-only.md"), "utf8"), "# Alice only\n");
+  assert.equal(await readFile(join(hostDataDir, "user-memory", "bob-only.md"), "utf8"), "# Bob only\n");
+  assert.equal(await readFile(join(hostDataDir, "user-memory", `merged-from-${ALICE}`, "profile.md"), "utf8"), "# Alice profile\n");
+  assert.equal(await readFile(join(dir, "notes", "todo.md"), "utf8"), "alice todo\n");
+  assert.equal(await readFile(join(dir, "notes", "shared.md"), "utf8"), "default note\n");
+  assert.equal(await readFile(join(dir, "notes", `merged-from-${ALICE}`, "shared.md"), "utf8"), "alice conflicting note\n");
+  assert.equal(await readFile(join(dir, "library", AGENT_B, "alice-spec.txt"), "utf8"), "alice library doc");
+});
+
+test("TenantStore.load respects rolled_back across restarts until explicit re-migration", async (t) => {
+  const { dir, hostDataDir } = await freshDir(t);
+  await seedLegacy(dir, hostDataDir);
+  const tenants = await new TenantStore(dir, { hostDataDir }).load();
+  const rollback = await tenants.rollbackMigration();
+  assert.equal(rollback.status, "rolled_back");
+
+  // Restarting the same Host build must NOT undo rolled_back.
+  const restarted = await new TenantStore(dir, { hostDataDir }).load();
+  assert.equal(restarted.store.value.migration?.status, "rolled_back");
+  assert.equal(restarted.store.value.migration?.rolledBackAt, rollback.rolledBackAt);
+
+  // Files written to legacy paths while rolled back are brought forward on explicit re-migration.
+  await writeFile(join(hostDataDir, "user-memory", "while-rolled-back.md"), "legacy write\n");
+  const migrated = await restarted.migrateLegacyData({ mergeNewer: true });
+  assert.equal(migrated.status, "completed");
+  assert.equal(migrated.rolledBackAt, null);
+  assert.equal(
+    await readFile(join(restarted.userMemoryDir(PRIMARY_USER_ID), "while-rolled-back.md"), "utf8"),
+    "legacy write\n",
+  );
+});

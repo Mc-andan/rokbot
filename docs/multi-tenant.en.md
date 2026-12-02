@@ -49,14 +49,56 @@ rokbot tenants rollback    # merge each user's data back into the legacy paths, 
 
 `tenants rollback` stops the Host first, performs the merge in a one-shot container on the same image, then restarts it. Each user's data is kept under `tenants/<id>/` and not deleted; upgrading again re-migrates automatically (in source mode, run `node host/tools/host-tenant.mjs rollback` on the Host directly).
 
-## Per-user execution containers (boxes)
+## Configurable box allocation modes (3 tiers)
 
-Each user gets their own execution desktop container on demand; it is never pre-started and stops automatically when idle:
+The Host supports three box allocation modes configurable in `tenants.json` (`tenantBox`) and the admin console **Users** page. Legacy stores without `tenantBox` automatically backfill the safe `per-user` default without restarting the Host:
 
-- one Docker network per user, so one user's container cannot reach another's over the network;
-- every user's box runs the single box image configured on the Host; per-user custom images are not accepted;
-- the resource quota defaults to 2 vCPU / 4 GB, optionally 4 vCPU / 8 GB, set per user on the Users page;
-- the Users page shows each user's box status and lets you start (`/admin/api/users/<id>/box/start`) or stop it; deleting a user stops their box and cleans up the network.
+```jsonc
+{
+  "tenantBox": {
+    "mode": "per-user",
+    "shared": {
+      "image": "rokbot-box:latest",
+      "cpuLimit": 4,
+      "memoryMb": 8192,
+      "idleStopMinutes": 60
+    },
+    "perUser": {
+      "defaultPreset": "standard",
+      "maxRunning": 8
+    },
+    "advanced": {
+      "provider": "local-docker",
+      "externalUrl": null,
+      "pool": { "maxContainers": 8, "defaultPreset": "standard" },
+      "perUserOverrides": {}
+    }
+  }
+}
+```
+
+### Mode semantics
+
+1. **`shared` (single shared container)**:
+   - Runs a single named container (`rokbot-tenant-box-shared`) shared across all users; idle reclamation stops the shared container as a whole.
+   - **Filesystem isolation & rationale**: Uses a **Docker named volume (`/data/users`) + `0711` root directory + deterministic non-root POSIX UID/GID (`20000–59999`) + `0700` per-user directory (`/data/users/<userId>`) + per-request `--user <uid>:<uid> -w /data/users/<userId>`**. A named volume is chosen over host bind mounts because macOS Docker Desktop (VirtioFS) and similar bind layers can override container `chown`/`chmod`; on a named volume, Linux ext4 enforces POSIX permissions in-kernel so another user gets `Permission denied` on both `cat /data/users/<other>/...` and `ls /data/users` (cannot enumerate sibling users).
+   - Security boundary: shared mode shares one container network/kernel namespace; choose `per-user` or `advanced` for container-level and network-level isolation.
+
+2. **`per-user` (default)**:
+   - Launches one on-demand container and one dedicated Docker bridge network per user;
+   - All users run the Host-configured box image (per-user custom images are rejected);
+   - `perUser.defaultPreset` (`standard` 2 vCPU / 4 GB or `high` 4 vCPU / 8 GB) and `perUser.maxRunning` are configurable.
+
+3. **`advanced`**:
+   - Supports `provider=local-docker` and `provider=external` (`externalUrl` / `ROKBOT_BOX_MANAGER_URL`);
+   - Supports `perUserOverrides` to upgrade a user's preset (`"high"`) or route them to a `dedicatedHost` (`{"preset": "high", "dedicatedHost": "https://..."}`);
+   - When active containers reach `pool.maxContainers`, new start requests enter a **FIFO queue** (`HTTP 202` with `state: "queued"` and queue position) and are promoted automatically as slots open.
+
+### Admin API & Console UI
+
+- `GET / PUT /admin/api/tenant-settings`: reads and updates `tenantBox`; mode transitions immediately stop legacy containers and remove stale networks without restarting the Host.
+- `GET /admin/api/users`: each user's `box` object includes `effectiveMode`, `provider`, and `queue` status.
+- The admin **Users** page displays the active mode banner at the top and requires secondary confirmation explaining the container cleanup impact before switching modes.
 
 ## Known limitations (stage one)
 

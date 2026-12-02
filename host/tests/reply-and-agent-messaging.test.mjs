@@ -418,3 +418,22 @@ test('installGroupRoomRoutines runs a group room routine in the room and leaves 
   assert.equal(await api.runServerScheduledAutomation({ agentId: 'group-1', automation: { id: 'd', name: 'daily', prompt: '@lead go' }, runUuid: 'u' }), 'ok');
   assert.deepEqual(calls, [['bot-run', IKUN], ['line', '@lead go'], ['room-turn', 'group-1']]);
 });
+
+test('installGroupRoomRoutines also runs a group room webhook routine in the room', async () => {
+  const calls = [];
+  const roomSession = { id: 'group-1', dbPath: '/agents/group-1/store.db', db: { appendTranscriptEntry: (e) => calls.push(['line', e.content]) } };
+  const api = {
+    runServerScheduledAutomation: async () => 'ok',
+    runServerAutomationForEvent: async ({ agentId }) => { calls.push(['bot-event', agentId]); return 'ok'; },
+    groupChat: { isGroupAgentId: (id) => id === 'group-1', isGroupSession: (s) => s.id === 'group-1',
+      runGroupTurn: async (s) => { calls.push(['room-turn', s.id]); } },
+    sessions: { resolveBackgroundSession: async () => roomSession, activeSession: null },
+    sendPipeline: { nextTurnEpoch: () => 2 },
+    runLifecycle: { enqueueExclusiveRun: async (_id, task) => task() },
+  };
+  installGroupRoomRoutines(api);
+  await api.runServerAutomationForEvent({ agentId: IKUN, automation: { id: 'a', prompt: 'p' }, runUuid: 'u', event: {} });
+  await api.runServerAutomationForEvent({ agentId: 'group-1', automation: { id: 'h', name: 'hook', prompt: 'go' }, runUuid: 'u',
+    event: { context: 'ctx' } });
+  assert.deepEqual(calls, [['bot-event', IKUN], ['line', 'ctx\n\ngo'], ['room-turn', 'group-1']]);
+});

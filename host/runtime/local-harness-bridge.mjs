@@ -272,24 +272,32 @@ export function routineStoreFollowing(sessionOf, own) {
 }
 
 /**
- * Scheduled runs of a routine that belongs to a local group room speak in the room (runRoomRoutine);
- * every other routine keeps the existing run. Returns false when there is nothing to wrap.
+ * Runs of a routine that belongs to a local group room, on its schedule or for a webhook event, speak
+ * in the room (runRoomRoutine); every other routine keeps the existing run. Returns false when there
+ * is nothing to wrap.
  */
 export function installGroupRoomRoutines(api) {
-  const original = api?.runServerScheduledAutomation;
-  if (typeof original !== 'function' || original.__rokbotGroupRoutines) return false;
-  const run = async function runServerScheduledAutomation(args) {
-    const agentId = args?.agentId;
-    let isRoom = false;
-    try { isRoom = typeof agentId === 'string' && api.groupChat?.isGroupAgentId?.(agentId) === true; } catch {}
-    if (!isRoom) return await original.call(api, args);
-    return await withBackgroundSessionLease(api.sessions, agentId, async (session) => (
-      isLocalGroupRoom(api, session) ? await runRoomRoutine(api, session, args) : await original.call(api, args)
-    ));
-  };
-  run.__rokbotGroupRoutines = true;
-  api.runServerScheduledAutomation = run;
-  return true;
+  let wrapped = false;
+  for (const name of ['runServerScheduledAutomation', 'runServerAutomationForEvent']) {
+    const original = api?.[name];
+    if (typeof original !== 'function' || original.__rokbotGroupRoutines) continue;
+    const run = async function runGroupAwareRoutine(args) {
+      const agentId = args?.agentId;
+      let isRoom = false;
+      try { isRoom = typeof agentId === 'string' && api.groupChat?.isGroupAgentId?.(agentId) === true; } catch {}
+      if (!isRoom) return await original.call(api, args);
+      return await withBackgroundSessionLease(api.sessions, agentId, async (session) => (
+        isLocalGroupRoom(api, session)
+          ? await runRoomRoutine(api, session, { automation: args.automation, runUuid: args.runUuid,
+            ...(name === 'runServerAutomationForEvent' ? { event: args.event ?? {} } : {}) })
+          : await original.call(api, args)
+      ));
+    };
+    run.__rokbotGroupRoutines = true;
+    api[name] = run;
+    wrapped = true;
+  }
+  return wrapped;
 }
 
 const VISION_IMAGE_MIME_BY_EXT = {

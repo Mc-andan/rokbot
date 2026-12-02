@@ -249,7 +249,11 @@ async function libraryIndexForCopies(index, legacyLibraryDir, tenantLibraryDir) 
   return { ...index, files };
 }
 
-async function mergeTreeInto(srcDir, dstDir) {
+async function mergeTreeInto(
+  srcDir,
+  dstDir,
+  { conflictRoot = null, conflictStats = null, relPrefix = "", skippedLinks = null } = {},
+) {
   let entries;
   try {
     entries = await readdir(srcDir, { withFileTypes: true });
@@ -258,19 +262,42 @@ async function mergeTreeInto(srcDir, dstDir) {
     throw error;
   }
   let merged = 0;
-  await mkdir(dstDir, { recursive: true, mode: 0o700 });
   for (const entry of entries) {
-    if (/\.[a-f0-9]{16}\.tmp$/.test(entry.name)) continue;
+    if (TEMP_NAME_RE.test(entry.name)) continue;
     const src = join(srcDir, entry.name);
     const dst = join(dstDir, entry.name);
+    const nextRel = relPrefix ? join(relPrefix, entry.name) : entry.name;
     const info = await lstat(src);
-    if (info.isSymbolicLink()) continue;
+    if (info.isSymbolicLink()) {
+      if (skippedLinks) skippedLinks.push(src);
+      continue;
+    }
     if (info.isDirectory()) {
-      merged += await mergeTreeInto(src, dst);
+      merged += await mergeTreeInto(src, dst, {
+        conflictRoot,
+        conflictStats,
+        relPrefix: nextRel,
+        skippedLinks,
+      });
       continue;
     }
     if (!info.isFile()) continue;
     const dstInfo = await stat(dst).catch(() => null);
+    if (conflictRoot && dstInfo) {
+      if (dstInfo.isFile() && dstInfo.size === info.size) {
+        const [srcBytes, dstBytes] = await Promise.all([readFile(src), readFile(dst)]);
+        if (Buffer.compare(srcBytes, dstBytes) === 0) continue;
+      }
+      const conflictDst = join(conflictRoot, nextRel);
+      const conflictInfo = await stat(conflictDst).catch(() => null);
+      if (!conflictInfo || info.mtimeMs - conflictInfo.mtimeMs > COPIED_TIME_SLACK_MS) {
+        await mkdir(dirname(conflictDst), { recursive: true, mode: 0o700 });
+        await copyFilePreserving(src, conflictDst, info);
+        merged++;
+        if (conflictStats) conflictStats.count++;
+      }
+      continue;
+    }
     // An untouched copy has its source's time rounded to the millisecond, so it can read as a
     // fraction of a millisecond newer. Only a file written after that counts as changed.
     if (!dstInfo || info.mtimeMs - dstInfo.mtimeMs > COPIED_TIME_SLACK_MS) {
@@ -534,10 +561,33 @@ export class TenantStore {
     await rm(this.userHostDir(safeId), { recursive: true, force: true });
   }
 
+  async discoverTenantUserIds() {
+    const ids = new Set([this.primaryUserId]);
+    for (const parent of [join(this.hostDataDir, "tenants"), join(this.dataDir, "tenants")]) {
+      const entries = await readdir(parent, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.isDirectory() && VALID_USER_ID_RE.test(entry.name)) {
+          ids.add(entry.name);
+        }
+      }
+    }
+    for (const info of Object.values(this.store.value.botOwners ?? {})) {
+      if (typeof info?.ownerId === "string" && VALID_USER_ID_RE.test(info.ownerId)) {
+        ids.add(info.ownerId);
+      }
+    }
+    const others = [...ids].filter((id) => id !== this.primaryUserId).sort();
+    return [this.primaryUserId, ...others];
+  }
+
   async load() {
     await this.store.load();
     await this.ensureUserWorkspace(this.primaryUserId, this.defaultTenantId);
-    if (this.store.value.migration?.status !== "completed") {
+    const status = this.store.value.migration?.status ?? null;
+    if (status === "rolled_back") {
+      // Respect an explicit rollback across restarts until the operator explicitly re-migrates.
+      await this.syncOwnersMirror();
+    } else if (status !== "completed") {
       await this.migrateLegacyData();
     } else {
       // Written on every start, not only when missing: a process that died between the record and
@@ -547,7 +597,7 @@ export class TenantStore {
     return this;
   }
 
-  async migrateLegacyData() {
+  async migrateLegacyData({ mergeNewer = false } = {}) {
     const primaryUserId = this.primaryUserId;
     const defaultTenantId = this.defaultTenantId;
     await this.ensureUserWorkspace(primaryUserId, defaultTenantId);
@@ -562,31 +612,38 @@ export class TenantStore {
     }
 
     const skippedLinks = [];
-    const copiedUserMemory = await copyTreeIfMissing(
-      join(this.hostDataDir, "user-memory"),
-      this.userMemoryDir(primaryUserId),
-      [],
-      skippedLinks,
-    );
+    const legacyMemoryDir = join(this.hostDataDir, "user-memory");
+    const copiedUserMemoryCount = mergeNewer
+      ? await mergeTreeInto(legacyMemoryDir, this.userMemoryDir(primaryUserId), { skippedLinks })
+      : (await copyTreeIfMissing(legacyMemoryDir, this.userMemoryDir(primaryUserId), [], skippedLinks)).length;
 
     const legacyLibraryDir = join(this.dataDir, "library");
-    const copiedLibraryFiles = await copyTreeIfMissing(
-      legacyLibraryDir,
-      this.userLibraryDir(primaryUserId),
-      [],
-      skippedLinks,
-    );
+    const copiedLibraryFilesCount = mergeNewer
+      ? await mergeTreeInto(legacyLibraryDir, this.userLibraryDir(primaryUserId), { skippedLinks })
+      : (await copyTreeIfMissing(legacyLibraryDir, this.userLibraryDir(primaryUserId), [], skippedLinks)).length;
 
     const legacyLibraryIndex = await readJson(join(this.dataDir, "library-index.json"), null);
     const tenantLibraryIndexPath = join(this.userDataDir(primaryUserId), "library-index.json");
     const tenantLibraryIndexExists = await stat(tenantLibraryIndexPath).then(() => true, () => false);
-    if (legacyLibraryIndex && !tenantLibraryIndexExists) {
+    if (legacyLibraryIndex && (!tenantLibraryIndexExists || mergeNewer)) {
       const index = await libraryIndexForCopies(
         legacyLibraryIndex,
         legacyLibraryDir,
         this.userLibraryDir(primaryUserId),
       );
-      await writePrivate(tenantLibraryIndexPath, `${JSON.stringify(index)}\n`);
+      if (mergeNewer && tenantLibraryIndexExists) {
+        const existingIndex = await readJson(tenantLibraryIndexPath, { version: 1, files: [] });
+        const byKey = new Map();
+        for (const item of existingIndex?.files ?? []) {
+          if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+        }
+        for (const item of index?.files ?? []) {
+          if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+        }
+        await writePrivate(tenantLibraryIndexPath, `${JSON.stringify({ version: 1, files: [...byKey.values()] })}\n`);
+      } else {
+        await writePrivate(tenantLibraryIndexPath, `${JSON.stringify(index)}\n`);
+      }
     }
     if (skippedLinks.length > 0) {
       console.warn(
@@ -616,6 +673,7 @@ export class TenantStore {
         version: 1,
         status: "completed",
         migratedAt,
+        rolledBackAt: null,
         primaryUserId,
         migratedAgentIds,
       };
@@ -630,8 +688,8 @@ export class TenantStore {
         primaryUserId,
         defaultTenantId,
         migratedAgentIds,
-        copiedUserMemoryCount: copiedUserMemory.length,
-        copiedLibraryFilesCount: copiedLibraryFiles.length,
+        copiedUserMemoryCount,
+        copiedLibraryFilesCount,
         legacyPathsPreserved: true,
         // Symbolic links are not followed and stay where they were, at the legacy path.
         skippedSymbolicLinks: skippedLinks.slice(0, 200),
@@ -644,27 +702,71 @@ export class TenantStore {
 
   async rollbackMigration() {
     const primaryUserId = this.primaryUserId;
-    const mergedMemory = await mergeTreeInto(
-      this.userMemoryDir(primaryUserId),
-      join(this.hostDataDir, "user-memory"),
-    );
-    const mergedLibrary = await mergeTreeInto(
-      this.userLibraryDir(primaryUserId),
-      join(this.dataDir, "library"),
-    );
+    const userIds = await this.discoverTenantUserIds();
+    const legacyMemoryDir = join(this.hostDataDir, "user-memory");
+    const legacyLibraryDir = join(this.dataDir, "library");
+    const legacyNotesDir = join(this.dataDir, "notes");
+    const legacyIndexPath = join(this.dataDir, "library-index.json");
 
-    const tenantLibraryIndex = await readJson(join(this.userDataDir(primaryUserId), "library-index.json"), null);
-    if (tenantLibraryIndex) {
-      const legacyIndexPath = join(this.dataDir, "library-index.json");
-      const legacyIndex = await readJson(legacyIndexPath, { version: 1, files: [] });
-      const byKey = new Map();
-      for (const item of legacyIndex.files ?? []) {
-        if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+    let mergedMemoryTotal = 0;
+    let mergedLibraryTotal = 0;
+    let mergedNotesTotal = 0;
+    const users = [];
+
+    const legacyIndex = await readJson(legacyIndexPath, { version: 1, files: [] });
+    const indexByKey = new Map();
+    for (const item of legacyIndex.files ?? []) {
+      if (item?.agentId && item?.name) indexByKey.set(`${item.agentId}\0${item.name}`, item);
+    }
+    let indexChanged = false;
+
+    for (const uid of userIds) {
+      const isPrimary = uid === primaryUserId;
+      const conflictStats = { count: 0 };
+      const mergedMemoryFiles = await mergeTreeInto(
+        this.userMemoryDir(uid),
+        legacyMemoryDir,
+        isPrimary
+          ? {}
+          : { conflictRoot: join(legacyMemoryDir, `merged-from-${uid}`), conflictStats },
+      );
+      const mergedLibraryFiles = await mergeTreeInto(
+        this.userLibraryDir(uid),
+        legacyLibraryDir,
+      );
+      const mergedNotesFiles = await mergeTreeInto(
+        join(this.userDataDir(uid), "notes"),
+        legacyNotesDir,
+        isPrimary
+          ? {}
+          : { conflictRoot: join(legacyNotesDir, `merged-from-${uid}`), conflictStats },
+      );
+
+      const tenantLibraryIndex = await readJson(join(this.userDataDir(uid), "library-index.json"), null);
+      if (tenantLibraryIndex) {
+        for (const item of tenantLibraryIndex.files ?? []) {
+          if (item?.agentId && item?.name) {
+            indexByKey.set(`${item.agentId}\0${item.name}`, item);
+            indexChanged = true;
+          }
+        }
       }
-      for (const item of tenantLibraryIndex.files ?? []) {
-        if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
-      }
-      await writePrivate(legacyIndexPath, `${JSON.stringify({ version: 1, files: [...byKey.values()] })}\n`);
+
+      mergedMemoryTotal += mergedMemoryFiles;
+      mergedLibraryTotal += mergedLibraryFiles;
+      mergedNotesTotal += mergedNotesFiles;
+      users.push({
+        userId: uid,
+        isPrimary,
+        mergedMemoryFiles,
+        mergedLibraryFiles,
+        mergedNotesFiles,
+        conflictFiles: conflictStats.count,
+      });
+    }
+
+    if (indexChanged) {
+      await writePrivate(legacyIndexPath, `${JSON.stringify({ version: 1, files: [...indexByKey.values()] })}\n`);
     }
 
     // user-profile.json is left alone: it is the primary user's live profile on both versions, and
@@ -687,16 +789,20 @@ export class TenantStore {
         version: 1,
         status: "rolled_back",
         rolledBackAt,
-        mergedMemoryFiles: mergedMemory,
-        mergedLibraryFiles: mergedLibrary,
+        mergedMemoryFiles: mergedMemoryTotal,
+        mergedLibraryFiles: mergedLibraryTotal,
+        mergedNotesFiles: mergedNotesTotal,
+        users,
       }, null, 2)}\n`,
     );
     await this.syncOwnersMirror();
     return {
       status: "rolled_back",
       rolledBackAt,
-      mergedMemoryFiles: mergedMemory,
-      mergedLibraryFiles: mergedLibrary,
+      mergedMemoryFiles: mergedMemoryTotal,
+      mergedLibraryFiles: mergedLibraryTotal,
+      mergedNotesFiles: mergedNotesTotal,
+      users,
     };
   }
 }

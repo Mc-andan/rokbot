@@ -16,7 +16,18 @@ const exec = promisify(execFile);
 const tool = fileURLToPath(new URL('../tools/host-tenant.mjs', import.meta.url));
 
 async function run(dataDir, ...args) {
-  const { stdout } = await exec(process.execPath, [tool, ...args, '--data-dir', dataDir], { timeout: 15_000 });
+  const env = { ...process.env };
+  delete env.ROKBOT_HOST_DATA_DIR;
+  delete env.GROKBOT_HOST_DATA_DIR;
+  delete env.ROKBOT_STATE_DIR;
+  delete env.GROKBOT_STATE_DIR;
+  const { stdout } = await exec(process.execPath, [tool, ...args, '--data-dir', dataDir], { timeout: 15_000, env });
+  return JSON.parse(stdout);
+}
+
+async function runWithEnv(dataDir, envOverrides, ...args) {
+  const env = { ...process.env, ...envOverrides };
+  const { stdout } = await exec(process.execPath, [tool, ...args, '--data-dir', dataDir], { timeout: 15_000, env });
   return JSON.parse(stdout);
 }
 
@@ -95,4 +106,60 @@ test('rollback is idempotent', async (t) => {
 test('unknown subcommand exits non-zero', async (t) => {
   const dir = await tmp(t);
   await assert.rejects(exec(process.execPath, [tool, 'bogus', '--data-dir', dir], { timeout: 15_000 }), /未知命令/);
+});
+
+test('openStore honours ROKBOT_HOST_DATA_DIR, ROKBOT_STATE_DIR, --host-data-dir and runtime auto-detect', async (t) => {
+  for (const mode of ['env', 'state', 'flag', 'autodetect']) {
+    const dir = await tmp(t);
+    const runtimeHostData = path.join(dir, 'runtime', 'host-data');
+    await mkdir(path.join(runtimeHostData, 'agents', 'bot-img1'), { recursive: true });
+    await writeFile(path.join(runtimeHostData, 'agents', 'bot-img1', 'meta.json'), '{}');
+    await mkdir(path.join(runtimeHostData, 'user-memory'), { recursive: true });
+    await writeFile(path.join(runtimeHostData, 'user-memory', 'legacy.txt'), 'old\n');
+    await new TenantStore(dir, { hostDataDir: runtimeHostData }).load();
+
+    // Seed post-migration files for both default and a member user.
+    await writeFile(path.join(runtimeHostData, 'tenants', 'default', 'user-memory', 'new-default.txt'), 'new default\n');
+    await mkdir(path.join(runtimeHostData, 'tenants', 'u_member1', 'user-memory'), { recursive: true });
+    await writeFile(path.join(runtimeHostData, 'tenants', 'u_member1', 'user-memory', 'member.txt'), 'member data\n');
+
+    let result;
+    if (mode === 'env') {
+      result = await runWithEnv(dir, { ROKBOT_HOST_DATA_DIR: runtimeHostData }, 'rollback');
+    } else if (mode === 'state') {
+      result = await runWithEnv(dir, { ROKBOT_STATE_DIR: path.join(dir, 'runtime') }, 'rollback');
+    } else if (mode === 'flag') {
+      result = await run(dir, 'rollback', '--host-data-dir', runtimeHostData);
+    } else {
+      result = await run(dir, 'rollback');
+    }
+
+    assert.equal(result.hostDataDir, runtimeHostData, mode);
+    assert.equal(result.status, 'rolled_back', mode);
+    assert.equal(result.mergedMemoryFiles, 2, mode);
+    assert.equal(result.users.length, 2, mode);
+    assert.equal(await readFile(path.join(runtimeHostData, 'user-memory', 'new-default.txt'), 'utf8'), 'new default\n');
+    assert.equal(await readFile(path.join(runtimeHostData, 'user-memory', 'member.txt'), 'utf8'), 'member data\n');
+  }
+});
+
+test('migrate explicitly re-migrates a rolled_back store and is idempotent when completed', async (t) => {
+  const dir = await tmp(t);
+  await seedMigrated(dir, { memory: 'initial\n' });
+  await run(dir, 'rollback');
+  await writeFile(path.join(dir, 'host-data', 'user-memory', 'while-down.txt'), 'written while rolled back\n');
+
+  const migrated = await run(dir, 'migrate');
+  assert.equal(migrated.status, 'completed');
+  assert.equal(migrated.previousStatus, 'rolled_back');
+  assert.equal(migrated.alreadyCompleted, false);
+  assert.ok(migrated.migratedAt);
+  assert.equal(
+    await readFile(path.join(dir, 'host-data', 'tenants', 'default', 'user-memory', 'while-down.txt'), 'utf8'),
+    'written while rolled back\n',
+  );
+
+  const second = await run(dir, 'migrate');
+  assert.equal(second.status, 'completed');
+  assert.equal(second.alreadyCompleted, true);
 });

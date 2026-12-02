@@ -95,3 +95,163 @@ test('two users get running boxes on separate networks with their own memory cap
     assert.throws(() => execFileSync('docker', ['inspect', name], { stdio: 'ignore', timeout: 8000 }));
   }
 });
+
+test('shared mode reuses one container across users with kernel-enforced 0711/0700 per-UID directory isolation', { skip }, async (t) => {
+  const suffix = `${process.pid}-${Date.now()}-shared`;
+  const containerPrefix = `rbprobe-box-${suffix}`;
+  const networkPrefix = `rbprobe-net-${suffix}`;
+  const manager = new TenantBoxManager({
+    tenants: null,
+    boxImage: IMAGE,
+    containerPrefix,
+    networkPrefix,
+    tenantBox: {
+      mode: 'shared',
+      shared: {
+        image: IMAGE,
+        cpuLimit: 2,
+        memoryMb: 2048,
+        idleStopMinutes: 30,
+      },
+    },
+  });
+  t.after(async () => {
+    await manager.stopSharedBox({ removeNetwork: true, removeVolume: true }).catch(() => {});
+  });
+
+  const alice = await manager.ensureBox('alice');
+  const bob = await manager.ensureBox('bob');
+  assert.equal(alice.effectiveMode, 'shared');
+  assert.equal(bob.effectiveMode, 'shared');
+  assert.equal(alice.state, 'running');
+  assert.equal(bob.state, 'running');
+  assert.equal(alice.containerName, `${containerPrefix}-shared`);
+  assert.equal(bob.containerName, `${containerPrefix}-shared`);
+  assert.notEqual(alice.isolation.uid, bob.isolation.uid);
+
+  // Only one shared container exists for this prefix.
+  const psLines = execFileSync(
+    'docker',
+    ['ps', '--filter', `name=^/${containerPrefix}-shared$`, '--format', '{{.Names}}'],
+    { encoding: 'utf8', timeout: 8000 },
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+  assert.deepEqual(psLines, [`${containerPrefix}-shared`]);
+
+  const info = JSON.parse(
+    execFileSync('docker', ['inspect', `${containerPrefix}-shared`], { encoding: 'utf8', timeout: 8000 }),
+  )[0];
+  assert.equal(info.State.Running, true);
+  assert.equal(info.HostConfig.NanoCpus, 2 * 1e9);
+  assert.equal(info.HostConfig.Memory, 2048 * 1024 * 1024);
+  assert.equal(info.Config.Labels['rokbot.mode'], 'shared');
+  assert.ok(info.Mounts.some((m) => m.Destination === '/data/users'));
+
+  // Real POSIX filesystem isolation proof inside the running shared container.
+  const aliceCtx = manager.sharedUserContext('alice');
+  const bobCtx = manager.sharedUserContext('bob');
+
+  execFileSync(
+    'docker',
+    [...aliceCtx.execPrefix, 'sh', '-c', 'printf "alice-secret" > secret.txt && cat secret.txt'],
+    { encoding: 'utf8', timeout: 8000 },
+  );
+  const aliceRead = execFileSync(
+    'docker',
+    [...aliceCtx.execPrefix, 'sh', '-c', 'cat /data/users/alice/secret.txt'],
+    { encoding: 'utf8', timeout: 8000 },
+  ).trim();
+  assert.equal(aliceRead, 'alice-secret');
+
+  // Bob cannot read Alice's file nor list /data/users (0711 root + 0700 per-user dir).
+  assert.throws(() =>
+    execFileSync('docker', [...bobCtx.execPrefix, 'sh', '-c', 'cat /data/users/alice/secret.txt'], {
+      stdio: 'ignore',
+      timeout: 8000,
+    }),
+  );
+  assert.throws(() =>
+    execFileSync('docker', [...bobCtx.execPrefix, 'sh', '-c', 'ls /data/users'], {
+      stdio: 'ignore',
+      timeout: 8000,
+    }),
+  );
+
+  // Bob can write and read inside his own workdir.
+  const bobOut = execFileSync(
+    'docker',
+    [...bobCtx.execPrefix, 'sh', '-c', 'printf "bob-ok" > note.txt && cat note.txt'],
+    { encoding: 'utf8', timeout: 8000 },
+  ).trim();
+  assert.equal(bobOut, 'bob-ok');
+
+  // Mode switch cleans up the shared container and network.
+  const tr = await manager.applySettings({ mode: 'per-user' });
+  assert.equal(tr.modeChanged, true);
+  assert.ok(tr.stoppedContainers.includes(`${containerPrefix}-shared`));
+  assert.throws(() =>
+    execFileSync('docker', ['inspect', `${containerPrefix}-shared`], { stdio: 'ignore', timeout: 8000 }),
+  );
+  await manager.stopSharedBox({ removeNetwork: true, removeVolume: true });
+});
+
+test('advanced mode enforces local-docker pool maxContainers, perUserOverrides high quota, and FIFO queue promotion', { skip }, async (t) => {
+  const suffix = `${process.pid}-${Date.now()}-adv`;
+  const containerPrefix = `rbprobe-box-${suffix}`;
+  const networkPrefix = `rbprobe-net-${suffix}`;
+  const manager = new TenantBoxManager({
+    tenants: null,
+    boxImage: IMAGE,
+    containerPrefix,
+    networkPrefix,
+    tenantBox: {
+      mode: 'advanced',
+      advanced: {
+        provider: 'local-docker',
+        externalUrl: null,
+        pool: { maxContainers: 2, defaultPreset: 'standard' },
+        perUserOverrides: { bob: 'high' },
+      },
+    },
+  });
+  t.after(async () => {
+    await manager.stopBox('alice', { removeNetwork: true }).catch(() => {});
+    await manager.stopBox('bob', { removeNetwork: true }).catch(() => {});
+    await manager.stopBox('carol', { removeNetwork: true }).catch(() => {});
+  });
+
+  const alice = await manager.ensureBox('alice');
+  const bob = await manager.ensureBox('bob');
+  const carol = await manager.ensureBox('carol');
+  assert.equal(alice.state, 'running');
+  assert.equal(bob.state, 'running');
+  assert.equal(carol.state, 'queued');
+  assert.equal(carol.queue.position, 1);
+
+  const inspect = (name) =>
+    JSON.parse(execFileSync('docker', ['inspect', name], { encoding: 'utf8', timeout: 8000 }))[0];
+
+  const aInfo = inspect(`${containerPrefix}-alice`);
+  const bInfo = inspect(`${containerPrefix}-bob`);
+  assert.equal(aInfo.HostConfig.NanoCpus, 2 * 1e9);
+  assert.equal(aInfo.HostConfig.Memory, 4096 * 1024 * 1024);
+  assert.equal(bInfo.HostConfig.NanoCpus, 4 * 1e9);
+  assert.equal(bInfo.HostConfig.Memory, 8192 * 1024 * 1024);
+  assert.throws(() =>
+    execFileSync('docker', ['inspect', `${containerPrefix}-carol`], { stdio: 'ignore', timeout: 8000 }),
+  );
+
+  // Stopping alice automatically promotes carol from the queue to a running container.
+  await manager.stopBox('alice', { removeNetwork: true });
+  const carolAfter = manager.statusForUser('carol');
+  assert.equal(carolAfter.state, 'running');
+  const cInfo = inspect(`${containerPrefix}-carol`);
+  assert.equal(cInfo.State.Running, true);
+  assert.equal(cInfo.HostConfig.NanoCpus, 2 * 1e9);
+  assert.equal(cInfo.HostConfig.Memory, 4096 * 1024 * 1024);
+
+  await manager.stopBox('bob', { removeNetwork: true });
+  await manager.stopBox('carol', { removeNetwork: true });
+});

@@ -67,14 +67,57 @@ rokbot tenants migrate [-y] [--json]   # 显式重新迁移（在 rolled_back �
 - **重启同一新版 Host 会尊重 `rolled_back` 状态，不会自动重新迁移**；只有显式执行 `rokbot tenants migrate`（或源码模式执行 `node host/tools/host-tenant.mjs migrate`）时才会重新迁回 `completed` 并把回滚期间写入旧路径的数据合并回 `tenants/default/`。
 - 源码模式（或手动执行工具）请传对两个目录根：`ROKBOT_DATA_DIR` 与 `ROKBOT_HOST_DATA_DIR`（或 `--data-dir` 与 `--host-data-dir`，工具也会自动回退读取 `ROKBOT_STATE_DIR` 或探测 `<dataDir>/runtime/host-data`）。
 
-## 每用户执行容器（box）
+## 多用户 Box 分配模式（三档可配置）
 
-每个用户按需拿到自己的执行桌面容器，平时不预启动，空闲后自动停：
+Host 支持在配置文件（`tenants.json` 的 `tenantBox` 字段）及管理后台「用户」页实时配置和切换 Box 分配模式，老配置缺省 `tenantBox` 时自动回填默认 `per-user`（无需重启 Host 即可生效）：
 
-- 每个用户一个独立 Docker 网络，一个用户的容器在网络上碰不到另一个用户的容器；
-- 所有用户共用 Host 配置的同一张 box 镜像（由 `.env` 的 `ROKBOT_BOX_IMAGE` 传入 Host 容器），不接受用户自定义镜像；
-- 资源配额默认 2 vCPU / 4 GB，可选 4 vCPU / 8 GB，在「用户」页按用户设置；
-- 在「用户」页可以查看每个用户 box 的状态（未启动 / 启动中 / 运行中 / 启动失败 / 已禁用，以及端口或地址与最近报错）、一键启动（`/admin/api/users/<id>/box/start`）或停止（`/admin/api/users/<id>/box/stop`）；**停止 box 和删除用户都会清理其容器与对应的独立 Docker 网络**。
+```jsonc
+{
+  "tenantBox": {
+    "mode": "per-user",
+    "shared": {
+      "image": "rokbot-box:latest",
+      "cpuLimit": 4,
+      "memoryMb": 8192,
+      "idleStopMinutes": 60
+    },
+    "perUser": {
+      "defaultPreset": "standard",
+      "maxRunning": 8
+    },
+    "advanced": {
+      "provider": "local-docker",
+      "externalUrl": null,
+      "pool": { "maxContainers": 8, "defaultPreset": "standard" },
+      "perUserOverrides": {}
+    }
+  }
+}
+```
+
+### 三档语义说明
+
+1. **`shared`（共享模式 / 穷鬼版）**：
+   - 全 Host 只运行一个固定名字的容器（如 `rokbot-tenant-box-shared`），所有用户共用该容器，空闲超时按整个共享容器回收。
+   - **文件系统隔离方案与原因**：采用 **Docker 命名卷（`/data/users`）+ `0711` 根目录 + 确定性非 root POSIX UID（`20000–59999`）+ `0700` 每用户工作目录（`/data/users/<userId>`）+ 按请求注入 `--user <uid>:<uid> -w /data/users/<userId>`**。之所以不采用宿主机 bind mount，是因为 macOS Docker Desktop (VirtioFS) 等挂载层会忽略或改写容器内 `chown`/`chmod`；而命名卷由 Linux 内核 ext4 原生强制执行 POSIX 权限——用户不仅 `cat` 不到别人文件，连 `ls /data/users` 也因 `0711` 被内核直接拒绝（`Permission denied`）。相比单纯 `-w` 切换 workdir，即使进程执行 `cd ..` 或绝对路径访问也无法越界。
+   - 边界说明：共享模式下同一容器内共享进程命名空间与外网出口，强容器/网络隔离场景请使用 `per-user` 或 `advanced`。
+
+2. **`per-user`（每用户独立模式，默认）**：
+   - 每个用户按需拉起独立容器与独立 Docker bridge 网络，平时不预启动、空闲后自动停，一个用户的容器在网络上碰不到另一个用户的容器；
+   - 所有用户共用 Host 配置的同一张 box 镜像（由 `.env` 的 `ROKBOT_BOX_IMAGE` 传入 Host 容器），不接受用户自定义镜像；
+   - 默认配额（`perUser.defaultPreset`：`standard` 2核4G / `high` 4核8G）与最大并发容器数（`perUser.maxRunning`）可在 Host 配置中调整，也可在「用户」页按用户覆盖。
+   - 在「用户」页可以查看每个用户 box 的状态（未启动 / 启动中 / 运行中 / 启动失败 / 已禁用，以及端口或地址与最近报错）、一键启动（`/admin/api/users/<id>/box/start`）或停止（`/admin/api/users/<id>/box/stop`）；**停止 box 和删除用户都会清理其容器与对应的独立 Docker 网络**。
+
+3. **`advanced`（进阶模式）**：
+   - 支持 `provider=local-docker`（本地 Docker 池）与 `provider=external`（外部 Box 管理服务 `externalUrl` / `ROKBOT_BOX_MANAGER_URL`）两种后端；
+   - 支持 `perUserOverrides` 按用户覆盖配额规格（如 `"u_alice": "high"`）或指定独立主机（`{"preset": "high", "dedicatedHost": "https://..."}`）；
+   - 当活跃容器达到 `pool.maxContainers` 上限时，新请求不再直接报错，而是进入 **FIFO 排队状态**（`HTTP 202` + `state: "queued"` 与队列序号），待已有容器停止或空闲回收后自动按序拉起。
+
+### 管理接口与后台交互
+
+- `GET / PUT /admin/api/tenant-settings`：读写 `tenantBox` 配置，切换模式时立即清理旧模式遗留的容器与独立网络（例如切到 `shared` 时立即停掉所有每用户容器；切离 `shared` 时停掉共享容器）。
+- `GET /admin/api/users`：每个用户的 `box` 状态对象附带 `effectiveMode`、`provider` 与排队信息 `queue`。
+- 后台「用户」页顶部展示当前模式、活跃/排队统计以及运行环境可用性提示，切换模式或执行提供方会弹出二次确认并写明清理影响，确认后立即生效。
 
 ### 镜像模式下 `box/start` 的真实前提
 

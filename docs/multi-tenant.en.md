@@ -67,14 +67,57 @@ Observed behavior:
 - **Restarting the same multi-tenant Host respects `rolled_back`** and does NOT automatically re-migrate. Run `rokbot tenants migrate` explicitly (or `node host/tools/host-tenant.mjs migrate` in source mode) when you are ready to switch back to multi-tenant mode; files written to legacy paths while rolled back are merged forward into `tenants/default/`.
 - In source mode (or when invoking `host/tools/host-tenant.mjs` directly), pass both directory roots via `ROKBOT_DATA_DIR` / `ROKBOT_HOST_DATA_DIR` (or `--data-dir` / `--host-data-dir`; the tool also checks `ROKBOT_STATE_DIR` and auto-detects `<dataDir>/runtime/host-data`).
 
-## Per-user execution containers (boxes)
+## Configurable box allocation modes (3 tiers)
 
-Each user gets their own execution desktop container on demand; it is never pre-started and stops automatically when idle:
+The Host supports three box allocation modes configurable in `tenants.json` (`tenantBox`) and the admin console **Users** page. Legacy stores without `tenantBox` automatically backfill the safe `per-user` default without restarting the Host:
 
-- one Docker network per user, so one user's container cannot reach another's over the network;
-- every user's box runs the single box image configured on the Host (`ROKBOT_BOX_IMAGE` forwarded from `.env` into the `host` container); per-user custom images are not accepted;
-- the resource quota defaults to 2 vCPU / 4 GB, optionally 4 vCPU / 8 GB, set per user on the Users page;
-- the Users page shows each user's box status (not started / starting / running / failed / disabled, endpoint/port and last error), lets you start (`/admin/api/users/<id>/box/start`) or stop (`/admin/api/users/<id>/box/stop`) it with one click, and **both `box/stop` and deleting a user stop the container and remove its isolated Docker network**.
+```jsonc
+{
+  "tenantBox": {
+    "mode": "per-user",
+    "shared": {
+      "image": "rokbot-box:latest",
+      "cpuLimit": 4,
+      "memoryMb": 8192,
+      "idleStopMinutes": 60
+    },
+    "perUser": {
+      "defaultPreset": "standard",
+      "maxRunning": 8
+    },
+    "advanced": {
+      "provider": "local-docker",
+      "externalUrl": null,
+      "pool": { "maxContainers": 8, "defaultPreset": "standard" },
+      "perUserOverrides": {}
+    }
+  }
+}
+```
+
+### Mode semantics
+
+1. **`shared` (single shared container)**:
+   - Runs a single named container (`rokbot-tenant-box-shared`) shared across all users; idle reclamation stops the shared container as a whole.
+   - **Filesystem isolation & rationale**: Uses a **Docker named volume (`/data/users`) + `0711` root directory + deterministic non-root POSIX UID/GID (`20000–59999`) + `0700` per-user directory (`/data/users/<userId>`) + per-request `--user <uid>:<uid> -w /data/users/<userId>`**. A named volume is chosen over host bind mounts because macOS Docker Desktop (VirtioFS) and similar bind layers can override container `chown`/`chmod`; on a named volume, Linux ext4 enforces POSIX permissions in-kernel so another user gets `Permission denied` on both `cat /data/users/<other>/...` and `ls /data/users` (cannot enumerate sibling users).
+   - Security boundary: shared mode shares one container network/kernel namespace; choose `per-user` or `advanced` for container-level and network-level isolation.
+
+2. **`per-user` (default)**:
+   - Launches one on-demand container and one dedicated Docker bridge network per user; it is never pre-started and stops automatically when idle;
+   - Every user's box runs the single box image configured on the Host (`ROKBOT_BOX_IMAGE` forwarded from `.env` into the `host` container); per-user custom images are not accepted;
+   - `perUser.defaultPreset` (`standard` 2 vCPU / 4 GB or `high` 4 vCPU / 8 GB) and `perUser.maxRunning` are configurable, and quotas can also be overridden per user on the Users page;
+   - The Users page shows each user's box status (not started / starting / running / failed / disabled, endpoint/port and last error), lets you start (`/admin/api/users/<id>/box/start`) or stop (`/admin/api/users/<id>/box/stop`) it with one click, and **both `box/stop` and deleting a user stop the container and remove its isolated Docker network**.
+
+3. **`advanced`**:
+   - Supports `provider=local-docker` and `provider=external` (`externalUrl` / `ROKBOT_BOX_MANAGER_URL`);
+   - Supports `perUserOverrides` to upgrade a user's preset (`"high"`) or route them to a `dedicatedHost` (`{"preset": "high", "dedicatedHost": "https://..."}`);
+   - When active containers reach `pool.maxContainers`, new start requests enter a **FIFO queue** (`HTTP 202` with `state: "queued"` and queue position) and are promoted automatically as slots open.
+
+### Admin API & Console UI
+
+- `GET / PUT /admin/api/tenant-settings`: reads and updates `tenantBox`; mode transitions immediately stop legacy containers and remove stale networks without restarting the Host.
+- `GET /admin/api/users`: each user's `box` object includes `effectiveMode`, `provider`, and `queue` status.
+- The admin **Users** page displays the active mode banner and runtime availability banner at the top and requires secondary confirmation explaining the container cleanup impact before switching modes.
 
 ### Prerequisites for `box/start` in image mode
 

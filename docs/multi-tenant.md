@@ -2,61 +2,89 @@
 
 一台 Host 可以让多个人共用：管理员管 Host，普通用户（成员）只用自己名下的 Bot。每个人的 Bot、记忆、笔记、资料库、画布、设备和会话互相看不到，对方的资源与不存在的资源同样返回 404。本文说明怎么开、怎么用，以及目前还做不到的事。
 
-> 这是**阶段一**。每用户独立的执行容器（box）已经落地，但 Host 级连接器凭据、配置备份、自动审批仍然是全 Host 共用，见文末「已知局限」。
+> 遇到具体报错（例如容器内启停每用户 Box 返回 503、回滚记忆合并为 0、成员登录被拒等），见[多用户排障手册](multi-tenant-troubleshooting.md)。
 
 ## 角色
 
 | 角色 | 能做什么 |
 | --- | --- |
 | 管理员（`admin`） | 登录管理页；增删改用户、改角色、禁用启用、签发配对码、改密码；读写所有 Host 级配置；看全 Host 的用量报表 |
-| 普通用户（`member`） | **不能登录管理页**（拿到 403，不建立会话）；用自己的用户名密码或管理员签发的配对码登录客户端和网页版；只管自己名下的 Bot、记忆、笔记、资料库、画布、设备；Host 级配置只能经客户端只读读取 |
+| 普通用户（`member`） | **不能登录管理页**（拿到 403，不建立会话；页面会给出明确提示并指向网页版/客户端登录入口 `/web/login`）；用自己的用户名密码或管理员签发的配对码登录客户端和网页版；只管自己名下的 Bot、记忆、笔记、资料库、画布、设备；Host 级配置（如 `POST /api/getHostSettings`）只能经客户端只读读取，个人时区与 `displayName` 可改；**`GET`/`PUT /local/model` 对普通用户直接返回 403**（而非只读 200） |
 
 管理员除了主管理员（`id: default`）外可以有多名；管理员不能禁用或降级自己当前登录的账号，也不能移除最后一名管理员。
 
 ## 添加用户
 
-两种方式，都需要管理员登录管理页（「用户」页）。
+两种方式，都需要管理员登录管理页（「账号与系统 → 用户」页）。
 
 1. **管理员直接建号**：「用户」页新建，填用户名和密码。不填角色的默认是成员。建号时会一并建立该用户的目录，失败会回滚，不会留下没有工作目录的账号。
-2. **邀请链接自助注册**：「用户」页生成一条邀请链接（单次有效，可吊销）。把链接发给对方，对方打开公开落地页（`/invite/<token>`）自己设用户名和密码完成注册。链接用过一次即失效。
+2. **邀请链接自助注册**：「用户」页生成一条邀请链接（单次有效，可吊销）。把链接发给对方，对方打开公开落地页（`/invite/<token>`）自己设用户名和密码完成注册。链接用过一次即失效（再次访问 `/api/public/invites/<token>` 返回 410 Gone）。
 
 成员登录后不能自己改 Host 后台的东西，但可以**改自己的密码**（客户端 / 网页版的账号设置里）。管理员也能替任何用户重置密码或签发配对码——反过来，这也意味着管理员能以该用户身份登录，这是目前成员入门的主要途径。
 
 ## 数据隔离
 
-- Bot 的归属记录在 `tenants.json`，并镜像到 `host-data/tenants/bot-owners.json` 给 Bot 运行时读取（运行时靠它决定用哪个用户的记忆目录）。
-- 每个用户的数据在 `tenants/<用户 id>/` 下：记忆（`user-memory/`）、资料库（`library/`）、笔记（`notes/`）。主管理员（`default`）的个人资料仍在 `user-profile.json`。
-- 网关的每个入口都按 Bot 归属校验：成员的 Bot 读不到、写不到别人的 Bot（转录、改名、回滚对话、删除、附加文件、群聊、发消息）；`/events` 推送按频道和 Bot 过滤；成员的连接器状态检查不再会替别人发起 OAuth 授权。
-- 他人的资源和不存在的东西返回同一个 404，Host 级写操作对成员返回 403。
+多租户数据分布在两套目录根下（不要混为一谈）：
+
+- **`ROKBOT_DATA_DIR`（容器内默认 `/data`）**：
+  - 账户与归属元数据：`/data/tenants.json`、`/data/tenants-migration.json`
+  - 每个用户的资料库与配置：`/data/tenants/<用户 id>/library/`、`/data/tenants/<用户 id>/library-index.json`、`/data/tenants/<用户 id>/profile.json`（主管理员 `default` 的个人资料仍在 `/data/user-profile.json`）
+  - 成员笔记：`/data/tenants/<用户 id>/notes/`（主管理员 `default` 的笔记仍在 `/data/notes/`）
+- **`ROKBOT_HOST_DATA_DIR`（镜像部署默认 `/data/runtime/host-data`，裸源码部署默认 `<dataDir>/host-data`）**：
+  - 运行时归属镜像：`<ROKBOT_HOST_DATA_DIR>/tenants/bot-owners.json`（镜像内即 `/data/runtime/host-data/tenants/bot-owners.json`，运行时靠它决定 Bot 读取哪个用户的记忆目录）
+  - 每个用户的记忆与工作区：`<ROKBOT_HOST_DATA_DIR>/tenants/<用户 id>/user-memory/`、`<ROKBOT_HOST_DATA_DIR>/tenants/<用户 id>/box-workspace/`
+
+网关与本地路由按 Bot 归属校验：
+
+- 成员读不到、写不到别人的 Bot（转录、改名、回滚对话、删除、附加文件、群聊、发消息）；`/events` 推送按频道和 Bot 过滤；成员的连接器状态检查不再会替别人发起 OAuth 授权。
+- 他人的资源和不存在的东西返回同一个 404，路径穿越返回 400 / 403 / 409，Host 级写操作（以及 `/local/model` 读写）对成员返回 403。
 
 ## 升级与迁移
 
 第一次启动多用户版本时，Host 会把存量数据迁移到主管理员名下：
 
 - `agents/*` 记为主管理员名下；
-- `user-memory/`、`library/`、`library-index.json` 原子拷贝到 `tenants/default/`，原文件保留，保留修改时间；符号链接不跟随，并记进 `tenants-migration.json`。
+- `<ROKBOT_HOST_DATA_DIR>/user-memory/` 原子拷贝到 `<ROKBOT_HOST_DATA_DIR>/tenants/default/user-memory/`；
+- `<ROKBOT_DATA_DIR>/library/`、`library-index.json` 原子拷贝到 `<ROKBOT_DATA_DIR>/tenants/default/`；原文件保留，保留修改时间；符号链接不跟随，并记进 `tenants-migration.json`。
 
 迁移是幂等的，重复启动不会重复拷贝。
 
-### 回滚
+### 回滚与重新迁移
 
 升级之后如果想退回旧版本，除了切回旧镜像（`rokbot rollback`），还可以先把多用户数据合并回旧路径：
 
 ```bash
-rokbot tenants status      # 查看迁移状态：completed / rolled_back / pending
-rokbot tenants rollback    # 把各用户数据合并回旧路径，并标记为 rolled_back
+rokbot tenants status [--json]      # 查看迁移状态：completed / rolled_back / pending
+rokbot tenants rollback [-y] [--json]  # 把所有用户的数据合并回旧路径，并标记为 rolled_back
+rokbot tenants migrate [-y] [--json]   # 显式重新迁移（在 rolled_back 后恢复多租户模式时使用）
 ```
 
-`tenants rollback` 会先停 Host，用同一镜像的临时容器完成合并，再启回来；各用户的数据仍保留在 `tenants/<id>/`，没有删除，再次升级会自动重新迁移（源码模式下直接在 Host 上运行 `node host/tools/host-tenant.mjs rollback`）。
+实际行为说明：
+
+- `rokbot tenants rollback` 会先停 Host，用同一镜像的临时容器完成合并，再启回来；输出会逐个列出**每个用户**合并回旧路径的记忆、资料库和笔记文件数。
+- 对非主用户与主管理员重名的记忆或笔记文件，回滚不会覆盖主管理员文件，而是写入 `merged-from-<用户 id>/` 子目录。
+- 各用户的数据仍保留在 `tenants/<id>/` 下，没有删除。
+- **重启同一新版 Host 会尊重 `rolled_back` 状态，不会自动重新迁移**；只有显式执行 `rokbot tenants migrate`（或源码模式执行 `node host/tools/host-tenant.mjs migrate`）时才会重新迁回 `completed` 并把回滚期间写入旧路径的数据合并回 `tenants/default/`。
+- 源码模式（或手动执行工具）请传对两个目录根：`ROKBOT_DATA_DIR` 与 `ROKBOT_HOST_DATA_DIR`（或 `--data-dir` 与 `--host-data-dir`，工具也会自动回退读取 `ROKBOT_STATE_DIR` 或探测 `<dataDir>/runtime/host-data`）。
 
 ## 每用户执行容器（box）
 
 每个用户按需拿到自己的执行桌面容器，平时不预启动，空闲后自动停：
 
 - 每个用户一个独立 Docker 网络，一个用户的容器在网络上碰不到另一个用户的容器；
-- 所有用户共用 Host 配置的同一张 box 镜像，不接受用户自定义镜像；
+- 所有用户共用 Host 配置的同一张 box 镜像（由 `.env` 的 `ROKBOT_BOX_IMAGE` 传入 Host 容器），不接受用户自定义镜像；
 - 资源配额默认 2 vCPU / 4 GB，可选 4 vCPU / 8 GB，在「用户」页按用户设置；
-- 在「用户」页可以查看每个用户 box 的状态、手动启动（`/admin/api/users/<id>/box/start`）或停止；删除用户会连带停掉其 box 并清理网络。
+- 在「用户」页可以查看每个用户 box 的状态（未启动 / 启动中 / 运行中 / 启动失败 / 已禁用，以及端口或地址与最近报错）、一键启动（`/admin/api/users/<id>/box/start`）或停止（`/admin/api/users/<id>/box/stop`）；**停止 box 和删除用户都会清理其容器与对应的独立 Docker 网络**。
+
+### 镜像模式下 `box/start` 的真实前提
+
+标准镜像部署的 `host` 容器默认启用了安全加固（`cap_drop: ALL`、`no-new-privileges:true`），容器内**既没有 `docker` CLI，也没有挂载 `/var/run/docker.sock`**。因此：
+
+1. 如果未配置外部 Box 管理服务也未向 Host 暴露 Docker，在管理页点击「启动 Box」或调用 `POST /admin/api/users/<id>/box/start` 会返回明确的 **503** 提示与修法（不会返回裸 500），「用户」页顶部也会展示当前 Host 是否具备每用户 Box 编排能力。
+2. 要启用每用户按需 Box，目前有三条路径：
+   - **推荐（远程/外部管理服务）**：在 `.env` 中设置 `ROKBOT_BOX_MANAGER_URL`（以及可选的 `ROKBOT_BOX_MANAGER_TOKEN`），由宿主机侧或独立守护进程通过 HTTP 接口（`POST /boxes/:userId/start` 与 `POST /boxes/:userId/stop`）代为启停容器，无需把 Docker socket 暴露给公网网关容器。
+   - **源码/宿主机直跑模式**：直接在装有 Docker CLI 且有权限访问守护进程的宿主机上运行 Host 服务。
+   - **自定义挂载 Docker socket（需注意安全边界）**：在自定义 Compose override 中为 Host 提供 `docker` 二进制与 `/var/run/docker.sock` 挂载并调整权限；注意挂载 `docker.sock` 等价于授予宿主机 root 级容器控制权，仅建议在受信任内网中使用。
 
 ## 已知局限（阶段一）
 
@@ -65,4 +93,4 @@ rokbot tenants rollback    # 把各用户数据合并回旧路径，并标记为
 3. **成员的 Bot 不能通过对话里的工具再建 Bot**：运行时无法写归属记录，先拒绝，避免建出来的 Bot 落到主用户名下。
 4. **没有归属记录的 Bot 归主管理员**：由导入、迁移网关等途径创建的 Bot 默认属于主管理员。
 5. **闭源 harness 内置工具未审计**：阶段一只限定了 RokBot 运行时提供给核心端口。
-6. **降级到旧版本时**：旧版不认识 `users[]`，成员的会话和设备在旧版里等同管理员；回滚后再升级，降级期间写进旧路径的数据会被旧拷贝遮住。数据不会丢，但版本来回切时要注意。
+6. **降级到旧版本时**：旧版不认识 `users[]`，成员的会话和设备在旧版里等同管理员；回滚后再显式执行 `rokbot tenants migrate` 时，降级期间写入旧路径的新增/更新文件会合并回 `tenants/default/`。数据不会丢，但版本来回切时仍需留意。

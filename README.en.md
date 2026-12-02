@@ -346,6 +346,7 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 | [docs/migrate-from-grokbot.md](docs/migrate-from-grokbot.md) | Migrating Bots, memories, skills, routines and chats from Grok Bot (Chinese) |
 | [docs/usage-report.md](docs/usage-report.md) | Usage report API and screen structure (Chinese) |
 | [docs/multi-tenant.en.md](docs/multi-tenant.en.md) | Running one Host for several users: roles, isolation, migration and rollback, boxes, limitations |
+| [docs/multi-tenant-troubleshooting.en.md](docs/multi-tenant-troubleshooting.en.md) | Multi-user troubleshooting: box 503, rollback directory roots, member 403, diagnostics |
 | [docs/deployment.en.md](docs/deployment.en.md) | Deployment steps, script flags, initialization and model setup |
 | [docs/clients.en.md](docs/clients.en.md) | Supported versions, per-platform build commands and Host distribution |
 | [docs/architecture-overview.en.md](docs/architecture-overview.en.md) | Architecture overview |

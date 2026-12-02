@@ -346,6 +346,7 @@ rokbot admin                       # 首次设置管理员密码
 | [docs/migrate-from-grokbot.md](docs/migrate-from-grokbot.md) | 从 Grok Bot 迁移 Bot、记忆、技能、例程与聊天记录 |
 | [docs/usage-report.md](docs/usage-report.md) | 用量报表接口与界面结构 |
 | [docs/multi-tenant.md](docs/multi-tenant.md) | 一台 Host 供多人使用：角色、隔离、迁移与回滚、box、已知局限 |
+| [docs/multi-tenant-troubleshooting.md](docs/multi-tenant-troubleshooting.md) | 多用户排障手册：box 503、回滚路径、成员 403 与常用诊断命令 |
 | [docs/deployment.md](docs/deployment.md) | 部署步骤、脚本参数、初始化与模型配置 |
 | [docs/clients.md](docs/clients.md) | 支持版本、各端构建命令与 Host 分发 |
 | [docs/architecture-overview.md](docs/architecture-overview.md) | 架构概览 |

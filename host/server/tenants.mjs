@@ -146,6 +146,41 @@ function safeDefaultImage(defaultImage) {
   return candidate && SAFE_BOX_IMAGE_RE.test(candidate) ? candidate : DEFAULT_SHARED_BOX_IMAGE;
 }
 
+export function envDefaultBoxImage(env = process.env) {
+  return safeDefaultImage(
+    env?.ROKBOT_BOX_IMAGE || env?.GROKBOT_BOX_IMAGE || DEFAULT_SHARED_BOX_IMAGE,
+  );
+}
+
+export function envBoxManagerUrl(env = process.env) {
+  const raw = env?.ROKBOT_BOX_MANAGER_URL || env?.GROKBOT_BOX_MANAGER_URL || "";
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return sanitizeBoxServiceUrl(raw, "ROKBOT_BOX_MANAGER_URL");
+  } catch {
+    return null;
+  }
+}
+
+function resolveFallbackManagerUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    return sanitizeBoxServiceUrl(url, "ROKBOT_BOX_MANAGER_URL");
+  } catch {
+    return null;
+  }
+}
+
+function checkAllowedKeys(obj, allowed, label) {
+  const allowedSet = new Set(allowed);
+  const unknown = Object.keys(obj).filter((key) => !allowedSet.has(key));
+  check(
+    unknown.length === 0,
+    400,
+    `${label} 包含未知字段：${unknown.join(", ")}（允许的键：${allowed.join("、")}）`,
+  );
+}
+
 export function defaultTenantBoxSettings({ defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
   return {
     mode: "per-user",
@@ -189,7 +224,10 @@ function normalizeOverrideEntry(value) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function normalizeTenantBoxSettings(stored, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+export function normalizeTenantBoxSettings(
+  stored,
+  { defaultImage = DEFAULT_SHARED_BOX_IMAGE, envManagerUrl = envBoxManagerUrl() } = {},
+) {
   const defaults = defaultTenantBoxSettings({ defaultImage });
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
     return defaults;
@@ -255,7 +293,8 @@ export function normalizeTenantBoxSettings(stored, { defaultImage = DEFAULT_SHAR
       externalUrl = null;
     }
   }
-  if (provider === "external" && !externalUrl) {
+  const fallbackManagerUrl = resolveFallbackManagerUrl(envManagerUrl);
+  if (provider === "external" && !externalUrl && !fallbackManagerUrl) {
     provider = "local-docker";
   }
   const poolIn = advIn.pool && typeof advIn.pool === "object" && !Array.isArray(advIn.pool)
@@ -310,9 +349,14 @@ export function normalizeTenantBoxSettings(stored, { defaultImage = DEFAULT_SHAR
   };
 }
 
-export function validateTenantBoxSettings(input = {}, previous = null, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+export function validateTenantBoxSettings(
+  input = {},
+  previous = null,
+  { defaultImage = DEFAULT_SHARED_BOX_IMAGE, envManagerUrl = envBoxManagerUrl() } = {},
+) {
   check(input && typeof input === "object" && !Array.isArray(input), 400, "tenantBox 配置无效");
-  const base = normalizeTenantBoxSettings(previous, { defaultImage });
+  checkAllowedKeys(input, ["mode", "shared", "perUser", "advanced"], "tenantBox");
+  const base = normalizeTenantBoxSettings(previous, { defaultImage, envManagerUrl });
 
   let mode = base.mode;
   if (input.mode !== undefined) {
@@ -327,6 +371,7 @@ export function validateTenantBoxSettings(input = {}, previous = null, { default
   const shared = { ...base.shared };
   if (input.shared !== undefined) {
     check(input.shared && typeof input.shared === "object" && !Array.isArray(input.shared), 400, "shared 配置格式无效");
+    checkAllowedKeys(input.shared, ["image", "cpuLimit", "memoryMb", "idleStopMinutes"], "shared");
     if (input.shared.image !== undefined) {
       if (input.shared.image === null || input.shared.image === "") {
         shared.image = safeDefaultImage(defaultImage);
@@ -379,6 +424,7 @@ export function validateTenantBoxSettings(input = {}, previous = null, { default
   const perUser = { ...base.perUser };
   if (input.perUser !== undefined) {
     check(input.perUser && typeof input.perUser === "object" && !Array.isArray(input.perUser), 400, "perUser 配置格式无效");
+    checkAllowedKeys(input.perUser, ["defaultPreset", "maxRunning"], "perUser");
     if (input.perUser.defaultPreset !== undefined) {
       check(
         typeof input.perUser.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, input.perUser.defaultPreset),
@@ -408,6 +454,7 @@ export function validateTenantBoxSettings(input = {}, previous = null, { default
   };
   if (input.advanced !== undefined) {
     check(input.advanced && typeof input.advanced === "object" && !Array.isArray(input.advanced), 400, "advanced 配置格式无效");
+    checkAllowedKeys(input.advanced, ["provider", "externalUrl", "pool", "perUserOverrides"], "advanced");
     if (input.advanced.provider !== undefined) {
       check(
         typeof input.advanced.provider === "string" &&
@@ -429,6 +476,7 @@ export function validateTenantBoxSettings(input = {}, previous = null, { default
         400,
         "advanced.pool 配置格式无效",
       );
+      checkAllowedKeys(input.advanced.pool, ["maxContainers", "defaultPreset"], "advanced.pool");
       if (input.advanced.pool.maxContainers !== undefined) {
         const maxC = Number(input.advanced.pool.maxContainers);
         check(
@@ -512,7 +560,12 @@ export function validateTenantBoxSettings(input = {}, previous = null, { default
   }
 
   if (advanced.provider === "external") {
-    check(Boolean(advanced.externalUrl), 400, "advanced.provider 为 external 时必须配置有效的 externalUrl");
+    const fallbackManagerUrl = resolveFallbackManagerUrl(envManagerUrl);
+    check(
+      Boolean(advanced.externalUrl || fallbackManagerUrl),
+      400,
+      "advanced.provider 为 external 时必须配置 externalUrl 或设置 ROKBOT_BOX_MANAGER_URL",
+    );
   }
 
   return {
@@ -530,7 +583,7 @@ const emptyTenants = () => ({
   botOwners: {},
   userBoxes: {},
   userSettings: {},
-  tenantBox: defaultTenantBoxSettings(),
+  tenantBox: null,
   migration: null,
 });
 
@@ -735,13 +788,23 @@ async function mergeTreeInto(
  * Manages per-user directory isolation, Bot ownership records, and reversible legacy migration.
  */
 export class TenantStore {
-  constructor(dataDir, { hostDataDir = join(dataDir, "host-data") } = {}) {
+  constructor(dataDir, { hostDataDir = join(dataDir, "host-data"), defaultBoxImage = null } = {}) {
     this.dataDir = resolve(dataDir);
     this.hostDataDir = resolve(hostDataDir);
+    this.defaultBoxImage = defaultBoxImage;
     this.store = new JsonStore(join(this.dataDir, "tenants.json"), emptyTenants());
     this.migrationLogPath = join(this.dataDir, "tenants-migration.json");
     this.ownersMirrorPath = join(this.hostDataDir, "tenants", "bot-owners.json");
     this.ownersTail = Promise.resolve();
+  }
+
+  _defaultBoxImage() {
+    return safeDefaultImage(
+      this.defaultBoxImage ||
+        process.env.ROKBOT_BOX_IMAGE ||
+        process.env.GROKBOT_BOX_IMAGE ||
+        DEFAULT_SHARED_BOX_IMAGE,
+    );
   }
 
   /**
@@ -800,14 +863,20 @@ export class TenantStore {
     return safeTenantSubpath(this.hostDataDir, userId, "box-workspace");
   }
 
-  tenantBoxSettings({ defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
-    return normalizeTenantBoxSettings(this.store.value.tenantBox, { defaultImage });
+  tenantBoxSettings({ defaultImage = this._defaultBoxImage(), envManagerUrl = envBoxManagerUrl() } = {}) {
+    return normalizeTenantBoxSettings(this.store.value.tenantBox, { defaultImage, envManagerUrl });
   }
 
-  async setTenantBoxSettings(patch, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+  async setTenantBoxSettings(
+    patch,
+    { defaultImage = this._defaultBoxImage(), envManagerUrl = envBoxManagerUrl() } = {},
+  ) {
     let saved;
     await this.store.mutate((state) => {
-      const next = validateTenantBoxSettings(patch, state.tenantBox ?? null, { defaultImage });
+      const next = validateTenantBoxSettings(patch, state.tenantBox ?? null, {
+        defaultImage,
+        envManagerUrl,
+      });
       state.tenantBox = next;
       saved = structuredClone(next);
     });
@@ -1055,9 +1124,13 @@ export class TenantStore {
       // the mirror leaves the runtime resolving a Bot to the wrong user's memory until this runs.
       await this.syncOwnersMirror();
     }
-    if (!this.store.value.tenantBox || typeof this.store.value.tenantBox !== "object") {
+    const currentBox = this.store.value.tenantBox;
+    const hasSavedSharedImage =
+      typeof currentBox?.shared?.image === "string" && currentBox.shared.image.trim().length > 0;
+    if (!currentBox || typeof currentBox !== "object" || Array.isArray(currentBox) || !hasSavedSharedImage) {
+      const defaultImage = this._defaultBoxImage();
       await this.store.mutate((state) => {
-        state.tenantBox = normalizeTenantBoxSettings(state.tenantBox ?? null);
+        state.tenantBox = normalizeTenantBoxSettings(state.tenantBox ?? null, { defaultImage });
       });
     }
     return this;

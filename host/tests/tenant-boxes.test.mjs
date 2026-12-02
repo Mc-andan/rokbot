@@ -973,3 +973,173 @@ test("HTTP POST /box/start returns 202 when queued and promotes on /box/stop", {
   assert.equal(check2.status, 200);
   assert.equal(check2.json.box.state, "running");
 });
+
+test("PUT /admin/api/tenant-settings allows advanced.provider=external via ROKBOT_BOX_MANAGER_URL fallback and rejects when both are missing", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const prevRokbot = process.env.ROKBOT_BOX_MANAGER_URL;
+  const prevGrokbot = process.env.GROKBOT_BOX_MANAGER_URL;
+  t.after(() => {
+    if (prevRokbot === undefined) delete process.env.ROKBOT_BOX_MANAGER_URL;
+    else process.env.ROKBOT_BOX_MANAGER_URL = prevRokbot;
+    if (prevGrokbot === undefined) delete process.env.GROKBOT_BOX_MANAGER_URL;
+    else process.env.GROKBOT_BOX_MANAGER_URL = prevGrokbot;
+  });
+
+  const boot = async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-ext-env-"));
+    const core = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((done) => core.listen(0, "127.0.0.1", done));
+    const coreUrl = `http://127.0.0.1:${core.address().port}`;
+    const server = await createSelfHostServer({
+      dataDir,
+      hostDataDir: join(dataDir, "host-data"),
+      hostUrl: coreUrl,
+      vncUrl: coreUrl,
+      forkVncUrl: coreUrl,
+      internalToken: "t".repeat(40),
+    });
+    await server.start(0, "127.0.0.1", 0);
+    const origin = `http://127.0.0.1:${server.server.address().port}`;
+    t.after(async () => {
+      await server.close();
+      await new Promise((done) => core.close(done));
+      await rm(dataDir, { recursive: true, force: true });
+    });
+    const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+    const setup = await fetch(`${origin}/admin/api/setup`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+    });
+    const cookie = setup.headers.get("set-cookie").split(";")[0];
+    const adminReq = async (method, path, body) => {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { ...headers, cookie },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    return { adminReq };
+  };
+
+  // Neither externalUrl nor ROKBOT_BOX_MANAGER_URL -> 400.
+  delete process.env.ROKBOT_BOX_MANAGER_URL;
+  delete process.env.GROKBOT_BOX_MANAGER_URL;
+  const noEnv = await boot();
+  const missingBoth = await noEnv.adminReq("PUT", "/admin/api/tenant-settings", {
+    mode: "advanced",
+    advanced: { provider: "external", externalUrl: null },
+  });
+  assert.equal(missingBoth.status, 400);
+  const missingErr = typeof missingBoth.json?.error === "object" ? missingBoth.json.error.error : missingBoth.json?.error;
+  assert.match(missingErr, /必须配置 externalUrl 或设置 ROKBOT_BOX_MANAGER_URL/);
+
+  // Only ROKBOT_BOX_MANAGER_URL set -> 200.
+  process.env.ROKBOT_BOX_MANAGER_URL = "http://127.0.0.1:19090";
+  const withEnv = await boot();
+  const allowed = await withEnv.adminReq("PUT", "/admin/api/tenant-settings", {
+    mode: "advanced",
+    advanced: { provider: "external", externalUrl: null },
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.json.tenantBox.mode, "advanced");
+  assert.equal(allowed.json.tenantBox.advanced.provider, "external");
+  assert.equal(allowed.json.tenantBox.advanced.externalUrl, null);
+  assert.equal(allowed.json.boxRuntime.available, true);
+  assert.equal(allowed.json.boxRuntime.managerUrl, "http://127.0.0.1:19090");
+
+  const fetched = await withEnv.adminReq("GET", "/admin/api/tenant-settings");
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.json.tenantBox.advanced.provider, "external");
+});
+
+test("PUT /admin/api/tenant-settings rejects unknown top-level and nested keys with 400 listing allowed keys", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-unknown-keys-"));
+  const docker = fakeDocker();
+  const core = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+    boxImage: "rokbot-box:host-unified",
+    boxDocker: docker.runner,
+  });
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+  const putSettings = async (body) => {
+    const res = await fetch(`${origin}/admin/api/tenant-settings`, {
+      method: "PUT",
+      headers: { ...headers, cookie },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => null);
+    const error = typeof json?.error === "object" ? json.error.error : json?.error;
+    return { status: res.status, error, json };
+  };
+
+  for (const payload of [{ maxRunning: -1 }, { bogus: 1 }]) {
+    const res = await putSettings(payload);
+    assert.equal(res.status, 400);
+    assert.match(res.error, /mode.*shared.*perUser.*advanced/);
+  }
+
+  const badShared = await putSettings({ shared: { bogus: 1 } });
+  assert.equal(badShared.status, 400);
+  assert.match(badShared.error, /image.*cpuLimit.*memoryMb.*idleStopMinutes/);
+
+  const badPerUser = await putSettings({ perUser: { bogus: 1 } });
+  assert.equal(badPerUser.status, 400);
+  assert.match(badPerUser.error, /defaultPreset.*maxRunning/);
+
+  const badAdvanced = await putSettings({ advanced: { bogus: 1 } });
+  assert.equal(badAdvanced.status, 400);
+  assert.match(badAdvanced.error, /provider.*externalUrl.*pool.*perUserOverrides/);
+
+  const badPool = await putSettings({ advanced: { pool: { bogus: 1 } } });
+  assert.equal(badPool.status, 400);
+  assert.match(badPool.error, /maxContainers.*defaultPreset/);
+
+  const valid = await putSettings({
+    mode: "per-user",
+    shared: { image: "rokbot-box:custom", cpuLimit: 4, memoryMb: 8192, idleStopMinutes: 60 },
+    perUser: { defaultPreset: "standard", maxRunning: 8 },
+    advanced: {
+      provider: "local-docker",
+      externalUrl: null,
+      pool: { maxContainers: 8, defaultPreset: "standard" },
+      perUserOverrides: {},
+    },
+  });
+  assert.equal(valid.status, 200);
+  assert.equal(valid.json.tenantBox.mode, "per-user");
+});

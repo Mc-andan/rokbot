@@ -366,7 +366,10 @@ export async function createSelfHostServer(options = {}) {
     }
   };
   const auth = await new Auth(dataDir, options.authOptions).load();
-  const tenants = await new TenantStore(dataDir, { hostDataDir }).load();
+  const tenants = await new TenantStore(dataDir, {
+    hostDataDir,
+    ...(options.boxImage ? { defaultBoxImage: options.boxImage } : {}),
+  }).load();
   const webClient = await new WebClient(dataDir, { auth }).load();
   const models = new Models(dataDir, {
     filename: options.modelFile ?? process.env.ROKBOT_MODEL_ENV ?? process.env.GROKBOT_MODEL_ENV,
@@ -851,6 +854,10 @@ export async function createSelfHostServer(options = {}) {
     check(actor, 401, "请登录管理页面");
     const isAdmin = actor.role === "admin";
     const userId = actor.userId;
+    const tenantBoxOpts = () => ({
+      defaultImage: tenantBoxes.boxImage,
+      ...(tenantBoxes.managerUrl ? { envManagerUrl: tenantBoxes.managerUrl } : {}),
+    });
 
     if (path === "/admin/api/invites") {
       requireAdmin(actor);
@@ -885,7 +892,7 @@ export async function createSelfHostServer(options = {}) {
     if (path === "/admin/api/tenant-settings") {
       requireAdmin(actor);
       if (method === "GET") {
-        const tenantBox = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
+        const tenantBox = tenants.tenantBoxSettings(tenantBoxOpts());
         return sendJson(response, 200, {
           tenantBox,
           boxImage: tenantBoxes.boxImage,
@@ -896,12 +903,18 @@ export async function createSelfHostServer(options = {}) {
       }
       if (method === "PUT") {
         const body = await jsonBody(request);
-        const input = body && typeof body === "object" && !Array.isArray(body) && Object.hasOwn(body, "tenantBox")
-          ? body.tenantBox
-          : body;
-        const prev = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
-        validateTenantBoxSettings(input, prev, { defaultImage: tenantBoxes.boxImage });
-        const saved = await tenants.setTenantBoxSettings(input, { defaultImage: tenantBoxes.boxImage });
+        const input =
+          body &&
+          typeof body === "object" &&
+          !Array.isArray(body) &&
+          Object.hasOwn(body, "tenantBox") &&
+          Object.keys(body).length === 1
+            ? body.tenantBox
+            : body;
+        const opts = tenantBoxOpts();
+        const prev = tenants.tenantBoxSettings(opts);
+        validateTenantBoxSettings(input, prev, opts);
+        const saved = await tenants.setTenantBoxSettings(input, opts);
         const transition = await tenantBoxes.applySettings(saved, prev);
         return sendJson(response, 200, {
           tenantBox: saved,
@@ -917,7 +930,7 @@ export async function createSelfHostServer(options = {}) {
     if (path === "/admin/api/users") {
       requireAdmin(actor);
       if (method === "GET") {
-        const tenantBox = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
+        const tenantBox = tenants.tenantBoxSettings(tenantBoxOpts());
         const usersWithBox = auth.users().map((u) => ({
           ...u,
           box: tenantBoxes.statusForUser(u.id),

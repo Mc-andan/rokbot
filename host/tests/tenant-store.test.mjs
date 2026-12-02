@@ -235,3 +235,36 @@ test("TenantStore.load respects rolled_back across restarts until explicit re-mi
     "legacy write\n",
   );
 });
+
+test("TenantStore.load inherits ROKBOT_BOX_IMAGE for shared.image on initial persist without overwriting saved config", async (t) => {
+  const prevRokbot = process.env.ROKBOT_BOX_IMAGE;
+  const prevGrokbot = process.env.GROKBOT_BOX_IMAGE;
+  t.after(() => {
+    if (prevRokbot === undefined) delete process.env.ROKBOT_BOX_IMAGE;
+    else process.env.ROKBOT_BOX_IMAGE = prevRokbot;
+    if (prevGrokbot === undefined) delete process.env.GROKBOT_BOX_IMAGE;
+    else process.env.GROKBOT_BOX_IMAGE = prevGrokbot;
+  });
+
+  delete process.env.GROKBOT_BOX_IMAGE;
+  process.env.ROKBOT_BOX_IMAGE = "registry.internal/rokbot-box:v2026.12";
+
+  const { dir, hostDataDir } = await freshDir(t);
+  const store = await new TenantStore(dir, { hostDataDir }).load();
+  assert.equal(store.tenantBoxSettings().shared.image, "registry.internal/rokbot-box:v2026.12");
+  const disk = JSON.parse(await readFile(join(dir, "tenants.json"), "utf8"));
+  assert.equal(disk.tenantBox.shared.image, "registry.internal/rokbot-box:v2026.12");
+
+  // Reloading with a different env value must NOT overwrite already-persisted shared.image.
+  process.env.ROKBOT_BOX_IMAGE = "registry.internal/rokbot-box:v9999";
+  const reloaded = await new TenantStore(dir, { hostDataDir }).load();
+  assert.equal(reloaded.tenantBoxSettings().shared.image, "registry.internal/rokbot-box:v2026.12");
+  const diskReloaded = JSON.parse(await readFile(join(dir, "tenants.json"), "utf8"));
+  assert.equal(diskReloaded.tenantBox.shared.image, "registry.internal/rokbot-box:v2026.12");
+
+  // When no env var is set on an empty store, it falls back to rokbot-box:latest.
+  delete process.env.ROKBOT_BOX_IMAGE;
+  const { dir: dir2, hostDataDir: hostDataDir2 } = await freshDir(t);
+  const fallbackStore = await new TenantStore(dir2, { hostDataDir: hostDataDir2 }).load();
+  assert.equal(fallbackStore.tenantBoxSettings().shared.image, "rokbot-box:latest");
+});

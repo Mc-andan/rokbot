@@ -98,20 +98,21 @@ The Host supports three box allocation modes configurable in `tenants.json` (`te
 ### Mode semantics
 
 1. **`shared` (single shared container)**:
-   - Runs a single named container (`rokbot-tenant-box-shared`) shared across all users; idle reclamation stops the shared container as a whole.
+   - Runs a single named container (`rokbot-tenant-box-shared`) shared across all users; idle reclamation stops the shared container as a whole. On initial store creation/backfill, `shared.image` inherits `ROKBOT_BOX_IMAGE` (falling back to `rokbot-box:latest`), while already-persisted configs are never overwritten; `shared.idleStopMinutes` accepts `5–1440` minutes (default `60`; minimum is `5`, not `1`).
    - **Filesystem isolation & rationale**: Uses a **Docker named volume (`/data/users`) + `0711` root directory + deterministic non-root POSIX UID/GID (`20000–59999`) + `0700` per-user directory (`/data/users/<userId>`) + per-request `--user <uid>:<uid> -w /data/users/<userId>`**. A named volume is chosen over host bind mounts because macOS Docker Desktop (VirtioFS) and similar bind layers can override container `chown`/`chmod`; on a named volume, Linux ext4 enforces POSIX permissions in-kernel so another user gets `Permission denied` on both `cat /data/users/<other>/...` and `ls /data/users` (cannot enumerate sibling users).
    - Security boundary: shared mode shares one container network/kernel namespace; choose `per-user` or `advanced` for container-level and network-level isolation.
 
 2. **`per-user` (default)**:
    - Launches one on-demand container and one dedicated Docker bridge network per user; it is never pre-started and stops automatically when idle;
    - Every user's box runs the single box image configured on the Host (`ROKBOT_BOX_IMAGE` forwarded from `.env` into the `host` container); per-user custom images are not accepted;
-   - `perUser.defaultPreset` (`standard` 2 vCPU / 4 GB or `high` 4 vCPU / 8 GB) and `perUser.maxRunning` are configurable, and quotas can also be overridden per user on the Users page;
-   - The Users page shows each user's box status (not started / starting / running / failed / disabled, endpoint/port and last error), lets you start (`/admin/api/users/<id>/box/start`) or stop (`/admin/api/users/<id>/box/stop`) it with one click, and **both `box/stop` and deleting a user stop the container and remove its isolated Docker network**.
+   - `perUser.defaultPreset` (`standard` 2 vCPU / 4 GB or `high` 4 vCPU / 8 GB) and `perUser.maxRunning` (`1–256`, default `8`) are configurable, and per-user quotas (including `idleStopMinutes`, valid range `5–1440` minutes, default `30`) can also be overridden on the Users page;
+   - **`per-user` mode also enforces the `perUser.maxRunning` concurrency cap**: when active containers reach `perUser.maxRunning`, new start requests enter the same **FIFO queue** (`POST /admin/api/users/<id>/box/start` returns `HTTP 202` with `state: "queued"` and queue position — queueing is not limited to `advanced` mode) and are promoted automatically as slots open;
+   - The Users page shows each user's box status (not started / starting / running / queued / failed / disabled, endpoint/port and last error), lets you start (`/admin/api/users/<id>/box/start`) or stop (`/admin/api/users/<id>/box/stop`) it with one click, and **both `box/stop` and deleting a user stop the container and remove its isolated Docker network**.
 
 3. **`advanced`**:
-   - Supports `provider=local-docker` and `provider=external` (`externalUrl` / `ROKBOT_BOX_MANAGER_URL`);
+   - Supports `provider=local-docker` and `provider=external` (`externalUrl` falls back to `ROKBOT_BOX_MANAGER_URL` when omitted; `PUT /admin/api/tenant-settings` returns 400 only when neither is configured);
    - Supports `perUserOverrides` to upgrade a user's preset (`"high"`) or route them to a `dedicatedHost` (`{"preset": "high", "dedicatedHost": "https://..."}`);
-   - When active containers reach `pool.maxContainers`, new start requests enter a **FIFO queue** (`HTTP 202` with `state: "queued"` and queue position) and are promoted automatically as slots open.
+   - When active containers reach `pool.maxContainers`, new start requests likewise enter the **FIFO queue** (`HTTP 202` with `state: "queued"` and queue position) and are promoted automatically as slots open.
 
 ### Admin API & Console UI
 

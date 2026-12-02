@@ -8,7 +8,8 @@
 
 ### 现象
 - 管理页「用户」页顶部提示：`当前 Host 容器内未安装 Docker CLI，无法直接启停每用户独立 Box...`
-- 或 `POST /admin/api/users/<id>/box/start` 返回 HTTP 503（旧版返回 500，Host 日志为 `[selfhost] request failed: ENOENT`）。
+- 或 `POST /admin/api/users/<id>/box/start` 返回 HTTP 503，顶层错误码统一为 `code: "tenant-box-unavailable"`（旧版返回 500，Host 日志为 `[selfhost] request failed: ENOENT`）。
+- 细分原因位于 `GET /admin/api/tenant-settings` 与 `GET /admin/api/users` 响应的 `boxRuntime.reasonCode` 字段中（以及 `error` 文案本身）。
 
 ### 原因
 标准镜像部署中的 `host` 容器启用了 `cap_drop: ALL` 和 `no-new-privileges:true`，容器内部默认不带 `docker` 二进制，也没有挂载宿主机 `/var/run/docker.sock`。
@@ -28,10 +29,11 @@
 3. **受信任内网自定义挂载 Docker socket**（注意安全风险：`docker.sock` 等同宿主机 root 控制权）：
    通过 Compose override 为 `host` 挂载 `/var/run/docker.sock` 与宿主机 `docker` 二进制（并配置与 socket 匹配的 GID）。
 
-### 常见子错误速查
-- `permission denied`（503 `docker-socket-permission`）：容器内运行用户无权访问 `/var/run/docker.sock`，检查宿主机 socket GID 或改用 `ROKBOT_BOX_MANAGER_URL`。
-- `Cannot connect to the Docker daemon`（503 `docker-daemon-unreachable`）：宿主机 Docker 未启动，或未挂载 `/var/run/docker.sock`。
-- `找不到 Box 镜像`（503 `box-image-missing`）：宿主机没有 `.env` 中指定的 `ROKBOT_BOX_IMAGE`，先执行 `docker image inspect <镜像>` 确认或加载镜像。
+### 常见子错误速查（`box/start` 503 顶层 `code: "tenant-box-unavailable"`，细分看 `boxRuntime.reasonCode`）
+- `docker-cli-missing`（`spawn docker ENOENT`）：容器内没有安装 `docker` CLI 二进制。按上文配置 `ROKBOT_BOX_MANAGER_URL`、改用宿主机直跑，或挂载宿主机 `docker` 二进制。
+- `docker-socket-permission`（`permission denied`）：容器内运行用户无权访问 `/var/run/docker.sock`，检查宿主机 socket GID 或改用 `ROKBOT_BOX_MANAGER_URL`。
+- `docker-daemon-unreachable`（`Cannot connect to the Docker daemon`）：宿主机 Docker 未启动，或未挂载 `/var/run/docker.sock`。
+- `box-image-missing`（`找不到 Box 镜像`）：宿主机没有 `.env` 中指定的 `ROKBOT_BOX_IMAGE`，先执行 `docker image inspect <镜像>` 确认或加载镜像。
 
 ---
 

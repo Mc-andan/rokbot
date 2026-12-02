@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { hash } from "../server/security.mjs";
 import { PRIMARY_USER_ID } from "../server/tenants.mjs";
 
 const HAS_SERVER_DEPS = existsSync(new URL("../server/node_modules/ws", import.meta.url));
@@ -325,4 +326,94 @@ test("English member rejection at /admin/api/login includes member-console-close
   const body = await res.json();
   assert.equal(body.error.code, "member-console-closed");
   assert.equal(body.webLoginUrl, `${webOrigin}/web/login`);
+});
+
+test("injected member session (even with stale role=admin snapshot) is rejected 403, clears cookie, and is deleted from auth.json", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-member-injected-session-"));
+  const core = http.createServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+  t.after(async () => {
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const server1 = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+  });
+  await server1.start(0, "127.0.0.1", 0);
+  const origin1 = `http://127.0.0.1:${server1.server.address().port}`;
+  const jsonHeaders = { "content-type": "application/json", "x-rokbot-csrf": "1", origin: origin1 };
+  const setup = await fetch(`${origin1}/admin/api/setup`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ setupKey: server1.auth.setupKey, password: "admin-password-123" }),
+  });
+  assert.equal(setup.status, 200);
+  const adminCookie = setup.headers.get("set-cookie").split(";")[0];
+  const createBob = await fetch(`${origin1}/admin/api/users`, {
+    method: "POST",
+    headers: { ...jsonHeaders, cookie: adminCookie },
+    body: JSON.stringify({ username: "bob", password: "bob-password-123", role: "member" }),
+  });
+  assert.equal(createBob.status, 201);
+  const bob = (await createBob.json()).user;
+  await server1.close();
+
+  const authPath = join(dataDir, "auth.json");
+  const authDisk = JSON.parse(await readFile(authPath, "utf8"));
+  const tokenMember = "injected-member-token-1234567890";
+  const tokenStaleAdmin = "injected-stale-admin-token-1234567890";
+  authDisk.sessions.push(
+    {
+      hash: hash(tokenMember),
+      expiresAt: Date.now() + 60 * 60_000,
+      userId: bob.id,
+      role: "member",
+    },
+    {
+      hash: hash(tokenStaleAdmin),
+      expiresAt: Date.now() + 60 * 60_000,
+      userId: bob.id,
+      role: "admin",
+    },
+  );
+  await writeFile(authPath, `${JSON.stringify(authDisk)}\n`);
+
+  const server2 = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+  });
+  await server2.start(0, "127.0.0.1", 0);
+  const origin2 = `http://127.0.0.1:${server2.server.address().port}`;
+  t.after(() => server2.close());
+
+  for (const token of [tokenMember, tokenStaleAdmin]) {
+    const res = await fetch(`${origin2}/admin/api/users`, {
+      headers: { cookie: `rokbot_admin=${token}` },
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.headers.get("set-cookie") ?? "", /^rokbot_admin=; .*Max-Age=0/);
+    const afterDisk = JSON.parse(await readFile(authPath, "utf8"));
+    assert.equal(
+      afterDisk.sessions.some((s) => s.hash === hash(token)),
+      false,
+      "rejected member session must be deleted from auth.json",
+    );
+  }
 });

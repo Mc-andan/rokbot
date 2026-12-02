@@ -8,7 +8,8 @@ This guide lists concrete errors observed in real multi-tenant deployments, thei
 
 ### Symptom
 - The Users page displays: `This Host cannot directly start or stop per-user boxes; check Docker access or configure an external box manager.`
-- Or `POST /admin/api/users/<id>/box/start` returns HTTP 503 (previously HTTP 500 with `[selfhost] request failed: ENOENT` in container logs).
+- Or `POST /admin/api/users/<id>/box/start` returns HTTP 503 with the unified top-level error code `code: "tenant-box-unavailable"` (previously HTTP 500 with `[selfhost] request failed: ENOENT` in container logs).
+- The granular reason is reported in `boxRuntime.reasonCode` on `GET /admin/api/tenant-settings` and `GET /admin/api/users` (as well as in the `error` message).
 
 ### Root cause
 The default image-mode `host` container runs hardened (`cap_drop: ALL`, `no-new-privileges:true`) with neither a `docker` CLI binary nor `/var/run/docker.sock` mounted inside.
@@ -28,10 +29,11 @@ The default image-mode `host` container runs hardened (`cap_drop: ALL`, `no-new-
 3. **Custom Docker socket mount (trusted private networks only)**:
    Mount `/var/run/docker.sock` and a `docker` binary into `host` via a Compose override with matching GID permissions. Remember that `docker.sock` grants host-root equivalence.
 
-### Sub-error quick reference
-- `permission denied` (503 `docker-socket-permission`): container user lacks permission on `/var/run/docker.sock`. Fix group permissions or switch to `ROKBOT_BOX_MANAGER_URL`.
-- `Cannot connect to the Docker daemon` (503 `docker-daemon-unreachable`): Docker daemon is stopped or `/var/run/docker.sock` is not mounted.
-- `找不到 Box 镜像` (503 `box-image-missing`): `ROKBOT_BOX_IMAGE` is missing on the Docker host. Verify with `docker image inspect <image>`.
+### Sub-error quick reference (`box/start` 503 top-level `code: "tenant-box-unavailable"`; inspect `boxRuntime.reasonCode`)
+- `docker-cli-missing` (`spawn docker ENOENT`): the `docker` CLI binary is not installed in the container. Configure `ROKBOT_BOX_MANAGER_URL`, run Host directly on the host machine, or mount the `docker` binary.
+- `docker-socket-permission` (`permission denied`): container user lacks permission on `/var/run/docker.sock`. Fix group permissions or switch to `ROKBOT_BOX_MANAGER_URL`.
+- `docker-daemon-unreachable` (`Cannot connect to the Docker daemon`): Docker daemon is stopped or `/var/run/docker.sock` is not mounted.
+- `box-image-missing` (`找不到 Box 镜像`): `ROKBOT_BOX_IMAGE` is missing on the Docker host. Verify with `docker image inspect <image>`.
 
 ---
 

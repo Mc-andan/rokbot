@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { TenantBoxManager } from "../deploy/tenant-box-manager.mjs";
+import { TenantBoxManager, sharedUserUid } from "../deploy/tenant-box-manager.mjs";
 import {
   BOX_QUOTA_PRESETS,
   PRIMARY_USER_ID,
   TenantStore,
+  defaultTenantBoxSettings,
+  normalizeTenantBoxSettings,
   validateBoxConfig,
+  validateTenantBoxSettings,
 } from "../server/tenants.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -45,6 +48,9 @@ function fakeDocker() {
       const name = args[args.length - 1];
       containers.delete(name);
       return { stdout: name, stderr: "" };
+    }
+    if (args[0] === "exec") {
+      return { stdout: "", stderr: "" };
     }
     return { stdout: "", stderr: "" };
   };
@@ -442,4 +448,276 @@ test("compose templates forward ROKBOT_BOX_IMAGE into the host container environ
   const hostSection = (text) => text.split(/\n  box:/)[0];
   assert.match(hostSection(imagesCompose), /^\s+ROKBOT_BOX_IMAGE:\s+\$\{ROKBOT_BOX_IMAGE:-/m);
   assert.match(hostSection(sourceCompose), /^\s+ROKBOT_BOX_IMAGE:\s+\$\{ROKBOT_BOX_IMAGE:-/m);
+});
+
+test("tenantBox settings validate all three modes, backfill legacy stores, and persist safely under concurrency", async (t) => {
+  const defaults = defaultTenantBoxSettings();
+  assert.equal(defaults.mode, "per-user");
+  assert.equal(defaults.perUser.defaultPreset, "standard");
+  assert.equal(defaults.perUser.maxRunning, 8);
+  assert.equal(defaults.advanced.provider, "local-docker");
+
+  // Legacy missing / null / malformed tenantBox objects fall back safely to per-user.
+  assert.deepEqual(normalizeTenantBoxSettings(undefined), defaults);
+  assert.deepEqual(normalizeTenantBoxSettings(null), defaults);
+  assert.equal(normalizeTenantBoxSettings({ mode: "bogus" }).mode, "per-user");
+
+  // Validation checks across modes & bounds.
+  assert.throws(() => validateTenantBoxSettings({ mode: "invalid" }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ shared: { cpuLimit: 0.1 } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ shared: { cpuLimit: 128 } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ shared: { memoryMb: 256 } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ shared: { memoryMb: 4096.5 } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ shared: { image: "bad image!" } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ perUser: { defaultPreset: "ultra" } }), (e) => e.status === 400);
+  assert.throws(() => validateTenantBoxSettings({ perUser: { maxRunning: 0 } }), (e) => e.status === 400);
+  assert.throws(
+    () => validateTenantBoxSettings({ mode: "advanced", advanced: { provider: "external", externalUrl: null } }),
+    (e) => e.status === 400,
+  );
+  assert.throws(
+    () => validateTenantBoxSettings({ mode: "advanced", advanced: { provider: "external", externalUrl: "ftp://box.local" } }),
+    (e) => e.status === 400,
+  );
+  assert.throws(
+    () => validateTenantBoxSettings({ advanced: { perUserOverrides: { "../bad": "high" } } }),
+    (e) => e.status === 400,
+  );
+  assert.throws(
+    () => validateTenantBoxSettings({ advanced: { perUserOverrides: { u_alice: "ultra" } } }),
+    (e) => e.status === 400,
+  );
+  assert.throws(
+    () => validateTenantBoxSettings({ advanced: { perUserOverrides: { u_alice: { unknown: 1 } } } }),
+    (e) => e.status === 400,
+  );
+
+  const advValid = validateTenantBoxSettings({
+    mode: "advanced",
+    advanced: {
+      provider: "external",
+      externalUrl: "https://boxes.internal:9443/",
+      pool: { maxContainers: 12, defaultPreset: "high" },
+      perUserOverrides: {
+        u_alice: "high",
+        u_bob: { preset: "standard", dedicatedHost: "http://bob-box.internal:9000/" },
+      },
+    },
+  });
+  assert.equal(advValid.mode, "advanced");
+  assert.equal(advValid.advanced.externalUrl, "https://boxes.internal:9443");
+  assert.equal(advValid.advanced.perUserOverrides.u_alice, "high");
+  assert.deepEqual(advValid.advanced.perUserOverrides.u_bob, {
+    preset: "standard",
+    dedicatedHost: "http://bob-box.internal:9000",
+  });
+
+  // Legacy tenants.json without tenantBox field backfills per-user on load without crashing.
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-legacy-cfg-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await writeFile(
+    join(dataDir, "tenants.json"),
+    JSON.stringify({
+      version: 1,
+      defaultTenantId: "default",
+      primaryUserId: "default",
+      botOwners: {},
+      userBoxes: {},
+      userSettings: {},
+      migration: { version: 1, status: "completed" },
+    }),
+  );
+
+  const store = await new TenantStore(dataDir).load();
+  assert.equal(store.tenantBoxSettings().mode, "per-user");
+  const diskBefore = JSON.parse(await readFile(join(dataDir, "tenants.json"), "utf8"));
+  assert.equal(diskBefore.tenantBox.mode, "per-user");
+
+  // Concurrent & idempotent saves never corrupt tenants.json.
+  await Promise.all([
+    store.setTenantBoxSettings({ mode: "shared", shared: { cpuLimit: 6, memoryMb: 12288, idleStopMinutes: 90 } }),
+    store.setTenantBoxSettings({ perUser: { defaultPreset: "high", maxRunning: 4 } }),
+  ]);
+  const reloaded = await new TenantStore(dataDir).load();
+  assert.equal(reloaded.tenantBoxSettings().mode, "shared");
+  assert.equal(reloaded.tenantBoxSettings().shared.cpuLimit, 6);
+  assert.equal(reloaded.tenantBoxSettings().perUser.defaultPreset, "high");
+  assert.equal(reloaded.boxConfigForUser("u_fresh").preset, "high");
+});
+
+test("shared mode runs one container for multiple users with POSIX 0700 per-UID directories and cleans up on mode switch", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-shared-mode-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const tenants = await new TenantStore(dataDir).load();
+  await tenants.setTenantBoxSettings({
+    mode: "shared",
+    shared: {
+      image: "rokbot-box:shared-v1",
+      cpuLimit: 4,
+      memoryMb: 8192,
+      idleStopMinutes: 45,
+    },
+  });
+
+  let clock = 1_700_000_000_000;
+  const docker = fakeDocker();
+  const manager = new TenantBoxManager({
+    tenants,
+    boxImage: "rokbot-box:default",
+    docker: docker.runner,
+    now: () => clock,
+  });
+
+  // Concurrent ensureBox for alice & bob spawns only ONE shared container.
+  const [alice, bob] = await Promise.all([
+    manager.ensureBox("u_alice"),
+    manager.ensureBox("u_bob"),
+  ]);
+  assert.equal(alice.effectiveMode, "shared");
+  assert.equal(bob.effectiveMode, "shared");
+  assert.equal(alice.shared, true);
+  assert.equal(alice.containerName, "rokbot-tenant-box-shared");
+  assert.equal(bob.containerName, "rokbot-tenant-box-shared");
+  assert.equal(alice.workdir, "/data/users/u_alice");
+  assert.equal(bob.workdir, "/data/users/u_bob");
+  assert.notEqual(alice.isolation.uid, bob.isolation.uid);
+  assert.equal(alice.isolation.uid, sharedUserUid("u_alice"));
+  assert.equal(docker.calls.filter((c) => c[0] === "run").length, 1);
+
+  const sharedArgs = docker.containers.get("rokbot-tenant-box-shared").args;
+  assert.equal(sharedArgs[sharedArgs.indexOf("--cpus") + 1], "4");
+  assert.equal(sharedArgs[sharedArgs.indexOf("--memory") + 1], "8192m");
+  assert.ok(sharedArgs.includes("rokbot-tenant-box-shared-data:/data/users"));
+  assert.equal(sharedArgs[sharedArgs.length - 1], "rokbot-box:shared-v1");
+
+  const execCalls = docker.calls.filter((c) => c[0] === "exec");
+  assert.equal(execCalls.length, 2);
+  assert.ok(execCalls.some((c) => c.includes("/data/users/u_alice") && c.includes(String(alice.isolation.uid))));
+  assert.ok(execCalls.some((c) => c.includes("/data/users/u_bob") && c.includes(String(bob.isolation.uid))));
+
+  // Deleting/clearing one user in shared mode cleans their dir without stopping the shared container.
+  await manager.stopBox("u_bob", { userOnly: true });
+  assert.equal(manager.statusForUser("u_alice").state, "running");
+  assert.ok(docker.containers.has("rokbot-tenant-box-shared"));
+
+  // Idle sweep stops the single shared container once.
+  clock += 46 * 60_000;
+  const swept = await manager.sweepIdleBoxes();
+  assert.deepEqual(swept, ["shared"]);
+  assert.equal(manager.statusForUser("u_alice").state, "stopped");
+
+  // Re-launch in shared, then switch to per-user: shared container & network are cleaned up.
+  await manager.ensureBox("u_alice");
+  assert.ok(docker.containers.has("rokbot-tenant-box-shared"));
+  assert.ok(docker.networks.has("rokbot-tenant-net-shared"));
+  const prev1 = tenants.tenantBoxSettings();
+  const next1 = await tenants.setTenantBoxSettings({ mode: "per-user" });
+  const t1 = await manager.applySettings(next1, prev1);
+  assert.equal(t1.modeChanged, true);
+  assert.ok(t1.stoppedContainers.includes("rokbot-tenant-box-shared"));
+  assert.ok(t1.removedNetworks.includes("rokbot-tenant-net-shared"));
+  assert.equal(docker.containers.has("rokbot-tenant-box-shared"), false);
+  assert.equal(docker.networks.has("rokbot-tenant-net-shared"), false);
+
+  // Launch two per-user boxes, then switch to shared: all per-user containers & networks are stopped/removed.
+  const u1 = await manager.ensureBox("u_alice");
+  const u2 = await manager.ensureBox("u_bob");
+  assert.equal(docker.containers.size, 2);
+  const prev2 = tenants.tenantBoxSettings();
+  const next2 = await tenants.setTenantBoxSettings({ mode: "shared" });
+  const t2 = await manager.applySettings(next2, prev2);
+  assert.equal(t2.modeChanged, true);
+  assert.equal(t2.stoppedContainers.length, 2);
+  assert.equal(t2.removedNetworks.length, 2);
+  assert.equal(docker.containers.size, 0);
+  assert.equal(docker.networks.has(u1.networkName), false);
+  assert.equal(docker.networks.has(u2.networkName), false);
+});
+
+test("admin API /admin/api/tenant-settings persists mode, switches live without restart, and surfaces effectiveMode in /admin/api/users", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-settings-http-"));
+  const docker = fakeDocker();
+
+  const core = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+    boxImage: "rokbot-box:host-unified",
+    boxDocker: docker.runner,
+  });
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  assert.equal((await fetch(`${origin}/admin/api/tenant-settings`)).status, 401);
+
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  assert.equal(setup.status, 200);
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+  const adminReq = async (method, path, body) => {
+    const res = await fetch(`${origin}${path}`, {
+      method,
+      headers: { ...headers, cookie },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+
+  const initial = await adminReq("GET", "/admin/api/tenant-settings");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.json.tenantBox.mode, "per-user");
+
+  const created = await adminReq("POST", "/admin/api/users", {
+    username: "alice", password: "alice-password-123", role: "member",
+  });
+  assert.equal(created.status, 201);
+  const aliceId = created.json.user.id;
+
+  // Start alice in per-user mode, then switch to shared via PUT /admin/api/tenant-settings.
+  const started = await adminReq("POST", `/admin/api/users/${aliceId}/box/start`, {});
+  assert.equal(started.status, 200);
+  assert.equal(started.json.box.effectiveMode, "per-user");
+  assert.equal(docker.containers.size, 1);
+
+  const badPut = await adminReq("PUT", "/admin/api/tenant-settings", { mode: "unknown" });
+  assert.equal(badPut.status, 400);
+
+  const switched = await adminReq("PUT", "/admin/api/tenant-settings", {
+    mode: "shared",
+    shared: { cpuLimit: 2, memoryMb: 4096, idleStopMinutes: 30 },
+  });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.tenantBox.mode, "shared");
+  assert.equal(switched.json.transition.modeChanged, true);
+  assert.equal(switched.json.transition.stoppedContainers.length, 1);
+  assert.equal(docker.containers.size, 0);
+
+  const usersList = await adminReq("GET", "/admin/api/users");
+  assert.equal(usersList.status, 200);
+  assert.equal(usersList.json.boxMode, "shared");
+  assert.equal(usersList.json.tenantBox.mode, "shared");
+  assert.equal(usersList.json.users[0].box.effectiveMode, "shared");
 });

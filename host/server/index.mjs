@@ -104,6 +104,7 @@ import {
   TenantStore,
   VALID_OWNER_AGENT_ID_RE,
   validateBoxConfig,
+  validateTenantBoxSettings,
 } from "./tenants.mjs";
 import {
   agentIdsInAttachmentPath,
@@ -881,15 +882,49 @@ export async function createSelfHostServer(options = {}) {
       }
       throw new HttpError(405, "Method not allowed");
     }
+    if (path === "/admin/api/tenant-settings") {
+      requireAdmin(actor);
+      if (method === "GET") {
+        const tenantBox = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
+        return sendJson(response, 200, {
+          tenantBox,
+          boxImage: tenantBoxes.boxImage,
+          boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          summary: tenantBoxes.summary(),
+        });
+      }
+      if (method === "PUT") {
+        const body = await jsonBody(request);
+        const input = body && typeof body === "object" && !Array.isArray(body) && Object.hasOwn(body, "tenantBox")
+          ? body.tenantBox
+          : body;
+        const prev = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
+        validateTenantBoxSettings(input, prev, { defaultImage: tenantBoxes.boxImage });
+        const saved = await tenants.setTenantBoxSettings(input, { defaultImage: tenantBoxes.boxImage });
+        const transition = await tenantBoxes.applySettings(saved, prev);
+        return sendJson(response, 200, {
+          tenantBox: saved,
+          transition,
+          boxImage: tenantBoxes.boxImage,
+          boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          summary: tenantBoxes.summary(),
+        });
+      }
+      throw new HttpError(405, "Method not allowed");
+    }
     if (path === "/admin/api/users") {
       requireAdmin(actor);
       if (method === "GET") {
+        const tenantBox = tenants.tenantBoxSettings({ defaultImage: tenantBoxes.boxImage });
         const usersWithBox = auth.users().map((u) => ({
           ...u,
           box: tenantBoxes.statusForUser(u.id),
         }));
         return sendJson(response, 200, {
           users: usersWithBox,
+          tenantBox,
+          boxMode: tenantBox.mode,
+          boxSummary: tenantBoxes.summary(),
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           boxRuntime: await tenantBoxes.probeAvailability(),
@@ -985,7 +1020,7 @@ export async function createSelfHostServer(options = {}) {
         const memDir = tenants.userMemoryDir(targetId);
         await rm(memDir, { recursive: true, force: true }).catch(() => {});
         await mkdir(join(memDir, "log"), { recursive: true, mode: 0o700 });
-        await tenantBoxes.stopBox(targetId, { removeNetwork: false }).catch(() => {});
+        await tenantBoxes.stopBox(targetId, { removeNetwork: false, userOnly: true }).catch(() => {});
       }
       return {
         ok: true,
@@ -1026,7 +1061,7 @@ export async function createSelfHostServer(options = {}) {
         const result = await auth.deleteUser(targetId, { actorId: userId });
         webClient.revokeUserTickets(targetId);
         await revokeUserDevices(result.revokedDeviceIds);
-        await tenantBoxes.stopBox(targetId, { removeNetwork: true }).catch(() => {});
+        await tenantBoxes.stopBox(targetId, { removeNetwork: true, userOnly: true }).catch(() => {});
         const purged = await purgeUserBotData(targetId, { keepAccount: false });
         await suggestionsSettings.removeUser(targetId);
         await profile.removeUser(targetId);

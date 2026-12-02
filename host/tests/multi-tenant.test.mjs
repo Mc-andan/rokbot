@@ -469,6 +469,8 @@ test("HTTP server enforces multi-tenant isolation, refuses members at the consol
     ["PUT", "/admin/api/web-services", {}],
     ["GET", "/admin/api/users", undefined],
     ["POST", "/admin/api/users", { username: "evil", password: "password-123" }],
+    ["GET", "/admin/api/tenant-settings", undefined],
+    ["PUT", "/admin/api/tenant-settings", { mode: "shared" }],
     ["GET", "/admin/api/network", undefined],
     ["GET", "/admin/api/execution", undefined],
     ["GET", "/admin/api/federation", undefined],

@@ -14,7 +14,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { validateAgentId } from "./library.mjs";
 import { JsonStore, readJson, writePrivate } from "./storage.mjs";
-import { check } from "./security.mjs";
+import { check, HttpError } from "./security.mjs";
 
 export const DEFAULT_TENANT_ID = "default";
 export const PRIMARY_USER_ID = "default";
@@ -102,6 +102,427 @@ export function validateBoxConfig(input = {}, previous = null) {
   };
 }
 
+export const TENANT_BOX_MODES = Object.freeze(["shared", "per-user", "advanced"]);
+export const TENANT_BOX_ADVANCED_PROVIDERS = Object.freeze(["local-docker", "external"]);
+export const DEFAULT_SHARED_BOX_IMAGE = "rokbot-box:latest";
+export const SAFE_BOX_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/;
+export const TENANT_BOX_LIMITS = Object.freeze({
+  sharedCpuMin: 0.5,
+  sharedCpuMax: 64,
+  sharedMemoryMbMin: 512,
+  sharedMemoryMbMax: 131072,
+  idleStopMin: 5,
+  idleStopMax: 1440,
+  maxRunningMin: 1,
+  maxRunningMax: 256,
+  maxOverrides: 500,
+});
+
+export function sanitizeBoxServiceUrl(url, label = "Box 服务地址") {
+  if (url === undefined || url === null) return null;
+  check(typeof url === "string", 400, `${label}必须是字符串`);
+  const raw = url.trim();
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, `${label}不是有效的 HTTP(S) 地址`);
+  }
+  check(
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash,
+    400,
+    `${label}只能是 HTTP(S) 地址且不能包含账号、查询参数或锚点`,
+  );
+  return raw.replace(/\/+$/, "");
+}
+
+function safeDefaultImage(defaultImage) {
+  const candidate = typeof defaultImage === "string" ? defaultImage.trim() : "";
+  return candidate && SAFE_BOX_IMAGE_RE.test(candidate) ? candidate : DEFAULT_SHARED_BOX_IMAGE;
+}
+
+export function defaultTenantBoxSettings({ defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+  return {
+    mode: "per-user",
+    shared: {
+      image: safeDefaultImage(defaultImage),
+      cpuLimit: 4,
+      memoryMb: 8192,
+      idleStopMinutes: 60,
+    },
+    perUser: {
+      defaultPreset: "standard",
+      maxRunning: 8,
+    },
+    advanced: {
+      provider: "local-docker",
+      externalUrl: null,
+      pool: {
+        maxContainers: 8,
+        defaultPreset: "standard",
+      },
+      perUserOverrides: {},
+    },
+  };
+}
+
+function normalizeOverrideEntry(value) {
+  if (typeof value === "string") {
+    return Object.hasOwn(BOX_QUOTA_PRESETS, value) ? value : null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  if (typeof value.preset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, value.preset)) {
+    out.preset = value.preset;
+  }
+  if (typeof value.dedicatedHost === "string") {
+    try {
+      const sanitized = sanitizeBoxServiceUrl(value.dedicatedHost);
+      if (sanitized) out.dedicatedHost = sanitized;
+    } catch { /* ignore invalid legacy value during normalization */ }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function normalizeTenantBoxSettings(stored, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+  const defaults = defaultTenantBoxSettings({ defaultImage });
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+    return defaults;
+  }
+
+  const mode = TENANT_BOX_MODES.includes(stored.mode) ? stored.mode : defaults.mode;
+
+  const sharedIn = stored.shared && typeof stored.shared === "object" && !Array.isArray(stored.shared)
+    ? stored.shared
+    : {};
+  const sharedImage =
+    typeof sharedIn.image === "string" && SAFE_BOX_IMAGE_RE.test(sharedIn.image.trim())
+      ? sharedIn.image.trim()
+      : defaults.shared.image;
+  const cpuNum = Number(sharedIn.cpuLimit);
+  const sharedCpu =
+    Number.isFinite(cpuNum) &&
+    cpuNum >= TENANT_BOX_LIMITS.sharedCpuMin &&
+    cpuNum <= TENANT_BOX_LIMITS.sharedCpuMax
+      ? cpuNum
+      : defaults.shared.cpuLimit;
+  const memNum = Number(sharedIn.memoryMb);
+  const sharedMem =
+    Number.isInteger(memNum) &&
+    memNum >= TENANT_BOX_LIMITS.sharedMemoryMbMin &&
+    memNum <= TENANT_BOX_LIMITS.sharedMemoryMbMax
+      ? memNum
+      : defaults.shared.memoryMb;
+  const idleNum = Number(sharedIn.idleStopMinutes);
+  const sharedIdle =
+    Number.isInteger(idleNum) &&
+    idleNum >= TENANT_BOX_LIMITS.idleStopMin &&
+    idleNum <= TENANT_BOX_LIMITS.idleStopMax
+      ? idleNum
+      : defaults.shared.idleStopMinutes;
+
+  const perUserIn = stored.perUser && typeof stored.perUser === "object" && !Array.isArray(stored.perUser)
+    ? stored.perUser
+    : {};
+  const perUserPreset =
+    typeof perUserIn.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, perUserIn.defaultPreset)
+      ? perUserIn.defaultPreset
+      : defaults.perUser.defaultPreset;
+  const maxRunNum = Number(perUserIn.maxRunning);
+  const perUserMaxRunning =
+    Number.isInteger(maxRunNum) &&
+    maxRunNum >= TENANT_BOX_LIMITS.maxRunningMin &&
+    maxRunNum <= TENANT_BOX_LIMITS.maxRunningMax
+      ? maxRunNum
+      : defaults.perUser.maxRunning;
+
+  const advIn = stored.advanced && typeof stored.advanced === "object" && !Array.isArray(stored.advanced)
+    ? stored.advanced
+    : {};
+  let provider = TENANT_BOX_ADVANCED_PROVIDERS.includes(advIn.provider)
+    ? advIn.provider
+    : defaults.advanced.provider;
+  let externalUrl = null;
+  if (typeof advIn.externalUrl === "string") {
+    try {
+      externalUrl = sanitizeBoxServiceUrl(advIn.externalUrl);
+    } catch {
+      externalUrl = null;
+    }
+  }
+  if (provider === "external" && !externalUrl) {
+    provider = "local-docker";
+  }
+  const poolIn = advIn.pool && typeof advIn.pool === "object" && !Array.isArray(advIn.pool)
+    ? advIn.pool
+    : {};
+  const poolMaxNum = Number(poolIn.maxContainers);
+  const poolMaxContainers =
+    Number.isInteger(poolMaxNum) &&
+    poolMaxNum >= TENANT_BOX_LIMITS.maxRunningMin &&
+    poolMaxNum <= TENANT_BOX_LIMITS.maxRunningMax
+      ? poolMaxNum
+      : defaults.advanced.pool.maxContainers;
+  const poolDefaultPreset =
+    typeof poolIn.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, poolIn.defaultPreset)
+      ? poolIn.defaultPreset
+      : defaults.advanced.pool.defaultPreset;
+
+  const perUserOverrides = {};
+  if (
+    advIn.perUserOverrides &&
+    typeof advIn.perUserOverrides === "object" &&
+    !Array.isArray(advIn.perUserOverrides)
+  ) {
+    for (const [uid, entry] of Object.entries(advIn.perUserOverrides)) {
+      if (!VALID_USER_ID_RE.test(uid)) continue;
+      const normalized = normalizeOverrideEntry(entry);
+      if (normalized) perUserOverrides[uid] = normalized;
+    }
+  }
+
+  return {
+    mode,
+    shared: {
+      image: sharedImage,
+      cpuLimit: sharedCpu,
+      memoryMb: sharedMem,
+      idleStopMinutes: sharedIdle,
+    },
+    perUser: {
+      defaultPreset: perUserPreset,
+      maxRunning: perUserMaxRunning,
+    },
+    advanced: {
+      provider,
+      externalUrl,
+      pool: {
+        maxContainers: poolMaxContainers,
+        defaultPreset: poolDefaultPreset,
+      },
+      perUserOverrides,
+    },
+  };
+}
+
+export function validateTenantBoxSettings(input = {}, previous = null, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+  check(input && typeof input === "object" && !Array.isArray(input), 400, "tenantBox 配置无效");
+  const base = normalizeTenantBoxSettings(previous, { defaultImage });
+
+  let mode = base.mode;
+  if (input.mode !== undefined) {
+    check(
+      typeof input.mode === "string" && TENANT_BOX_MODES.includes(input.mode),
+      400,
+      "Box 分配模式仅支持 shared、per-user 或 advanced",
+    );
+    mode = input.mode;
+  }
+
+  const shared = { ...base.shared };
+  if (input.shared !== undefined) {
+    check(input.shared && typeof input.shared === "object" && !Array.isArray(input.shared), 400, "shared 配置格式无效");
+    if (input.shared.image !== undefined) {
+      if (input.shared.image === null || input.shared.image === "") {
+        shared.image = safeDefaultImage(defaultImage);
+      } else {
+        check(typeof input.shared.image === "string", 400, "共享 Box 镜像名称无效");
+        const trimmed = input.shared.image.trim();
+        if (!trimmed) {
+          shared.image = safeDefaultImage(defaultImage);
+        } else {
+          check(SAFE_BOX_IMAGE_RE.test(trimmed), 400, "共享 Box 镜像名称无效");
+          shared.image = trimmed;
+        }
+      }
+    }
+    if (input.shared.cpuLimit !== undefined) {
+      const cpu = Number(input.shared.cpuLimit);
+      check(
+        Number.isFinite(cpu) &&
+          cpu >= TENANT_BOX_LIMITS.sharedCpuMin &&
+          cpu <= TENANT_BOX_LIMITS.sharedCpuMax,
+        400,
+        `共享 Box CPU 配额需在 ${TENANT_BOX_LIMITS.sharedCpuMin}–${TENANT_BOX_LIMITS.sharedCpuMax} 核之间`,
+      );
+      shared.cpuLimit = cpu;
+    }
+    if (input.shared.memoryMb !== undefined) {
+      const mem = Number(input.shared.memoryMb);
+      check(
+        Number.isInteger(mem) &&
+          mem >= TENANT_BOX_LIMITS.sharedMemoryMbMin &&
+          mem <= TENANT_BOX_LIMITS.sharedMemoryMbMax,
+        400,
+        `共享 Box 内存配额需为 ${TENANT_BOX_LIMITS.sharedMemoryMbMin}–${TENANT_BOX_LIMITS.sharedMemoryMbMax} MiB 的整数`,
+      );
+      shared.memoryMb = mem;
+    }
+    if (input.shared.idleStopMinutes !== undefined) {
+      const mins = Number(input.shared.idleStopMinutes);
+      check(
+        Number.isInteger(mins) &&
+          mins >= TENANT_BOX_LIMITS.idleStopMin &&
+          mins <= TENANT_BOX_LIMITS.idleStopMax,
+        400,
+        `共享 Box 空闲自动停止时间需为 ${TENANT_BOX_LIMITS.idleStopMin}–${TENANT_BOX_LIMITS.idleStopMax} 分钟`,
+      );
+      shared.idleStopMinutes = mins;
+    }
+  }
+
+  const perUser = { ...base.perUser };
+  if (input.perUser !== undefined) {
+    check(input.perUser && typeof input.perUser === "object" && !Array.isArray(input.perUser), 400, "perUser 配置格式无效");
+    if (input.perUser.defaultPreset !== undefined) {
+      check(
+        typeof input.perUser.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, input.perUser.defaultPreset),
+        400,
+        "每用户默认 Box 规格仅支持 standard 或 high",
+      );
+      perUser.defaultPreset = input.perUser.defaultPreset;
+    }
+    if (input.perUser.maxRunning !== undefined) {
+      const maxRun = Number(input.perUser.maxRunning);
+      check(
+        Number.isInteger(maxRun) &&
+          maxRun >= TENANT_BOX_LIMITS.maxRunningMin &&
+          maxRun <= TENANT_BOX_LIMITS.maxRunningMax,
+        400,
+        `每用户模式最大并发容器数需为 ${TENANT_BOX_LIMITS.maxRunningMin}–${TENANT_BOX_LIMITS.maxRunningMax} 的整数`,
+      );
+      perUser.maxRunning = maxRun;
+    }
+  }
+
+  const advanced = {
+    provider: base.advanced.provider,
+    externalUrl: base.advanced.externalUrl,
+    pool: { ...base.advanced.pool },
+    perUserOverrides: structuredClone(base.advanced.perUserOverrides),
+  };
+  if (input.advanced !== undefined) {
+    check(input.advanced && typeof input.advanced === "object" && !Array.isArray(input.advanced), 400, "advanced 配置格式无效");
+    if (input.advanced.provider !== undefined) {
+      check(
+        typeof input.advanced.provider === "string" &&
+          TENANT_BOX_ADVANCED_PROVIDERS.includes(input.advanced.provider),
+        400,
+        "进阶模式 provider 仅支持 local-docker 或 external",
+      );
+      advanced.provider = input.advanced.provider;
+    }
+    if (input.advanced.externalUrl !== undefined) {
+      advanced.externalUrl = sanitizeBoxServiceUrl(
+        input.advanced.externalUrl,
+        "进阶模式 externalUrl",
+      );
+    }
+    if (input.advanced.pool !== undefined) {
+      check(
+        input.advanced.pool && typeof input.advanced.pool === "object" && !Array.isArray(input.advanced.pool),
+        400,
+        "advanced.pool 配置格式无效",
+      );
+      if (input.advanced.pool.maxContainers !== undefined) {
+        const maxC = Number(input.advanced.pool.maxContainers);
+        check(
+          Number.isInteger(maxC) &&
+            maxC >= TENANT_BOX_LIMITS.maxRunningMin &&
+            maxC <= TENANT_BOX_LIMITS.maxRunningMax,
+          400,
+          `进阶模式容器池上限需为 ${TENANT_BOX_LIMITS.maxRunningMin}–${TENANT_BOX_LIMITS.maxRunningMax} 的整数`,
+        );
+        advanced.pool.maxContainers = maxC;
+      }
+      if (input.advanced.pool.defaultPreset !== undefined) {
+        check(
+          typeof input.advanced.pool.defaultPreset === "string" &&
+            Object.hasOwn(BOX_QUOTA_PRESETS, input.advanced.pool.defaultPreset),
+          400,
+          "进阶模式默认 Box 规格仅支持 standard 或 high",
+        );
+        advanced.pool.defaultPreset = input.advanced.pool.defaultPreset;
+      }
+    }
+    if (input.advanced.perUserOverrides !== undefined) {
+      const overridesIn = input.advanced.perUserOverrides;
+      check(
+        overridesIn && typeof overridesIn === "object" && !Array.isArray(overridesIn),
+        400,
+        "perUserOverrides 必须是 userId 映射对象",
+      );
+      const entries = Object.entries(overridesIn);
+      check(
+        entries.length <= TENANT_BOX_LIMITS.maxOverrides,
+        400,
+        `perUserOverrides 最多支持 ${TENANT_BOX_LIMITS.maxOverrides} 条记录`,
+      );
+      const nextOverrides = {};
+      for (const [uid, val] of entries) {
+        validateUserId(uid);
+        if (typeof val === "string") {
+          check(
+            Object.hasOwn(BOX_QUOTA_PRESETS, val),
+            400,
+            `用户 ${uid} 的覆盖规格无效，仅支持 standard 或 high`,
+          );
+          nextOverrides[uid] = val;
+        } else {
+          check(
+            val && typeof val === "object" && !Array.isArray(val),
+            400,
+            `用户 ${uid} 的覆盖配置无效`,
+          );
+          const allowedKeys = new Set(["preset", "dedicatedHost"]);
+          for (const key of Object.keys(val)) {
+            check(allowedKeys.has(key), 400, `用户 ${uid} 的覆盖配置包含未知字段：${key}`);
+          }
+          const normalized = {};
+          if (val.preset !== undefined && val.preset !== null) {
+            check(
+              typeof val.preset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, val.preset),
+              400,
+              `用户 ${uid} 的覆盖规格无效，仅支持 standard 或 high`,
+            );
+            normalized.preset = val.preset;
+          }
+          if (val.dedicatedHost !== undefined) {
+            const hostUrl = sanitizeBoxServiceUrl(
+              val.dedicatedHost,
+              `用户 ${uid} 的独立主机地址`,
+            );
+            if (hostUrl) normalized.dedicatedHost = hostUrl;
+          }
+          check(
+            Object.keys(normalized).length > 0,
+            400,
+            `用户 ${uid} 的覆盖配置至少需指定 preset 或 dedicatedHost`,
+          );
+          nextOverrides[uid] = normalized;
+        }
+      }
+      advanced.perUserOverrides = nextOverrides;
+    }
+  }
+
+  if (advanced.provider === "external") {
+    check(Boolean(advanced.externalUrl), 400, "advanced.provider 为 external 时必须配置有效的 externalUrl");
+  }
+
+  return {
+    mode,
+    shared,
+    perUser,
+    advanced,
+  };
+}
+
 const emptyTenants = () => ({
   version: 1,
   defaultTenantId: DEFAULT_TENANT_ID,
@@ -109,6 +530,7 @@ const emptyTenants = () => ({
   botOwners: {},
   userBoxes: {},
   userSettings: {},
+  tenantBox: defaultTenantBoxSettings(),
   migration: null,
 });
 
@@ -378,9 +800,42 @@ export class TenantStore {
     return safeTenantSubpath(this.hostDataDir, userId, "box-workspace");
   }
 
+  tenantBoxSettings({ defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+    return normalizeTenantBoxSettings(this.store.value.tenantBox, { defaultImage });
+  }
+
+  async setTenantBoxSettings(patch, { defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+    let saved;
+    await this.store.mutate((state) => {
+      const next = validateTenantBoxSettings(patch, state.tenantBox ?? null, { defaultImage });
+      state.tenantBox = next;
+      saved = structuredClone(next);
+    });
+    return saved;
+  }
+
+  hasExplicitBoxConfig(userId) {
+    const safeId = validateUserId(userId);
+    return Boolean(this.store.value.userBoxes?.[safeId]);
+  }
+
   boxConfigForUser(userId) {
     const safeId = validateUserId(userId);
     const saved = this.store.value.userBoxes?.[safeId] ?? null;
+    if (!saved) {
+      const settings = this.tenantBoxSettings();
+      const defaultPreset =
+        settings.mode === "advanced"
+          ? settings.advanced.pool.defaultPreset
+          : settings.perUser.defaultPreset;
+      const preset = Object.hasOwn(BOX_QUOTA_PRESETS, defaultPreset)
+        ? defaultPreset
+        : DEFAULT_BOX_QUOTA.id;
+      return {
+        ...validateBoxConfig({ preset }, null),
+        updatedAt: null,
+      };
+    }
     const normalized = validateBoxConfig({}, saved);
     return {
       ...normalized,
@@ -556,6 +1011,12 @@ export class TenantStore {
       if (state.userSettings && Object.hasOwn(state.userSettings, safeId)) {
         delete state.userSettings[safeId];
       }
+      if (
+        state.tenantBox?.advanced?.perUserOverrides &&
+        Object.hasOwn(state.tenantBox.advanced.perUserOverrides, safeId)
+      ) {
+        delete state.tenantBox.advanced.perUserOverrides[safeId];
+      }
     });
     await rm(this.userDataDir(safeId), { recursive: true, force: true });
     await rm(this.userHostDir(safeId), { recursive: true, force: true });
@@ -593,6 +1054,11 @@ export class TenantStore {
       // Written on every start, not only when missing: a process that died between the record and
       // the mirror leaves the runtime resolving a Bot to the wrong user's memory until this runs.
       await this.syncOwnersMirror();
+    }
+    if (!this.store.value.tenantBox || typeof this.store.value.tenantBox !== "object") {
+      await this.store.mutate((state) => {
+        state.tenantBox = normalizeTenantBoxSettings(state.tenantBox ?? null);
+      });
     }
     return this;
   }

@@ -126,6 +126,21 @@ html:has(.auth:not([hidden])) { background: #0e0e0e; }
   text-align: center;
   animation: bubble-in 260ms var(--ease-out);
 }
+.auth-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 16px;
+  border: var(--hairline) solid var(--sand-border-secondary-translucent);
+  border-radius: var(--radius-full);
+  background: var(--sand-bg-elevated);
+  color: var(--sand-text-primary);
+  font: 13px/18px var(--font-sans);
+  font-weight: 500;
+  text-decoration: none;
+}
+.auth-link[hidden] { display: none; }
+.auth-link:hover { background: var(--sand-bg-elevated-hover); text-decoration: none; }
 .composer {
   display: flex;
   align-items: center;

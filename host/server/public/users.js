@@ -10,6 +10,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
         <div class="section-actions"><button id="user-invite-btn" class="btn btn-sm" type="button">生成邀请链接</button><button id="user-add-btn" class="btn btn-primary btn-sm" type="button">添加用户</button></div>
       </div>
       <p class="hint">管理员可管理所有后台配置与用户；普通用户拥有独立的 Bot 与记忆空间，跟随上级后台配置且不能登录本后台，可使用邀请链接自助建号，或直接用账号密码在客户端与网页版登录。</p>
+      <p id="user-box-runtime-hint" class="hint" hidden></p>
       <div id="user-list" class="card"></div>
     </section>
     <section id="user-invite-panel" class="section" hidden>
@@ -56,6 +57,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
         <label class="field"><input name="enabled" type="checkbox" checked /> 允许按需拉起独立 Box</label>
       </div>
       <div class="dialog-foot">
+        <button id="user-box-start-btn" type="button" class="btn" hidden>启动容器</button>
         <button id="user-box-stop-btn" type="button" class="btn" hidden>停止容器</button>
         <button type="button" class="btn" data-close>取消</button>
         <button type="submit" class="btn btn-primary">保存配额</button>
@@ -83,9 +85,10 @@ export function createUsersPage({ api, toast, busy, refresh }) {
   const invitesSection = $('#user-invites-section'), inviteList = $('#user-invite-list');
   const createDialog = dialog($('#user-create-dialog')), createForm = $('#user-create-form');
   const inviteDialog = dialog($('#user-invite-dialog')), inviteForm = $('#user-invite-form');
-  const boxDialog = dialog($('#user-box-dialog')), boxForm = $('#user-box-form'), boxStopBtn = $('#user-box-stop-btn');
+  const boxDialog = dialog($('#user-box-dialog')), boxForm = $('#user-box-form'),
+    boxStartBtn = $('#user-box-start-btn'), boxStopBtn = $('#user-box-stop-btn');
   const passwordDialog = dialog($('#user-password-dialog')), passwordForm = $('#user-password-form');
-  let users = [], invites = [], currentUser = null, loaded = false, editingUser = null, hostBoxImage = '';
+  let users = [], invites = [], currentUser = null, loaded = false, editingUser = null, hostBoxImage = '', boxRuntime = null;
 
   $('#user-add-btn').onclick = () => {
     createForm.reset();
@@ -171,16 +174,44 @@ export function createUsersPage({ api, toast, busy, refresh }) {
     });
   };
 
+  async function runBoxAction(control, user, action, onSuccess) {
+    if (!user || control.disabled) return;
+    const prevLabel = control.innerHTML;
+    control.disabled = true;
+    control.textContent = action === 'start' ? t('启动中…') : t('停止中…');
+    try {
+      const res = await api(`/admin/api/users/${user.id}/box/${action}`, { method: 'POST', body: {} });
+      if (action === 'start') {
+        const target = res.box?.endpoint
+          || (res.box?.port ? t('端口 {0}', res.box.port) : '')
+          || res.box?.containerName
+          || '-';
+        toast(t('“{0}”的独立 Box 已启动（{1}）', user.username, target));
+      } else {
+        toast(t('已停止“{0}”的独立 Box 并清理独立网络', user.username));
+      }
+      onSuccess?.();
+      await load();
+    } catch (error) {
+      toast(
+        t(action === 'start' ? '启动“{0}”的 Box 失败：{1}' : '停止“{0}”的 Box 失败：{1}', user.username, error.message),
+        true,
+      );
+      await load();
+    } finally {
+      control.disabled = false;
+      control.innerHTML = prevLabel;
+    }
+  }
+
+  boxStartBtn.onclick = () => {
+    if (!editingUser) return;
+    void runBoxAction(boxStartBtn, editingUser, 'start', () => boxDialog.close());
+  };
+
   boxStopBtn.onclick = () => {
     if (!editingUser) return;
-    busy(boxStopBtn, async () => {
-      try {
-        await api(`/admin/api/users/${editingUser.id}/box/stop`, { method: 'POST', body: {} });
-        boxDialog.close();
-        toast(t('用户 Box 已停止'));
-        await load();
-      } catch (error) { toast(error.message, true); }
-    });
+    void runBoxAction(boxStopBtn, editingUser, 'stop', () => boxDialog.close());
   };
 
   passwordForm.onsubmit = event => {
@@ -198,12 +229,31 @@ export function createUsersPage({ api, toast, busy, refresh }) {
     });
   };
 
+  function boxStateText(box) {
+    if (!box) return t('Box 未启动');
+    if (box.state === 'running') return t('Box 运行中');
+    if (box.state === 'starting') return t('Box 启动中');
+    if (box.state === 'error') return t('Box 启动失败');
+    if (box.quota?.enabled === false) return t('Box 已禁用');
+    return t('Box 未启动');
+  }
+
   function render() {
     const isAdmin = currentUser?.role === 'admin';
     section.hidden = !isAdmin;
     if (!isAdmin) {
       $('#user-pairing-panel').hidden = true;
       return;
+    }
+    const runtimeHint = $('#user-box-runtime-hint');
+    if (runtimeHint) {
+      if (boxRuntime && boxRuntime.available === false) {
+        runtimeHint.textContent = t(boxRuntime.message || '当前 Host 无法直接启停每用户独立 Box，请检查 Docker 配置或外部 Box 管理服务。');
+        runtimeHint.hidden = false;
+      } else {
+        runtimeHint.textContent = '';
+        runtimeHint.hidden = true;
+      }
     }
     const rows = users.map(user => {
       const badges = [
@@ -213,14 +263,10 @@ export function createUsersPage({ api, toast, busy, refresh }) {
       if (user.disabled) badges.push(badge(t('已禁用'), 'warn'));
       const box = user.box;
       if (box) {
-        const boxStateLabel = box.state === 'running'
-          ? t('Box 运行中')
-          : box.state === 'starting'
-            ? t('Box 启动中')
-            : box.state === 'error'
-              ? t('Box 异常')
-              : t('Box 按需休眠');
-        badges.push(badge(`${boxStateLabel} · ${box.quota?.label || `${box.quota?.cpus ?? 2}核`}`, box.state === 'running' ? 'accent' : box.state === 'error' ? 'warn' : ''));
+        const boxTone = box.state === 'running'
+          ? 'accent'
+          : (box.state === 'error' || box.quota?.enabled === false) ? 'warn' : '';
+        badges.push(badge(`${boxStateText(box)} · ${box.quota?.label || `${box.quota?.cpus ?? 2}核`}`, boxTone));
       }
 
       const actions = [];
@@ -238,18 +284,40 @@ export function createUsersPage({ api, toast, busy, refresh }) {
         actions.push(pairBtn);
       }
 
+      if (box) {
+        if (box.state === 'running') {
+          const stopBoxBtn = button(t('停止 Box'), { size: 'sm' });
+          stopBoxBtn.onclick = () => void runBoxAction(stopBoxBtn, user, 'stop');
+          actions.push(stopBoxBtn);
+        } else {
+          const startBoxBtn = button(t('启动 Box'), { size: 'sm' });
+          if (box.quota?.enabled === false) {
+            startBoxBtn.disabled = true;
+            startBoxBtn.title = t('当前用户的 Box 已被禁用，请在 Box 配置中开启');
+          }
+          startBoxBtn.onclick = () => void runBoxAction(startBoxBtn, user, 'start');
+          actions.push(startBoxBtn);
+        }
+      }
+
       const boxBtn = button(t('Box 配置'), { size: 'sm' });
       boxBtn.onclick = () => {
         editingUser = user;
         const b = user.box || {};
         $('#user-box-title').textContent = t('“{0}”的独立 Box 配置', user.username);
-        $('#user-box-summary').textContent = t('容器：{0} · 独立网络：{1} · 状态：{2}',
-          b.containerName || '-', b.networkName || '-',
-          b.state === 'running' ? t('运行中') : b.state === 'error' ? t('异常') : t('已休眠（按需拉起）'));
+        const detail = [
+          t('容器：{0}', b.containerName || '-'),
+          t('独立网络：{0}', b.networkName || '-'),
+          t('状态：{0}', boxStateText(b)),
+          b.endpoint ? t('地址：{0}', b.endpoint) : (b.port ? t('端口：{0}', b.port) : ''),
+          b.state === 'error' && b.error ? t('错误：{0}', b.error) : '',
+        ].filter(Boolean).join(' · ');
+        $('#user-box-summary').textContent = detail;
         boxForm.elements.image.value = b.image || hostBoxImage || '';
         boxForm.elements.preset.value = b.quota?.preset || 'standard';
         boxForm.elements.idleStopMinutes.value = String(b.quota?.idleStopMinutes ?? 30);
         boxForm.elements.enabled.checked = b.quota?.enabled !== false;
+        boxStartBtn.hidden = b.state === 'running' || b.quota?.enabled === false;
         boxStopBtn.hidden = b.state !== 'running';
         boxDialog.showModal();
       };
@@ -308,13 +376,13 @@ export function createUsersPage({ api, toast, busy, refresh }) {
           delBtn.onclick = async () => {
             if (!(await confirmAction({
               title: t('删除用户“{0}”？', user.username),
-              message: t('该用户的账号、会话与设备将被立即撤销，且名下全部 Bot 数据（Bot、对话、记忆、资料库与独立 Box）将被永久删除且无法恢复。如只想清空数据请使用「清 Bot 数据」。'),
+              message: t('该用户的账号、会话与设备将被立即撤销，名下全部 Bot 数据（Bot、对话、记忆与资料库）将被永久删除且无法恢复，同时会立即停止其独立 Box 容器并清理对应的独立 Docker 网络（{0}）。如只想清空数据请使用「清 Bot 数据」。', user.box?.networkName || '-'),
               action: t('永久删除'),
             }))) return;
             busy(delBtn, async () => {
               try {
                 await api(`/admin/api/users/${user.id}`, { method: 'DELETE' });
-                toast(t('用户及名下 Bot 数据已删除'));
+                toast(t('用户已删除，名下 Bot 数据、独立 Box 及网络已清理'));
                 await load();
               } catch (error) { toast(error.message, true); }
             });
@@ -325,7 +393,20 @@ export function createUsersPage({ api, toast, busy, refresh }) {
 
       const meta = [user.createdAt ? t('创建于 {0}', new Date(user.createdAt).toLocaleDateString()) : ''];
       if (box) {
-        meta.push(t('独立网络 {0} · 统一镜像 {1}', box.networkName, box.image));
+        const boxMeta = [
+          t('容器 {0}', box.containerName || '-'),
+          t('独立网络 {0}', box.networkName || '-'),
+          t('统一镜像 {0}', box.image || hostBoxImage || '-'),
+        ];
+        if (box.state === 'running') {
+          if (box.endpoint) boxMeta.push(t('地址 {0}', box.endpoint));
+          else if (box.port) boxMeta.push(t('端口 {0}', box.port));
+          if (box.startedAt) boxMeta.push(t('启动于 {0}', new Date(box.startedAt).toLocaleTimeString()));
+        }
+        meta.push(boxMeta.join(' · '));
+        if (box.state === 'error' && box.error) {
+          meta.push(t('最近错误：{0}', box.error));
+        }
       }
       return item({
         icon: 'shield',
@@ -376,6 +457,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
       users = res.users ?? [];
       invites = invRes.invites ?? [];
       hostBoxImage = res.boxImage || '';
+      boxRuntime = res.boxRuntime ?? null;
       loaded = true;
       render();
     } catch (error) {
@@ -402,8 +484,14 @@ export function createUsersPage({ api, toast, busy, refresh }) {
       invites = [];
       currentUser = null;
       loaded = false;
+      boxRuntime = null;
       section.hidden = true;
       invitesSection.hidden = true;
+      const runtimeHint = $('#user-box-runtime-hint');
+      if (runtimeHint) {
+        runtimeHint.textContent = '';
+        runtimeHint.hidden = true;
+      }
       $('#user-pairing-panel').hidden = true;
       $('#user-invite-panel').hidden = true;
     },

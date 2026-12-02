@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { gunzipSync } from 'node:zlib';
-import { BUNDLE_SCHEMA, WEB_TAGS, bundleFiles, bundleZip, readWebIcons, resolveWebIcons, webIndexHtml } from '../patchers/patch.mjs';
+import { unpackOriginal } from '../../windows/patchers/desktop/original.mjs';
+import { BUNDLE_SCHEMA, WEB_TAGS, bundleFiles, bundleZip, readWebIcons, resolveWebIcons, stageWebArchive, webIndexHtml } from '../patchers/patch.mjs';
 import { RENDERER_PATCHES, applyPinnedRendererPatch, patchRendererFile, rendererPatches } from '../patchers/renderer-patches.mjs';
 import { adminPassword, hostOrigin, uploadBundle } from '../patchers/upload.mjs';
 
@@ -151,6 +153,93 @@ test('1.3.0 rendererPatches and supported.json stay aligned with Windows desktop
   assert.ok(indexEntry, 'missing Windows recipe for dist/renderer/index.html');
   const indexRecipe = await readRecipe(indexEntry);
   assert.equal(supported.rendererIndexSha256, indexRecipe.targetSha256, 'supported.json rendererIndexSha256 must match index.html recipe targetSha256');
+});
+
+async function findLocal130Source(supported) {
+  const archiveName = path.basename(new URL(supported.archive.url).pathname);
+  const candidates = [
+    process.env.ROKBOT_WEB_TEST_SOURCE,
+    process.env.ROKBOT_ANDROID_TEST_SOURCE,
+    path.join(repo, 'windows/.cache', archiveName),
+    path.join(repo, 'web/.cache', archiveName),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    const info = await stat(candidate);
+    if (info.isDirectory()) {
+      const asarPath = path.join(candidate, 'resources/app.asar');
+      if (existsSync(asarPath) && sha(await readFile(asarPath)) === supported.asarSha256) return candidate;
+    } else if (info.isFile()) {
+      const matchesArchive = info.size === supported.archive.bytes && sha(await readFile(candidate)) === supported.archive.sha256;
+      const matchesPayload = info.size === supported.payload.bytes && sha(await readFile(candidate)) === supported.payload.sha256;
+      if (matchesArchive || matchesPayload) return candidate;
+    }
+  }
+  return null;
+}
+
+test('1.3.0 RENDERER_PATCHES follow manifest.json and recipe-applied outputs', async t => {
+  const windowsDir = path.join(repo, 'windows/patchers/desktop');
+  const recipesDir = path.join(windowsDir, 'recipes');
+  const manifestPath = path.join(recipesDir, 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    return t.skip('windows/patchers/desktop/recipes/manifest.json not present');
+  }
+  const supported = JSON.parse(await readFile(path.join(windowsDir, 'supported.json'), 'utf8'));
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const byPath = new Map(manifest.files.map(entry => [entry.path, entry]));
+  const patches = RENDERER_PATCHES['1.3.0'];
+  assert.ok(Array.isArray(patches) && patches.length > 0, 'RENDERER_PATCHES["1.3.0"] must be populated');
+
+  const localSource = await findLocal130Source(supported);
+  if (localSource) {
+    const asar = createRequire(path.join(repo, 'mac/patchers/desktop/package.json'))('@electron/asar');
+    const tmp = await mkdtemp(path.join(tmpdir(), 'rokbot-web-recipe-follow-'));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    const app = await unpackOriginal(localSource, tmp, supported);
+    const originalAsar = path.join(app, 'resources/app.asar');
+    assert.equal(sha(await readFile(originalAsar)), supported.asarSha256);
+    const unpacked = path.join(tmp, 'app');
+    await stageWebArchive(asar, originalAsar, unpacked, recipesDir, false, patches);
+
+    for (const patch of patches) {
+      const rel = `dist/renderer/${patch.file}`;
+      const entry = byPath.get(rel);
+      const stagedBytes = await readFile(path.join(unpacked, rel));
+      const actualSha = sha(stagedBytes);
+      if (entry) {
+        assert.equal(patch.input, 'windows-recipe', `${patch.file} is produced by ${entry.recipe} and must use input: 'windows-recipe'`);
+        assert.equal(stagedBytes.length, entry.targetBytes, `${patch.file} staged byte length must match manifest.json targetBytes`);
+      } else {
+        assert.equal(patch.input, 'original', `${patch.file} is not in manifest.json and must use input: 'original'`);
+        const origBytes = asar.extractFile(originalAsar, path.normalize(rel), false);
+        assert.equal(Buffer.compare(stagedBytes, origBytes), 0, `${patch.file} must remain untouched original ASAR bytes`);
+      }
+      assert.equal(patch.sha256, actualSha, `${patch.file} pinned sha256 must match actual recipe-applied output`);
+      const patched = applyPinnedRendererPatch(patch, stagedBytes);
+      assert.notEqual(Buffer.compare(patched, stagedBytes), 0, `${patch.file} patch must modify staged bytes`);
+    }
+  }
+
+  for (const patch of patches) {
+    const rel = `dist/renderer/${patch.file}`;
+    const entry = byPath.get(rel);
+    if (entry) {
+      assert.equal(patch.input, 'windows-recipe', `${patch.file} is in manifest.json and must use input: 'windows-recipe'`);
+      const gz = await readFile(path.join(recipesDir, entry.recipe));
+      assert.equal(sha(gz), entry.sha256, `manifest.json sha256 mismatch for ${entry.recipe}`);
+      const recipe = JSON.parse(gunzipSync(gz, { maxOutputLength: 64 * 1024 * 1024 }));
+      assert.equal(recipe.targetBytes, entry.targetBytes, `${entry.recipe} targetBytes must match manifest.json`);
+      const replayedBytes = recipe.ops.reduce(
+        (sum, op) => sum + (op[0] === 'copy' ? op[2] : Buffer.from(op[1], 'base64').length),
+        0,
+      );
+      assert.equal(replayedBytes, entry.targetBytes, `${entry.recipe} ops output size must equal manifest.json targetBytes`);
+      assert.equal(patch.sha256, recipe.targetSha256, `${patch.file} pinned sha256 must match ${entry.recipe} output sha256`);
+    } else {
+      assert.equal(patch.input, 'original', `${patch.file} is absent from manifest.json and must use input: 'original'`);
+    }
+  }
 });
 
 test('the bundle carries the interface, the shared bridge and the browser layer, with a manifest of every file', async t => {

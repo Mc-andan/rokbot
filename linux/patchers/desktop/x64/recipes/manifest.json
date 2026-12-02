@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-CIV_rOgf.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "9c401232b43f3b0fe4500234335d8e997d579eb1d75ddbf2acb8e3d10ba11fcb",
-      "targetBytes": 5908861,
-      "addedBytes": 166412
+      "sha256": "23304c7fc902d6db5405c9fb8e1f702288ba4d6d90531405345d4814032af656",
+      "targetBytes": 5917216,
+      "addedBytes": 174767
     },
     {
       "path": "dist/renderer/assets/index.eager-common-rGW_2t4Y.js",

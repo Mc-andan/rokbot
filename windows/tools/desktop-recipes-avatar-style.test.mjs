@@ -605,3 +605,256 @@ test('RokAvatarCanvas resolves var(--prop) theme tokens and falls back cleanly w
     assert.equal(bodyGrad.stops[1].color, s.expectedStopMid, `${s.name}: mid stop`);
   }
 });
+
+test('RokAvatarCanvas without --grok-bot-eye never paints eyes in the body ink color (keeps high-contrast white/LED eyes)', () => {
+  const canvasCtx = recordingBrowserCanvas();
+  const markEl = { className: 'sand-grok-bot-mark', clientWidth: 36, clientHeight: 36 };
+  const fakeCanvas = {
+    clientWidth: 36,
+    clientHeight: 36,
+    width: 0,
+    height: 0,
+    parentElement: { clientWidth: 36, clientHeight: 36, parentElement: markEl },
+    closest: () => markEl,
+    getContext: () => canvasCtx,
+  };
+  const documentElement = { classList: { contains: () => false }, dataset: {}, getAttribute: () => null };
+  const document = { hidden: true, documentElement, createElement: () => ({ style: {} }), addEventListener: () => {} };
+  const getComputedStyle = el => ({
+    colorScheme: 'light',
+    backgroundColor: '#ffffff',
+    color: '#111111',
+    getPropertyValue: name => {
+      if (name === '--grok-bot-ink') return '#13b7a2';
+      if (name === '--grok-bot-eye') return '';
+      if (name === '--sand-text-primary') return '#111111';
+      return '';
+    },
+  });
+  const effects = [];
+  let refIdx = 0;
+  const refs = [{ current: fakeCanvas }];
+  const { context } = load({
+    extra: {
+      document,
+      getComputedStyle,
+      X: {
+        useSyncExternalStore: (sub, snap) => snap(),
+        useRef: init => (refIdx < refs.length ? refs[refIdx++] : { current: init }),
+        useEffect: fn => { effects.push(fn); },
+        useLayoutEffect: fn => { effects.push(fn); },
+      },
+    },
+  });
+  context.RokAvatarCanvas({ styleId: 'chassis', shape: 'blob', color: 'cyan', state: 'idle', isPaused: true });
+  for (const eff of effects) eff();
+  // Body gradient + beacon + two eyes must be drawn, and eyes must NOT be painted in body ink (#13b7a2).
+  assert.ok(canvasCtx.fills.includes('#ffffff'), `eyes should be #ffffff when --grok-bot-eye is unset, got fills=${JSON.stringify(canvasCtx.fills)}`);
+  assert.ok(!canvasCtx.fills.includes('#13b7a2'), `eyes must never fall back to --grok-bot-ink (#13b7a2), got fills=${JSON.stringify(canvasCtx.fills)}`);
+});
+
+test('RokAvatarCanvas inherits size from ancestor container and redraws when a 0x0 paused container resizes', () => {
+  const canvasCtx = recordingBrowserCanvas();
+  const observed = [];
+  let roCallback = null;
+  class FakeResizeObserver {
+    constructor(cb) { roCallback = cb; }
+    observe(el) { observed.push(el); }
+    disconnect() {}
+  }
+  const markParent = { clientWidth: 64, clientHeight: 64 };
+  const markEl = { className: 'sand-grok-bot-mark', clientWidth: 0, clientHeight: 0, parentElement: markParent };
+  const wrapper = { clientWidth: 0, clientHeight: 0, parentElement: markEl };
+  const fakeCanvas = {
+    clientWidth: 0,
+    clientHeight: 0,
+    width: 0,
+    height: 0,
+    parentElement: wrapper,
+    closest: () => markEl,
+    getContext: () => canvasCtx,
+  };
+  const documentElement = { classList: { contains: () => false }, dataset: {}, getAttribute: () => null };
+  const document = { hidden: true, documentElement, createElement: () => ({ style: {} }), addEventListener: () => {} };
+  const getComputedStyle = () => ({ colorScheme: '', backgroundColor: '#0b0d12', color: '', getPropertyValue: () => '' });
+  const effects = [];
+  let refIdx = 0;
+  const refs = [{ current: fakeCanvas }];
+  const { context } = load({
+    extra: {
+      document,
+      getComputedStyle,
+      ResizeObserver: FakeResizeObserver,
+      window: { ...eventTarget(), devicePixelRatio: 2 },
+      X: {
+        useSyncExternalStore: (sub, snap) => snap(),
+        useRef: init => (refIdx < refs.length ? refs[refIdx++] : { current: init }),
+        useEffect: fn => { effects.push(fn); },
+        useLayoutEffect: fn => { effects.push(fn); },
+      },
+    },
+  });
+  context.RokAvatarCanvas({ styleId: 'chassis', shape: 'blob', color: undefined, state: 'idle', isPaused: true });
+  for (const eff of effects) eff();
+  // Must inherit 64x64 from ancestor container instead of falling back to 24x24 (48px).
+  assert.equal(fakeCanvas.width, 128, 'canvas width should inherit ancestor 64px * dpr(2)');
+  assert.equal(fakeCanvas.height, 128, 'canvas height should inherit ancestor 64px * dpr(2)');
+  assert.ok(observed.includes(markEl), 'ResizeObserver must observe the .sand-grok-bot-mark ancestor as well');
+
+  // Simulate hidden container becoming 72x72 later while isPaused=true.
+  const fillsBefore = canvasCtx.fills.length;
+  markEl.clientWidth = 72;
+  markEl.clientHeight = 72;
+  fakeCanvas.clientWidth = 72;
+  fakeCanvas.clientHeight = 72;
+  roCallback();
+  assert.equal(fakeCanvas.width, 144, 'canvas must resize to 72 * dpr(2) on ResizeObserver');
+  assert.ok(canvasCtx.fills.length > fillsBefore, 'paused canvas must redraw on resize');
+});
+
+test('RokAvatarCanvas resolves var() prop ink/eyeColor via theme vars and preserves bright eyes on dark-screen styles', () => {
+  const canvasCtx = recordingBrowserCanvas();
+  const markEl = { className: 'sand-grok-bot-mark', clientWidth: 28, clientHeight: 28 };
+  const fakeCanvas = {
+    clientWidth: 28,
+    clientHeight: 28,
+    width: 0,
+    height: 0,
+    parentElement: { clientWidth: 28, clientHeight: 28, parentElement: markEl },
+    closest: () => markEl,
+    getContext: () => canvasCtx,
+  };
+  const documentElement = { classList: { contains: c => c === 'dark' }, dataset: { theme: 'dark' }, getAttribute: () => 'dark' };
+  const document = { hidden: true, documentElement, createElement: () => ({ style: {} }), addEventListener: () => {} };
+  const rootVars = { '--sand-activity-mark-ink': '#ec4899', '--sand-bg-chrome': '#1c1c22' };
+  const getComputedStyle = el => ({
+    colorScheme: 'dark',
+    backgroundColor: '#1c1c22',
+    color: '#ffffff',
+    getPropertyValue: name => (el === documentElement ? (rootVars[name] ?? '') : (name === '--grok-bot-ink' ? 'var(--sand-activity-mark-ink)' : name === '--grok-bot-eye' ? 'var(--sand-bg-chrome)' : '')),
+  });
+  const effects = [];
+  let refIdx = 0;
+  const refs = [{ current: fakeCanvas }];
+  const { context } = load({
+    extra: {
+      document,
+      getComputedStyle,
+      X: {
+        useSyncExternalStore: (sub, snap) => snap(),
+        useRef: init => (refIdx < refs.length ? refs[refIdx++] : { current: init }),
+        useEffect: fn => { effects.push(fn); },
+        useLayoutEffect: fn => { effects.push(fn); },
+      },
+    },
+  });
+  // Simulates chat activity line mark: ink='var(--sand-activity-mark-ink)', eyeColor='var(--sand-bg-chrome)' in dark mode.
+  context.RokAvatarCanvas({ styleId: 'visor', shape: 'hex', color: undefined, ink: 'var(--sand-activity-mark-ink)', eyeColor: 'var(--sand-bg-chrome)', state: 'idle', isPaused: true });
+  for (const eff of effects) eff();
+  const bodyGrad = canvasCtx.fills.find(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+  assert.ok(bodyGrad, 'activity mark must draw body gradient');
+  assert.equal(bodyGrad.stops[1].color, '#ec4899', 'var(--sand-activity-mark-ink) prop must resolve to #ec4899 instead of falling back to cyan');
+  assert.ok(!canvasCtx.fills.includes('#1c1c22'), 'visor dark screen must not paint dark #1c1c22 eyes on #090d16 visor');
+});
+
+test('RokAvatarCanvas mirror syncs immediately when its source registers later (even when paused)', () => {
+  const mirrorCtx = recordingBrowserCanvas();
+  const sourceCtx = recordingBrowserCanvas();
+  const makeCanvas = (ctx) => ({
+    clientWidth: 36, clientHeight: 36, width: 0, height: 0,
+    parentElement: { clientWidth: 36, clientHeight: 36 },
+    closest: () => ({ className: 'sand-grok-bot-mark', setAttribute() {} }),
+    getContext: () => ctx,
+  });
+  const documentElement = { classList: { contains: () => false }, dataset: {}, getAttribute: () => null };
+  const document = { hidden: true, documentElement, createElement: () => ({ style: {} }), addEventListener: () => {} };
+  const getComputedStyle = () => ({ colorScheme: '', backgroundColor: '#0b0d12', color: '', getPropertyValue: () => '' });
+
+  let activeCanvas = makeCanvas(mirrorCtx);
+  const mirrorEffects = [];
+  const sourceEffects = [];
+  let targetList = mirrorEffects;
+  let refIdx = 0;
+  const { context } = load({
+    extra: {
+      document,
+      getComputedStyle,
+      X: {
+        useSyncExternalStore: (sub, snap) => snap(),
+        useRef: init => (refIdx++ === 0 ? { current: activeCanvas } : { current: init }),
+        useEffect: fn => { targetList.push(fn); },
+        useLayoutEffect: fn => { targetList.push(fn); },
+      },
+    },
+  });
+
+  // Mount mirror first while source is not yet in rokAvatarSources.
+  context.RokAvatarCanvas({ styleId: 'chassis', mirrorOf: 'bot-mirror-1', isPaused: true });
+  for (const eff of mirrorEffects) eff();
+  const initialGrad = mirrorCtx.fills.find(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+  assert.equal(initialGrad.stops[1].color, '#06b6d4', 'mirror starts with fallback cyan');
+
+  // Now mount source with orange + star.
+  activeCanvas = makeCanvas(sourceCtx);
+  targetList = sourceEffects;
+  refIdx = 0;
+  context.RokAvatarCanvas({ styleId: 'chassis', shape: 'star', color: 'orange', sourceId: 'bot-mirror-1', isPaused: true });
+  for (const eff of sourceEffects) eff();
+
+  const latestMirrorGrad = [...mirrorCtx.fills].reverse().find(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+  assert.equal(latestMirrorGrad.stops[1].color, '#f97316', 'mirror must redraw with source color (#f97316) as soon as source registers');
+});
+
+test('rokAvatarParseCssColor supports 4-digit and 8-digit hex inks returned by Chromium getComputedStyle', () => {
+  const { context } = load();
+  assert.deepEqual(Array.from(context.rokAvatarParseCssColor('#22d3eecc') || []), [0x22, 0xd3, 0xee]);
+  assert.deepEqual(Array.from(context.rokAvatarParseCssColor('#3b8f') || []), [0x33, 0xbb, 0x88]);
+  // Fully transparent hex (#00000000 / #0000) must return null so avatar falls back instead of drawing invisible.
+  assert.equal(context.rokAvatarParseCssColor('#00000000'), null);
+  assert.equal(context.rokAvatarParseCssColor('#0000'), null);
+});
+
+test('rokRepaintClonedMarks paints unmounted cloned .sand-grok-bot-mark canvases at full parent size with non-black gradient', () => {
+  const clonedCtx = recordingBrowserCanvas();
+  const clonedCanvas = {
+    tagName: 'CANVAS',
+    clientWidth: 0,
+    clientHeight: 0,
+    width: 48,
+    height: 48,
+    parentElement: { clientWidth: 0, clientHeight: 0 },
+    closest: () => markEl,
+    getContext: () => clonedCtx,
+  };
+  const markEl = {
+    tagName: 'SPAN',
+    className: 'sand-grok-bot-mark',
+    clientWidth: 72,
+    clientHeight: 72,
+    getAttribute: name => (name === 'data-rokbot-avatar-style' ? 'chassis' : name === 'data-rokbot-avatar-shape' ? 'star' : name === 'data-grok-state' ? 'idle' : null),
+    querySelector: sel => (sel === 'canvas' ? clonedCanvas : null),
+  };
+  const documentElement = { classList: { contains: () => false }, dataset: {}, getAttribute: () => null };
+  const document = {
+    hidden: false,
+    documentElement,
+    createElement: () => ({ style: {} }),
+    querySelectorAll: sel => (sel === '.sand-grok-bot-mark' ? [markEl] : []),
+  };
+  const getComputedStyle = () => ({ colorScheme: '', backgroundColor: '#ffffff', color: '', getPropertyValue: () => '' });
+  const { context } = load({
+    extra: {
+      document,
+      getComputedStyle,
+      window: { ...eventTarget(), devicePixelRatio: 2 },
+    },
+  });
+  const painted = context.__rokAvatarDraw.repaintClonedMarks();
+  assert.equal(painted, 1, 'cloned mark canvas must be repainted');
+  assert.equal(clonedCanvas.width, 144, 'cloned canvas resizes to crisp 72 * dpr(2)');
+  assert.equal(clonedCanvas.height, 144, 'cloned canvas resizes to crisp 72 * dpr(2)');
+  const bodyGrad = clonedCtx.fills.find(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+  assert.ok(bodyGrad, 'cloned canvas draws body gradient');
+  assert.equal(bodyGrad.stops[1].color, '#06b6d4', 'no color + no theme vars falls back to non-black cyan preset');
+  assert.ok(clonedCtx.fills.includes('#ffffff'), 'cloned canvas draws bright white eyes');
+});

@@ -891,6 +891,7 @@ export async function createSelfHostServer(options = {}) {
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           summary: tenantBoxes.summary(),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (method === "PUT") {
@@ -908,6 +909,7 @@ export async function createSelfHostServer(options = {}) {
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           summary: tenantBoxes.summary(),
+          boxRuntime: await tenantBoxes.probeAvailability({ force: true }),
         });
       }
       throw new HttpError(405, "Method not allowed");
@@ -970,7 +972,8 @@ export async function createSelfHostServer(options = {}) {
         return sendJson(response, 200, { box: tenantBoxes.statusForUser(targetId) });
       }
       if (action === "start" && method === "POST") {
-        return sendJson(response, 200, { box: await tenantBoxes.ensureBox(targetId) });
+        const box = await tenantBoxes.ensureBox(targetId);
+        return sendJson(response, box.state === "queued" ? 202 : 200, { box });
       }
       if (action === "stop" && method === "POST") {
         return sendJson(response, 200, { box: await tenantBoxes.stopBox(targetId, { removeNetwork: true }) });

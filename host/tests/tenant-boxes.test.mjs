@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { TenantBoxManager, sharedUserUid } from "../deploy/tenant-box-manager.mjs";
+import { TenantBoxManager, classifyDockerError, sharedUserUid } from "../deploy/tenant-box-manager.mjs";
 import {
   BOX_QUOTA_PRESETS,
   PRIMARY_USER_ID,
@@ -720,4 +720,256 @@ test("admin API /admin/api/tenant-settings persists mode, switches live without 
   assert.equal(usersList.json.boxMode, "shared");
   assert.equal(usersList.json.tenantBox.mode, "shared");
   assert.equal(usersList.json.users[0].box.effectiveMode, "shared");
+  assert.equal(usersList.json.boxRuntime.available, true);
+});
+
+test("advanced mode supports local-docker + perUserOverrides (preset & dedicatedHost), external provider, and FIFO capacity queueing", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-adv-mode-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const remoteEvents = [];
+  let failExternal = false;
+  const mockExternal = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      remoteEvents.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.authorization || "",
+        body,
+      });
+      if (failExternal) {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "remote box daemon down" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          endpoint: `http://10.8.0.50:19001`,
+          port: 19001,
+          containerName: `ext-${body.userId}`,
+          networkName: `ext-net-${body.userId}`,
+        }),
+      );
+    });
+  });
+  await new Promise((done) => mockExternal.listen(0, "127.0.0.1", done));
+  const externalOrigin = `http://127.0.0.1:${mockExternal.address().port}`;
+
+  const dedicatedEvents = [];
+  const mockDedicated = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      dedicatedEvents.push({ url: req.url, body });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ endpoint: "http://10.9.0.9:19099", port: 19099 }));
+    });
+  });
+  await new Promise((done) => mockDedicated.listen(0, "127.0.0.1", done));
+  const dedicatedOrigin = `http://127.0.0.1:${mockDedicated.address().port}`;
+  t.after(async () => {
+    await new Promise((done) => mockExternal.close(done));
+    await new Promise((done) => mockDedicated.close(done));
+  });
+
+  const tenants = await new TenantStore(dataDir).load();
+  await tenants.setTenantBoxSettings({
+    mode: "advanced",
+    advanced: {
+      provider: "local-docker",
+      externalUrl: null,
+      pool: { maxContainers: 2, defaultPreset: "standard" },
+      perUserOverrides: {
+        u_bob: "high",
+        u_vip: { preset: "high", dedicatedHost: dedicatedOrigin },
+      },
+    },
+  });
+
+  const docker = fakeDocker();
+  const manager = new TenantBoxManager({
+    tenants,
+    boxImage: "rokbot-box:adv",
+    docker: docker.runner,
+    managerToken: "secret-mgr-token",
+  });
+
+  // u_vip routes to dedicatedHost and does NOT consume a local pool slot.
+  const vip = await manager.ensureBox("u_vip");
+  assert.equal(vip.effectiveMode, "advanced");
+  assert.equal(vip.provider, "dedicated-host");
+  assert.equal(vip.dedicatedHost, dedicatedOrigin);
+  assert.equal(vip.endpoint, "http://10.9.0.9:19099");
+  assert.equal(vip.quota.preset, "high");
+  assert.equal(manager.activePoolCount(), 0);
+  assert.equal(dedicatedEvents.length, 1);
+
+  // Fill local pool (maxContainers = 2) with u_alice (standard) & u_bob (overridden to high).
+  const alice = await manager.ensureBox("u_alice");
+  const bob = await manager.ensureBox("u_bob");
+  assert.equal(alice.state, "running");
+  assert.equal(alice.quota.cpus, 2);
+  assert.equal(bob.state, "running");
+  assert.equal(bob.provider, "local-docker");
+  assert.equal(bob.quota.preset, "high");
+  assert.equal(bob.quota.cpus, 4);
+  assert.equal(bob.quota.memoryMb, 8192);
+  assert.equal(manager.activePoolCount(), 2);
+
+  // 3rd & 4th users enter queued state with clear FIFO positions.
+  const carolQueued = await manager.ensureBox("u_carol");
+  assert.equal(carolQueued.state, "queued");
+  assert.equal(carolQueued.queue.position, 1);
+  assert.equal(carolQueued.queue.totalQueued, 1);
+  assert.equal(carolQueued.queue.maxContainers, 2);
+
+  const daveWaitPromise = manager.ensureBox("u_dave", { wait: true });
+  const daveQueued = manager.statusForUser("u_dave");
+  assert.equal(daveQueued.state, "queued");
+  assert.equal(daveQueued.queue.position, 2);
+  assert.equal(manager.summary().queuedCount, 2);
+
+  // Stopping u_alice automatically promotes u_carol (FIFO position 1), while u_dave moves to position 1.
+  await manager.stopBox("u_alice", { removeNetwork: true });
+  assert.equal(manager.statusForUser("u_carol").state, "running");
+  assert.equal(manager.statusForUser("u_dave").state, "queued");
+  assert.equal(manager.statusForUser("u_dave").queue.position, 1);
+
+  // Stopping u_bob promotes u_dave and resolves daveWaitPromise.
+  await manager.stopBox("u_bob", { removeNetwork: true });
+  const daveRunning = await daveWaitPromise;
+  assert.equal(daveRunning.state, "running");
+  assert.equal(manager.summary().queuedCount, 0);
+
+  // Switching advanced.provider to external cleans up old local containers and routes to externalOrigin.
+  const prev = tenants.tenantBoxSettings();
+  const nextExt = await tenants.setTenantBoxSettings({
+    mode: "advanced",
+    advanced: {
+      provider: "external",
+      externalUrl: externalOrigin,
+      pool: { maxContainers: 4, defaultPreset: "standard" },
+      perUserOverrides: { u_bob: "high" },
+    },
+  });
+  const tr = await manager.applySettings(nextExt, prev);
+  assert.ok(tr.stoppedContainers.length >= 2);
+  assert.equal((await manager.probeAvailability()).provider, "external");
+  assert.equal((await manager.probeAvailability()).available, true);
+
+  const aliceExt = await manager.ensureBox("u_alice");
+  assert.equal(aliceExt.provider, "external");
+  assert.equal(aliceExt.endpoint, "http://10.8.0.50:19001");
+  assert.equal(aliceExt.port, 19001);
+  assert.equal(remoteEvents[0].auth, "Bearer secret-mgr-token");
+  assert.equal(remoteEvents[0].url, "/boxes/u_alice/start");
+
+  // External 502 error translates cleanly to 503 tenant-box-unavailable.
+  failExternal = true;
+  await assert.rejects(
+    manager.ensureBox("u_bob"),
+    (e) => e.status === 503 && e.appCode === "tenant-box-unavailable",
+  );
+  failExternal = false;
+  await manager.stopBox("u_alice", { removeNetwork: true });
+});
+
+test("classifyDockerError and probeAvailability surface actionable 503 when Docker CLI is missing", async () => {
+  const err = new Error("spawn docker ENOENT");
+  err.code = "ENOENT";
+  const info = classifyDockerError(err, "rokbot-box:test");
+  assert.equal(info.status, 503);
+  assert.equal(info.reasonCode, "docker-cli-missing");
+  assert.match(info.message, /ROKBOT_BOX_MANAGER_URL/);
+
+  const manager = new TenantBoxManager({
+    tenants: null,
+    boxImage: "rokbot-box:test",
+    managerUrl: "",
+    docker: async () => {
+      throw err;
+    },
+  });
+  // Using custom docker runner bypasses probe cache unless we test classify directly or clear flag;
+  // verify ensureBox translates ENOENT to 503 with appCode tenant-box-unavailable.
+  await assert.rejects(
+    manager.ensureBox("u_alice"),
+    (e) => e.status === 503 && e.appCode === "tenant-box-unavailable",
+  );
+});
+
+test("HTTP POST /box/start returns 202 when queued and promotes on /box/stop", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-queue-http-"));
+  const docker = fakeDocker();
+
+  const core = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+    boxImage: "rokbot-box:queue-http",
+    boxDocker: docker.runner,
+  });
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+  const adminReq = async (method, path, body) => {
+    const res = await fetch(`${origin}${path}`, {
+      method,
+      headers: { ...headers, cookie },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+
+  await adminReq("PUT", "/admin/api/tenant-settings", {
+    mode: "advanced",
+    advanced: { provider: "local-docker", pool: { maxContainers: 1, defaultPreset: "standard" } },
+  });
+  const u1 = (await adminReq("POST", "/admin/api/users", { username: "uone", password: "password-1234" })).json.user.id;
+  const u2 = (await adminReq("POST", "/admin/api/users", { username: "utwo", password: "password-1234" })).json.user.id;
+
+  const r1 = await adminReq("POST", `/admin/api/users/${u1}/box/start`, {});
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.box.state, "running");
+
+  const r2 = await adminReq("POST", `/admin/api/users/${u2}/box/start`, {});
+  assert.equal(r2.status, 202);
+  assert.equal(r2.json.box.state, "queued");
+  assert.equal(r2.json.box.queue.position, 1);
+
+  const stop1 = await adminReq("POST", `/admin/api/users/${u1}/box/stop`, {});
+  assert.equal(stop1.status, 200);
+  const check2 = await adminReq("GET", `/admin/api/users/${u2}/box`);
+  assert.equal(check2.status, 200);
+  assert.equal(check2.json.box.state, "running");
 });

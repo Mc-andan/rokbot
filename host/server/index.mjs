@@ -55,7 +55,7 @@ import { internalHostClient } from './internal-host.mjs';
 import { mobileAppIntentMethods, mobileAppIntentRpc } from './mobile-app-intents.mjs';
 import { clientCompatMethods, handleClientCompatRpc } from './client-compat-api.mjs';
 import { UserProfilePhoto, PROFILE_RPC_PATHS } from './user-profile-photo.mjs';
-import { sendAppError } from './app-error.mjs';
+import { requestLanguage, sendAppError } from './app-error.mjs';
 import { adminExtensions } from './admin-extensions.mjs';
 import { recentRouting, removeRoutingForAgents } from '../runtime/routing-log.mjs';
 import { removeUsageForAgents, usageSummary, USAGE_PERIODS } from "../runtime/usage-ledger.mjs";
@@ -126,6 +126,36 @@ const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "te
 const pages = new Map([["/", "index.html"], ["/admin", "index.html"], ["/admin/", "index.html"], ["/connectors/result", "connector-result.html"]]);
 // The pages that are the console itself (the connector result page is shown to every device's browser).
 const consolePages = new Set(["/", "/admin", "/admin/"]);
+
+function escapeHtmlText(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function sendMemberConsolePage(request, response, webLoginUrl) {
+  const isEn = requestLanguage(request.headers?.["accept-language"]) === "en";
+  const safeWebUrl = escapeHtmlText(webLoginUrl);
+  const title = isEn ? "Admin Console Unavailable · RokBot" : "管理后台仅供管理员使用 · RokBot";
+  const heading = isEn ? "This page is for Host administrators only" : "管理后台仅供管理员使用";
+  const body = isEn
+    ? "Member accounts cannot sign in to the Host admin console. Sign in with your username and password in the RokBot desktop app, mobile app, or web client instead."
+    : "普通用户不能登录 Host 管理后台。请使用桌面端、移动端或网页版客户端，凭你的用户名和密码登录。";
+  const webCta = isEn ? "Open Web Client Sign-in" : "前往网页版客户端登录";
+  const adminCta = isEn ? "Switch to Administrator Sign-in" : "返回管理员登录";
+  const html = `<!doctype html><html lang="${isEn ? "en" : "zh-CN"}"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#111318;color:#eef2f7;font:15px/1.6 system-ui,-apple-system,sans-serif}.card{max-width:440px;width:100%;padding:28px;border:1px solid #262b36;border-radius:16px;background:#181b22}h1{margin:0 0 12px;font-size:20px;line-height:1.35}p{margin:0 0 20px;color:#b8c1d1}.actions{display:flex;flex-wrap:wrap;gap:10px}.btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:999px;text-decoration:none;font-weight:600;font-size:14px}.primary{background:#eef2f7;color:#111318}.secondary{border:1px solid #353c4a;color:#eef2f7}</style></head><body><main class="card"><h1>${heading}</h1><p>${body}</p><div class="actions"><a class="btn primary" href="${safeWebUrl}">${webCta}</a><a class="btn secondary" href="/admin">${adminCta}</a></div></main></body></html>`;
+  const payload = Buffer.from(html);
+  response.writeHead(403, {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": payload.length,
+    "cache-control": "no-store",
+    "x-rokbot-error": "member-console-closed",
+  });
+  return response.end(payload);
+}
 // Admin assets are served from a fixed listing taken at startup.
 const publicAssets = new Set(readdirSync(publicDir).filter((name) => [".js", ".css", ".svg"].includes(extname(name))));
 const adminCookie = "rokbot_admin";
@@ -786,6 +816,8 @@ export async function createSelfHostServer(options = {}) {
         initialized: auth.initialized,
         authenticated: Boolean(info),
         publicUrl: origin,
+        webLoginUrl: `${peerOrigin(origin, true)}/web/login`,
+        webClientAvailable: webClient.available,
         user: info ? {
           id: info.userId,
           tenantId: info.tenantId,
@@ -2416,7 +2448,19 @@ export async function createSelfHostServer(options = {}) {
     if (["GET", "HEAD"].includes(request.method) && path === "/rokbot-icon.png") {
       return sendPage(response, "rokbot-icon.png", request.method, "image/png");
     }
-    if (consolePages.has(path)) await consoleSession(request, response, origin);
+    if (consolePages.has(path)) {
+      try {
+        await consoleSession(request, response, origin);
+      } catch (error) {
+        if (
+          error?.appCode === "member-console-closed" &&
+          /\btext\/html\b/i.test(String(request.headers.accept ?? ""))
+        ) {
+          return sendMemberConsolePage(request, response, `${peerOrigin(origin, true)}/web/login`);
+        }
+        throw error;
+      }
+    }
     const asset = pages.get(path) ?? (publicAssets.has(path.slice(1)) ? path.slice(1) : null);
     if (asset && ["GET", "HEAD"].includes(request.method)) return sendPage(response, asset, request.method);
     throw new HttpError(404, "页面不存在");
@@ -2428,6 +2472,9 @@ export async function createSelfHostServer(options = {}) {
         if (!error.status)
           console.error(`[selfhost] request failed: ${error.code ?? error.name}`);
         if (response.headersSent) return response.destroy();
+        if (error?.appCode === "member-console-closed" && !error.webLoginUrl) {
+          error.webLoginUrl = `${peerOrigin(requestOrigin(request, web), true)}/web/login`;
+        }
         // A failure the phone can reach answers in its own copy (`x-rokbot-error`); other callers keep
         // the plain { error } body they already read.
         const language = String(request.headers?.['accept-language'] ?? '').trim();
@@ -2437,6 +2484,8 @@ export async function createSelfHostServer(options = {}) {
         }
         sendJson(response, error.status ?? 500, {
           error: error.status ? error.message : "服务处理失败，请检查服务日志",
+          ...(error?.appCode ? { code: error.appCode } : {}),
+          ...(error?.webLoginUrl ? { webLoginUrl: error.webLoginUrl } : {}),
         });
       });
     });

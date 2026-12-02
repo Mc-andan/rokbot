@@ -77,7 +77,11 @@ export function sendAppError(request, response, error) {
   const code = APP_ERROR_CODES.has(error?.appCode) ? error.appCode : (DEFAULT_CODE[status] ?? 'failed');
   const language = requestLanguage(request.headers?.['accept-language']);
   const message = String(error?.message || appErrorMessage(code, request.headers?.['accept-language'])).slice(0, 500);
-  const payload = Buffer.from(JSON.stringify({ error: { error: message, code } }));
+  const body = { error: { error: message, code } };
+  if (typeof error?.webLoginUrl === 'string' && error.webLoginUrl) {
+    body.webLoginUrl = error.webLoginUrl;
+  }
+  const payload = Buffer.from(JSON.stringify(body));
   // Headers go through writeHead: sendJson settles the response itself.
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': payload.length,
     'cache-control': 'no-store', 'x-rokbot-error': code, 'x-rokbot-error-language': language });

@@ -15,7 +15,7 @@ import {
 const sessionPaths = new Set(['/admin/api/session', '/admin/api/login', '/admin/api/setup']);
 const expiredSession = () => new Error(t('会话已过期，请重新登录。'));
 let initialized = false, state = null, route = null, poll = null, toastTimer;
-let consoleSession = null, statusPending = null, currentUser = null;
+let consoleSession = null, statusPending = null, currentUser = null, webLoginUrl = '/web/login';
 const roleLocks = createRoleLockController($('#page-body'));
 
 function toast(message, error = false) {
@@ -50,7 +50,16 @@ async function api(path, { method = 'GET', body, signal = consoleSession?.signal
   }
   if (!response.ok) {
     const value = await response.json().catch(() => null);
-    throw new Error(typeof value?.error === 'string' && value.error.trim() ? t(value.error) : t('请求失败 ({0})', response.status));
+    const rawMessage = typeof value?.error === 'string'
+      ? value.error
+      : typeof value?.error?.error === 'string'
+        ? value.error.error
+        : '';
+    const err = new Error(rawMessage.trim() ? t(rawMessage) : t('请求失败 ({0})', response.status));
+    err.status = response.status;
+    err.code = value?.code || value?.error?.code || response.headers.get('x-rokbot-error') || '';
+    if (typeof value?.webLoginUrl === 'string' && value.webLoginUrl) err.webLoginUrl = value.webLoginUrl;
+    throw err;
   }
   if (binary) return response.blob();
   if (response.status === 204) return {};
@@ -297,11 +306,20 @@ $('#auth-form').addEventListener('submit', event => {
         body: { setupKey: $('#setup-key').value, ...(username ? { username } : {}), password: $('#auth-password').value } });
       initialized = true;
       const session = await api('/admin/api/session');
+      if (typeof session.webLoginUrl === 'string' && session.webLoginUrl) webLoginUrl = session.webLoginUrl;
       currentUser = session.user ?? null;
       await loginStage.success();
       await showConsole();
     } catch (error) {
-      loginStage.error(error.message);
+      const isMemberRejected = error.code === 'member-console-closed';
+      loginStage.error(
+        isMemberRejected
+          ? t('管理后台仅供管理员使用。普通用户请使用桌面端、移动端或网页版客户端登录。')
+          : error.message,
+        isMemberRejected
+          ? { href: error.webLoginUrl || webLoginUrl, label: t('前往网页版客户端登录') }
+          : null,
+      );
     }
   });
 });
@@ -323,6 +341,7 @@ document.addEventListener('rokbot:logout', () => showAuth());
 try {
   const session = await api('/admin/api/session');
   initialized = session.initialized;
+  if (typeof session.webLoginUrl === 'string' && session.webLoginUrl) webLoginUrl = session.webLoginUrl;
   currentUser = session.user ?? null;
   const params = new URLSearchParams(location.search);
   showRoute();

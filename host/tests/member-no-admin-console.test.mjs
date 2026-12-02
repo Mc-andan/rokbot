@@ -95,7 +95,9 @@ test("member accounts are refused at the Host console while admins keep it", {
   const bobLogin = await login({ username: "bob", password: "bob-password-123" });
   assert.equal(bobLogin.status, 403);
   assert.equal(bobLogin.headers.get("set-cookie"), null);
-  assert.equal(errorText(await bobLogin.text()), REJECTED);
+  const bobLoginBody = await bobLogin.json();
+  assert.equal(typeof bobLoginBody.error === "object" ? bobLoginBody.error.error : bobLoginBody.error, REJECTED);
+  assert.equal(bobLoginBody.webLoginUrl, `${webOrigin}/web/login`);
   // No session is minted for the member at all, so repeated attempts cannot push the
   // administrator's sessions out of the bounded session list.
   assert.equal(server.auth.store.value.sessions.length, sessionsBefore, "the refused sign-in stores nothing");
@@ -147,6 +149,26 @@ test("member accounts are refused at the Host console while admins keep it", {
     assert.equal(res.status, 403);
     assert.equal(errorText(res.text), REJECTED);
     assert.equal(server.auth.sessionInfo(token), null);
+  }
+  // A browser navigation (Accept: text/html) with a stale member session receives a friendly 403
+  // notice page pointing to the web client login (without loading the admin console shell).
+  for (const [lang, expectHeading, expectCta] of [
+    ["zh-CN", "管理后台仅供管理员使用", "前往网页版客户端登录"],
+    ["en-US", "This page is for Host administrators only", "Open Web Client Sign-in"],
+  ]) {
+    const token = await staleMemberSession();
+    const res = await consoleCall("/admin", {
+      cookie: `rokbot_admin=${token}`,
+      headers: { accept: "text/html,application/xhtml+xml", "accept-language": lang },
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(res.headers.get("set-cookie") ?? "", /^rokbot_admin=; .*Max-Age=0/);
+    assert.equal(server.auth.sessionInfo(token), null);
+    assert.doesNotMatch(res.text, /app\.js/);
+    assert.match(res.text, new RegExp(expectHeading));
+    assert.match(res.text, new RegExp(expectCta));
+    assert.ok(res.text.includes(`${webOrigin}/web/login`));
   }
   // A cookie that names no session is simply not signed in: the page shell still asks for a sign-in.
   assert.equal((await consoleCall("/admin/api/session", { cookie: "rokbot_admin=not-a-real-token" })).status, 200);
@@ -247,4 +269,60 @@ test("member accounts are refused at the Host console while admins keep it", {
   // The admin's id and role are untouched.
   assert.equal(server.auth.user(PRIMARY_USER_ID).role, "admin");
   t.diagnostic(`/web/api/pair member sign-in exercised: ${webPairCovered}`);
+});
+
+test("English member rejection at /admin/api/login includes member-console-closed code and webLoginUrl", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-member-en-"));
+  const core = http.createServer((request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+  });
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  const webOrigin = `http://127.0.0.1:${server.webServer.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const jsonHeaders = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  const adminCookie = setup.headers.get("set-cookie").split(";")[0];
+  await fetch(`${origin}/admin/api/users`, {
+    method: "POST",
+    headers: { ...jsonHeaders, cookie: adminCookie },
+    body: JSON.stringify({ username: "bob", password: "bob-password-123", role: "member" }),
+  });
+
+  const sessionRes = await fetch(`${origin}/admin/api/session`);
+  const sessionBody = await sessionRes.json();
+  assert.equal(sessionBody.webLoginUrl, `${webOrigin}/web/login`);
+
+  const res = await fetch(`${origin}/admin/api/login`, {
+    method: "POST",
+    headers: { ...jsonHeaders, "accept-language": "en" },
+    body: JSON.stringify({ username: "bob", password: "bob-password-123" }),
+  });
+  assert.equal(res.status, 403);
+  const body = await res.json();
+  assert.equal(body.error.code, "member-console-closed");
+  assert.equal(body.webLoginUrl, `${webOrigin}/web/login`);
 });

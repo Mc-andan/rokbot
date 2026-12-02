@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withLocalLibraryRunner } from './host-library-files.mjs';
-import { captureGroupSend, installLocalGroupTurns, isLocalGroupRoom } from './local-group-turns.mjs';
+import { captureGroupSend, installLocalGroupTurns, isLocalGroupRoom, runRoomRoutine } from './local-group-turns.mjs';
 import { BackgroundRecovery, pendingWakeFilePath, resolveBackgroundRecoveryConfig } from './background-recovery.mjs';
 import {
   promisesLaterReport,
@@ -252,6 +252,44 @@ function sharedGroupRooms(tm, roster, a, b) {
     } catch {}
   }
   return rooms;
+}
+
+/**
+ * The runner's routine store, read through `sessionOf()` on every access: the Bot's own store, or the
+ * group room's while the Bot takes a turn there. Undefined when the Bot has no store at all.
+ */
+export function routineStoreFollowing(sessionOf, own) {
+  if (!own) return undefined;
+  const current = () => sessionOf()?.automations ?? own;
+  return new Proxy(own, {
+    get(_target, key) {
+      const store = current();
+      const value = Reflect.get(store, key, store);
+      return typeof value === 'function' ? value.bind(store) : value;
+    },
+    has(_target, key) { return Reflect.has(current(), key); },
+  });
+}
+
+/**
+ * Scheduled runs of a routine that belongs to a local group room speak in the room (runRoomRoutine);
+ * every other routine keeps the existing run. Returns false when there is nothing to wrap.
+ */
+export function installGroupRoomRoutines(api) {
+  const original = api?.runServerScheduledAutomation;
+  if (typeof original !== 'function' || original.__rokbotGroupRoutines) return false;
+  const run = async function runServerScheduledAutomation(args) {
+    const agentId = args?.agentId;
+    let isRoom = false;
+    try { isRoom = typeof agentId === 'string' && api.groupChat?.isGroupAgentId?.(agentId) === true; } catch {}
+    if (!isRoom) return await original.call(api, args);
+    return await withBackgroundSessionLease(api.sessions, agentId, async (session) => (
+      isLocalGroupRoom(api, session) ? await runRoomRoutine(api, session, args) : await original.call(api, args)
+    ));
+  };
+  run.__rokbotGroupRoutines = true;
+  api.runServerScheduledAutomation = run;
+  return true;
 }
 
 const VISION_IMAGE_MIME_BY_EXT = {
@@ -1085,8 +1123,11 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     reactionBlockReason: () => (groupTurn ? 'Reactions are not available in group chats.' : undefined),
   };
 
+  // A routine asked for during a group turn belongs to the room, not to this Bot (local-group-turns.mjs):
+  // routine writes and the routine list follow the room's session for the length of that turn.
+  const automationSession = () => groupTurn?.room?.session?.automations ? groupTurn.room.session : session;
   const agentState = createLocalAgentStatePort({
-    library, tm, session, agentId, agentDir, memoryStore, userMemory, remoteBox, automationsExt,
+    library, tm, session, agentId, agentDir, memoryStore, userMemory, remoteBox, automationsExt, automationSession,
   });
   const automationRunLog = createLocalAutomationRunLogPort({ session });
   const botReference = agentDir ? createLocalBotReferencePort({ agentDir, agentId, remoteBox, library }) : undefined;
@@ -1269,7 +1310,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     ...(userMemory ? { userMemory } : {}),
     memorySnapshots: session.db,
     profilePromptSnapshots: session.db,
-    automationStore: session.automations,
+    automationStore: routineStoreFollowing(automationSession, session.automations),
     automationRunLog,
     ...(botReference ? { botReference } : {}),
     botResources,
@@ -2363,6 +2404,7 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     if (typeof api.runServerAutomationForEvent !== 'function' && api.automationRuntime?.runServerAutomationForEvent) {
       api.runServerAutomationForEvent = (...args) => api.automationRuntime.runServerAutomationForEvent(...args);
     }
+    installGroupRoomRoutines(api);
     installLocalUserFormResume(api, { extensions: (id) => apis.get(id) }, { library });
     if (api.widgetResponses && typeof api.widgetResponses.respondToWidget === 'function' && !api.widgetResponses.respondToWidget.__rokbotResourceRemoval) {
       const origRespondToWidget = api.widgetResponses.respondToWidget.bind(api.widgetResponses);

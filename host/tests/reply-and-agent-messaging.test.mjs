@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   createAgentMessageSender,
+  installGroupRoomRoutines,
+  routineStoreFollowing,
   createRunnerForSession,
   installLocalHarnessBridge,
   preserveGatewayReplyFields,
@@ -382,3 +384,37 @@ if (configuredSeed) {
     }
   });
 }
+
+test('routineStoreFollowing reads the room store during a room turn and the Bot store otherwise', () => {
+  const own = { name: 'own', list() { return [this.name]; } };
+  const room = { name: 'room', list() { return [this.name]; } };
+  let current = null;
+  const store = routineStoreFollowing(() => current, own);
+  assert.deepEqual(store.list(), ['own']);
+  current = { automations: room };
+  assert.deepEqual(store.list(), ['room'], 'methods run against the room store');
+  current = { id: 'no-store' };
+  assert.deepEqual(store.list(), ['own']);
+  assert.equal(routineStoreFollowing(() => current, undefined), undefined);
+});
+
+test('installGroupRoomRoutines runs a group room routine in the room and leaves Bot routines alone', async () => {
+  const calls = [];
+  const roomSession = { id: 'group-1', dbPath: '/agents/group-1/store.db', db: { appendTranscriptEntry: (e) => calls.push(['line', e.content]) } };
+  const api = {
+    runServerScheduledAutomation: async ({ agentId }) => { calls.push(['bot-run', agentId]); return 'ok'; },
+    groupChat: {
+      isGroupAgentId: (id) => id === 'group-1',
+      isGroupSession: (s) => s.id === 'group-1',
+      runGroupTurn: async (s) => { calls.push(['room-turn', s.id]); },
+    },
+    sessions: { resolveBackgroundSession: async () => roomSession, activeSession: null },
+    sendPipeline: { nextTurnEpoch: () => 2 },
+    runLifecycle: { enqueueExclusiveRun: async (_id, task) => task() },
+  };
+  assert.equal(installGroupRoomRoutines(api), true);
+  assert.equal(installGroupRoomRoutines(api), false, 'once');
+  assert.equal(await api.runServerScheduledAutomation({ agentId: IKUN, automation: { id: 'a', prompt: 'p' }, runUuid: 'u' }), 'ok');
+  assert.equal(await api.runServerScheduledAutomation({ agentId: 'group-1', automation: { id: 'd', name: 'daily', prompt: '@lead go' }, runUuid: 'u' }), 'ok');
+  assert.deepEqual(calls, [['bot-run', IKUN], ['line', '@lead go'], ['room-turn', 'group-1']]);
+});

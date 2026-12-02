@@ -148,7 +148,7 @@ export async function runLocalGroupMemberTurn(glue, roomSession, request, isRoom
   glue.setTemporalMemberWorking?.(roomSession.id, memberId, true);
   try {
     const capture = {
-      room: { id: roomSession.id, members: roomMembers },
+      room: { id: roomSession.id, members: roomMembers, session: roomSession },
       onRoomPost: (message) => { posts.push(message); },
       onApproval: (message) => {
         // The card itself is in the member's 1:1 chat; the room only learns it is waiting.
@@ -282,5 +282,68 @@ export function isLocalGroupRoom(tm, session) {
     return glue.isGroupSession(session) === true;
   } catch {
     return false;
+  }
+}
+
+/** The room line a group routine run posts: the routine's prompt, spoken by the routine. */
+export function roomRoutineLine(automation, runUuid, now = Date.now()) {
+  const name = String(automation?.name ?? '').trim() || 'Routine';
+  return {
+    kind: 'message',
+    id: `routine-${automation?.id ?? 'run'}-${runUuid}`,
+    role: 'user',
+    content: String(automation?.prompt ?? ''),
+    fromUser: { name: `Routine · ${name}` },
+    isStreaming: false,
+    timestampMs: now,
+  };
+}
+
+/**
+ * One scheduled run of a routine that belongs to a group room. The kernel would run the room as an
+ * ordinary Bot (alone, with every tool, posting nothing the members see). Here the routine speaks in
+ * the room instead, like a user message: its prompt becomes a room line and the room takes a turn, so
+ * the members it addresses answer there and the user can follow the whole run in the group.
+ */
+export async function runRoomRoutine(tm, session, { automation, runUuid }) {
+  const glue = tm.groupChat;
+  if (typeof glue?.runGroupTurn !== 'function') throw new Error('group chat is unavailable on this Host');
+  const startedAt = Date.now();
+  session.automations?.beginRun?.({ id: automation.id, trigger: 'cron', at: startedAt, runId: runUuid });
+  let status = 'ok';
+  let detail;
+  try {
+    // The room's delivery record must exist before the line does: a record created afterwards marks
+    // every line already in the room as seen, and nobody would be woken (the kernel's own
+    // postToGroupWithStatus does the same before it posts).
+    glue.deliveryFor?.(session);
+    const line = roomRoutineLine(automation, runUuid, startedAt);
+    if (tm.sessions?.activeSession?.id === session.id && typeof tm.appendEntry === 'function') {
+      tm.appendEntry(line);
+    } else {
+      session.db.appendTranscriptEntry(line);
+      tm.sessionStore?.markSessionActivity?.(session);
+      void tm.roster?.emitAgentUpdate?.(session.id);
+    }
+    const epoch = tm.sendPipeline.nextTurnEpoch(session);
+    tm.runLifecycle?.beginSessionRun?.(session);
+    const run = () => {
+      tm.runLifecycle?.activeRequestSources?.set?.(session.id, 'agent');
+      return glue.runGroupTurn(session, epoch, { lane: 'agent' });
+    };
+    await (tm.runLifecycle?.enqueueExclusiveRun
+      ? tm.runLifecycle.enqueueExclusiveRun(session.id, run, { lane: 'agent', source: 'automation-cron' })
+      : run());
+    return 'ok';
+  } catch (error) {
+    status = 'error';
+    detail = error?.message ?? String(error);
+    throw error;
+  } finally {
+    const finishedAt = Date.now();
+    session.automations?.finishRunDefinition?.({ id: automation.id, runId: runUuid, status, at: finishedAt,
+      ...(detail ? { detail } : {}) });
+    session.automations?.recordRunDefinition?.(automation.id, finishedAt);
+    try { tm.automationRuntime?.emitAutomations?.(session); } catch {}
   }
 }

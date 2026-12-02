@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   GROUP_APPROVAL_NOTE, GROUP_COORDINATION_NOTE, MAX_ROOM_RELAY_CONTINUATIONS, captureGroupSend, continueRoomRelay,
-  createPostingOrder, groupApprovalNotice, installLocalGroupTurns,
+  createPostingOrder, groupApprovalNotice, installLocalGroupTurns, runRoomRoutine,
   runLocalGroupMemberTurn,
 } from '../runtime/local-group-turns.mjs';
 
@@ -216,7 +216,9 @@ test('runLocalGroupMemberTurn: the capture names the room and its members, and t
     order: createPostingOrder(),
     runMember: async (_id, prompt, capture) => { seen = { prompt, room: capture.room }; return { result: {} }; },
   });
-  assert.deepEqual(seen.room, { id: 'room-1', members: [{ id: 'alpha', name: 'Bot alpha' }, { id: 'beta', name: 'Bot beta' }] });
+  assert.deepEqual(seen.room.members, [{ id: 'alpha', name: 'Bot alpha' }, { id: 'beta', name: 'Bot beta' }]);
+  assert.equal(seen.room.id, 'room-1');
+  assert.equal(seen.room.session.dbPath, '/agents/room-1/store.db', 'the room session travels with the turn');
   assert.ok(seen.prompt.includes(GROUP_COORDINATION_NOTE));
 });
 
@@ -289,4 +291,44 @@ test('installLocalGroupTurns continues a room run through the patched runGroupTu
   await glue.runGroupTurn(roomSession, 1);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(kernelRuns, [1, 2], 'the editor still addressed after the first run got a second run, then the room rested');
+});
+
+test('runRoomRoutine posts the routine as a room line, takes a room turn and records the run', async () => {
+  const events = [];
+  const appended = [];
+  const session = {
+    id: 'room-1',
+    db: { appendTranscriptEntry: (entry) => { events.push(['append']); appended.push(entry); } },
+    automations: {
+      beginRun: (run) => events.push(['begin', run.id, run.runId]),
+      finishRunDefinition: (run) => events.push(['finish', run.id, run.status]),
+      recordRunDefinition: (id) => events.push(['record', id]),
+    },
+  };
+  const turns = [];
+  const tm = {
+    sessions: { activeSession: null },
+    sessionStore: { markSessionActivity: () => events.push(['activity']) },
+    roster: { emitAgentUpdate: async () => {} },
+    sendPipeline: { nextTurnEpoch: () => 7 },
+    runLifecycle: { beginSessionRun: () => events.push(['beginSessionRun']),
+      enqueueExclusiveRun: async (id, task, opts) => { events.push(['enqueue', id, opts.source]); return task(); },
+      activeRequestSources: new Map() },
+    groupChat: { deliveryFor: () => events.push(['deliveryFor']), runGroupTurn: async (s, epoch, opts) => { turns.push([s.id, epoch, opts.lane]); } },
+  };
+  const automation = { id: 'daily', name: '每日内容制作', prompt: '@李特助 启动今天这一期' };
+  assert.equal(await runRoomRoutine(tm, session, { automation, runUuid: 'u1' }), 'ok');
+  assert.equal(appended.length, 1);
+  assert.deepEqual({ ...appended[0], timestampMs: 0 }, { kind: 'message', id: 'routine-daily-u1', role: 'user',
+    content: '@李特助 启动今天这一期', fromUser: { name: 'Routine · 每日内容制作' }, isStreaming: false, timestampMs: 0 });
+  assert.deepEqual(turns, [['room-1', 7, 'agent']]);
+  assert.deepEqual(events.filter(([kind]) => kind === 'deliveryFor' || kind === 'append'), [['deliveryFor'], ['append']],
+    'the room delivery record exists before the routine line, so the line wakes who it addresses');
+  assert.deepEqual(events.filter(([kind]) => ['begin', 'finish', 'record', 'enqueue'].includes(kind)),
+    [['begin', 'daily', 'u1'], ['enqueue', 'room-1', 'automation-cron'], ['finish', 'daily', 'ok'], ['record', 'daily']]);
+
+  tm.groupChat.runGroupTurn = async () => { throw new Error('model down'); };
+  events.length = 0;
+  await assert.rejects(runRoomRoutine(tm, session, { automation, runUuid: 'u2' }), /model down/);
+  assert.deepEqual(events.find(([kind]) => kind === 'finish'), ['finish', 'daily', 'error'], 'a failed run is recorded as failed');
 });

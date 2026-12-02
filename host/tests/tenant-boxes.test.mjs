@@ -257,3 +257,175 @@ test("admin API exposes per-user box status, quota management, lifecycle control
   assert.equal(deleted.status, 200);
   assert.equal(docker.networks.has(started.json.box.networkName), false);
 });
+
+test("box/start returns actionable 503 errors (never raw 500) when Docker CLI or socket is unavailable", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const cases = [
+    {
+      name: "ENOENT",
+      err: Object.assign(new Error("spawn docker ENOENT"), { code: "ENOENT" }),
+      expectMatch: /Docker CLI|ROKBOT_BOX_MANAGER_URL/,
+    },
+    {
+      name: "EACCES",
+      err: Object.assign(new Error("permission denied while trying to connect to the Docker daemon socket"), { stderr: "permission denied" }),
+      expectMatch: /permission denied|\/var\/run\/docker\.sock/i,
+    },
+    {
+      name: "daemon down",
+      err: Object.assign(new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"), { stderr: "Cannot connect to the Docker daemon" }),
+      expectMatch: /Docker 守护进程|\/var\/run\/docker\.sock/,
+    },
+  ];
+
+  for (const scenario of cases) {
+    const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-box-503-"));
+    const core = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((done) => core.listen(0, "127.0.0.1", done));
+    const coreUrl = `http://127.0.0.1:${core.address().port}`;
+    const failingDocker = async () => { throw scenario.err; };
+    const server = await createSelfHostServer({
+      dataDir,
+      hostDataDir: join(dataDir, "host-data"),
+      hostUrl: coreUrl,
+      vncUrl: coreUrl,
+      forkVncUrl: coreUrl,
+      internalToken: "t".repeat(40),
+      boxImage: "rokbot-box:host-unified",
+      boxDocker: failingDocker,
+    });
+    await server.start(0, "127.0.0.1", 0);
+    const origin = `http://127.0.0.1:${server.server.address().port}`;
+    t.after(async () => {
+      await server.close();
+      await new Promise((done) => core.close(done));
+      await rm(dataDir, { recursive: true, force: true });
+    });
+
+    const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+    const setup = await fetch(`${origin}/admin/api/setup`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+    });
+    const cookie = setup.headers.get("set-cookie").split(";")[0];
+
+    const res = await fetch(`${origin}/admin/api/users/default/box/start`, {
+      method: "POST",
+      headers: { ...headers, cookie },
+      body: "{}",
+    });
+    assert.equal(res.status, 503, `${scenario.name} must answer 503 instead of 500`);
+    const body = await res.json();
+    assert.match(body.error, scenario.expectMatch, scenario.name);
+
+    const status = await (await fetch(`${origin}/admin/api/users/default/box`, { headers: { cookie } })).json();
+    assert.equal(status.box.state, "error");
+    assert.match(status.box.error, scenario.expectMatch);
+  }
+});
+
+test("TenantBoxManager supports external box manager HTTP API (ROKBOT_BOX_MANAGER_URL)", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-box-remote-"));
+  const requests = [];
+  let failRemote = false;
+
+  const core = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+
+  const remoteManager = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      requests.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw || "{}") });
+      if (req.headers.authorization !== "Bearer secret-mgr-token") {
+        res.writeHead(401, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: "unauthorized" }));
+      }
+      if (failRemote) {
+        res.writeHead(502, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: "backend overloaded" }));
+      }
+      if (req.url.endsWith("/start")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ endpoint: "http://10.0.0.42:6081", port: 6081 }));
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopped: true }));
+    });
+  });
+  await new Promise((done) => remoteManager.listen(0, "127.0.0.1", done));
+  const managerUrl = `http://127.0.0.1:${remoteManager.address().port}`;
+
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+    boxImage: "rokbot-box:remote-1",
+    boxManagerUrl: managerUrl,
+    boxManagerToken: "secret-mgr-token",
+  });
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => remoteManager.close(done));
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+
+  const list = await (await fetch(`${origin}/admin/api/users`, { headers: { cookie } })).json();
+  assert.equal(list.boxRuntime.mode, "remote");
+  assert.equal(list.boxRuntime.available, true);
+
+  const started = await (await fetch(`${origin}/admin/api/users/default/box/start`, {
+    method: "POST",
+    headers: { ...headers, cookie },
+    body: "{}",
+  })).json();
+  assert.equal(started.box.mode, "remote");
+  assert.equal(started.box.state, "running");
+  assert.equal(started.box.endpoint, "http://10.0.0.42:6081");
+  assert.equal(started.box.port, 6081);
+
+  const stopped = await (await fetch(`${origin}/admin/api/users/default/box/stop`, {
+    method: "POST",
+    headers: { ...headers, cookie },
+    body: "{}",
+  })).json();
+  assert.equal(stopped.box.state, "stopped");
+  assert.equal(requests.length, 2);
+
+  failRemote = true;
+  const failed = await fetch(`${origin}/admin/api/users/default/box/start`, {
+    method: "POST",
+    headers: { ...headers, cookie },
+    body: "{}",
+  });
+  assert.equal(failed.status, 503);
+  const failBody = await failed.json();
+  assert.match(failBody.error, /backend overloaded/);
+});

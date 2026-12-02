@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { check } from "../server/security.mjs";
+import { check, HttpError } from "../server/security.mjs";
 import {
   BOX_QUOTA_PRESETS,
   DEFAULT_BOX_QUOTA,
@@ -11,6 +11,7 @@ const DEFAULT_BOX_IMAGE = "rokbot-box:latest";
 const DEFAULT_CONTAINER_PREFIX = "rokbot-tenant-box";
 const DEFAULT_NETWORK_PREFIX = "rokbot-tenant-net";
 const SAFE_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/;
+const PROBE_TTL_MS = 15_000;
 
 function defaultDockerRunner(args, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -40,6 +41,81 @@ export function sanitizeBoxImage(image) {
   return value;
 }
 
+export function sanitizeManagerUrl(url) {
+  const raw = String(url ?? "").trim();
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, "ROKBOT_BOX_MANAGER_URL 不是有效的 HTTP(S) 地址");
+  }
+  check(
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash,
+    400,
+    "ROKBOT_BOX_MANAGER_URL 只能是 HTTP(S) 地址且不能包含账号或查询参数",
+  );
+  return raw.replace(/\/+$/, "");
+}
+
+export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
+  const text = `${error?.stderr || ""} ${error?.message || ""}`.trim();
+  if (error?.code === "ENOENT" || /\bENOENT\b|not found/i.test(text) && /spawn docker/i.test(text)) {
+    return {
+      status: 503,
+      reasonCode: "docker-cli-missing",
+      message:
+        "当前 Host 容器内未安装 Docker CLI，无法直接启停每用户独立 Box。请配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL），或在宿主机源码模式运行；若需容器内直连 Docker，请按排障文档提供 docker CLI 并挂载 Docker socket。",
+      remediation:
+        "设置 ROKBOT_BOX_MANAGER_URL 指向宿主机/远端 Box 管理服务，或改用宿主机源码模式部署；参见 docs/multi-tenant-troubleshooting.md。",
+    };
+  }
+  if (/permission denied|EACCES/i.test(text)) {
+    return {
+      status: 503,
+      reasonCode: "docker-socket-permission",
+      message:
+        "Host 无权限访问 Docker socket（permission denied），无法管理每用户独立 Box。请检查容器用户对 /var/run/docker.sock 的权限，或改用外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
+      remediation:
+        "调整 /var/run/docker.sock 访问权限，或改用 ROKBOT_BOX_MANAGER_URL 外部管理服务。",
+    };
+  }
+  if (
+    /cannot connect to the docker daemon|is the docker daemon running|connect: no such file or directory|dial unix/i.test(
+      text,
+    )
+  ) {
+    return {
+      status: 503,
+      reasonCode: "docker-daemon-unreachable",
+      message:
+        "无法连接 Docker 守护进程（未挂载 /var/run/docker.sock 或 Docker 未运行），无法启停每用户独立 Box。请确认 Docker 正在运行并按文档挂载 socket，或配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
+      remediation:
+        "确认宿主机 Docker 守护进程正在运行并挂载 /var/run/docker.sock，或配置 ROKBOT_BOX_MANAGER_URL。",
+    };
+  }
+  if (/unable to find image|no such image|pull access denied|manifest unknown/i.test(text)) {
+    return {
+      status: 503,
+      reasonCode: "box-image-missing",
+      message: `找不到 Box 镜像（${boxImage}），请先在宿主机拉取或构建该镜像，并核对 .env 中的 ROKBOT_BOX_IMAGE 配置。`,
+      remediation: `在宿主机确认 docker image inspect ${boxImage} 存在，并检查 .env 中的 ROKBOT_BOX_IMAGE。`,
+    };
+  }
+  return {
+    status: 503,
+    reasonCode: "docker-error",
+    message: text
+      ? `Box 容器操作失败（${text.slice(0, 180)}）。请检查 Docker 环境与 Host 日志。`
+      : "Box 容器操作失败，请检查 Docker 环境与 Host 日志。",
+    remediation: "查看 Host 服务日志并核对 Docker 与 ROKBOT_BOX_IMAGE 配置。",
+  };
+}
+
 export function tenantBoxNames(userId, { containerPrefix = DEFAULT_CONTAINER_PREFIX, networkPrefix = DEFAULT_NETWORK_PREFIX } = {}) {
   const safeId = validateUserId(userId);
   const slug = safeId.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
@@ -66,7 +142,10 @@ export class TenantBoxManager {
   constructor({
     tenants,
     boxImage = process.env.ROKBOT_BOX_IMAGE || process.env.GROKBOT_BOX_IMAGE || DEFAULT_BOX_IMAGE,
-    docker = defaultDockerRunner,
+    docker,
+    managerUrl = process.env.ROKBOT_BOX_MANAGER_URL || process.env.GROKBOT_BOX_MANAGER_URL || "",
+    managerToken = process.env.ROKBOT_BOX_MANAGER_TOKEN || process.env.GROKBOT_BOX_MANAGER_TOKEN || "",
+    fetchImpl = fetch,
     now = () => Date.now(),
     containerPrefix = DEFAULT_CONTAINER_PREFIX,
     networkPrefix = DEFAULT_NETWORK_PREFIX,
@@ -75,7 +154,12 @@ export class TenantBoxManager {
   } = {}) {
     this.tenants = tenants;
     this.boxImage = sanitizeBoxImage(boxImage);
-    this.docker = docker;
+    this.usingCustomDocker = typeof docker === "function";
+    this.docker = docker ?? defaultDockerRunner;
+    this.managerUrl = sanitizeManagerUrl(managerUrl);
+    this.managerToken = String(managerToken ?? "").trim();
+    this.fetchImpl = fetchImpl;
+    this.mode = this.managerUrl ? "remote" : "docker";
     this.now = now;
     this.containerPrefix = containerPrefix;
     this.networkPrefix = networkPrefix;
@@ -84,6 +168,95 @@ export class TenantBoxManager {
     this.runtime = new Map();
     this.inFlight = new Map();
     this.sweepTimer = null;
+    this.probeCache = null;
+  }
+
+  async probeAvailability({ force = false } = {}) {
+    if (this.mode === "remote") {
+      return {
+        mode: "remote",
+        available: true,
+        managerUrl: this.managerUrl,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    }
+    if (this.usingCustomDocker) {
+      return {
+        mode: "docker",
+        available: true,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    }
+    const now = this.now();
+    if (!force && this.probeCache && now - this.probeCache.at < PROBE_TTL_MS) {
+      return this.probeCache.value;
+    }
+    let value;
+    try {
+      const { stdout } = await this.docker(["version", "--format", "{{.Server.Version}}"], { timeoutMs: 3_000 });
+      value = {
+        mode: "docker",
+        available: true,
+        dockerVersion: stdout.trim() || null,
+        reasonCode: null,
+        message: null,
+        remediation: null,
+      };
+    } catch (error) {
+      const info = classifyDockerError(error, this.boxImage);
+      value = {
+        mode: "docker",
+        available: false,
+        dockerVersion: null,
+        reasonCode: info.reasonCode,
+        message: info.message,
+        remediation: info.remediation,
+      };
+    }
+    this.probeCache = { at: now, value };
+    return value;
+  }
+
+  async requestManager(path, body) {
+    const headers = { "content-type": "application/json" };
+    if (this.managerToken) headers.authorization = `Bearer ${this.managerToken}`;
+    let res;
+    try {
+      res = await this.fetchImpl(`${this.managerUrl}${path}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new HttpError(
+        503,
+        `无法连接外部 Box 管理服务（${this.managerUrl}）：${error?.message ?? error}。请确认 Box 管理服务正在运行且网络可达。`,
+        { appCode: "tenant-box-unavailable" },
+      );
+    }
+    const text = await res.text().catch(() => "");
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (!res.ok) {
+      const reason =
+        (typeof data?.error === "string" ? data.error : data?.error?.error) ||
+        data?.message ||
+        text.trim() ||
+        `HTTP ${res.status}`;
+      throw new HttpError(503, `外部 Box 管理服务返回失败（${reason}）。`, {
+        appCode: "tenant-box-unavailable",
+      });
+    }
+    return data ?? {};
   }
 
   namesFor(userId) {
@@ -108,13 +281,16 @@ export class TenantBoxManager {
     const state = this.runtime.get(safeId);
     return {
       userId: safeId,
+      mode: this.mode,
       state: state?.state ?? "stopped",
       onDemand: true,
       resident: false,
-      containerName,
-      networkName,
+      containerName: state?.containerName ?? containerName,
+      networkName: state?.networkName ?? networkName,
       image: this.boxImage,
       imageLockedToHost: true,
+      endpoint: state?.endpoint ?? null,
+      port: state?.port ?? null,
       quota: {
         preset: quota.preset,
         label: BOX_QUOTA_PRESETS[quota.preset]?.label ?? `${quota.cpus}核 ${Math.round(quota.memoryMb / 1024)}G`,
@@ -225,7 +401,7 @@ export class TenantBoxManager {
     }
 
     const task = (async () => {
-      const { containerName } = this.namesFor(safeId);
+      const { containerName, networkName } = this.namesFor(safeId);
       this.runtime.set(safeId, {
         state: "starting",
         startedAt: null,
@@ -233,6 +409,10 @@ export class TenantBoxManager {
         lastActivityMs: this.now(),
         appliedQuota: null,
         image: this.boxImage,
+        containerName,
+        networkName,
+        endpoint: null,
+        port: null,
         error: null,
       });
 
@@ -243,11 +423,33 @@ export class TenantBoxManager {
             mode: 0o700,
           });
         }
-        await this.ensureNetwork(safeId);
-        // Remove any stale container with the same name before launching cleanly with current quota.
-        await this.docker(["rm", "-f", containerName]).catch(() => {});
-        const runArgs = this.buildRunArgs(safeId, quota);
-        await this.docker(runArgs);
+        let endpoint = null;
+        let port = null;
+        let resolvedContainer = containerName;
+        let resolvedNetwork = networkName;
+        if (this.mode === "remote") {
+          const remote = await this.requestManager(`/boxes/${encodeURIComponent(safeId)}/start`, {
+            userId: safeId,
+            containerName,
+            networkName,
+            image: this.boxImage,
+            quota,
+          });
+          endpoint = typeof remote?.endpoint === "string" && remote.endpoint.trim() ? remote.endpoint.trim() : null;
+          port = Number.isInteger(remote?.port) ? remote.port : null;
+          if (typeof remote?.containerName === "string" && remote.containerName.trim()) {
+            resolvedContainer = remote.containerName.trim();
+          }
+          if (typeof remote?.networkName === "string" && remote.networkName.trim()) {
+            resolvedNetwork = remote.networkName.trim();
+          }
+        } else {
+          await this.ensureNetwork(safeId);
+          // Remove any stale container with the same name before launching cleanly with current quota.
+          await this.docker(["rm", "-f", containerName]).catch(() => {});
+          const runArgs = this.buildRunArgs(safeId, quota);
+          await this.docker(runArgs);
+        }
         const ts = this.now();
         const iso = new Date(ts).toISOString();
         this.runtime.set(safeId, {
@@ -257,10 +459,20 @@ export class TenantBoxManager {
           lastActivityMs: ts,
           appliedQuota: { preset: quota.preset, cpus: quota.cpus, memoryMb: quota.memoryMb },
           image: this.boxImage,
+          containerName: resolvedContainer,
+          networkName: resolvedNetwork,
+          endpoint,
+          port,
           error: null,
         });
         return this.statusForUser(safeId);
       } catch (error) {
+        const translated = error instanceof HttpError
+          ? error
+          : (() => {
+              const info = classifyDockerError(error, this.boxImage);
+              return new HttpError(info.status, info.message, { appCode: "tenant-box-unavailable" });
+            })();
         this.runtime.set(safeId, {
           state: "error",
           startedAt: null,
@@ -268,9 +480,13 @@ export class TenantBoxManager {
           lastActivityMs: this.now(),
           appliedQuota: null,
           image: this.boxImage,
-          error: error?.message ?? "启动 Box 失败",
+          containerName,
+          networkName,
+          endpoint: null,
+          port: null,
+          error: translated.message ?? "启动 Box 失败",
         });
-        throw error;
+        throw translated;
       } finally {
         this.inFlight.delete(safeId);
       }
@@ -283,9 +499,18 @@ export class TenantBoxManager {
   async stopBox(userId, { removeNetwork = false } = {}) {
     const safeId = validateUserId(userId);
     const { containerName, networkName } = this.namesFor(safeId);
-    await this.docker(["rm", "-f", containerName]).catch(() => {});
-    if (removeNetwork) {
-      await this.docker(["network", "rm", networkName]).catch(() => {});
+    if (this.mode === "remote") {
+      await this.requestManager(`/boxes/${encodeURIComponent(safeId)}/stop`, {
+        userId: safeId,
+        containerName,
+        networkName,
+        removeNetwork: Boolean(removeNetwork),
+      });
+    } else {
+      await this.docker(["rm", "-f", containerName]).catch(() => {});
+      if (removeNetwork) {
+        await this.docker(["network", "rm", networkName]).catch(() => {});
+      }
     }
     this.runtime.set(safeId, {
       state: "stopped",
@@ -294,6 +519,10 @@ export class TenantBoxManager {
       lastActivityMs: 0,
       appliedQuota: null,
       image: this.boxImage,
+      containerName,
+      networkName,
+      endpoint: null,
+      port: null,
       error: null,
     });
     return this.statusForUser(safeId);

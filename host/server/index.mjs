@@ -374,6 +374,9 @@ export async function createSelfHostServer(options = {}) {
       tenants,
       ...(options.boxImage ? { boxImage: options.boxImage } : {}),
       ...(options.boxDocker ? { docker: options.boxDocker } : {}),
+      ...(options.boxManagerUrl ? { managerUrl: options.boxManagerUrl } : {}),
+      ...(options.boxManagerToken ? { managerToken: options.boxManagerToken } : {}),
+      ...(options.boxManagerFetch ? { fetchImpl: options.boxManagerFetch } : {}),
     });
   // A built-in box has no execution node (issue #92): the viewer's display is resolved against the
   // shared noVNC named by ROKBOT_VNC_URL, the same origin the desktop slot already forwards to.
@@ -857,6 +860,7 @@ export async function createSelfHostServer(options = {}) {
           users: usersWithBox,
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (method === "POST") {
@@ -890,6 +894,7 @@ export async function createSelfHostServer(options = {}) {
           box: tenantBoxes.statusForUser(targetId),
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
+          boxRuntime: await tenantBoxes.probeAvailability(),
         });
       }
       if (!action && (method === "PUT" || method === "PATCH")) {

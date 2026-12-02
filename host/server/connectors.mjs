@@ -189,11 +189,11 @@ export class Connectors {
       },
     };
   }
-  resolve(id) {
-    check(typeof id === "string", 400, "连接器 ID 无效");
-    return this.store.find(id.startsWith("host-") ? id.slice(5) : id);
-  }
-  /** Directory rows resolve by directory id; unknown ids fall back to connectors. */
+  /**
+   * Installed connectors resolve by their own id first, then by directory id (an OAuth app that has
+   * not been installed yet), then by whatever the store falls back to. Two identically named methods
+   * used to live here and the later one silently won; this is the single merged one.
+   */
   resolve(id) {
     check(typeof id === "string", 400, "连接器 ID 无效");
     const plain = id.startsWith("host-") ? id.slice(5) : id;

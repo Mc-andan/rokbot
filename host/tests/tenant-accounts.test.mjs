@@ -187,6 +187,8 @@ async function boot(t) {
   const coreUrl = `http://127.0.0.1:${core.address().port}`;
   const server = await createSelfHostServer({
     dataDir, hostDataDir, hostUrl: coreUrl, vncUrl: coreUrl, forkVncUrl: coreUrl, internalToken: "t".repeat(40),
+    // OAuth connectors need a public deployment origin for the callback (#119); loopback is refused.
+    publicUrl: "https://host.example.test",
   });
   await server.start(0, "127.0.0.1", 0);
   const origin = `http://127.0.0.1:${server.server.address().port}`;

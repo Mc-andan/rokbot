@@ -44,6 +44,9 @@ export async function adminExtensions(request, response, path, { harness, skills
     sendJson(response, 200, await executionNode.test(await jsonBody(request))); return true;
   }
   if (path === '/admin/api/execution/instabox' && method === 'POST') {
+    // Onboarding hands an API key to an outside provider and replaces the execution node, so it is
+    // administrator-only like /admin/api/execution itself; the console session check is not enough.
+    check(isAdmin, 403, adminOnlyMessage);
     sendJson(response, 200, await executionNode.onboardInstabox(await jsonBody(request))); return true;
   }
   if (path === '/admin/api/harness') {

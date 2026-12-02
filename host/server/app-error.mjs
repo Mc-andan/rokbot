@@ -23,6 +23,7 @@ const messages = {
     'profile-too-large': '头像最大为 2 MiB。',
     'profile-invalid': '资料格式不正确。',
     'member-console-closed': '普通用户不能登录 Host 后台，请使用客户端登录。',
+    'tenant-box-unavailable': '当前 Host 无法启停每用户独立 Box，请检查 Docker 访问权限或外部 Box 管理服务配置。',
   },
   en: {
     'method-not-supported': 'This operation is not supported.',
@@ -46,6 +47,7 @@ const messages = {
     'profile-too-large': 'Avatars are limited to 2 MiB.',
     'profile-invalid': 'The profile is malformed.',
     'member-console-closed': 'Member accounts cannot sign in to the Host console; use the client app instead.',
+    'tenant-box-unavailable': 'This Host cannot start or stop per-user boxes; check Docker access or configure an external box manager.',
   },
 };
 

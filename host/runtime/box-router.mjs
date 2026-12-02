@@ -580,6 +580,32 @@ export class BotBoxRouter {
   }
 
   /**
+   * The noVNC page a Bot's own computer should open, resolved from its box binding.
+   *
+   * Upstream builds the status `vncUrl` from the deployment-wide `ROKBOT_BOX_HOST`, so every Bot used to
+   * point at the same desktop. This answers the per-Bot question instead; the Host rewrites `vncUrl`
+   * with it before a client ever sees the address. Returns null when there is nothing better than the
+   * address the caller already has (no box, no desktop, or a box reachable only in-process).
+   */
+  desktopUrlForBot(botId, { slot = 'desktop', path = '/vnc.html' } = {}) {
+    if (typeof botId !== 'string' || !botId) return null;
+    let resolved;
+    try {
+      resolved = this.inspectBot(botId);
+    } catch {
+      return null;
+    }
+    if (resolved?.mode !== 'box' || !resolved.connection) return null;
+    const conn = resolved.connection;
+    if (conn.hasDesktop === false) return null;
+    // A remote box is reached through its execution URL; a local one through its VNC port on the
+    // container network the Host shares with it.
+    if (conn.executionUrl) return `${String(conn.executionUrl).replace(/\/+$/, '')}/vnc/${slot}${path}`;
+    if (!conn.host) return null;
+    return `http://${conn.host}:${conn.vncPort ?? 6081}${path}`;
+  }
+
+  /**
    * Execute a command for `botId` on its bound box, or on the local Host if `executionBoxId === 'none'`.
    * Fails explicitly with `E_BOX_UNAVAILABLE` if the bound box is disabled/removed/unreachable.
    */

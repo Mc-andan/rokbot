@@ -420,6 +420,31 @@ export async function createSelfHostServer(options = {}) {
     boxViewerOrigin: targets.desktop.origin,
     builtinBox: /^(1|true|yes|on)$/i.test(String(process.env.ROKBOT_BOX_BUILTIN ?? '')),
     instaboxFactory: options.instaboxFactory ?? null }).load();
+  /**
+   * The box desktop address for the Bot a `getForeverBoxStatus` reply is about.
+   *
+   * Upstream builds that reply's `vncUrl` from the deployment-wide ROKBOT_BOX_HOST, so every Bot got the
+   * same desktop no matter which box it was bound to. Rewrite it here, before the ticket is attached,
+   * with the address of the box this Bot actually runs on. The reply is left untouched whenever the
+   * Bot's box cannot name a better desktop (no box, no desktop, or a local box reached in-process).
+   */
+  const boxDesktopForReply = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const agentId = typeof value.agentId === 'string' ? value.agentId : null;
+    if (!agentId) return value;
+    let desktop = null;
+    try {
+      desktop = executionNode.boxRouter?.desktopUrlForBot?.(agentId) ?? null;
+    } catch {
+      desktop = null;
+    }
+    if (!desktop) return value;
+    const next = { ...value };
+    if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
+    // A fork desktop is a window of the same box, so it follows the same address.
+    if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
+    return next;
+  };
   const profile = await new Profile(dataDir).load();
   const userProfilePhoto = new UserProfilePhoto({ profile, origin: request => requestOrigin(request) });
   // OAuth callbacks always return to the deployment domain, never to an ad-hoc request host.
@@ -2495,6 +2520,9 @@ export async function createSelfHostServer(options = {}) {
             ? Math.max(0, value - tenants.agentCountOwnedByOthers(callerId))
             : tenants.agentIdsForUser(callerId).size;
         }
+        // The Bot computer's address must be the desktop of the box that Bot runs on, not the
+        // deployment-wide one upstream builds it from.
+        if (rpcMethod === "getForeverBoxStatus") return boxDesktopForReply(value);
         return value;
       };
 

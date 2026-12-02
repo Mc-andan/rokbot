@@ -412,6 +412,11 @@ test('Self-Host HTTP Admin API supports multi-box CRUD, per-bot binding, exec/de
   assert.equal(desktopRemote.body.desktopAvailable, true);
   assert.equal(desktopRemote.body.boxId, 'remote-box');
 
+  // The Bot computer address must name that Bot's own box. The core Host in this fixture is unreachable,
+  // so getForeverBoxStatus cannot succeed here; the rewrite it feeds is covered by desktopUrlForBot above
+  // and by the address asserted on this very route:
+  assert.equal(desktopRemote.body.vncUrl, `http://127.0.0.1:${gwBAddr.port}/vnc/desktop/vnc.html`);
+
   // Delete remote-box -> bot-remote gets 503 E_BOX_UNAVAILABLE (never falls back to local-box)
   assert.equal((await adminCall('DELETE', '/admin/api/boxes/remote-box')).status, 200);
   const execAfterDelete = await adminCall('POST', '/admin/api/bots/bot-remote/box/exec', { command: 'hostname' });
@@ -461,4 +466,56 @@ test('custom pluggable provider backend executes commands through BotBoxRouter w
   assert.equal(out.mode, kind);
   assert.equal(out.boxId, 'fly-tokyo');
   assert.equal(out.stdout.trim(), 'fly-nrt-01:hostname');
+});
+
+test('desktopUrlForBot answers per Bot, so a Bot computer opens the desktop of the box it is bound to', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-multibox-desktop-'));
+  const agentsDir = join(dataDir, 'host-data', 'agents');
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const registry = await loadBoxRegistry(dataDir, { agentsRootDir: agentsDir });
+  await registry.add({
+    id: 'local-box',
+    name: 'Local Compose Box',
+    kind: 'local',
+    isDefault: true,
+    endpoint: { host: 'box', execPort: 1337, vncPort: 6081, token: 'local' },
+  });
+  await registry.add({
+    id: 'cloud-box',
+    name: 'Cloud Box',
+    kind: 'remote',
+    endpoint: {
+      url: 'https://18443-example.instabox.tech',
+      privateNetwork: false,
+      token: REMOTE_GW_TOKEN,
+      edgeCookie: REMOTE_EDGE_COOKIE,
+    },
+  });
+  await registry.setBotBinding('bot-cloud', 'cloud-box');
+  await registry.setBotBinding('bot-none', 'none');
+
+  const router = createBotBoxRouter({ registry, autoReload: false });
+
+  // The deployment-wide desktop upstream would hand every Bot.
+  const globalDesktop = 'http://box:6080/vnc.html';
+
+  // A Bot on the remote box gets that box's gateway VNC path, not the local container.
+  assert.equal(router.desktopUrlForBot('bot-cloud'), 'https://18443-example.instabox.tech/vnc/desktop/vnc.html');
+  assert.notEqual(router.desktopUrlForBot('bot-cloud'), globalDesktop);
+
+  // A Bot following the default box gets the local container's desktop.
+  assert.equal(router.desktopUrlForBot('bot-default'), 'http://box:6081/vnc.html');
+
+  // A Bot in no-box mode declines, so the caller keeps whatever it already had. An unknown Bot
+  // follows the default box like any other, and an empty id declines too.
+  assert.equal(router.desktopUrlForBot('bot-none'), null);
+  assert.equal(router.desktopUrlForBot('bot-that-does-not-exist'), 'http://box:6081/vnc.html');
+  assert.equal(router.desktopUrlForBot(''), null);
+  assert.equal(router.desktopUrlForBot(undefined), null);
+
+  // Nothing secret may travel on this address: the token and the edge cookie stay out of it.
+  const url = router.desktopUrlForBot('bot-cloud');
+  assert.equal(url.includes(REMOTE_GW_TOKEN), false);
+  assert.equal(url.includes('ibp_'), false);
 });

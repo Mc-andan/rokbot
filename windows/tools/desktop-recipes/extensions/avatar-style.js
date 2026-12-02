@@ -179,6 +179,14 @@ function rokAvatarIsCanvasColor(input) {
   return ROK_AVATAR_COLOR_SYNTAX.test(s);
 }
 
+function rokAvatarIsCanvasPaint(input) {
+  if (rokAvatarIsCanvasColor(input)) return true;
+  if (!input || typeof input !== 'object') return false;
+  if (typeof CanvasGradient === 'function' && input instanceof CanvasGradient) return true;
+  if (typeof CanvasPattern === 'function' && input instanceof CanvasPattern) return true;
+  return typeof input.addColorStop === 'function' || typeof input.setTransform === 'function';
+}
+
 function rokAvatarColorOr(value, fallback, where) {
   if (rokAvatarIsCanvasColor(value)) return value.trim();
   if (value != null && value !== '' && !rokAvatarWarnedColors.has(String(value))) {
@@ -274,10 +282,24 @@ function rokRoundedRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+function rokNormalizePalette(pal) {
+  const base = ROK_AVATAR_PRESETS.cyan;
+  if (!pal || typeof pal !== 'object') return base;
+  return {
+    top: rokAvatarColorOr(pal.top, base.top, 'avatar palette top'),
+    mid: rokAvatarColorOr(pal.mid, base.mid, 'avatar palette mid'),
+    bot: rokAvatarColorOr(pal.bot, base.bot, 'avatar palette bot'),
+    accent: rokAvatarColorOr(pal.accent, base.accent, 'avatar palette accent'),
+    rim: rokAvatarColorOr(pal.rim, base.rim, 'avatar palette rim'),
+  };
+}
+
 function rokMakeAvatarGrad(ctx, pal, y0, y1) {
   const safe = pal || ROK_AVATAR_PRESETS.cyan;
   const mid = rokAvatarColorOr(safe.mid, ROK_AVATAR_PRESETS.cyan.mid, 'avatar gradient');
-  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  const startY = Number.isFinite(y0) ? y0 : 0;
+  const endY = Number.isFinite(y1) ? y1 : 100;
+  const g = ctx.createLinearGradient(0, startY, 0, endY);
   g.addColorStop(0, rokAvatarColorOr(safe.top, mid, 'avatar gradient top'));
   g.addColorStop(0.55, mid);
   g.addColorStop(1, rokAvatarColorOr(safe.bot, mid, 'avatar gradient bottom'));
@@ -289,8 +311,9 @@ function rokSignalColor(state, pal) {
   if (state === 'waiting') return '#fbbf24';
   if (state === 'happy') return '#4ade80';
   if (state === 'sleeping') return 'rgba(255,255,255,0.35)';
-  if (state === 'working') return pal.accent || '#38bdf8';
-  return pal.accent;
+  const accent = rokAvatarColorOr(pal?.accent, ROK_AVATAR_PRESETS.cyan.accent, 'avatar signal');
+  if (state === 'working') return accent || '#38bdf8';
+  return accent;
 }
 
 function rokFillShape(ctx, shapePath, pal, isLight, lineWidth = 2.4) {
@@ -703,7 +726,7 @@ function rokAvatarGuardCtx(ctx) {
   if (!ctx || typeof ctx !== 'object' || rokAvatarGuardedCtxs.has(ctx)) return ctx;
   rokAvatarGuardedCtxs.add(ctx);
   try {
-    const guardProp = (name, fallbackName) => {
+    const guardProp = (name) => {
       const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx) || {}, name)
         || Object.getOwnPropertyDescriptor(ctx, name);
       if (!desc || typeof desc.set !== 'function') return;
@@ -712,11 +735,17 @@ function rokAvatarGuardCtx(ctx) {
         configurable: true,
         enumerable: true,
         get() { return getValue(this); },
-        set(value) { desc.set.call(this, rokAvatarColorOr(value, this[fallbackName], name)); },
+        set(value) {
+          if (rokAvatarIsCanvasPaint(value)) {
+            desc.set.call(this, typeof value === 'string' ? value.trim() : value);
+            return;
+          }
+          desc.set.call(this, rokAvatarColorOr(value, ROK_AVATAR_PRESETS.cyan.mid, name));
+        },
       });
     };
-    guardProp('fillStyle', 'strokeStyle');
-    guardProp('strokeStyle', 'fillStyle');
+    guardProp('fillStyle');
+    guardProp('strokeStyle');
   } catch {}
   return ctx;
 }
@@ -725,7 +754,7 @@ function rokDrawAvatarStyle(ctx, styleId, shapeName, s, t, gaze, blink, poke, ra
   const fn = ROK_AVATAR_RENDERERS[styleId] || rokDrawChassis;
   const state = rokNormalizeAvatarState(rawState);
   const shapePath = rokGetShapePath(shapeName);
-  const safePal = pal || ROK_AVATAR_PRESETS.cyan;
+  const safePal = rokNormalizePalette(pal);
   // Last-line guard: a style's eye colour may be the raw token from --grok-bot-eye, so it is
   // normalised here, before any style writes it to fillStyle/strokeStyle/addColorStop.
   const safeEye = eyeInk ? rokAvatarColorOr(eyeInk, safePal.accent || ROK_AVATAR_PRESETS.cyan.accent, 'avatar eye colour') : null;
@@ -904,15 +933,22 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
     // (where the theme declares it) and then handed to a throwaway probe so the browser resolves
     // var()/color-mix()/currentColor for real. Anything still unresolved returns null so the caller
     // can walk up to an inherited colour instead of drawing in the wrong palette.
-    const resolveThemeColor = (token) => {
-      if (!token || typeof token !== 'string') return null;
-      const name = token.trim();
+    const resolveThemeColor = (token, depth = 0) => {
+      if (!token || typeof token !== 'string' || depth > 6) return null;
+      const trimmed = token.trim();
+      if (!trimmed) return null;
+      if (rokAvatarIsCanvasColor(trimmed)) return trimmed;
+      const varMatch = trimmed.match(/^var\(\s*(--[^,)\s]+)(?:\s*,\s*([^)]+))?\s*\)$/i);
+      const name = varMatch ? varMatch[1].trim() : trimmed;
+      const varFallback = varMatch?.[2]?.trim() || '';
       const read = (el) => {
         try { return el && globalThis.getComputedStyle ? String(globalThis.getComputedStyle(el).getPropertyValue(name) || '').trim() : ''; } catch { return ''; }
       };
-      const candidates = [read(globalThis.document?.documentElement), read(canvas.closest?.('.sand-grok-bot-mark') || canvas.parentElement)];
+      const candidates = name.startsWith('--')
+        ? [read(globalThis.document?.documentElement), read(canvas.closest?.('.sand-grok-bot-mark') || canvas.parentElement), ...(varFallback ? [varFallback] : [])]
+        : [trimmed];
       for (const raw of candidates) {
-        if (!raw) continue;
+        if (!raw || raw === trimmed) continue;
         if (rokAvatarIsCanvasColor(raw)) return raw;
         const probe = globalThis.document?.createElement?.('span');
         if (probe?.style) {
@@ -921,6 +957,10 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
             const parsed = String(probe.style.color || '').trim();
             if (parsed && parsed !== raw && rokAvatarIsCanvasColor(parsed)) return parsed;
           } catch {}
+        }
+        if (/^var\(/i.test(raw)) {
+          const nested = resolveThemeColor(raw, depth + 1);
+          if (nested) return nested;
         }
       }
       return null;

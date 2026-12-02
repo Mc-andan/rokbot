@@ -252,8 +252,11 @@ test('RokBot marks implement the 1.3.0 mark controller (gaze, setExpression, pok
 // so the avatar never rendered. Every canvas colour now goes through a validity guard.
 
 function strictCanvas() {
-  // Mimics the browser: <canvas> never accepts "var(--x)" for a colour property.
+  // Mimics the browser: <canvas> never accepts "var(--x)" for a colour property,
+  // while CanvasGradient / CanvasPattern objects are valid paint styles.
+  const isPaintObject = value => Boolean(value && typeof value === 'object' && (typeof value.addColorStop === 'function' || typeof value.setTransform === 'function'));
   const check = (name, value) => {
+    if (isPaintObject(value) && name !== 'addColorStop') return;
     if (typeof value !== 'string' || /var\(/i.test(value)) {
       throw new SyntaxError(`'${name}' received '${value}' which cannot be parsed as a color`);
     }
@@ -273,6 +276,79 @@ function strictCanvas() {
     get strokeStyle() { return '#000'; },
     set shadowColor(value) { check('shadowColor', value); },
   };
+}
+
+function recordingBrowserCanvas() {
+  // Simulates Chromium CanvasRenderingContext2D: fillStyle/strokeStyle live on the prototype,
+  // default to '#000000', and save()/restore() preserve them across frames.
+  const state = { fillStyle: '#000000', strokeStyle: '#000000', shadowColor: '#000000' };
+  const stack = [];
+  const fills = [];
+  const fillAssignments = [];
+  const strokeAssignments = [];
+  const isPaintObject = value => Boolean(value && typeof value === 'object' && (typeof value.addColorStop === 'function' || typeof value.setTransform === 'function'));
+  const validateColor = (name, value) => {
+    if (typeof value !== 'string' || !value.trim() || /var\(/i.test(value)) {
+      throw new SyntaxError(`'${name}' received '${value}' which cannot be parsed as a color`);
+    }
+  };
+  const proto = {
+    get fillStyle() { return state.fillStyle; },
+    set fillStyle(value) {
+      fillAssignments.push(value);
+      if (!isPaintObject(value)) validateColor('fillStyle', value);
+      state.fillStyle = value;
+    },
+    get strokeStyle() { return state.strokeStyle; },
+    set strokeStyle(value) {
+      strokeAssignments.push(value);
+      if (!isPaintObject(value)) validateColor('strokeStyle', value);
+      state.strokeStyle = value;
+    },
+    get shadowColor() { return state.shadowColor; },
+    set shadowColor(value) {
+      validateColor('shadowColor', value);
+      state.shadowColor = value;
+    },
+  };
+  const ctx = Object.create(proto);
+  Object.assign(ctx, {
+    fills,
+    fillAssignments,
+    strokeAssignments,
+    createLinearGradient() {
+      const grad = {
+        kind: 'linearGradient',
+        stops: [],
+        addColorStop(stop, color) {
+          validateColor('addColorStop', color);
+          grad.stops.push({ stop, color });
+        },
+      };
+      return grad;
+    },
+    createRadialGradient() {
+      const grad = {
+        kind: 'radialGradient',
+        stops: [],
+        addColorStop(stop, color) {
+          validateColor('addColorStop', color);
+          grad.stops.push({ stop, color });
+        },
+      };
+      return grad;
+    },
+    save() { stack.push({ ...state }); },
+    restore() { Object.assign(state, stack.pop() || { fillStyle: '#000000', strokeStyle: '#000000', shadowColor: '#000000' }); },
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    arc() {}, arcTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, rect() {}, ellipse() {}, roundRect() {},
+    fill() { fills.push(state.fillStyle); },
+    stroke() {},
+    fillRect() { fills.push(state.fillStyle); },
+    clearRect() {},
+    translate() {}, rotate() {}, scale() {}, setTransform() {},
+  });
+  return ctx;
 }
 
 function fakeDocument({ vars = {}, unresolvable = [] } = {}) {
@@ -400,5 +476,132 @@ test('valid hex and rgb inks keep their exact pre-fix palette (no behaviour chan
   // the browser; here only the values this guard must reject are asserted.
   for (const c of ['var(--sand-bg-chrome)', '', null, undefined, 'var(--x, #fff)']) {
     assert.equal(context.rokAvatarIsCanvasColor(c), false, String(c));
+  }
+});
+
+test('all 5 custom avatar renderers draw a non-black gradient on Settings cards (with or without color/theme vars)', () => {
+  const { context } = load();
+  const isNonBlackColor = c => typeof c === 'string' && c.trim() !== '' && !/^#0{3,6}$/i.test(c.trim()) && !/^rgba?\(\s*0\s*,\s*0\s*,\s*0(?:\s*,\s*0?)?\s*\)$/i.test(c.trim());
+  const cards = [
+    { id: 'chassis', color: 'cyan', shape: 'blob' },
+    { id: 'antenna', color: 'violet', shape: 'cloud' },
+    { id: 'visor', color: 'orange', shape: 'hex' },
+    { id: 'pixel', color: 'green', shape: 'star' },
+    { id: 'orb', color: 'magenta', shape: 'heart' },
+  ];
+  const paletteCases = card => [
+    ['defaultColor dark', context.rokAvatarPalette(card.color, null, false)],
+    ['defaultColor light', context.rokAvatarPalette(card.color, null, true)],
+    ['no color & no --grok-bot-ink dark', context.rokAvatarPalette(undefined, null, false)],
+    ['no color & no --grok-bot-ink light', context.rokAvatarPalette(undefined, null, true)],
+    ['null palette', null],
+    ['empty palette', {}],
+    ['bad token palette', { top: '', mid: 'var(--bad)', bot: null, accent: 'var(--bad)', rim: '' }],
+  ];
+
+  for (const card of cards) {
+    for (const [label, pal] of paletteCases(card)) {
+      const ctx = recordingBrowserCanvas();
+      ctx.save();
+      context.rokDrawAvatarStyle(ctx, card.id, card.shape, 44, 0.5, { x: 0, y: 0 }, 0, { angle: 0, bounce: 0 }, 'idle', pal, false, null, false);
+      ctx.restore();
+
+      const gradients = ctx.fills.filter(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+      assert.ok(gradients.length >= 1, `${card.id} (${label}) must fill with a real CanvasGradient, got fills=${JSON.stringify(ctx.fills)}`);
+      for (const grad of gradients) {
+        assert.ok(grad.stops.length >= 2, `${card.id} (${label}) gradient must have stops`);
+        for (const { color } of grad.stops) {
+          assert.ok(isNonBlackColor(color), `${card.id} (${label}) gradient stop must be non-black, got ${color}`);
+        }
+      }
+      for (const assigned of [...ctx.fillAssignments, ...ctx.strokeAssignments]) {
+        assert.notEqual(assigned, '', `${card.id} (${label}) must never assign empty string`);
+        assert.notEqual(assigned, null, `${card.id} (${label}) must never assign null`);
+        assert.notEqual(assigned, undefined, `${card.id} (${label}) must never assign undefined`);
+      }
+    }
+  }
+});
+
+test('visor thinking/working scanner beam keeps its linear gradient through rokAvatarGuardCtx', () => {
+  const { context } = load();
+  for (const state of ['thinking', 'working']) {
+    const ctx = recordingBrowserCanvas();
+    const pal = context.rokAvatarPalette('orange', null, false);
+    context.rokDrawAvatarStyle(ctx, 'visor', 'hex', 44, 0.75, { x: 0, y: 0 }, 0, { angle: 0, bounce: 0 }, state, pal, false, null, true);
+    const gradients = ctx.fills.filter(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+    assert.ok(gradients.length >= 2, `visor (${state}) must keep both body gradient and scanner beam gradient`);
+  }
+});
+
+test('RokAvatarCanvas resolves var(--prop) theme tokens and falls back cleanly when Settings has no --grok-bot-ink', () => {
+  const scenarios = [
+    {
+      name: 'Settings card without --grok-bot-ink and without color prop',
+      rootVars: {},
+      parentVars: {},
+      colorProp: undefined,
+      expectedStopMid: '#06b6d4',
+    },
+    {
+      name: 'Mark with --grok-bot-ink: var(--grok-bot-ink) pointing to rgb on <html>',
+      rootVars: { '--grok-bot-ink': 'rgb(44, 198, 180)' },
+      parentVars: { '--grok-bot-ink': 'var(--grok-bot-ink)' },
+      colorProp: undefined,
+      expectedStopMid: '#2cc6b4',
+    },
+    {
+      name: 'Mark with chained var(--sand-bg-chrome) resolved on <html>',
+      rootVars: { '--sand-bg-chrome': '#3b82f6' },
+      parentVars: { '--grok-bot-ink': 'var(--sand-bg-chrome)' },
+      colorProp: undefined,
+      expectedStopMid: '#3b82f6',
+    },
+  ];
+
+  for (const s of scenarios) {
+    const canvasCtx = recordingBrowserCanvas();
+    const fakeCanvas = {
+      clientWidth: 44,
+      clientHeight: 44,
+      width: 0,
+      height: 0,
+      parentElement: { clientWidth: 44, clientHeight: 44 },
+      closest: () => ({ className: 'sand-grok-bot-mark' }),
+      getContext: () => canvasCtx,
+    };
+    const documentElement = { classList: { contains: () => false }, dataset: {}, getAttribute: () => null };
+    const document = {
+      hidden: true,
+      documentElement,
+      createElement: () => ({ style: {} }),
+      addEventListener: () => {},
+    };
+    const getComputedStyle = el => ({
+      colorScheme: '',
+      backgroundColor: '#0b0d12',
+      color: '',
+      getPropertyValue: name => (el === documentElement ? (s.rootVars[name] ?? '') : (s.parentVars[name] ?? '')),
+    });
+    const effects = [];
+    const refs = [{ current: fakeCanvas }, { current: { gaze: { x: 0, y: 0 }, manualGaze: null, blinkAt: 999, pokeStart: -10, lastDrawMs: 0, lastSpin: 0, resolvedInk: null, resolvedEye: null } }, { current: {} }];
+    let refIdx = 0;
+    const { context } = load({
+      extra: {
+        document,
+        getComputedStyle,
+        X: {
+          useSyncExternalStore: (sub, snap) => snap(),
+          useRef: init => refs[refIdx++] ?? { current: init },
+          useEffect: fn => { effects.push(fn); },
+          useLayoutEffect: fn => { effects.push(fn); },
+        },
+      },
+    });
+    context.RokAvatarCanvas({ styleId: 'chassis', shape: 'blob', color: s.colorProp, state: 'idle', isPaused: true });
+    for (const eff of effects) eff();
+    const bodyGrad = canvasCtx.fills.find(f => f && typeof f === 'object' && f.kind === 'linearGradient');
+    assert.ok(bodyGrad, `${s.name}: must render a gradient`);
+    assert.equal(bodyGrad.stops[1].color, s.expectedStopMid, `${s.name}: mid stop`);
   }
 });

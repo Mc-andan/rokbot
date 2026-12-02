@@ -43,6 +43,8 @@ test('status reports the migrated state without mutating it', async (t) => {
   await seedMigrated(dir);
   const status = await run(dir, 'status');
   assert.equal(status.status, 'completed');
+  assert.ok(status.migratedAt, 'migratedAt must be populated after migration');
+  assert.equal(status.completedAt, status.migratedAt);
   assert.equal(status.primaryUserId, 'default');
   assert.equal(status.ownedBots, 1);
   // The on-disk store is untouched: still completed, ownership record still present.

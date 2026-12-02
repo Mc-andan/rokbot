@@ -52,10 +52,12 @@ async function status(dataDir) {
   const migration = store.store.value.migration ?? null;
   const log = await readJson(store.migrationLogPath, null);
   const state = migration?.status ?? "pending";
+  const migratedAt = migration?.migratedAt ?? migration?.completedAt ?? log?.migratedAt ?? null;
   return {
     dataDir,
     status: state,
-    completedAt: migration?.completedAt ?? null,
+    migratedAt,
+    completedAt: migratedAt,
     rolledBackAt: migration?.rolledBackAt ?? log?.rolledBackAt ?? null,
     primaryUserId: store.primaryUserId,
     defaultTenantId: store.defaultTenantId,

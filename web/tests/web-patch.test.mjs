@@ -10,6 +10,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
+import { gunzipSync } from 'node:zlib';
 import { BUNDLE_SCHEMA, WEB_TAGS, bundleFiles, bundleZip, readWebIcons, resolveWebIcons, webIndexHtml } from '../patchers/patch.mjs';
 import { RENDERER_PATCHES, applyPinnedRendererPatch, patchRendererFile, rendererPatches } from '../patchers/renderer-patches.mjs';
 import { adminPassword, hostOrigin, uploadBundle } from '../patchers/upload.mjs';
@@ -116,6 +117,40 @@ test('supported.json pins 1.3.0 and rendererPatches validates 1.3.0 targets fail
   const patched = applyPinnedRendererPatch({ file: viewPatch.file, sha256: sha(valid), edits: viewPatch.edits }, valid);
   assert.match(patched.toString('utf8'), /__rokbotAndroidBoot\?\.updateStatus\?\.delivery==="in-app"/);
   assert.equal(patchRendererFile('assets/not-patched.js', Buffer.from('x'), '1.3.0'), null);
+});
+
+test('1.3.0 rendererPatches and supported.json stay aligned with Windows desktop recipe outputs', async t => {
+  const recipesDir = path.join(repo, 'windows/patchers/desktop/recipes');
+  const manifestPath = path.join(recipesDir, 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    return t.skip('windows/patchers/desktop/recipes/manifest.json not present');
+  }
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const byPath = new Map(manifest.files.map(entry => [entry.path, entry]));
+  const readRecipe = async entry => {
+    const gz = await readFile(path.join(recipesDir, entry.recipe));
+    assert.equal(sha(gz), entry.sha256, `recipe gz digest mismatch for ${entry.path}`);
+    return JSON.parse(gunzipSync(gz, { maxOutputLength: 64 * 1024 * 1024 }));
+  };
+
+  for (const patch of rendererPatches('1.3.0')) {
+    const entry = byPath.get(`dist/renderer/${patch.file}`);
+    if (patch.input === 'windows-recipe') {
+      assert.ok(entry, `missing Windows recipe for ${patch.file}`);
+      const recipe = await readRecipe(entry);
+      assert.equal(patch.sha256, recipe.targetSha256, `${patch.file} pinned sha256 must match ${entry.recipe} targetSha256`);
+    } else if (patch.input === 'original') {
+      assert.equal(entry, undefined, `${patch.file} uses input: 'original' so no Windows recipe may modify it`);
+    } else {
+      assert.fail(`unexpected input mode ${patch.input} for ${patch.file}`);
+    }
+  }
+
+  const supported = JSON.parse(await readFile(path.join(repo, 'web/patchers/supported.json'), 'utf8'));
+  const indexEntry = byPath.get('dist/renderer/index.html');
+  assert.ok(indexEntry, 'missing Windows recipe for dist/renderer/index.html');
+  const indexRecipe = await readRecipe(indexEntry);
+  assert.equal(supported.rendererIndexSha256, indexRecipe.targetSha256, 'supported.json rendererIndexSha256 must match index.html recipe targetSha256');
 });
 
 test('the bundle carries the interface, the shared bridge and the browser layer, with a manifest of every file', async t => {
@@ -497,6 +532,8 @@ test('pinned installers verify as web client sources', { skip: !sources.length &
       style: { colorScheme: '' },
       classList: {
         add: (...xs) => xs.forEach(x => classes.add(x)),
+        remove: (...xs) => xs.forEach(x => classes.delete(x)),
+        contains: x => classes.has(x),
         toggle: (x, force) => (force ? classes.add(x) : classes.delete(x)),
       },
     };

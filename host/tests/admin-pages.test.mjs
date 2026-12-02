@@ -199,12 +199,20 @@ test('page labels have English text and the new files stay free of emoji and the
     for (const text of [page.label, page.description, ...page.tabs.map(tab => tab.label)])
       assert.ok(text in english || /^[\x20-\x7e]+$/.test(text), `English for ${text}`);
   }
-  for (const file of ['admin-routes.js', 'navigation.js', 'app.js', 'overview.js', 'usage.js', 'system.js', 'shell.css', 'stage.css', 'index.html']) {
+  for (const file of ['admin-routes.js', 'navigation.js', 'app.js', 'overview.js', 'usage.js', 'system.js', 'users.js', 'login.js', 'shell.css', 'stage.css', 'index.html']) {
     const source = await read(file);
     assert.doesNotMatch(source, emoji, `${file} has no emoji`);
     // The only allowed mention is the migration source, spelled exactly "Grok Bot".
     assert.doesNotMatch(source.replaceAll('Grok Bot', ''), /grok/i, `${file} has no upstream product name`);
   }
+  const usersJs = await read('users.js');
+  assert.match(usersJs, /\/box\/\$\{action\}/);
+  assert.match(usersJs, /启动 Box/);
+  assert.match(usersJs, /停止 Box/);
+  assert.match(usersJs, /独立 Docker 网络/);
+  const appJs = await read('app.js');
+  assert.match(appJs, /value\?\.error\?\.error/);
+  assert.match(appJs, /member-console-closed/);
 });
 
 // ---- Real browser (optional): needs playwright-core and a Chromium build. ----

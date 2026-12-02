@@ -92,6 +92,7 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080
 | --- | --- |
 | 用桌面或手机客户端 | 按下方[获取客户端](#获取客户端)生成并安装，再到管理页「设备与通知」创建 6 位配对码，在客户端里填 Host 地址和配对码 |
 | 在别的设备上用网页版 | 浏览器打开 `Host 地址/web/`（本机是 `http://127.0.0.1:18081/web/`），用 6 位配对码登录 |
+| 多个人共用一台 Host | 管理员在「用户」页建号或发邀请链接，成员各用自己的 Bot、记忆和设备互不可见；见[多用户指南](docs/multi-tenant.md) |
 | 从外面连回自己的 Host | 在管理页「远程访问」开启内置的 Tailcat 组网，或使用 Tailscale、HTTPS 反向代理，见[常见问题](docs/faq.md) |
 | 更新 | 在 `rokbot-src` 里 `git pull --ff-only`，再到 `host/` 运行 `python3 deploy.py update`，它先构建新版本，再备份数据并切换 |
 | 备份 | `python3 deploy.py backup`，恢复步骤见[运维手册](docs/AI-INSTALL.md) |
@@ -344,6 +345,8 @@ rokbot admin                       # 首次设置管理员密码
 | [docs/cli.md](docs/cli.md) | rokbot 命令行：部署、管理员、环境检查、更新回滚、打包 |
 | [docs/migrate-from-grokbot.md](docs/migrate-from-grokbot.md) | 从 Grok Bot 迁移 Bot、记忆、技能、例程与聊天记录 |
 | [docs/usage-report.md](docs/usage-report.md) | 用量报表接口与界面结构 |
+| [docs/multi-tenant.md](docs/multi-tenant.md) | 一台 Host 供多人使用：角色、隔离、迁移与回滚、box、已知局限 |
+| [docs/multi-tenant-troubleshooting.md](docs/multi-tenant-troubleshooting.md) | 多用户排障手册：box 503、回滚路径、成员 403 与常用诊断命令 |
 | [docs/deployment.md](docs/deployment.md) | 部署步骤、脚本参数、初始化与模型配置 |
 | [docs/clients.md](docs/clients.md) | 支持版本、各端构建命令与 Host 分发 |
 | [docs/architecture-overview.md](docs/architecture-overview.md) | 架构概览 |

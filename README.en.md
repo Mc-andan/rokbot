@@ -92,6 +92,7 @@ Then go back to the admin console, open **Web client** and click **Open in this 
 | --- | --- |
 | Use a desktop or phone client | Build and install one as described in [Get the Clients](#get-the-clients), create a 6-digit pairing code under **Devices & notifications** in the admin console, then enter the Host address and the code in the client |
 | Use the web client on another device | Open `<Host address>/web/` in a browser (`http://127.0.0.1:18081/web/` on the Host itself) and sign in with a 6-digit pairing code |
+| Share one Host with several people | The administrator creates accounts or sends invite links on the **Users** page; each member's Bots, memories and devices are invisible to the others; see the [multi-user guide](docs/multi-tenant.en.md) |
 | Reach your Host from outside | Turn on the built-in Tailcat network under **Remote access** in the admin console, or use Tailscale or an HTTPS reverse proxy; see the [FAQ](docs/faq.en.md) |
 | Update | Run `git pull --ff-only` in `rokbot-src`, then `python3 deploy.py update` in `host/`. It builds the new version first, then backs up your data and switches over |
 | Back up | `python3 deploy.py backup`; restoring is covered in the [operations guide](docs/AI-INSTALL.en.md) |
@@ -344,6 +345,8 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 | [docs/cli.md](docs/cli.md) | rokbot CLI: deployment, admin, checks, update and rollback, packing (Chinese) |
 | [docs/migrate-from-grokbot.md](docs/migrate-from-grokbot.md) | Migrating Bots, memories, skills, routines and chats from Grok Bot (Chinese) |
 | [docs/usage-report.md](docs/usage-report.md) | Usage report API and screen structure (Chinese) |
+| [docs/multi-tenant.en.md](docs/multi-tenant.en.md) | Running one Host for several users: roles, isolation, migration and rollback, boxes, limitations |
+| [docs/multi-tenant-troubleshooting.en.md](docs/multi-tenant-troubleshooting.en.md) | Multi-user troubleshooting: box 503, rollback directory roots, member 403, diagnostics |
 | [docs/deployment.en.md](docs/deployment.en.md) | Deployment steps, script flags, initialization and model setup |
 | [docs/clients.en.md](docs/clients.en.md) | Supported versions, per-platform build commands and Host distribution |
 | [docs/architecture-overview.en.md](docs/architecture-overview.en.md) | Architecture overview |

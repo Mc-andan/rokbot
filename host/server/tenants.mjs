@@ -14,7 +14,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { validateAgentId } from "./library.mjs";
 import { JsonStore, readJson, writePrivate } from "./storage.mjs";
-import { check } from "./security.mjs";
+import { check, HttpError } from "./security.mjs";
 
 export const DEFAULT_TENANT_ID = "default";
 export const PRIMARY_USER_ID = "default";
@@ -102,6 +102,480 @@ export function validateBoxConfig(input = {}, previous = null) {
   };
 }
 
+export const TENANT_BOX_MODES = Object.freeze(["shared", "per-user", "advanced"]);
+export const TENANT_BOX_ADVANCED_PROVIDERS = Object.freeze(["local-docker", "external"]);
+export const DEFAULT_SHARED_BOX_IMAGE = "rokbot-box:latest";
+export const SAFE_BOX_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{1,254}$/;
+export const TENANT_BOX_LIMITS = Object.freeze({
+  sharedCpuMin: 0.5,
+  sharedCpuMax: 64,
+  sharedMemoryMbMin: 512,
+  sharedMemoryMbMax: 131072,
+  idleStopMin: 5,
+  idleStopMax: 1440,
+  maxRunningMin: 1,
+  maxRunningMax: 256,
+  maxOverrides: 500,
+});
+
+export function sanitizeBoxServiceUrl(url, label = "Box 服务地址") {
+  if (url === undefined || url === null) return null;
+  check(typeof url === "string", 400, `${label}必须是字符串`);
+  const raw = url.trim();
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, `${label}不是有效的 HTTP(S) 地址`);
+  }
+  check(
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash,
+    400,
+    `${label}只能是 HTTP(S) 地址且不能包含账号、查询参数或锚点`,
+  );
+  return raw.replace(/\/+$/, "");
+}
+
+function safeDefaultImage(defaultImage) {
+  const candidate = typeof defaultImage === "string" ? defaultImage.trim() : "";
+  return candidate && SAFE_BOX_IMAGE_RE.test(candidate) ? candidate : DEFAULT_SHARED_BOX_IMAGE;
+}
+
+export function envDefaultBoxImage(env = process.env) {
+  return safeDefaultImage(
+    env?.ROKBOT_BOX_IMAGE || env?.GROKBOT_BOX_IMAGE || DEFAULT_SHARED_BOX_IMAGE,
+  );
+}
+
+export function envBoxManagerUrl(env = process.env) {
+  const raw = env?.ROKBOT_BOX_MANAGER_URL || env?.GROKBOT_BOX_MANAGER_URL || "";
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return sanitizeBoxServiceUrl(raw, "ROKBOT_BOX_MANAGER_URL");
+  } catch {
+    return null;
+  }
+}
+
+function resolveFallbackManagerUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    return sanitizeBoxServiceUrl(url, "ROKBOT_BOX_MANAGER_URL");
+  } catch {
+    return null;
+  }
+}
+
+function checkAllowedKeys(obj, allowed, label) {
+  const allowedSet = new Set(allowed);
+  const unknown = Object.keys(obj).filter((key) => !allowedSet.has(key));
+  check(
+    unknown.length === 0,
+    400,
+    `${label} 包含未知字段：${unknown.join(", ")}（允许的键：${allowed.join("、")}）`,
+  );
+}
+
+export function defaultTenantBoxSettings({ defaultImage = DEFAULT_SHARED_BOX_IMAGE } = {}) {
+  return {
+    mode: "per-user",
+    shared: {
+      image: safeDefaultImage(defaultImage),
+      cpuLimit: 4,
+      memoryMb: 8192,
+      idleStopMinutes: 60,
+    },
+    perUser: {
+      defaultPreset: "standard",
+      maxRunning: 8,
+    },
+    advanced: {
+      provider: "local-docker",
+      externalUrl: null,
+      pool: {
+        maxContainers: 8,
+        defaultPreset: "standard",
+      },
+      perUserOverrides: {},
+    },
+  };
+}
+
+function normalizeOverrideEntry(value) {
+  if (typeof value === "string") {
+    return Object.hasOwn(BOX_QUOTA_PRESETS, value) ? value : null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  if (typeof value.preset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, value.preset)) {
+    out.preset = value.preset;
+  }
+  if (typeof value.dedicatedHost === "string") {
+    try {
+      const sanitized = sanitizeBoxServiceUrl(value.dedicatedHost);
+      if (sanitized) out.dedicatedHost = sanitized;
+    } catch { /* ignore invalid legacy value during normalization */ }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function normalizeTenantBoxSettings(
+  stored,
+  { defaultImage = DEFAULT_SHARED_BOX_IMAGE, envManagerUrl = envBoxManagerUrl() } = {},
+) {
+  const defaults = defaultTenantBoxSettings({ defaultImage });
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+    return defaults;
+  }
+
+  const mode = TENANT_BOX_MODES.includes(stored.mode) ? stored.mode : defaults.mode;
+
+  const sharedIn = stored.shared && typeof stored.shared === "object" && !Array.isArray(stored.shared)
+    ? stored.shared
+    : {};
+  const sharedImage =
+    typeof sharedIn.image === "string" && SAFE_BOX_IMAGE_RE.test(sharedIn.image.trim())
+      ? sharedIn.image.trim()
+      : defaults.shared.image;
+  const cpuNum = Number(sharedIn.cpuLimit);
+  const sharedCpu =
+    Number.isFinite(cpuNum) &&
+    cpuNum >= TENANT_BOX_LIMITS.sharedCpuMin &&
+    cpuNum <= TENANT_BOX_LIMITS.sharedCpuMax
+      ? cpuNum
+      : defaults.shared.cpuLimit;
+  const memNum = Number(sharedIn.memoryMb);
+  const sharedMem =
+    Number.isInteger(memNum) &&
+    memNum >= TENANT_BOX_LIMITS.sharedMemoryMbMin &&
+    memNum <= TENANT_BOX_LIMITS.sharedMemoryMbMax
+      ? memNum
+      : defaults.shared.memoryMb;
+  const idleNum = Number(sharedIn.idleStopMinutes);
+  const sharedIdle =
+    Number.isInteger(idleNum) &&
+    idleNum >= TENANT_BOX_LIMITS.idleStopMin &&
+    idleNum <= TENANT_BOX_LIMITS.idleStopMax
+      ? idleNum
+      : defaults.shared.idleStopMinutes;
+
+  const perUserIn = stored.perUser && typeof stored.perUser === "object" && !Array.isArray(stored.perUser)
+    ? stored.perUser
+    : {};
+  const perUserPreset =
+    typeof perUserIn.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, perUserIn.defaultPreset)
+      ? perUserIn.defaultPreset
+      : defaults.perUser.defaultPreset;
+  const maxRunNum = Number(perUserIn.maxRunning);
+  const perUserMaxRunning =
+    Number.isInteger(maxRunNum) &&
+    maxRunNum >= TENANT_BOX_LIMITS.maxRunningMin &&
+    maxRunNum <= TENANT_BOX_LIMITS.maxRunningMax
+      ? maxRunNum
+      : defaults.perUser.maxRunning;
+
+  const advIn = stored.advanced && typeof stored.advanced === "object" && !Array.isArray(stored.advanced)
+    ? stored.advanced
+    : {};
+  let provider = TENANT_BOX_ADVANCED_PROVIDERS.includes(advIn.provider)
+    ? advIn.provider
+    : defaults.advanced.provider;
+  let externalUrl = null;
+  if (typeof advIn.externalUrl === "string") {
+    try {
+      externalUrl = sanitizeBoxServiceUrl(advIn.externalUrl);
+    } catch {
+      externalUrl = null;
+    }
+  }
+  const fallbackManagerUrl = resolveFallbackManagerUrl(envManagerUrl);
+  if (provider === "external" && !externalUrl && !fallbackManagerUrl) {
+    provider = "local-docker";
+  }
+  const poolIn = advIn.pool && typeof advIn.pool === "object" && !Array.isArray(advIn.pool)
+    ? advIn.pool
+    : {};
+  const poolMaxNum = Number(poolIn.maxContainers);
+  const poolMaxContainers =
+    Number.isInteger(poolMaxNum) &&
+    poolMaxNum >= TENANT_BOX_LIMITS.maxRunningMin &&
+    poolMaxNum <= TENANT_BOX_LIMITS.maxRunningMax
+      ? poolMaxNum
+      : defaults.advanced.pool.maxContainers;
+  const poolDefaultPreset =
+    typeof poolIn.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, poolIn.defaultPreset)
+      ? poolIn.defaultPreset
+      : defaults.advanced.pool.defaultPreset;
+
+  const perUserOverrides = {};
+  if (
+    advIn.perUserOverrides &&
+    typeof advIn.perUserOverrides === "object" &&
+    !Array.isArray(advIn.perUserOverrides)
+  ) {
+    for (const [uid, entry] of Object.entries(advIn.perUserOverrides)) {
+      if (!VALID_USER_ID_RE.test(uid)) continue;
+      const normalized = normalizeOverrideEntry(entry);
+      if (normalized) perUserOverrides[uid] = normalized;
+    }
+  }
+
+  return {
+    mode,
+    shared: {
+      image: sharedImage,
+      cpuLimit: sharedCpu,
+      memoryMb: sharedMem,
+      idleStopMinutes: sharedIdle,
+    },
+    perUser: {
+      defaultPreset: perUserPreset,
+      maxRunning: perUserMaxRunning,
+    },
+    advanced: {
+      provider,
+      externalUrl,
+      pool: {
+        maxContainers: poolMaxContainers,
+        defaultPreset: poolDefaultPreset,
+      },
+      perUserOverrides,
+    },
+  };
+}
+
+export function validateTenantBoxSettings(
+  input = {},
+  previous = null,
+  { defaultImage = DEFAULT_SHARED_BOX_IMAGE, envManagerUrl = envBoxManagerUrl() } = {},
+) {
+  check(input && typeof input === "object" && !Array.isArray(input), 400, "tenantBox 配置无效");
+  checkAllowedKeys(input, ["mode", "shared", "perUser", "advanced"], "tenantBox");
+  const base = normalizeTenantBoxSettings(previous, { defaultImage, envManagerUrl });
+
+  let mode = base.mode;
+  if (input.mode !== undefined) {
+    check(
+      typeof input.mode === "string" && TENANT_BOX_MODES.includes(input.mode),
+      400,
+      "Box 分配模式仅支持 shared、per-user 或 advanced",
+    );
+    mode = input.mode;
+  }
+
+  const shared = { ...base.shared };
+  if (input.shared !== undefined) {
+    check(input.shared && typeof input.shared === "object" && !Array.isArray(input.shared), 400, "shared 配置格式无效");
+    checkAllowedKeys(input.shared, ["image", "cpuLimit", "memoryMb", "idleStopMinutes"], "shared");
+    if (input.shared.image !== undefined) {
+      if (input.shared.image === null || input.shared.image === "") {
+        shared.image = safeDefaultImage(defaultImage);
+      } else {
+        check(typeof input.shared.image === "string", 400, "共享 Box 镜像名称无效");
+        const trimmed = input.shared.image.trim();
+        if (!trimmed) {
+          shared.image = safeDefaultImage(defaultImage);
+        } else {
+          check(SAFE_BOX_IMAGE_RE.test(trimmed), 400, "共享 Box 镜像名称无效");
+          shared.image = trimmed;
+        }
+      }
+    }
+    if (input.shared.cpuLimit !== undefined) {
+      const cpu = Number(input.shared.cpuLimit);
+      check(
+        Number.isFinite(cpu) &&
+          cpu >= TENANT_BOX_LIMITS.sharedCpuMin &&
+          cpu <= TENANT_BOX_LIMITS.sharedCpuMax,
+        400,
+        `共享 Box CPU 配额需在 ${TENANT_BOX_LIMITS.sharedCpuMin}–${TENANT_BOX_LIMITS.sharedCpuMax} 核之间`,
+      );
+      shared.cpuLimit = cpu;
+    }
+    if (input.shared.memoryMb !== undefined) {
+      const mem = Number(input.shared.memoryMb);
+      check(
+        Number.isInteger(mem) &&
+          mem >= TENANT_BOX_LIMITS.sharedMemoryMbMin &&
+          mem <= TENANT_BOX_LIMITS.sharedMemoryMbMax,
+        400,
+        `共享 Box 内存配额需为 ${TENANT_BOX_LIMITS.sharedMemoryMbMin}–${TENANT_BOX_LIMITS.sharedMemoryMbMax} MiB 的整数`,
+      );
+      shared.memoryMb = mem;
+    }
+    if (input.shared.idleStopMinutes !== undefined) {
+      const mins = Number(input.shared.idleStopMinutes);
+      check(
+        Number.isInteger(mins) &&
+          mins >= TENANT_BOX_LIMITS.idleStopMin &&
+          mins <= TENANT_BOX_LIMITS.idleStopMax,
+        400,
+        `共享 Box 空闲自动停止时间需为 ${TENANT_BOX_LIMITS.idleStopMin}–${TENANT_BOX_LIMITS.idleStopMax} 分钟`,
+      );
+      shared.idleStopMinutes = mins;
+    }
+  }
+
+  const perUser = { ...base.perUser };
+  if (input.perUser !== undefined) {
+    check(input.perUser && typeof input.perUser === "object" && !Array.isArray(input.perUser), 400, "perUser 配置格式无效");
+    checkAllowedKeys(input.perUser, ["defaultPreset", "maxRunning"], "perUser");
+    if (input.perUser.defaultPreset !== undefined) {
+      check(
+        typeof input.perUser.defaultPreset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, input.perUser.defaultPreset),
+        400,
+        "每用户默认 Box 规格仅支持 standard 或 high",
+      );
+      perUser.defaultPreset = input.perUser.defaultPreset;
+    }
+    if (input.perUser.maxRunning !== undefined) {
+      const maxRun = Number(input.perUser.maxRunning);
+      check(
+        Number.isInteger(maxRun) &&
+          maxRun >= TENANT_BOX_LIMITS.maxRunningMin &&
+          maxRun <= TENANT_BOX_LIMITS.maxRunningMax,
+        400,
+        `每用户模式最大并发容器数需为 ${TENANT_BOX_LIMITS.maxRunningMin}–${TENANT_BOX_LIMITS.maxRunningMax} 的整数`,
+      );
+      perUser.maxRunning = maxRun;
+    }
+  }
+
+  const advanced = {
+    provider: base.advanced.provider,
+    externalUrl: base.advanced.externalUrl,
+    pool: { ...base.advanced.pool },
+    perUserOverrides: structuredClone(base.advanced.perUserOverrides),
+  };
+  if (input.advanced !== undefined) {
+    check(input.advanced && typeof input.advanced === "object" && !Array.isArray(input.advanced), 400, "advanced 配置格式无效");
+    checkAllowedKeys(input.advanced, ["provider", "externalUrl", "pool", "perUserOverrides"], "advanced");
+    if (input.advanced.provider !== undefined) {
+      check(
+        typeof input.advanced.provider === "string" &&
+          TENANT_BOX_ADVANCED_PROVIDERS.includes(input.advanced.provider),
+        400,
+        "进阶模式 provider 仅支持 local-docker 或 external",
+      );
+      advanced.provider = input.advanced.provider;
+    }
+    if (input.advanced.externalUrl !== undefined) {
+      advanced.externalUrl = sanitizeBoxServiceUrl(
+        input.advanced.externalUrl,
+        "进阶模式 externalUrl",
+      );
+    }
+    if (input.advanced.pool !== undefined) {
+      check(
+        input.advanced.pool && typeof input.advanced.pool === "object" && !Array.isArray(input.advanced.pool),
+        400,
+        "advanced.pool 配置格式无效",
+      );
+      checkAllowedKeys(input.advanced.pool, ["maxContainers", "defaultPreset"], "advanced.pool");
+      if (input.advanced.pool.maxContainers !== undefined) {
+        const maxC = Number(input.advanced.pool.maxContainers);
+        check(
+          Number.isInteger(maxC) &&
+            maxC >= TENANT_BOX_LIMITS.maxRunningMin &&
+            maxC <= TENANT_BOX_LIMITS.maxRunningMax,
+          400,
+          `进阶模式容器池上限需为 ${TENANT_BOX_LIMITS.maxRunningMin}–${TENANT_BOX_LIMITS.maxRunningMax} 的整数`,
+        );
+        advanced.pool.maxContainers = maxC;
+      }
+      if (input.advanced.pool.defaultPreset !== undefined) {
+        check(
+          typeof input.advanced.pool.defaultPreset === "string" &&
+            Object.hasOwn(BOX_QUOTA_PRESETS, input.advanced.pool.defaultPreset),
+          400,
+          "进阶模式默认 Box 规格仅支持 standard 或 high",
+        );
+        advanced.pool.defaultPreset = input.advanced.pool.defaultPreset;
+      }
+    }
+    if (input.advanced.perUserOverrides !== undefined) {
+      const overridesIn = input.advanced.perUserOverrides;
+      check(
+        overridesIn && typeof overridesIn === "object" && !Array.isArray(overridesIn),
+        400,
+        "perUserOverrides 必须是 userId 映射对象",
+      );
+      const entries = Object.entries(overridesIn);
+      check(
+        entries.length <= TENANT_BOX_LIMITS.maxOverrides,
+        400,
+        `perUserOverrides 最多支持 ${TENANT_BOX_LIMITS.maxOverrides} 条记录`,
+      );
+      const nextOverrides = {};
+      for (const [uid, val] of entries) {
+        validateUserId(uid);
+        if (typeof val === "string") {
+          check(
+            Object.hasOwn(BOX_QUOTA_PRESETS, val),
+            400,
+            `用户 ${uid} 的覆盖规格无效，仅支持 standard 或 high`,
+          );
+          nextOverrides[uid] = val;
+        } else {
+          check(
+            val && typeof val === "object" && !Array.isArray(val),
+            400,
+            `用户 ${uid} 的覆盖配置无效`,
+          );
+          const allowedKeys = new Set(["preset", "dedicatedHost"]);
+          for (const key of Object.keys(val)) {
+            check(allowedKeys.has(key), 400, `用户 ${uid} 的覆盖配置包含未知字段：${key}`);
+          }
+          const normalized = {};
+          if (val.preset !== undefined && val.preset !== null) {
+            check(
+              typeof val.preset === "string" && Object.hasOwn(BOX_QUOTA_PRESETS, val.preset),
+              400,
+              `用户 ${uid} 的覆盖规格无效，仅支持 standard 或 high`,
+            );
+            normalized.preset = val.preset;
+          }
+          if (val.dedicatedHost !== undefined) {
+            const hostUrl = sanitizeBoxServiceUrl(
+              val.dedicatedHost,
+              `用户 ${uid} 的独立主机地址`,
+            );
+            if (hostUrl) normalized.dedicatedHost = hostUrl;
+          }
+          check(
+            Object.keys(normalized).length > 0,
+            400,
+            `用户 ${uid} 的覆盖配置至少需指定 preset 或 dedicatedHost`,
+          );
+          nextOverrides[uid] = normalized;
+        }
+      }
+      advanced.perUserOverrides = nextOverrides;
+    }
+  }
+
+  if (advanced.provider === "external") {
+    const fallbackManagerUrl = resolveFallbackManagerUrl(envManagerUrl);
+    check(
+      Boolean(advanced.externalUrl || fallbackManagerUrl),
+      400,
+      "advanced.provider 为 external 时必须配置 externalUrl 或设置 ROKBOT_BOX_MANAGER_URL",
+    );
+  }
+
+  return {
+    mode,
+    shared,
+    perUser,
+    advanced,
+  };
+}
+
 const emptyTenants = () => ({
   version: 1,
   defaultTenantId: DEFAULT_TENANT_ID,
@@ -109,6 +583,7 @@ const emptyTenants = () => ({
   botOwners: {},
   userBoxes: {},
   userSettings: {},
+  tenantBox: null,
   migration: null,
 });
 
@@ -249,7 +724,11 @@ async function libraryIndexForCopies(index, legacyLibraryDir, tenantLibraryDir) 
   return { ...index, files };
 }
 
-async function mergeTreeInto(srcDir, dstDir) {
+async function mergeTreeInto(
+  srcDir,
+  dstDir,
+  { conflictRoot = null, conflictStats = null, relPrefix = "", skippedLinks = null } = {},
+) {
   let entries;
   try {
     entries = await readdir(srcDir, { withFileTypes: true });
@@ -258,19 +737,42 @@ async function mergeTreeInto(srcDir, dstDir) {
     throw error;
   }
   let merged = 0;
-  await mkdir(dstDir, { recursive: true, mode: 0o700 });
   for (const entry of entries) {
-    if (/\.[a-f0-9]{16}\.tmp$/.test(entry.name)) continue;
+    if (TEMP_NAME_RE.test(entry.name)) continue;
     const src = join(srcDir, entry.name);
     const dst = join(dstDir, entry.name);
+    const nextRel = relPrefix ? join(relPrefix, entry.name) : entry.name;
     const info = await lstat(src);
-    if (info.isSymbolicLink()) continue;
+    if (info.isSymbolicLink()) {
+      if (skippedLinks) skippedLinks.push(src);
+      continue;
+    }
     if (info.isDirectory()) {
-      merged += await mergeTreeInto(src, dst);
+      merged += await mergeTreeInto(src, dst, {
+        conflictRoot,
+        conflictStats,
+        relPrefix: nextRel,
+        skippedLinks,
+      });
       continue;
     }
     if (!info.isFile()) continue;
     const dstInfo = await stat(dst).catch(() => null);
+    if (conflictRoot && dstInfo) {
+      if (dstInfo.isFile() && dstInfo.size === info.size) {
+        const [srcBytes, dstBytes] = await Promise.all([readFile(src), readFile(dst)]);
+        if (Buffer.compare(srcBytes, dstBytes) === 0) continue;
+      }
+      const conflictDst = join(conflictRoot, nextRel);
+      const conflictInfo = await stat(conflictDst).catch(() => null);
+      if (!conflictInfo || info.mtimeMs - conflictInfo.mtimeMs > COPIED_TIME_SLACK_MS) {
+        await mkdir(dirname(conflictDst), { recursive: true, mode: 0o700 });
+        await copyFilePreserving(src, conflictDst, info);
+        merged++;
+        if (conflictStats) conflictStats.count++;
+      }
+      continue;
+    }
     // An untouched copy has its source's time rounded to the millisecond, so it can read as a
     // fraction of a millisecond newer. Only a file written after that counts as changed.
     if (!dstInfo || info.mtimeMs - dstInfo.mtimeMs > COPIED_TIME_SLACK_MS) {
@@ -286,13 +788,23 @@ async function mergeTreeInto(srcDir, dstDir) {
  * Manages per-user directory isolation, Bot ownership records, and reversible legacy migration.
  */
 export class TenantStore {
-  constructor(dataDir, { hostDataDir = join(dataDir, "host-data") } = {}) {
+  constructor(dataDir, { hostDataDir = join(dataDir, "host-data"), defaultBoxImage = null } = {}) {
     this.dataDir = resolve(dataDir);
     this.hostDataDir = resolve(hostDataDir);
+    this.defaultBoxImage = defaultBoxImage;
     this.store = new JsonStore(join(this.dataDir, "tenants.json"), emptyTenants());
     this.migrationLogPath = join(this.dataDir, "tenants-migration.json");
     this.ownersMirrorPath = join(this.hostDataDir, "tenants", "bot-owners.json");
     this.ownersTail = Promise.resolve();
+  }
+
+  _defaultBoxImage() {
+    return safeDefaultImage(
+      this.defaultBoxImage ||
+        process.env.ROKBOT_BOX_IMAGE ||
+        process.env.GROKBOT_BOX_IMAGE ||
+        DEFAULT_SHARED_BOX_IMAGE,
+    );
   }
 
   /**
@@ -351,9 +863,48 @@ export class TenantStore {
     return safeTenantSubpath(this.hostDataDir, userId, "box-workspace");
   }
 
+  tenantBoxSettings({ defaultImage = this._defaultBoxImage(), envManagerUrl = envBoxManagerUrl() } = {}) {
+    return normalizeTenantBoxSettings(this.store.value.tenantBox, { defaultImage, envManagerUrl });
+  }
+
+  async setTenantBoxSettings(
+    patch,
+    { defaultImage = this._defaultBoxImage(), envManagerUrl = envBoxManagerUrl() } = {},
+  ) {
+    let saved;
+    await this.store.mutate((state) => {
+      const next = validateTenantBoxSettings(patch, state.tenantBox ?? null, {
+        defaultImage,
+        envManagerUrl,
+      });
+      state.tenantBox = next;
+      saved = structuredClone(next);
+    });
+    return saved;
+  }
+
+  hasExplicitBoxConfig(userId) {
+    const safeId = validateUserId(userId);
+    return Boolean(this.store.value.userBoxes?.[safeId]);
+  }
+
   boxConfigForUser(userId) {
     const safeId = validateUserId(userId);
     const saved = this.store.value.userBoxes?.[safeId] ?? null;
+    if (!saved) {
+      const settings = this.tenantBoxSettings();
+      const defaultPreset =
+        settings.mode === "advanced"
+          ? settings.advanced.pool.defaultPreset
+          : settings.perUser.defaultPreset;
+      const preset = Object.hasOwn(BOX_QUOTA_PRESETS, defaultPreset)
+        ? defaultPreset
+        : DEFAULT_BOX_QUOTA.id;
+      return {
+        ...validateBoxConfig({ preset }, null),
+        updatedAt: null,
+      };
+    }
     const normalized = validateBoxConfig({}, saved);
     return {
       ...normalized,
@@ -529,25 +1080,63 @@ export class TenantStore {
       if (state.userSettings && Object.hasOwn(state.userSettings, safeId)) {
         delete state.userSettings[safeId];
       }
+      if (
+        state.tenantBox?.advanced?.perUserOverrides &&
+        Object.hasOwn(state.tenantBox.advanced.perUserOverrides, safeId)
+      ) {
+        delete state.tenantBox.advanced.perUserOverrides[safeId];
+      }
     });
     await rm(this.userDataDir(safeId), { recursive: true, force: true });
     await rm(this.userHostDir(safeId), { recursive: true, force: true });
   }
 
+  async discoverTenantUserIds() {
+    const ids = new Set([this.primaryUserId]);
+    for (const parent of [join(this.hostDataDir, "tenants"), join(this.dataDir, "tenants")]) {
+      const entries = await readdir(parent, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.isDirectory() && VALID_USER_ID_RE.test(entry.name)) {
+          ids.add(entry.name);
+        }
+      }
+    }
+    for (const info of Object.values(this.store.value.botOwners ?? {})) {
+      if (typeof info?.ownerId === "string" && VALID_USER_ID_RE.test(info.ownerId)) {
+        ids.add(info.ownerId);
+      }
+    }
+    const others = [...ids].filter((id) => id !== this.primaryUserId).sort();
+    return [this.primaryUserId, ...others];
+  }
+
   async load() {
     await this.store.load();
     await this.ensureUserWorkspace(this.primaryUserId, this.defaultTenantId);
-    if (this.store.value.migration?.status !== "completed") {
+    const status = this.store.value.migration?.status ?? null;
+    if (status === "rolled_back") {
+      // Respect an explicit rollback across restarts until the operator explicitly re-migrates.
+      await this.syncOwnersMirror();
+    } else if (status !== "completed") {
       await this.migrateLegacyData();
     } else {
       // Written on every start, not only when missing: a process that died between the record and
       // the mirror leaves the runtime resolving a Bot to the wrong user's memory until this runs.
       await this.syncOwnersMirror();
     }
+    const currentBox = this.store.value.tenantBox;
+    const hasSavedSharedImage =
+      typeof currentBox?.shared?.image === "string" && currentBox.shared.image.trim().length > 0;
+    if (!currentBox || typeof currentBox !== "object" || Array.isArray(currentBox) || !hasSavedSharedImage) {
+      const defaultImage = this._defaultBoxImage();
+      await this.store.mutate((state) => {
+        state.tenantBox = normalizeTenantBoxSettings(state.tenantBox ?? null, { defaultImage });
+      });
+    }
     return this;
   }
 
-  async migrateLegacyData() {
+  async migrateLegacyData({ mergeNewer = false } = {}) {
     const primaryUserId = this.primaryUserId;
     const defaultTenantId = this.defaultTenantId;
     await this.ensureUserWorkspace(primaryUserId, defaultTenantId);
@@ -562,31 +1151,38 @@ export class TenantStore {
     }
 
     const skippedLinks = [];
-    const copiedUserMemory = await copyTreeIfMissing(
-      join(this.hostDataDir, "user-memory"),
-      this.userMemoryDir(primaryUserId),
-      [],
-      skippedLinks,
-    );
+    const legacyMemoryDir = join(this.hostDataDir, "user-memory");
+    const copiedUserMemoryCount = mergeNewer
+      ? await mergeTreeInto(legacyMemoryDir, this.userMemoryDir(primaryUserId), { skippedLinks })
+      : (await copyTreeIfMissing(legacyMemoryDir, this.userMemoryDir(primaryUserId), [], skippedLinks)).length;
 
     const legacyLibraryDir = join(this.dataDir, "library");
-    const copiedLibraryFiles = await copyTreeIfMissing(
-      legacyLibraryDir,
-      this.userLibraryDir(primaryUserId),
-      [],
-      skippedLinks,
-    );
+    const copiedLibraryFilesCount = mergeNewer
+      ? await mergeTreeInto(legacyLibraryDir, this.userLibraryDir(primaryUserId), { skippedLinks })
+      : (await copyTreeIfMissing(legacyLibraryDir, this.userLibraryDir(primaryUserId), [], skippedLinks)).length;
 
     const legacyLibraryIndex = await readJson(join(this.dataDir, "library-index.json"), null);
     const tenantLibraryIndexPath = join(this.userDataDir(primaryUserId), "library-index.json");
     const tenantLibraryIndexExists = await stat(tenantLibraryIndexPath).then(() => true, () => false);
-    if (legacyLibraryIndex && !tenantLibraryIndexExists) {
+    if (legacyLibraryIndex && (!tenantLibraryIndexExists || mergeNewer)) {
       const index = await libraryIndexForCopies(
         legacyLibraryIndex,
         legacyLibraryDir,
         this.userLibraryDir(primaryUserId),
       );
-      await writePrivate(tenantLibraryIndexPath, `${JSON.stringify(index)}\n`);
+      if (mergeNewer && tenantLibraryIndexExists) {
+        const existingIndex = await readJson(tenantLibraryIndexPath, { version: 1, files: [] });
+        const byKey = new Map();
+        for (const item of existingIndex?.files ?? []) {
+          if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+        }
+        for (const item of index?.files ?? []) {
+          if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+        }
+        await writePrivate(tenantLibraryIndexPath, `${JSON.stringify({ version: 1, files: [...byKey.values()] })}\n`);
+      } else {
+        await writePrivate(tenantLibraryIndexPath, `${JSON.stringify(index)}\n`);
+      }
     }
     if (skippedLinks.length > 0) {
       console.warn(
@@ -616,6 +1212,7 @@ export class TenantStore {
         version: 1,
         status: "completed",
         migratedAt,
+        rolledBackAt: null,
         primaryUserId,
         migratedAgentIds,
       };
@@ -630,8 +1227,8 @@ export class TenantStore {
         primaryUserId,
         defaultTenantId,
         migratedAgentIds,
-        copiedUserMemoryCount: copiedUserMemory.length,
-        copiedLibraryFilesCount: copiedLibraryFiles.length,
+        copiedUserMemoryCount,
+        copiedLibraryFilesCount,
         legacyPathsPreserved: true,
         // Symbolic links are not followed and stay where they were, at the legacy path.
         skippedSymbolicLinks: skippedLinks.slice(0, 200),
@@ -644,27 +1241,71 @@ export class TenantStore {
 
   async rollbackMigration() {
     const primaryUserId = this.primaryUserId;
-    const mergedMemory = await mergeTreeInto(
-      this.userMemoryDir(primaryUserId),
-      join(this.hostDataDir, "user-memory"),
-    );
-    const mergedLibrary = await mergeTreeInto(
-      this.userLibraryDir(primaryUserId),
-      join(this.dataDir, "library"),
-    );
+    const userIds = await this.discoverTenantUserIds();
+    const legacyMemoryDir = join(this.hostDataDir, "user-memory");
+    const legacyLibraryDir = join(this.dataDir, "library");
+    const legacyNotesDir = join(this.dataDir, "notes");
+    const legacyIndexPath = join(this.dataDir, "library-index.json");
 
-    const tenantLibraryIndex = await readJson(join(this.userDataDir(primaryUserId), "library-index.json"), null);
-    if (tenantLibraryIndex) {
-      const legacyIndexPath = join(this.dataDir, "library-index.json");
-      const legacyIndex = await readJson(legacyIndexPath, { version: 1, files: [] });
-      const byKey = new Map();
-      for (const item of legacyIndex.files ?? []) {
-        if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
+    let mergedMemoryTotal = 0;
+    let mergedLibraryTotal = 0;
+    let mergedNotesTotal = 0;
+    const users = [];
+
+    const legacyIndex = await readJson(legacyIndexPath, { version: 1, files: [] });
+    const indexByKey = new Map();
+    for (const item of legacyIndex.files ?? []) {
+      if (item?.agentId && item?.name) indexByKey.set(`${item.agentId}\0${item.name}`, item);
+    }
+    let indexChanged = false;
+
+    for (const uid of userIds) {
+      const isPrimary = uid === primaryUserId;
+      const conflictStats = { count: 0 };
+      const mergedMemoryFiles = await mergeTreeInto(
+        this.userMemoryDir(uid),
+        legacyMemoryDir,
+        isPrimary
+          ? {}
+          : { conflictRoot: join(legacyMemoryDir, `merged-from-${uid}`), conflictStats },
+      );
+      const mergedLibraryFiles = await mergeTreeInto(
+        this.userLibraryDir(uid),
+        legacyLibraryDir,
+      );
+      const mergedNotesFiles = await mergeTreeInto(
+        join(this.userDataDir(uid), "notes"),
+        legacyNotesDir,
+        isPrimary
+          ? {}
+          : { conflictRoot: join(legacyNotesDir, `merged-from-${uid}`), conflictStats },
+      );
+
+      const tenantLibraryIndex = await readJson(join(this.userDataDir(uid), "library-index.json"), null);
+      if (tenantLibraryIndex) {
+        for (const item of tenantLibraryIndex.files ?? []) {
+          if (item?.agentId && item?.name) {
+            indexByKey.set(`${item.agentId}\0${item.name}`, item);
+            indexChanged = true;
+          }
+        }
       }
-      for (const item of tenantLibraryIndex.files ?? []) {
-        if (item?.agentId && item?.name) byKey.set(`${item.agentId}\0${item.name}`, item);
-      }
-      await writePrivate(legacyIndexPath, `${JSON.stringify({ version: 1, files: [...byKey.values()] })}\n`);
+
+      mergedMemoryTotal += mergedMemoryFiles;
+      mergedLibraryTotal += mergedLibraryFiles;
+      mergedNotesTotal += mergedNotesFiles;
+      users.push({
+        userId: uid,
+        isPrimary,
+        mergedMemoryFiles,
+        mergedLibraryFiles,
+        mergedNotesFiles,
+        conflictFiles: conflictStats.count,
+      });
+    }
+
+    if (indexChanged) {
+      await writePrivate(legacyIndexPath, `${JSON.stringify({ version: 1, files: [...indexByKey.values()] })}\n`);
     }
 
     // user-profile.json is left alone: it is the primary user's live profile on both versions, and
@@ -687,16 +1328,20 @@ export class TenantStore {
         version: 1,
         status: "rolled_back",
         rolledBackAt,
-        mergedMemoryFiles: mergedMemory,
-        mergedLibraryFiles: mergedLibrary,
+        mergedMemoryFiles: mergedMemoryTotal,
+        mergedLibraryFiles: mergedLibraryTotal,
+        mergedNotesFiles: mergedNotesTotal,
+        users,
       }, null, 2)}\n`,
     );
     await this.syncOwnersMirror();
     return {
       status: "rolled_back",
       rolledBackAt,
-      mergedMemoryFiles: mergedMemory,
-      mergedLibraryFiles: mergedLibrary,
+      mergedMemoryFiles: mergedMemoryTotal,
+      mergedLibraryFiles: mergedLibraryTotal,
+      mergedNotesFiles: mergedNotesTotal,
+      users,
     };
   }
 }

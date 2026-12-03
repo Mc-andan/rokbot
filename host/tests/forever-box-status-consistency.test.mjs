@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { rewriteBoxDesktopForReply } from '../server/index.mjs';
+import { VncTickets } from '../server/vnc.mjs';
 
 test('available bound box rewrites vncUrl/forkVncUrl and attaches running boxState', () => {
   const seen = [];
@@ -398,5 +399,80 @@ test('desktopUrlForBot returning null warns with connection diagnostics, clears 
     );
   } finally {
     globalThis.console.warn = originalWarn;
+  }
+});
+
+test('remote HTTPS execution gateway desktop URL survives rewriteBoxDesktopForReply + VncTickets.rewrite and preserves display token', () => {
+  const boxRouter = {
+    inspectBot() {
+      return {
+        mode: 'box',
+        available: true,
+        box: { id: 'instabox-demo', name: 'Demo Box', status: 'running', enabled: true },
+      };
+    },
+    desktopUrlForBot() {
+      return 'https://18443-demo.instabox.tech/vnc/desktop/vnc.html';
+    },
+  };
+
+  const scoped = rewriteBoxDesktopForReply(
+    {
+      agentId: 'bot-instabox',
+      state: 'running',
+      vncUrl: 'http://18443-demo.instabox.tech:6081/vnc.html?path=websockify%3Ftoken%3D2',
+      forkVncUrl: 'http://18443-demo.instabox.tech:6081/vnc.html?path=websockify%3Ftoken%3D3',
+    },
+    'bot-instabox',
+    boxRouter,
+  );
+
+  assert.equal(
+    scoped.vncUrl,
+    'https://18443-demo.instabox.tech/vnc/desktop/vnc.html?path=websockify%3Ftoken%3D2',
+  );
+  assert.equal(
+    scoped.forkVncUrl,
+    'https://18443-demo.instabox.tech/vnc/desktop/vnc.html?path=websockify%3Ftoken%3D3',
+  );
+
+  const tickets = new VncTickets({ device: (id) => (id === 'dev-1' ? { id } : null) });
+  const rewritten = tickets.rewrite(scoped, 'dev-1', 'https://host.example');
+  assert.equal(typeof rewritten.vncUrl, 'string');
+  const parsed = new URL(rewritten.vncUrl);
+  assert.equal(parsed.origin, 'https://host.example');
+  assert.equal(parsed.pathname, '/vnc/desktop/vnc.html');
+  assert.equal(parsed.searchParams.get('encrypt'), '1');
+  const socketPath = parsed.searchParams.get('path');
+  assert.ok(socketPath?.startsWith('/vnc/desktop/websockify?'));
+  const socketParams = new URL(socketPath, 'https://host.example').searchParams;
+  assert.equal(socketParams.get('token'), '2');
+  const ticket = parsed.searchParams.get('ticket');
+  assert.equal(socketParams.get('ticket'), ticket);
+  const validated = tickets.validate(ticket, 'desktop');
+  assert.equal(validated?.deviceId, 'dev-1');
+  assert.equal(validated?.display, '2');
+});
+
+test('VncTickets.rewrite accepts custom-port gateway /vnc/ URLs and still rejects non-VNC paths and non-HTTP schemes', () => {
+  const tickets = new VncTickets({ device: (id) => (id === 'dev-1' ? { id } : null) });
+
+  const customPort = tickets.rewrite(
+    { vncUrl: 'https://box.example:8443/vnc/fork/vnc.html' },
+    'dev-1',
+    'https://host.example',
+  );
+  assert.ok(customPort.vncUrl?.startsWith('https://host.example/vnc/fork/vnc.html?'));
+
+  for (const badUrl of [
+    'https://evil.example/secret',
+    'https://evil.example/vnc.html',
+    'https://evil.example/vnc/desktop/../../etc/passwd',
+    'file:///vnc/desktop/vnc.html',
+    'javascript:alert(1)',
+    'https://box.example/vnc/desktop/vnc.html?path=//evil.example/websockify',
+  ]) {
+    const out = tickets.rewrite({ vncUrl: badUrl }, 'dev-1', 'https://host.example');
+    assert.equal(out.vncUrl, null, `must reject ${badUrl}`);
   }
 });

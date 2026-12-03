@@ -138,10 +138,17 @@ export class VncTickets {
           return [key, this.rewrite(item, deviceId, origin)];
         try {
           const original = new URL(item);
-          const slot = allowedPorts.get(original.port);
-          if (!slot) return [key, null];
-          const path =
+          if (original.protocol !== "http:" && original.protocol !== "https:")
+            return [key, null];
+          let slot = allowedPorts.get(original.port);
+          let path =
             original.pathname === "/" ? "/vnc.html" : original.pathname;
+          if (!slot) {
+            const matched = vncPath(original.pathname);
+            if (!matched) return [key, null];
+            slot = matched.slot;
+            path = matched.path;
+          }
           if (!vncPath(`/vnc/${slot}${path}`)) return [key, null];
           const socket = new URL(
             original.searchParams.get("path") ?? "websockify",

@@ -337,9 +337,32 @@ export function rewriteBoxDesktopForReply(value, requestedAgentId, boxRouter) {
           },
         };
       }
-      if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
+      const withOriginalDisplayPath = (targetUrl, originalUrl) => {
+        try {
+          const dest = new URL(targetUrl);
+          if (dest.searchParams.has('path')) return dest.href;
+          const orig = new URL(originalUrl);
+          const rawPath = orig.searchParams.get('path');
+          if (!rawPath) return dest.href;
+          const socket = new URL(rawPath, 'http://vnc.invalid/');
+          if (socket.origin !== 'http://vnc.invalid' || socket.pathname !== '/websockify') {
+            return dest.href;
+          }
+          const display = windowToken(socket.searchParams.get('token'));
+          if (!display) return dest.href;
+          dest.searchParams.set('path', `websockify?token=${display}`);
+          return dest.href;
+        } catch {
+          return targetUrl;
+        }
+      };
+      if (typeof value.vncUrl === 'string' && value.vncUrl) {
+        next.vncUrl = withOriginalDisplayPath(desktop, value.vncUrl);
+      }
       // A fork desktop is a window of the same box, so it follows the same address.
-      if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
+      if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) {
+        next.forkVncUrl = withOriginalDisplayPath(desktop, value.forkVncUrl);
+      }
       next.boxState = {
         state: 'running',
         resolved: true,

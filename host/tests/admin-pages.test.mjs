@@ -243,6 +243,12 @@ test('page labels have English text and the new files stay free of emoji and the
   assert.match(usersJs, /classList\.add\('is-warn'\)/);
   assert.match(usersJs, /默认部署下 Host 不直接管理 Box/);
   assert.match(usersJs, /<details class="disclosure runtime-hint-details">/);
+  assert.match(usersJs, /\bmenu\(/);
+  assert.match(usersJs, /#user-policy-dialog/);
+  assert.match(usersJs, /\/policy\b/);
+  const componentsCss = await read('components.css');
+  assert.match(componentsCss, /\.item\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.doesNotMatch(componentsCss, /\.item-actions\s*\{[^}]*flex:\s*none/);
   const stageCss = await read('stage.css');
   assert.match(stageCss, /#user-box-runtime-hint\.is-warn\s*\{[^}]*--sand-text-warn-primary/);
   assert.doesNotMatch(stageCss, /#user-box-runtime-hint\s*\{[^}]*--sand-text-warn-primary/);
@@ -250,6 +256,10 @@ test('page labels have English text and the new files stay free of emoji and the
     '默认部署下 Host 不直接管理 Box',
     '查看如何开启每用户 Box 管理',
     '宿主机源码模式：直接在已安装 Docker CLI 且可访问 Docker 守护进程的宿主机上运行 Host。',
+    '模型与权限',
+    '模型与权限已更新并立即生效',
+    '跟随 Host 默认模型',
+    '清 Bot 数据',
   ]) {
     assert.ok(key in english, `English for ${key}`);
   }

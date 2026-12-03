@@ -100,11 +100,13 @@ import {
 } from "./security.mjs";
 import {
   BOX_QUOTA_PRESETS,
+  DEFAULT_USER_PERMISSIONS,
   PRIMARY_USER_ID,
   TenantStore,
   VALID_OWNER_AGENT_ID_RE,
   validateBoxConfig,
   validateTenantBoxSettings,
+  validateUserPolicy,
 } from "./tenants.mjs";
 import {
   agentIdsInAttachmentPath,
@@ -164,6 +166,28 @@ const adminCookie = "rokbot_admin";
 const localPreferenceRpcPaths = new Set([
   "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam",
   "/aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings",
+]);
+const VIRTUAL_COMPUTER_RPCS = new Set(["getForeverBoxStatus", "ensureForeverBox", "handBackForeverBox"]);
+const BOT_CREATE_RPCS = new Set(["createAgent", "createGroup", "duplicateAgent", "createAgentFromTemplate"]);
+const AUTOMATION_RPCS = new Set([
+  "createAgentAutomation",
+  "updateAgentAutomation",
+  "deleteAgentAutomation",
+  "setAgentAutomationEnabled",
+  "runAgentAutomationNow",
+  "rerunAutomationFromCard",
+  "acceptAutomationSuggestion",
+  "getAutomationWebhookCredential",
+  "runAutomationWebhook",
+]);
+const VOICE_RPCS = new Set([
+  "transcribeAudio",
+  "previewVoice",
+  "recordVoiceCall",
+  "setVoiceCallPresence",
+  "getVoiceCall",
+  "nudgeVoiceCall",
+  "readVoiceCallSentMessages",
 ]);
 const bootAt = new Date().toISOString();
 function endpoint(value) {
@@ -494,8 +518,20 @@ export async function createSelfHostServer(options = {}) {
   const tickets = new VncTickets(auth, options.ticketOptions);
   const connections = new DeviceConnections();
   federation.onRoleChange = () => connections.close();
+  function userPermissionsFor(found) {
+    if (found?.role === "admin") {
+      return { ...DEFAULT_USER_PERMISSIONS, allowModelSwitch: true };
+    }
+    return tenants.policyForUser(found?.userId ?? PRIMARY_USER_ID).permissions;
+  }
+  function revokeUserVncTickets(targetId) {
+    for (const dev of auth.devices({ userId: targetId })) {
+      tickets.revoke(dev.id);
+    }
+  }
   const voice = new Voice({ config: voiceConfig, speech, synthesis, auth, connections,
-    hostCall: internalHostClient(hostUrl, internalToken) });
+    hostCall: internalHostClient(hostUrl, internalToken),
+    canUseVoice: (dev) => userPermissionsFor(dev).voice !== false });
   const modelContextSyncIntervalMs = options.modelContextSyncIntervalMs ?? 6 * 60 * 60_000;
   const modelContextSyncTimer = options.modelAutoSync !== false && modelContextSyncIntervalMs > 0
     ? setInterval(() => {
@@ -745,6 +781,9 @@ export async function createSelfHostServer(options = {}) {
       403,
       "桌面请求来源不匹配",
     );
+    const vncDevice = auth.device(found.id);
+    check(vncDevice, 401, "桌面访问票据已失效，请重新打开电脑预览");
+    check(userPermissionsFor(vncDevice).virtualComputer !== false, 403, "管理员已关闭该账号的虚拟电脑权限");
     url.searchParams.delete("ticket");
     const execution = executionNode.vnc(route.slot, `${route.path}${url.search}`);
     const activeRevision = executionNode.active()?.revision;
@@ -1019,9 +1058,12 @@ export async function createSelfHostServer(options = {}) {
       requireAdmin(actor);
       if (method === "GET") {
         const tenantBox = tenants.tenantBoxSettings(tenantBoxOpts());
+        const currentModels = await models.currentOrEmpty();
+        const publicRouting = publicModelRouting(currentModels.routing);
         const usersWithBox = auth.users().map((u) => ({
           ...u,
           box: tenantBoxes.statusForUser(u.id),
+          policy: tenants.policyForUser(u.id),
         }));
         return sendJson(response, 200, {
           users: usersWithBox,
@@ -1031,16 +1073,22 @@ export async function createSelfHostServer(options = {}) {
           boxImage: tenantBoxes.boxImage,
           boxPresets: Object.values(BOX_QUOTA_PRESETS),
           boxRuntime: await tenantBoxes.probeAvailability(),
+          modelProfiles: publicRouting.profiles,
+          defaultModelProfileId: currentModels.routing?.defaultRoute?.profileId ?? null,
         });
       }
       if (method === "POST") {
         const body = await jsonBody(request);
         if (body?.box !== undefined) validateBoxConfig(body.box);
+        if (body?.policy !== undefined) validateUserPolicy(body.policy);
         const created = await auth.createUser(body);
         try {
           await tenants.ensureUserWorkspace(created.id, created.tenantId);
           if (body?.box !== undefined) {
             await tenants.setBoxConfigForUser(created.id, body.box);
+          }
+          if (body?.policy !== undefined) {
+            await tenants.setPolicyForUser(created.id, body.policy);
           }
         } catch (error) {
           // No account without its workspace: it could sign in and its Bots would have no owner's folder.
@@ -1048,8 +1096,38 @@ export async function createSelfHostServer(options = {}) {
           throw error;
         }
         return sendJson(response, 201, {
-          user: { ...created, box: tenantBoxes.statusForUser(created.id) },
+          user: {
+            ...created,
+            box: tenantBoxes.statusForUser(created.id),
+            policy: tenants.policyForUser(created.id),
+          },
         });
+      }
+      throw new HttpError(405, "Method not allowed");
+    }
+    const userPolicyMatch = /^\/admin\/api\/users\/([a-z0-9][a-z0-9_-]{1,62})\/policy$/.exec(path);
+    if (userPolicyMatch) {
+      requireAdmin(actor);
+      const targetId = userPolicyMatch[1];
+      check(auth.user(targetId), 404, "用户不存在");
+      if (method === "GET") {
+        return sendJson(response, 200, { policy: tenants.policyForUser(targetId) });
+      }
+      if (method === "PUT" || method === "PATCH") {
+        const body = await jsonBody(request);
+        const input =
+          body &&
+          typeof body === "object" &&
+          !Array.isArray(body) &&
+          Object.hasOwn(body, "policy") &&
+          Object.keys(body).length === 1
+            ? body.policy
+            : body;
+        const saved = await tenants.setPolicyForUser(targetId, input);
+        if (saved.permissions?.virtualComputer === false) {
+          revokeUserVncTickets(targetId);
+        }
+        return sendJson(response, 200, { policy: saved });
       }
       throw new HttpError(405, "Method not allowed");
     }
@@ -1149,16 +1227,32 @@ export async function createSelfHostServer(options = {}) {
       if (method === "PATCH") {
         const body = await jsonBody(request);
         if (body?.box !== undefined) validateBoxConfig(body.box);
+        let validatedPolicy = null;
+        if (body?.policy !== undefined) {
+          check(auth.user(targetId), 404, "用户不存在");
+          validatedPolicy = validateUserPolicy(body.policy, tenants.policyForUser(targetId));
+        }
         const result = await auth.updateUser(targetId, body, { actorId: userId, actorSessionHash: actor.hash });
         if (body?.box !== undefined) {
           await tenants.setBoxConfigForUser(targetId, body.box);
+        }
+        let savedPolicy = null;
+        if (body?.policy !== undefined) {
+          savedPolicy = await tenants.setPolicyForUser(targetId, validatedPolicy);
+          if (savedPolicy.permissions?.virtualComputer === false) {
+            revokeUserVncTickets(targetId);
+          }
         }
         if (result.user?.disabled || body?.role !== undefined || body?.password) {
           webClient.revokeUserTickets(targetId);
         }
         await revokeUserDevices(result.revokedDeviceIds);
         return sendJson(response, 200, {
-          user: { ...result.user, box: tenantBoxes.statusForUser(targetId) },
+          user: {
+            ...result.user,
+            box: tenantBoxes.statusForUser(targetId),
+            policy: savedPolicy ?? tenants.policyForUser(targetId),
+          },
         });
       }
       if (method === "DELETE") {
@@ -1765,6 +1859,7 @@ export async function createSelfHostServer(options = {}) {
     }
     if (request.method === 'POST' && path === '/local/audio/transcriptions') {
       const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
       limiter.check(`speech:${found.id}`, 30);
       connections.track(found.id, response);
       return speech.route(request, response);
@@ -1773,6 +1868,7 @@ export async function createSelfHostServer(options = {}) {
       // Voice-memo playback. The RPC path also answers clients whose interceptor forwards
       // /aiserver.v1.AiService/TextToSpeech unchanged; it always replies in the RPC JSON shape.
       const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
       limiter.check(`speech-synthesis:${found.id}`, 30);
       connections.track(found.id, response);
       return audioSpeech.route(request, response, { json: path === SPEECH_RPC_PATH,
@@ -1788,12 +1884,15 @@ export async function createSelfHostServer(options = {}) {
       return avatarImage.route(request, response);
     }
     if (request.method === 'POST' && path === '/local/voice/session') {
-      const found = device(request, web); limiter.check(`voice-session:${found.id}`, 10);
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      limiter.check(`voice-session:${found.id}`, 10);
       const { agentId, audioProcessing } = await jsonBody(request, 2048);
       return sendJson(response, 200, voice.issue(found.id, await verifyAgent(agentId, { includeProfile: true, userId: found.userId }), origin, audioProcessing));
     }
     if (request.method === 'GET' && path === '/local/voice/status') {
-      device(request, web);
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
       return sendJson(response, 200, { enabled: voiceConfig.publicConfig().enabled && speech.publicConfig().enabled });
     }
     if (request.method === "POST" && path.startsWith("/internal/connectors/")) {
@@ -1930,6 +2029,7 @@ export async function createSelfHostServer(options = {}) {
         models.localReloadStatus(),
         readHostVersion(),
       ]);
+      const policy = tenants.policyForUser(found.userId ?? PRIMARY_USER_ID);
       return sendJson(response, 200, {
         ok: true,
         brand: "RokBot",
@@ -1942,6 +2042,8 @@ export async function createSelfHostServer(options = {}) {
         role: found.role,
         isAdmin: found.role === "admin",
         hostConfigReadOnly: found.role !== "admin",
+        permissions: userPermissionsFor(found),
+        modelPolicy: policy.model,
         hostVersion,
         defaultMachineId: resolveDefaultMachineId(),
         deviceId: found.id,
@@ -2260,7 +2362,8 @@ export async function createSelfHostServer(options = {}) {
     }
     if (await routeCanvasApi(request, response, path, url, { store: canvasStore, origin,
       device: req => device(req, web), publicOrigin: async () => configuredCanvasOrigin() ?? mainOrigin,
-      authorizeAgent: (agentId, dev) => canAccessAgent(dev.userId, agentId) })) return;
+      authorizeAgent: (agentId, dev) => canAccessAgent(dev.userId, agentId),
+      authorizeShare: (dev) => userPermissionsFor(dev).sharing !== false })) return;
     if (
       path === "/local/files" &&
       ["GET", "POST", "DELETE"].includes(request.method)
@@ -2359,6 +2462,9 @@ export async function createSelfHostServer(options = {}) {
           path: `${path}${url.search}`,
           token: internalToken,
           rewrite: (value) => {
+            if (value?.channel === "forever-box" && userPermissionsFor(found).virtualComputer === false) {
+              return null;
+            }
             const scoped = scopeEventFrame(value, {
               canAccess: (id) => canAccessAgent(userId, id),
               isPrimary: (userId ?? PRIMARY_USER_ID) === tenants.primaryUserId,
@@ -2412,6 +2518,26 @@ export async function createSelfHostServer(options = {}) {
       assertOwnedAgents(
         rpcPolicy.access === "unknown" ? agentRefsByKeyName(rpcMethod, input) : agentRefsIn(input, rpcPolicy.agentPaths),
       );
+      if (VIRTUAL_COMPUTER_RPCS.has(rpcMethod)) {
+        check(userPermissionsFor(found).virtualComputer !== false, 403, "管理员已关闭该账号的虚拟电脑权限");
+      }
+      if (BOT_CREATE_RPCS.has(rpcMethod)) {
+        const perms = userPermissionsFor(found);
+        check(perms.createBots !== false, 403, "管理员已关闭该账号创建 Bot 的权限");
+        if (typeof perms.maxBots === "number" && found.role !== "admin") {
+          check(
+            tenants.agentIdsForUser(callerId).size < perms.maxBots,
+            403,
+            `已达到管理员设置的 Bot 数量上限（${perms.maxBots} 个）`,
+          );
+        }
+      }
+      if (AUTOMATION_RPCS.has(rpcMethod)) {
+        check(userPermissionsFor(found).automations !== false, 403, "管理员已关闭该账号的自动化任务权限");
+      }
+      if (VOICE_RPCS.has(rpcMethod)) {
+        check(userPermissionsFor(found).voice !== false, 403, "管理员已关闭该账号的语音权限");
+      }
       if (rpcMethod === "setHostSettings" && found.role !== "admin") {
         check(input && typeof input === "object" && !Array.isArray(input), 400, "配置格式无效");
         const keys = Object.keys(input);
@@ -2570,7 +2696,7 @@ export async function createSelfHostServer(options = {}) {
         }
         // The Bot computer's address must be the desktop of the box that Bot runs on, not the
         // deployment-wide one upstream builds it from.
-        if (rpcMethod === "getForeverBoxStatus") return boxDesktopForReply(value);
+        if (rpcMethod === "getForeverBoxStatus" || rpcMethod === "ensureForeverBox") return boxDesktopForReply(value);
         return value;
       };
 

@@ -1199,7 +1199,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
   const liveRouting = inferenceExt?.liveModelRouting;
   // T-59 part 2: ProposeModelChange. Who started each run is recorded around runner.run (below).
   const turnProvenance = createTurnProvenance();
-  const modelChange = modelChangeControllerFor(tm, { dataDir, liveRouting, nextEntryId, createSendMessageEntry });
+  const modelChange = modelChangeControllerFor(tm, { dataDir, hostDataDir: sandRoot || undefined, liveRouting, nextEntryId, createSendMessageEntry });
   const localExtraTools = [
     ...canvasTools,
     ...notesTools,
@@ -1444,12 +1444,13 @@ export function groupOwner(tm) {
  * One ProposeModelChange controller per transcript manager. It installs the confirmation hook on
  * the kernel's submitUserForm / dismissUserForm; if that is impossible every proposal is refused.
  */
-function modelChangeControllerFor(tm, { dataDir, liveRouting, nextEntryId, createSendMessageEntry }) {
+function modelChangeControllerFor(tm, { dataDir, hostDataDir, liveRouting, nextEntryId, createSendMessageEntry }) {
   const existing = modelChangeControllers.get(tm);
   if (existing) return existing;
   const modelFile = process.env.ROKBOT_MODEL_ENV ?? process.env.GROKBOT_MODEL_ENV;
   const controller = createModelChangeController({
     dataDir,
+    hostDataDir,
     liveRouting,
     openModels: () => (modelFile && dataDir ? new Models(dataDir, { filename: modelFile }) : null),
   });

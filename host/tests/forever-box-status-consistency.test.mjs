@@ -1,0 +1,402 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { rewriteBoxDesktopForReply } from '../server/index.mjs';
+
+test('available bound box rewrites vncUrl/forkVncUrl and attaches running boxState', () => {
+  const seen = [];
+  const boxRouter = {
+    inspectBot(botId) {
+      seen.push(['inspectBot', botId]);
+      return {
+        mode: 'box',
+        available: true,
+        box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+      };
+    },
+    desktopUrlForBot(botId) {
+      seen.push(['desktopUrlForBot', botId]);
+      return 'http://box-remote-1:6081/vnc.html';
+    },
+  };
+
+  const original = {
+    agentId: 'bot-1',
+    state: 'running',
+    vncUrl: 'http://global-box:6081/vnc.html?token=abc',
+    forkVncUrl: 'http://global-box:6082/vnc.html?token=abc',
+  };
+  const out = rewriteBoxDesktopForReply(original, 'bot-from-request', boxRouter);
+
+  assert.deepEqual(seen, [
+    ['inspectBot', 'bot-1'],
+    ['desktopUrlForBot', 'bot-1'],
+  ]);
+  assert.equal(out.vncUrl, 'http://box-remote-1:6081/vnc.html');
+  assert.equal(out.forkVncUrl, 'http://box-remote-1:6081/vnc.html');
+  assert.deepEqual(out.boxState, {
+    state: 'running',
+    resolved: true,
+    boxId: 'box-remote-1',
+    boxName: 'Remote Box 1',
+    source: 'registry',
+  });
+  // Input object is not mutated.
+  assert.equal(original.vncUrl, 'http://global-box:6081/vnc.html?token=abc');
+  assert.equal(original.boxState, undefined);
+});
+
+test('falls back to requestedAgentId when reply lacks agentId', () => {
+  const seen = [];
+  const boxRouter = {
+    inspectBot(botId) {
+      seen.push(['inspectBot', botId]);
+      return {
+        mode: 'box',
+        available: true,
+        box: { id: 'box-remote-2', name: 'Remote Box 2', status: 'running', enabled: true },
+      };
+    },
+    desktopUrlForBot(botId) {
+      seen.push(['desktopUrlForBot', botId]);
+      return 'https://box-remote-2.example/vnc/desktop/vnc.html';
+    },
+  };
+
+  const out = rewriteBoxDesktopForReply(
+    {
+      state: 'absent',
+      vncUrl: 'http://global-box:6081/vnc.html',
+    },
+    'bot-from-request',
+    boxRouter,
+  );
+
+  assert.deepEqual(seen, [
+    ['inspectBot', 'bot-from-request'],
+    ['desktopUrlForBot', 'bot-from-request'],
+  ]);
+  assert.equal(out.vncUrl, 'https://box-remote-2.example/vnc/desktop/vnc.html');
+  assert.equal(out.boxState.resolved, true);
+  assert.equal(out.boxState.state, 'running');
+  assert.equal(out.boxState.boxId, 'box-remote-2');
+});
+
+test('unavailable box clears vncUrl/forkVncUrl and sets absent boxState with reason and code', () => {
+  const boxRouter = {
+    inspectBot() {
+      return {
+        mode: 'unavailable',
+        available: false,
+        code: 'E_BOX_UNAVAILABLE',
+        reason: 'Bound box "Remote Box 1" (box-remote-1) is unavailable (status: stopped).',
+        box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'stopped', enabled: true },
+      };
+    },
+    desktopUrlForBot() {
+      throw new Error('desktopUrlForBot should not be called when unavailable');
+    },
+  };
+
+  const out = rewriteBoxDesktopForReply(
+    {
+      agentId: 'bot-1',
+      vncUrl: 'http://global-box:6081/vnc.html',
+      forkVncUrl: 'http://global-box:6082/vnc.html',
+    },
+    null,
+    boxRouter,
+  );
+
+  assert.equal(out.vncUrl, null);
+  assert.equal(out.forkVncUrl, null);
+  assert.deepEqual(out.boxState, {
+    state: 'absent',
+    resolved: true,
+    boxId: 'box-remote-1',
+    boxName: 'Remote Box 1',
+    reason: 'Bound box "Remote Box 1" (box-remote-1) is unavailable (status: stopped).',
+    code: 'E_BOX_UNAVAILABLE',
+  });
+});
+
+test('mode none clears vncUrl/forkVncUrl and sets absent boxState with reason', () => {
+  const boxRouter = {
+    inspectBot() {
+      return {
+        mode: 'none',
+        available: false,
+        code: 'E_NO_BOX',
+        reason: 'Bot "bot-1" is in no-box mode (executionBoxId="none").',
+        box: null,
+      };
+    },
+    desktopUrlForBot() {
+      return null;
+    },
+  };
+
+  const out = rewriteBoxDesktopForReply(
+    {
+      agentId: 'bot-1',
+      vncUrl: 'http://global-box:6081/vnc.html',
+      forkVncUrl: 'http://global-box:6082/vnc.html',
+    },
+    null,
+    boxRouter,
+  );
+
+  assert.equal(out.vncUrl, null);
+  assert.equal(out.forkVncUrl, null);
+  assert.deepEqual(out.boxState, {
+    state: 'absent',
+    resolved: true,
+    boxId: null,
+    boxName: null,
+    reason: 'Bot "bot-1" is in no-box mode (executionBoxId="none").',
+    code: 'E_NO_BOX',
+  });
+});
+
+test('mode box with disabled or stopped box is treated as absent and clears vncUrl/forkVncUrl', () => {
+  for (const box of [
+    { id: 'box-disabled', name: 'Disabled', status: 'running', enabled: false },
+    { id: 'box-stopped', name: 'Stopped', status: 'stopped', enabled: true },
+  ]) {
+    const boxRouter = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          reason: 'Box is not runnable',
+          code: 'E_BOX_UNAVAILABLE',
+          box,
+        };
+      },
+      desktopUrlForBot() {
+        return 'http://should-not-use:6081/vnc.html';
+      },
+    };
+
+    const out = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-1',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouter,
+    );
+
+    assert.equal(out.vncUrl, null);
+    assert.equal(out.forkVncUrl, null);
+    assert.equal(out.boxState.state, 'absent');
+    assert.equal(out.boxState.resolved, true);
+    assert.equal(out.boxState.boxId, box.id);
+  }
+});
+
+test('missing agentId preserves original vncUrl and marks boxState no-agent-id', () => {
+  let called = false;
+  const boxRouter = {
+    inspectBot() {
+      called = true;
+      return {};
+    },
+    desktopUrlForBot() {
+      called = true;
+      return null;
+    },
+  };
+
+  const out = rewriteBoxDesktopForReply(
+    {
+      state: 'absent',
+      vncUrl: 'http://global-box:6081/vnc.html',
+      forkVncUrl: 'http://global-box:6082/vnc.html',
+    },
+    '',
+    boxRouter,
+  );
+
+  assert.equal(called, false);
+  assert.equal(out.vncUrl, 'http://global-box:6081/vnc.html');
+  assert.equal(out.forkVncUrl, 'http://global-box:6082/vnc.html');
+  assert.deepEqual(out.boxState, {
+    state: 'absent',
+    resolved: false,
+    reason: 'no-agent-id',
+  });
+});
+
+test('inspectBot throwing preserves original value and sets resolve-failed boxState', () => {
+  const boxRouter = {
+    inspectBot() {
+      throw new Error('registry corrupted');
+    },
+    desktopUrlForBot() {
+      return null;
+    },
+  };
+
+  const out = rewriteBoxDesktopForReply(
+    {
+      agentId: 'bot-1',
+      state: 'running',
+      vncUrl: 'http://global-box:6081/vnc.html',
+      forkVncUrl: 'http://global-box:6082/vnc.html',
+    },
+    null,
+    boxRouter,
+  );
+
+  assert.equal(out.agentId, 'bot-1');
+  assert.equal(out.state, 'running');
+  assert.equal(out.vncUrl, 'http://global-box:6081/vnc.html');
+  assert.equal(out.forkVncUrl, 'http://global-box:6082/vnc.html');
+  assert.deepEqual(out.boxState, {
+    resolved: false,
+    reason: 'resolve-failed',
+  });
+});
+
+test('desktopUrlForBot throwing warns, preserves original value, and sets resolve-failed boxState', () => {
+  const originalWarn = globalThis.console.warn;
+  const warnings = [];
+  globalThis.console.warn = (...args) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+
+  try {
+    const boxRouter = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: { host: '127.0.0.1', executionUrl: 'http://127.0.0.1:4201' },
+        };
+      },
+      desktopUrlForBot() {
+        throw new TypeError('invalid desktop endpoint');
+      },
+    };
+
+    const out = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-1',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouter,
+    );
+
+    assert.equal(out.agentId, 'bot-1');
+    assert.equal(out.state, 'running');
+    assert.equal(out.vncUrl, 'http://global-box:6081/vnc.html');
+    assert.equal(out.forkVncUrl, 'http://global-box:6082/vnc.html');
+    assert.deepEqual(out.boxState, {
+      resolved: false,
+      reason: 'resolve-failed',
+    });
+    assert.ok(warnings.length >= 1);
+    assert.equal(
+      warnings[0],
+      '[vnc] box desktop rewrite failed for bot-1: TypeError: invalid desktop endpoint',
+    );
+  } finally {
+    globalThis.console.warn = originalWarn;
+  }
+});
+
+test('desktopUrlForBot returning null warns with connection diagnostics, clears the viewer, and marks desktop-unresolved', () => {
+  const originalWarn = globalThis.console.warn;
+  const warnings = [];
+  globalThis.console.warn = (...args) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+
+  try {
+    const boxRouterPresent = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: { host: '127.0.0.1', executionUrl: 'http://127.0.0.1:4201' },
+        };
+      },
+      desktopUrlForBot() {
+        return null;
+      },
+    };
+
+    const outA = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-1',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouterPresent,
+    );
+
+    // The box runs but has no address: the deployment-wide viewer is cleared so the client cannot show
+    // another computer as if it were this Bot's desktop.
+    assert.equal(outA.vncUrl, null);
+    assert.equal(outA.forkVncUrl, null);
+    assert.deepEqual(outA.boxState, {
+      state: 'starting',
+      resolved: false,
+      boxId: 'box-remote-1',
+      boxName: 'Remote Box 1',
+      source: 'registry',
+      reason: 'desktop-unresolved',
+    });
+    assert.equal(warnings.length, 1);
+    assert.equal(
+      warnings[0],
+      '[vnc] box desktop unresolved for bot-1: mode=box available=true status=running host=127.0.0.1 executionUrl=present',
+    );
+
+    const boxRouterNullConn = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: null,
+        };
+      },
+      desktopUrlForBot() {
+        return null;
+      },
+    };
+
+    const outB = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-2',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouterNullConn,
+    );
+
+    assert.equal(outB.vncUrl, null);
+    assert.equal(outB.boxState.resolved, false);
+    assert.equal(outB.boxState.state, 'starting');
+    assert.equal(outB.boxState.reason, 'desktop-unresolved');
+    assert.equal(warnings.length, 2);
+    assert.equal(
+      warnings[1],
+      '[vnc] box desktop unresolved for bot-2: mode=box available=true status=running host=none executionUrl=absent',
+    );
+  } finally {
+    globalThis.console.warn = originalWarn;
+  }
+});

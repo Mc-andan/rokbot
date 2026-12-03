@@ -103,11 +103,12 @@ async function refreshRole() {
   } catch {}
 }
 function connectionStatus() {
-  const role = localStatus?.role ?? 'admin';
+  const role = localStatus?.role ?? connection.role ?? 'admin';
   const hostConfigReadOnly = localStatus?.hostConfigReadOnly === true || role === 'member';
   return { paired: true, connected: true, server, tailcat: connection.tailcat === true,
     transportPath: connection.transportPath ?? 'direct',
     role, hostConfigReadOnly,
+    ...(connection.username ? { username: connection.username } : {}),
     state: gateway.getState(), profile: profile?.current() ?? null, error: '' };
 }
 function reportConnection() {
@@ -315,7 +316,11 @@ window.localBot = Object.freeze({
       const result = await native('pair', {
         server: args?.server ?? '',
         key: args?.key ?? '',
+        ...(args?.mode !== undefined ? { mode: args.mode } : {}),
+        ...(args?.username !== undefined ? { username: args.username } : {}),
+        ...(args?.password !== undefined ? { password: args.password } : {}),
         edit: args?.edit === true,
+        ...(args?.keepPrevious === true ? { keepPrevious: true } : {}),
         ...(args?.tailcat === true ? { tailcat: true } : {}),
       });
       if (result?.ok && result.connection) {
@@ -327,6 +332,9 @@ window.localBot = Object.freeze({
     } catch (error) { return { ok: false, error: error.message }; }
   },
   disconnect: async () => { await native('disconnect'); return { ok: true }; },
+  listAccounts: () => native('accounts-list'),
+  switchAccount: accountId => native('accounts-switch', { accountId }),
+  removeAccount: accountId => native('accounts-remove', { accountId }),
   onConnectionChanged: callback => { connectionListeners.add(callback); return () => connectionListeners.delete(callback); },
   pushState: () => native('push-state'),
   configurePush: config => native('push-config', config),

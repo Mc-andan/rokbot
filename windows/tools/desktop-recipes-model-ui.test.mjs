@@ -437,7 +437,7 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
     __out: gpExports,
   });
   gpCtx.globalThis = gpCtx;
-  vm.runInContext(`${usageFormatSrc}\n${usageChartsSrc}\n${gpSrc}\n__out.RokModelConfigModal = RokModelConfigModal;__out.RokModelSettings = RokModelSettings;__out.RokUsageSettings = RokUsageSettings;`, gpCtx);
+  vm.runInContext(`${usageFormatSrc}\n${usageChartsSrc}\n${gpSrc}\n__out.RokModelConfigModal = RokModelConfigModal;__out.RokModelSettings = RokModelSettings;__out.RokUsageSettings = RokUsageSettings;__out.GrokAccountHost = GrokAccountHost;__out.GrokHostConnection = GrokHostConnection;`, gpCtx);
 
   const eaExports = {};
   const eaReact = {
@@ -1219,4 +1219,102 @@ test('RokModelSettings and RokModelConfigModal render read-only inherited view f
   assert.match(modalText, /Read-only inherited Host configuration/);
   assert.equal(modalText.includes('Open Host Admin'), false, 'members must not be shown Open Host Admin');
   assert.equal(modalText.includes('Add provider'), false, 'members must not see editable provider controls');
+});
+
+test('GrokAccountHost and GrokHostConnection render unified user/connection summary and multi-account sign-in/switch/remove', async t => {
+  const harness = createReactTestHarness();
+  t.after(() => harness.unmount());
+  const pairCalls = [];
+  const switchedIds = [];
+  const removedIds = [];
+  let accounts = [
+    { id: 'acc-1', deviceId: 'acc-1', server: 'https://bot.example.com', active: true, user: { id: 'default', username: 'admin', displayName: 'Admin User', role: 'admin' } },
+    { id: 'acc-2', deviceId: 'acc-2', server: 'https://bot.example.com', active: false, user: { id: 'u_alice', username: 'alice', displayName: 'Alice', role: 'member' } },
+  ];
+  const localBot = {
+    locale: 'en-US',
+    connectionStatus: async () => ({
+      paired: true,
+      connected: true,
+      server: 'https://bot.example.com',
+      state: 'online',
+      role: 'admin',
+      profile: { displayName: 'Host Display', hostName: 'Studio Host' },
+    }),
+    onConnectionChanged: () => () => {},
+    getLocalStatus: async () => ({ ok: true, role: 'admin' }),
+    listAccounts: async () => ({ ok: true, accounts }),
+    switchAccount: async id => { switchedIds.push(id); return { ok: true, accountId: id }; },
+    removeAccount: async id => {
+      removedIds.push(id);
+      accounts = accounts.filter(a => a.id !== id);
+      return { ok: true, removed: true, wasActive: false };
+    },
+    pair: async args => { pairCalls.push(args); return { ok: true }; },
+    disconnect: async () => ({ ok: true }),
+    changePassword: async () => ({ ok: true }),
+  };
+
+  const { GrokAccountHost, GrokHostConnection } = await loadExtensionsInVm(harness, localBot);
+  harness.mount(harness.JSX.jsxs(harness.JSX.Fragment, {
+    children: [harness.JSX.jsx(GrokAccountHost, {}), harness.JSX.jsx(GrokHostConnection, {})],
+  }));
+
+  await harness.waitFor(tree => collectText(tree).includes('2 accounts'));
+  const summaryText = collectText(harness.getTree());
+  assert.match(summaryText, /Connected/);
+  assert.match(summaryText, /Studio Host/);
+  assert.match(summaryText, /Admin/);
+  assert.match(summaryText, /2 accounts/);
+
+  // Open the Account & connection dialog
+  const openBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Account & connection')[0];
+  assert.ok(openBtn, 'button label must be Account & connection');
+  openBtn.props.onClick();
+  await harness.waitFor(tree => collectText(tree).includes('@admin') && collectText(tree).includes('Alice'));
+
+  // Remove inactive Alice account
+  const removeBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Remove')[0];
+  removeBtn.props.onClick();
+  await harness.waitFor(tree => !collectText(tree).includes('Alice'));
+  assert.deepEqual(removedIds, ['acc-2']);
+
+  // Click "Sign in another account" -> opens password mode by default with keepPrevious: true
+  const addBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Sign in another account')[0];
+  assert.ok(addBtn);
+  addBtn.props.onClick();
+  harness.rerender();
+
+  const userInput = findNodes(harness.getTree(), n => n.tag === 'input' && n.props['aria-label'] === 'Username')[0];
+  const passInput = findNodes(harness.getTree(), n => n.tag === 'input' && n.props['aria-label'] === 'Password')[0];
+  assert.ok(userInput && passInput, 'default add-account form shows username + password inputs');
+  userInput.props.onChange({ currentTarget: { value: 'bob' } });
+  passInput.props.onChange({ currentTarget: { value: 'secret-1234' } });
+  harness.rerender();
+
+  const form = findNodes(harness.getTree(), n => n.tag === 'form')[0];
+  form.props.onSubmit({ preventDefault() {} });
+  await harness.waitFor(() => pairCalls.length === 1);
+  assert.deepStrictEqual({ ...pairCalls[0] }, {
+    server: 'https://bot.example.com',
+    mode: 'password',
+    username: 'bob',
+    password: 'secret-1234',
+    key: '',
+    tailcat: false,
+    edit: false,
+    keepPrevious: true,
+  });
+
+  // Re-open, enter add-account form, switch to pairing code mode, and test Back button
+  openBtn.props.onClick();
+  await harness.waitFor(tree => findNodes(tree, n => n.tag === 'button' && n.props.children === 'Sign in another account').length > 0);
+  findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Sign in another account')[0].props.onClick();
+  harness.rerender();
+  findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Pairing code')[0].props.onClick();
+  harness.rerender();
+  assert.ok(findNodes(harness.getTree(), n => n.tag === 'input' && n.props['aria-label'] === 'Pairing code')[0]);
+  findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Back')[0].props.onClick();
+  harness.rerender();
+  assert.ok(collectText(harness.getTree()).includes('Admin User'), 'Back returns to unified overview');
 });

@@ -94,7 +94,7 @@ Bu Host'a yerel ağdaki veya internetteki başka cihazlardan ulaşmak için `ini
 ### 2. Yönetici parolasını belirleyin ve bir model ekleyin
 
 1. `http://127.0.0.1:18080/admin` adresini açın, 1. adımdaki kurulum anahtarını girin ve bir yönetici parolası belirleyin (12–128 karakter).
-2. **Chat model** sayfasına gidip bir model hizmeti ekleyin: API biçimini seçin, Base URL ile API anahtarını girin.
+2. **Models & clients → Models** sayfasına gidip bir model hizmeti ekleyin: API biçimini seçin, Base URL ile API anahtarını girin.
 3. Model listesini alın, bir model profili oluşturun, bağlantıyı test edin ve bunu varsayılan rota yapın.
 
 ### 3. Web istemcisini açın ve sohbete başlayın
@@ -114,9 +114,9 @@ Ardından yönetici konsoluna dönün, **Web client** sayfasını açın ve sağ
 
 | Yapmak istediğiniz | Nasıl |
 | --- | --- |
-| Masaüstü veya telefon istemcisi kullanmak | [İstemcileri Edinin](#i̇stemcileri-edinin) bölümündeki gibi bir istemci oluşturup kurun, yönetici konsolunda **Devices & notifications** altında 6 haneli eşleştirme kodu oluşturun, sonra istemciye Host adresini ve kodu girin |
+| Masaüstü veya telefon istemcisi kullanmak | [İstemcileri Edinin](#i̇stemcileri-edinin) bölümündeki gibi bir istemci oluşturup kurun, yönetici konsolunda **Computers & devices → Devices & pairing** altında 6 haneli eşleştirme kodu oluşturun, sonra istemciye Host adresini ve kodu girin |
 | Web istemcisini başka bir cihazda kullanmak | Tarayıcıda `<Host adresi>/web/` adresini açın (Host'un kendisinde `http://127.0.0.1:18081/web/`) ve 6 haneli eşleştirme koduyla oturum açın |
-| Tek Host'u birden fazla kişiyle paylaşmak | Yönetici **Güvenlik ve Hesap → Kullanıcılar ve İzinler** altından hesap açar veya tek kullanımlık davet bağlantısı oluşturur; her üyenin Botları, anıları ve cihazları diğerlerinden izoledir; bkz. [çok kullanıcılı kılavuz](docs/multi-tenant.en.md) |
+| Tek Host'u birden fazla kişiyle paylaşmak | Yönetici **System → Users** altından hesap açar veya tek kullanımlık davet bağlantısı oluşturur; her üyenin Botları, anıları ve cihazları diğerlerinden izoledir; bkz. [çok kullanıcılı kılavuz](docs/multi-tenant.en.md) |
 | Host'unuza dışarıdan ulaşmak | Yönetici konsolunda **Remote access** altında yerleşik Tailcat ağını açın veya Tailscale ya da HTTPS ters vekil kullanın; bkz. [SSS](docs/faq.en.md) |
 | Güncellemek | `rokbot-src` içinde `git pull --ff-only`, ardından `host/` içinde `python3 deploy.py update` çalıştırın. Önce yeni sürümü derler, sonra verilerinizi yedekleyip geçiş yapar |
 | Yedeklemek | `python3 deploy.py backup`; geri yükleme [işletim kılavuzunda](docs/AI-INSTALL.en.md) anlatılır |
@@ -179,7 +179,7 @@ Diğer seçenekler, çevrimdışı kurulum ve ayrı dağıtım için: [Dağıtı
 
 - `--source` verilmediğinde masaüstü ve web araçları sabitlenmiş resmî yükleyiciyi indirir, boyutunu ve SHA-256 değerini doğrular. Masaüstü araçları Node.js 22.12+ ister.
 - Resmî Android ve iOS paketlerini kendiniz sağlarsınız: Android paketi [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) üzerinden, iOS paketi (IPA) [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) üzerinden edinilebilir.
-- İstemci kurulduktan sonra yönetici konsolunda **Devices & notifications** altında 6 haneli eşleştirme kodu oluşturun ve istemciye Host adresini ve kodu girin.
+- İstemci kurulduktan sonra yönetici konsolunda **Computers & devices → Devices & pairing** altında 6 haneli eşleştirme kodu oluşturun ve istemciye Host adresini ve kodu girin.
 - Sonraki yükseltmeler Host üzerinden yapılabilir: yönetici yeni yükleyiciyi **Client updates** altında yükleyip yayımlar. Eşleştirilmiş masaüstü ve Android istemcileri kendiliğinden denetler, doğrular ve yükseltir; iOS, `itms-services` veya bir AltStore / SideStore kaynağı üzerinden kurulur.
 
 Desteklenen resmî sürümler, platforma göre seçenekler ve imzalama ayrıntıları için bkz. [İstemcileri Edinme](docs/clients.en.md).
@@ -190,17 +190,17 @@ Desteklenen resmî sürümler, platforma göre seçenekler ve imzalama ayrıntı
 Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 
 <details>
-<summary><img src="docs/images/icons/server.svg" width="18" height="18" alt="" /> <strong>Kendi Sunucunuzda Barındırma ve Veri</strong>: verileriniz ve API anahtarlarınız kendi makinenizde kalır; modeli siz seçersiniz, 6 senaryo rotası ve yedekler</summary>
+<summary><img src="docs/images/icons/server.svg" width="18" height="18" alt="" /> <strong>Kendi Sunucunuzda Barındırma ve Veri</strong>: verileriniz ve API anahtarlarınız kendi makinenizde kalır; modeli siz seçersiniz, 7 senaryo rotası ve yedekler</summary>
 
 <img src="site/img/admin-models.webp" width="420" align="right" alt="Yönetici konsolu Sohbet modeli sayfası: sağlayıcılar, profiller ve varsayılan rota" />
 
 - **Verileriniz makinenizde kalır:** Host ve yürütme masaüstü sunucunuzda Docker içinde çalışır; sohbetler, dosyalar, ayarlar ve API anahtarları yerel birimlerde tutulur ve her istemcide telemetri kapalıdır.
 - **Kendi modellerinizi seçin:** OpenAI Chat Completions, OpenAI Responses ve Anthropic Messages ile çalışır; hangi sağlayıcı ve modeli kullanacağınıza siz karar verirsiniz.
-- **Senaryoya göre model yönlendirme:** Girdi önerileri, bağlam sıkıştırma, bellek çıkarma, otomatik inceleme, alt ajanlar ve rutinlerin her biri kendi modelini ve akıl yürütme düzeyini kullanabilir; ayrıca herhangi bir Bot'un da kendi modeli olabilir.
+- **Senaryoya göre model yönlendirme ve anında yeniden yükleme:** Girdi önerileri, bağlam sıkıştırma, bellek çıkarma, otomatik inceleme, alt ajanlar, rutinler ve proaktif hatırlatıcıların her biri kendi modelini ve akıl yürütme düzeyini kullanabilir; herhangi bir Bot'un da kendi modeli olabilir ve bekleyen model değişiklikleri zorla uygulanabilir.
 - **Ana model başarısız olduğunda otomatik yedekleme:** Her rota en fazla 8 yedek model alır; hata durumunda RokBot otomatik olarak geçiş yapar ve akışı başlamış bir yanıtın ortasında asla model değiştirmez.
 - **Grok Bot'tan geçiş yapın:** Yerel Grok Bot verilerini tek tıkla okuyun veya Grok Bot'un anılarını, becerilerini ve rutinlerini dışa aktarması için bir geçiş istemi kopyalayın; inceleyin, ardından yineleme olmadan istediğiniz sıklıkta içe aktarın. Bkz. [geçiş kılavuzu](docs/migrate-from-grokbot.md) (Çince).
-- **Sayfalı yönetici konsolu:** Yönetici konsolu sol gezinme menüsüyle Genel Bakış, Modeller, Kullanım, İstemciler, Cihazlar, Botlar, Hesap ve Sistem sayfalarına bölünmüştür; her sayfa yalnızca kendi modüllerini yükler ve dar ekranlarda gezinme bir menüye katlanır.
-- **Bulut hesabı gerekmez:** Tek kullanımlık 6 haneli bir kodla eşleştirin ve Host'a yerleşik Tailcat ağı, Tailscale veya bir HTTPS ters proxy üzerinden uzaktan erişin.
+- **Gruplanmış yönetici konsolu:** Yönetici konsolu 5 grup (`Daily`, `Bot`, `Computers & devices`, `Models & clients`, `System`) ve 24 sayfadan oluşur; her sayfa yalnızca kendi modüllerini yükler ve dar ekranlarda menüye katlanır.
+- **Bulut hesabı gerekmez:** Tek kullanımlık 6 haneli bir kodla eşleştirin ve Host'a yerleşik Tailcat ağı, Tailscale veya bir HTTPS ters proxy üzerinden uzaktan erişin; çoklu kullanıcı modunda **System → Users** altından kullanıcı bazlı izinler, sanal bilgisayar erişimi ve model politikaları yönetilebilir (web istemcisinde çoklu hesap geçişi ve Android ile uyumlu mobil arayüz bulunur).
 
 <br clear="right" />
 
@@ -218,7 +218,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 <img src="site/img/desktop-chat.webp" width="420" align="right" alt="Masaüstü sohbet penceresi" />
 
 - **Altı platform:** Web, Mac, Windows, Linux (x64 / arm64), Android ve iOS aynı Host'a bağlanır; böylece bilgisayarınızda başlattığınız bir görevi telefonunuzdan takip edebilirsiniz.
-- **Masaüstü otomatik güncelleme:** Masaüstü 1.3.3, kendi Host'unuzdaki İstemci güncellemeleri üzerinden yeni sürümleri denetler ve yalnızca değişenleri indiren delta güncellemeleri destekler.
+- **Masaüstü otomatik güncelleme:** Masaüstü (şu an önerilen **1.7.0**, 1.3.3'ten beri desteklenir), kendi Host'unuzdaki İstemci güncellemeleri üzerinden yeni sürümleri denetler ve yalnızca değişenleri indiren delta güncellemeleri destekler.
 - **Android yerinde yükseltme:** Android sürümlerinin tümü RokBot sürüm anahtarıyla imzalanmıştır; bu nedenle yeni sürüm, eskisini kaldırmadan üzerine kurulur.
 - **Yerel Android istemcisi:** Yerel ekranlar artı sistem paylaşımı ve yerel bir görsel görüntüleyici.
 
@@ -233,8 +233,8 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 - **Satır içi tamamlama:** Siz yazarken gri hayalet metin cümlenin geri kalanını önerir; kabul etmek için Tab veya Sağ Ok tuşuna basın. IME uyumludur ve kendi anahtarına sahiptir.
 - **Hızlı ve asla yanlış Bot'tan değil:** Öneriler Bot başına tutulur ve her Bot yanıtından sonra önceden getirilir; böylece odaklanmadan öneriye kadar geçen süre yaklaşık 1960 ms'den yaklaşık 165 ms'ye düşer; üretilirken bir parıltı görünür ve ayarlar Ayarlar'ın en üst düzeyinde yer alır.
 - **Boyut sınırı olmadan yüklemeler:** Bilgisayarınız ile Bot'un çalışma alanı arasındaki dosyalar parçalar hâlinde aktarılır ve varsayılan olarak dosya başına boyut sınırı yoktur.
-- **Ses:** Yapılandırdığınız hizmetlerde konuşma tanıma ve sentezleme ile sesli giriş ve sesli aramalar.
-- **Görsel üretimi:** Görsel ve video üretiminin her biri kendi modelini alır, sonuçlar ek olarak gelir ve aynı anda birkaçını toplu olarak indirebilirsiniz.
+- **Ses ve akışlı sesli aramalar:** Yapılandırdığınız konuşma tanıma ve sentezleme servisleriyle sesli giriş ve akışlı sesli aramalar; model yanıtları cümle bazlı TTS ön belleğine bölünerek gecikme azaltılır (WAV→PCM yedek önbelleği, başlangıç titreşim tamponu, VAD histerezisi, ASR normalleştirme ve Masaüstü/Web mikrofon AGC dâhil), arama çubuğu dişlisinden Bot başına ses ve hız canlı değiştirilebilir ve Android 1.27 sesli arama girişini varsayılan olarak açar.
+- **Görsel üretimi:** Görsel ve video üretiminin her biri kendi modelini alır, sonuçlar ek olarak gelir ve masaüstü medya görüntüleyici toplu indirmeyi destekler.
 
 <table>
   <tr>
@@ -275,7 +275,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 
 - **Bellek:** Bir Bot, kendi Host'unuzdaki uzun süreli belleğini güncelleyebilir ve hatırlayabilir.
 - **Rutinler:** Bir Bot kendi rutinlerini düzenleyebilir ve çalışma geçmişlerini kontrol edebilir.
-- **İzlenen görevler:** İzlenen görevlerin ilerlemesi ve sonuçları konuşmada görünür.
+- **Görev ilerleme kapsülü ve proaktif kontroller:** Masaüstü, web ve Android'de Muse tarzı yüzen görev ilerleme kapsülü (katlanabilir, açılıp kapatılabilir, canlı yürütme özeti gösterir ve durdurulunca açık görevleri temizler) ile kişiliğe uyarlanabilir proaktif etkileşimler ve sessiz saatler bulunur.
 - **Profil düzenlemeleri:** Bir Bot kendi profilini güncelleyebilir.
 - **Beceri yazma:** Bir Bot kendi becerilerini yazabilir ve güncelleyebilir.
 - **Yeni Botlar:** Bir Bot doğrudan yeni ajanlar oluşturabilir.
@@ -326,7 +326,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 <img src="site/img/desktop-live-vnc.webp" width="420" align="right" alt="Bot'un bilgisayarını canlı izleyen ve devralan masaüstü istemcisi" />
 
 - **Bot'un bilgisayarı:** Bot'u VNC üzerinden canlı olarak izleyebileceğiniz ve devralabileceğiniz yerleşik bir Linux masaüstü kapsayıcısı.
-- **Uzak yürütme düğümü:** Yerleşik masaüstü, yönetici konsolundaki Yürütme ortamı altından uzak bir Linux makinesiyle değiştirilebilir.
+- **Uzak yürütme düğümleri, çoklu Box kayıt defteri ve tek tıkla Instabox:** Yönetici konsolunda **Computers & devices → Execution** altından birden çok yerel, uzak veya Instabox yürütme arka ucu kaydedilebilir, Bot başına `executionBoxId` bağlanabilir ya da `none` (Box'sız yerel yürütme) seçilebilir; Instabox API anahtarı girilerek bulut masaüstü tek tıkla kurulabilir.
 - **Kendi bilgisayarınızda çalışın:** Bir Bot, Mac'te komutlar çalıştırabilir ve GUI'yi kontrol edebilir, Windows'ta ise yerel komutlar çalıştırabilir.
 - **Açık port yok:** İstemciler dışarıya doğru Host'a bağlanır, bu nedenle bilgisayarınız asla bir port açmaz; hassas eylemler önce otomatik inceleme ve onay kartlarından geçer.
 - **Okuma tek bir klasörle sınırlı değildir:** Bir Bot; SSH/GPG anahtarları, bulut ve GitHub CLI kimlik bilgileri, anahtar zincirleri, tarayıcı parolaları ve çerezleri, kimlik bilgisi dosyaları ve RokBot'un kendi oturum açma verileri (sembolik bağlantı üzerinden erişildiğinde de dâhil) hariç bilgisayarınızın herhangi bir yerinden dosya okuyabilir, klasör listeleyebilir ve kendi bilgisayarına dosya kopyalayabilir. Bilgisayarınıza yazma, silme ve dosya kopyalama işlemleri hâlâ önce onay veya otomatik incelemeden geçer.
@@ -344,7 +344,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 
 </details>
 
-Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fazla ekran için [Ekran Görüntüleri](docs/screenshots.en.md) ve son değişiklikler için [2026-12-02 sürüm notları](docs/releases/2026-12-02.md) (Çince) belgelerine bakın.
+Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fazla ekran için [Ekran Görüntüleri](docs/screenshots.en.md) ve son değişiklikler için [2026-12-05 sürüm notları](docs/releases/2026-12-05.md) (Çince) belgelerine bakın.
 
 ## Yeni Yönelimler & Yol Haritası
 
@@ -361,7 +361,7 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 | Alan | Resmî uygulama | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
 | Barındırma ve veri | Resmî bulut | Kendi sunucusunda Docker | Kendi sunucusunda, ARM64 ve yedekleme/geri yükleme ile | Kendi imajlarınızı kullanabilen kaynak veya imaj moduyla kendi sunucusunda |
-| Model yönlendirme | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 6 senaryo rotası, her biri için en fazla 8 yedek |
+| Model yönlendirme | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 7 senaryo rotası, her biri için en fazla 8 yedek |
 | İstemciler | Resmî uygulamalar | macOS, iOS | Windows ve web ekler | Altı platform; Linux ve yerel Android ekler |
 | Sohbet ve Botlar | Resmî bulut özellikleri | Çekirdek sohbet ve bulut masaüstü | Uygulama kataloğu, webhook'lar, kullanım istatistikleri | Girdi önerileri ve tamamlama, yerel canvas, kullanım raporları, kendini yöneten Botlar, yerel grup oluşturma |
 | Gizlilik | Resmî hesap ve telemetri | Telemetri kapalı | Telemetri kapalı | Her yerde telemetri kapalı, yalnızca yazılabilir API anahtarları |
@@ -383,6 +383,7 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 | [docs/clients.en.md](docs/clients.en.md) | Desteklenen sürümler, platform başına derleme komutları ve Host dağıtımı |
 | [docs/architecture-overview.en.md](docs/architecture-overview.en.md) | Mimariye genel bakış |
 | [docs/faq.en.md](docs/faq.en.md) | SSS ve dağıtım/uyumluluk notları |
+| [docs/releases/2026-12-05.md](docs/releases/2026-12-05.md) | 2026-12-05 sürüm notları (Çince) |
 | [docs/releases/2026-12-03.md](docs/releases/2026-12-03.md) | 2026-12-03 sürüm notları (Çince) |
 | [docs/releases/2026-12-02.md](docs/releases/2026-12-02.md) | 2026-12-02 sürüm notları (Çince) |
 | [docs/AGENT_DEPLOY.en.md](docs/AGENT_DEPLOY.en.md) | Yapay zeka kodlama ajanları için dağıtım kılavuzu |

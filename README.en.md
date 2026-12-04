@@ -249,7 +249,7 @@ Open a group for the details and screenshots.
 - **Six platforms:** web, Mac, Windows, Linux (x64 / arm64), Android and iOS all connect to one Host, so a task you start on your computer can be followed on your phone.
 - **Desktop 1.7.0 & delta auto-update:** macOS, Windows and Linux desktop bases are upgraded to **1.7.0** (with a redesigned Windows setup wizard and smooth wheel forwarding from the floating composer dock), checking for new versions through Client updates on your own Host with delta patches since 1.3.3.
 - **Web multi-account & mobile parity:** the web client adds a multi-account vault with unified account/connection switching, and aligns its mobile layout, gesture navigation and login flow with Android.
-- **Android upgrades in place:** Android releases (`1.27.0-rokbot.6`) are all signed with the RokBot release key, so a new version installs over the old one without uninstalling, with native screens, system share and a native image viewer.
+- **Android upgrades in place:** Android releases (`1.27.0-rokbot.7`) are all signed with the RokBot release key, so a new version installs over the old one without uninstalling, with native screens, system share and a native image viewer.
 
 <br clear="right" />
 
@@ -307,8 +307,16 @@ Open a group for the details and screenshots.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="Header Muse-style task progress capsule popover with live activity summary" /><br /><sub>Muse-style task progress capsule</sub></td>
-    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="Proactive check-in settings, quiet hours and recent history" /><br /><sub>Proactive check-ins &amp; quiet hours</sub></td>
+    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="Header Muse-style task progress capsule popover with live activity summary" /><br /><sub>Web task progress capsule</sub></td>
+    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="Proactive check-in settings, quiet hours and recent history" /><br /><sub>Web proactive &amp; quiet hours</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/android-task-capsule.webp" width="190" alt="Android 1.27 header Muse-style task progress capsule popover and voice-call entry" /><br /><sub>Android 1.27 task capsule</sub></td>
+    <td align="center"><img src="docs/images/readme/android-task-progress.webp" width="190" alt="Android 1.27 Bot task progress, live background workers and recent activity" /><br /><sub>Android 1.27 tasks &amp; workers</sub></td>
+    <td align="center"><img src="docs/images/readme/android-proactive-settings.webp" width="190" alt="Android 1.27 proactive settings, quiet hours and per-Bot persona rules" /><br /><sub>Android 1.27 proactive settings</sub></td>
   </tr>
 </table>
 

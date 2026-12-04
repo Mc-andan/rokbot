@@ -249,7 +249,7 @@ rokbot --version
 - **六端覆盖**：网页、Mac、Windows、Linux（x64 / arm64）、安卓和 iOS 连同一台 Host，电脑上布置的任务可以在手机上接着看。
 - **桌面端 1.7.0 与增量自动更新**：macOS、Windows、Linux 桌面端基座升至 **1.7.0**（Windows 采用重设计的安装向导，桌面端支持悬浮输入栏纵向滚轮接力），自 1.3.3 起支持通过自建 Host 的「客户端更新」检查并下载增量补丁。
 - **Web 多账号与移动端对齐**：Web 客户端新增多账号凭证库与统一账号/连接切换入口，移动端布局、手势导航与登录体验全面对齐安卓。
-- **安卓直接覆盖升级**：安卓正式版（`1.27.0-rokbot.6`）统一用 RokBot 正式签名，新版本可以直接覆盖安装，不用卸载重装，原生界面加系统分享与原生图片查看器。
+- **安卓直接覆盖升级**：安卓正式版（`1.27.0-rokbot.7`）统一用 RokBot 正式签名，新版本可以直接覆盖安装，不用卸载重装，原生界面加系统分享与原生图片查看器。
 
 <br clear="right" />
 
@@ -307,8 +307,16 @@ rokbot --version
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="对话顶部 Muse 风格任务进度胶囊与实时执行摘要弹窗" /><br /><sub>Muse 风格任务进度胶囊</sub></td>
-    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="主动互动与进度汇报设置、免打扰时段与历史记录" /><br /><sub>主动互动与免打扰设置</sub></td>
+    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="对话顶部 Muse 风格任务进度胶囊与实时执行摘要弹窗" /><br /><sub>Web 任务进度胶囊</sub></td>
+    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="主动互动与进度汇报设置、免打扰时段与历史记录" /><br /><sub>Web 主动互动与免打扰设置</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/android-task-capsule.webp" width="190" alt="安卓 1.27 对话顶部 Muse 风格任务进度胶囊展开浮层及语音通话入口" /><br /><sub>安卓 1.27 任务进度胶囊</sub></td>
+    <td align="center"><img src="docs/images/readme/android-task-progress.webp" width="190" alt="安卓 1.27 Bot 任务进度、后台子 Agent 与实时活动详情页" /><br /><sub>安卓 1.27 任务与后台 Worker 详情</sub></td>
+    <td align="center"><img src="docs/images/readme/android-proactive-settings.webp" width="190" alt="安卓 1.27 主动互动设置、免打扰时段与按 Bot 人格规则" /><br /><sub>安卓 1.27 主动互动设置</sub></td>
   </tr>
 </table>
 

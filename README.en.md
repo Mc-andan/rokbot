@@ -253,6 +253,14 @@ Open a group for the details and screenshots.
 
 <br clear="right" />
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/windows-installer/wizard-phases.png" width="300" alt="Redesigned Windows setup wizard showing phase progress" /><br /><sub>Windows setup wizard</sub></td>
+    <td align="center"><img src="docs/images/readme/web-settings-main.webp" width="300" alt="Web 1.7.0 General settings, account/connection switcher and Bot avatars" /><br /><sub>Web 1.7.0 settings &amp; account switcher</sub></td>
+    <td align="center"><img src="docs/images/readme/web-login-mobile.webp" width="140" alt="Web mobile login matching the Android layout" /><br /><sub>Web mobile parity with Android</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -281,6 +289,13 @@ Open a group for the details and screenshots.
 - **VAD hysteresis & mic AGC:** `VoiceActivity` uses onset/hold hysteresis to avoid clipping soft syllables, `normalizeAsrPcm` lifts quiet non-AGC speech conservatively, and Desktop/Web enable Chromium `autoGainControl: true` on voice calls by default.
 - **Live call-bar controls & Android entry:** click the call-bar gear to pick voice and speaking speed per Bot live, and Android 1.27 enables the voice-call entry by default.
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-voice-call-settings.webp" width="380" alt="Web call-bar gear tray picking per-Bot voice and speaking speed live" /><br /><sub>Live call-bar voice &amp; speed picker</sub></td>
+    <td align="center"><img src="site/img/admin-voice.webp" width="380" alt="Admin console voice providers and multi-voice candidate catalog" /><br /><sub>Admin console voice catalog</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -289,6 +304,13 @@ Open a group for the details and screenshots.
 - **Muse-style task progress capsule:** desktop, web and Android show a collapsible floating capsule in the header with a visibility toggle, accurate active task counts and live execution summaries; stopping or canceling a turn cleans up unfinished tracked tasks automatically.
 - **Persona-adaptive proactive interactions:** `proactive-engine` lets Bots perform background check-ins adapted to their persona; desktop, web, Android settings and Bot details support global/per-Bot quiet hours and one-click test check-ins.
 - **Dedicated scenario route:** **Models** adds a 7th scenario route (`proactive`) so background check-ins can use a fast, lightweight model.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="Header Muse-style task progress capsule popover with live activity summary" /><br /><sub>Muse-style task progress capsule</sub></td>
+    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="Proactive check-in settings, quiet hours and recent history" /><br /><sub>Proactive check-ins &amp; quiet hours</sub></td>
+  </tr>
+</table>
 
 </details>
 
@@ -417,7 +439,6 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 | Multi-user & permissions | Single account | Single user | Single user | Per-user isolation, single-use invite links, per-user permissions & model policies, reversible rollback |
 | Execution computers (Box) | Official cloud | Single Docker container | Single Docker container | 3-tier tenant Box (shared/per-user/pool), multi-Box registry, per-Bot binding or no-box, one-click Instabox |
 | Model routing & usage | Official models only | Bring your own model | Per-Bot routes and fallbacks | 7 scenario routes (incl. proactive) with up to 8 fallbacks, force model reload, TTFT/throughput & CSV usage |
-| Streaming voice calls | Official cloud voice | None / basic | None / basic | Self-hosted streaming voice calls (sentence-chunked TTS, WAV→PCM cache, VAD hysteresis, mic AGC, live call-bar voice/speed) |
 | Tasks & proactive collaboration | Official cloud | None | None | Muse-style task progress capsule (toggleable & stop-turn cleanup) + persona-adaptive proactive check-ins & quiet hours |
 | Clients & updates | Official apps | macOS, iOS | Adds Windows and web | Six platforms (adds Linux & native Android 1.27), desktop 1.7.0 delta auto-update, Web multi-account & mobile parity |
 | Chat & Bots | Official cloud features | Core chat and cloud desktop | App catalog, webhooks, usage stats | Input suggestions & completion, local canvas, self-managing Bots, 6-Bot group chats, local file/GUI control |

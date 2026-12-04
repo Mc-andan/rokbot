@@ -224,6 +224,14 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 
 <br clear="right" />
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/windows-installer/wizard-phases.png" width="300" alt="Aşama ilerlemesini gösteren yeniden tasarlanmış Windows kurulum sihirbazı" /><br /><sub>Windows kurulum sihirbazı</sub></td>
+    <td align="center"><img src="docs/images/readme/web-settings-main.webp" width="300" alt="Web 1.7.0 Genel ayarlar, hesap/bağlantı değiştirici ve Bot avatarları" /><br /><sub>Web 1.7.0 ayarlar ve çoklu hesap</sub></td>
+    <td align="center"><img src="docs/images/readme/web-login-mobile.webp" width="140" alt="Android düzeniyle eşleşen Web mobil giriş ekranı" /><br /><sub>Android uyumlu Web mobil</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -252,6 +260,13 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 - **VAD histerezisi ve mikrofon AGC:** `VoiceActivity` çift eşikli histerezis ile cümle içi kesilmeleri önler, `normalizeAsrPcm` kısık sesleri dengeler ve Masaüstü/Web varsayılan olarak `autoGainControl: true` açar.
 - **Arama çubuğu dişlisi ve Android girişi:** Arama çubuğundaki dişliyle Bot başına ses ve hız canlı seçilebilir; Android 1.27 sesli arama girişini varsayılan olarak gösterir.
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-voice-call-settings.webp" width="380" alt="Web arama çubuğunda Bot başına canlı ses ve hız seçimi" /><br /><sub>Canlı ses ve hız seçici</sub></td>
+    <td align="center"><img src="site/img/admin-voice.webp" width="380" alt="Yönetici konsolu ses sağlayıcıları ve çoklu ses kataloğu" /><br /><sub>Yönetici konsolu ses kataloğu</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -260,6 +275,13 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 - **Muse tarzı görev ilerleme kapsülü:** Masaüstü, web ve Android üst çubuğunda açılıp kapatılabilen kapsül; etkin görev sayısı ve canlı yürütme özeti gösterir, kullanıcı turu durdurduğunda bitmemiş görevleri otomatik temizler.
 - **Kişiliğe uyarlanabilir proaktif etkileşimler:** `proactive-engine` Bot'ların kişiliklerine uygun arka plan kontrolleri yapmasını sağlar; küresel/Bot bazlı sessiz saatler ve tek tıkla deneme mesajları desteklenir.
 - **Özel senaryo rotası:** **Models** sayfası proaktif kontroller için hafif model atanabilen 7. senaryo rotasını (`proactive`) içerir.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="Üst çubukta canlı etkinlik özetiyle Muse tarzı görev ilerleme kapsülü" /><br /><sub>Muse tarzı görev ilerleme kapsülü</sub></td>
+    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="Proaktif kontrol ayarları, sessiz saatler ve son geçmiş" /><br /><sub>Proaktif kontroller ve sessiz saatler</sub></td>
+  </tr>
+</table>
 
 </details>
 
@@ -382,7 +404,6 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 | Çoklu kullanıcı ve izinler | Tek hesap | Tek kullanıcı | Tek kullanıcı | Kullanıcı bazlı yalıtım, tek kullanımlık davet, kullanıcı bazlı izin/model politikası, geri alma |
 | Yürütme bilgisayarları (Box) | Resmî bulut | Tek Docker kapsayıcısı | Tek Docker kapsayıcısı | 3 kademeli Box (paylaşımlı/kişisel/havuz), çoklu Box kayıt defteri, Bot başına yönlendirme/Box'sız mod, tek tıkla Instabox |
 | Model yönlendirme ve kullanım | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 7 senaryo rotası (proaktif dâhil) + 8 yedek, anında model yenileme, TTFT/verim ve CSV raporları |
-| Akışlı sesli aramalar | Resmî bulut sesi | Yok / temel | Yok / temel | Yerel akışlı sesli arama (cümle bazlı TTS, WAV→PCM önbellek, VAD histerezisi, AGC, canlı ses/hız seçimi) |
 | Görev ve proaktif işbirliği | Resmî bulut | Yok | Yok | Muse tarzı görev ilerleme kapsülü (gizlenebilir/durdurulunca temizlenir) + kişiliğe uyarlanabilir proaktif kontroller |
 | İstemciler ve güncellemeler | Resmî uygulamalar | macOS, iOS | Windows ve web ekler | Altı platform (Linux ve yerel Android 1.27 dâhil), masaüstü 1.7.0 delta güncelleme, Web çoklu hesap ve mobil uyum |
 | Sohbet ve Botlar | Resmî bulut özellikleri | Çekirdek sohbet ve bulut masaüstü | Uygulama kataloğu, webhook'lar, kullanım istatistikleri | Girdi önerileri ve tamamlama, yerel canvas, kendini yöneten Botlar, 6 Botlu grup sohbeti, yerel dosya/GUI kontrolü |

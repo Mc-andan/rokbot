@@ -253,6 +253,14 @@ rokbot --version
 
 <br clear="right" />
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/windows-installer/wizard-phases.png" width="300" alt="Windows 重设计安装向导分步进度" /><br /><sub>Windows 安装向导</sub></td>
+    <td align="center"><img src="docs/images/readme/web-settings-main.webp" width="300" alt="Web 1.7.0 通用设置、账户与连接入口及动态图标" /><br /><sub>Web 1.7.0 设置与多账号入口</sub></td>
+    <td align="center"><img src="docs/images/readme/web-login-mobile.webp" width="140" alt="Web 移动端登录与布局对齐安卓" /><br /><sub>Web 移动端对齐安卓</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -281,6 +289,13 @@ rokbot --version
 - **VAD 滞回与麦克风 AGC**：`VoiceActivity` 采用起音/维持双阈值滞回防止句中截断，ASR 前对轻声非 AGC 录音做保守峰值限幅归一化；Desktop 与 Web 端默认开启浏览器原生 `autoGainControl: true`。
 - **通话栏实时调节与安卓入口**：通话栏齿轮可直接打开语音设置并按 Bot 实时切换音色和语速；安卓 1.27 默认开启语音通话入口。
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-voice-call-settings.webp" width="380" alt="Web 通话栏实时切换 Bot 音色与语速" /><br /><sub>通话栏实时选音色与语速</sub></td>
+    <td align="center"><img src="site/img/admin-voice.webp" width="380" alt="管理后台语音服务与多音色候选配置" /><br /><sub>后台语音服务与音色目录</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -289,6 +304,13 @@ rokbot --version
 - **Muse 风格任务进度胶囊**：桌面、网页与安卓端在对话顶部提供可折叠的悬浮任务进度胶囊，支持显隐开关、精确活跃计数与实时执行活动摘要；当用户要求停止或取消对话时，自动清理未完结任务状态。
 - **人格自适应主动交互**：内置 `proactive-engine` 与人格适配策略，Bot 可在静默时段之外主动巡检与汇报进度；桌面、网页、安卓设置页及 Bot 详情均支持配置全局/单 Bot 静默时段与测试触发主动问候。
 - **专属场景路由**：管理页「模型」新增第 7 个场景路由「主动互动」，可单独指定轻量快速模型。
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/web-task-capsule.webp" width="380" alt="对话顶部 Muse 风格任务进度胶囊与实时执行摘要弹窗" /><br /><sub>Muse 风格任务进度胶囊</sub></td>
+    <td align="center"><img src="docs/images/readme/web-proactive-settings.webp" width="380" alt="主动互动与进度汇报设置、免打扰时段与历史记录" /><br /><sub>主动互动与免打扰设置</sub></td>
+  </tr>
+</table>
 
 </details>
 
@@ -417,7 +439,6 @@ rokbot --version
 | 多用户与权限 | 单人账号 | 单用户 | 单用户 | 多用户隔离、单次邀请链接、按人权限开关与模型策略、可逆回滚 |
 | 执行电脑（Box） | 官方云端 | 单容器本地 Docker | 单容器本地 Docker | 三档多租户 Box（共享/每用户/池）、多 Box 注册表、按 Bot 绑定或 No-Box、Instabox 一键云电脑 |
 | 模型路由与统计 | 仅官方模型 | 自选模型 | 单 Bot 路由与备用 | 7 个场景路由（含主动互动）+ 最多 8 备用、模型热重载、TTFT/吞吐与 CSV 用量报表 |
-| 流式语音通话 | 官方云端实时语音 | 无 / 基础调用 | 无 / 基础调用 | 自建流式语音通话（分句预取 TTS、WAV→PCM 缓存、VAD 滞回、AGC、通话栏实时选声） |
 | 任务与主动协作 | 官方云端 | 无 | 无 | Muse 风格任务进度胶囊（显隐可控/停止清理）+ 人格自适应主动互动与静默时段 |
 | 客户端与升级 | 官方各端 | macOS、iOS | 新增 Windows 与网页版 | 六端（含 Linux 与原生安卓 1.27）、桌面 1.7.0 增量自动更新、Web 多账号与移动端对齐 |
 | 对话与 Bot | 官方云端功能 | 基础对话与云电脑 | 应用目录、Webhook、用量统计 | 输入建议与行内补全、本地画布、Bot 自管理、6 Bot 群聊、本机文件/GUI 接管 |

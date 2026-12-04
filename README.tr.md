@@ -213,27 +213,26 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 </details>
 
 <details>
-<summary><img src="docs/images/icons/devices.svg" width="18" height="18" alt="" /> <strong>Her Platform</strong>: web, Mac, Windows, Linux, Android ve iOS tek bir Host’a bağlanır</summary>
+<summary><img src="docs/images/icons/devices.svg" width="18" height="18" alt="" /> <strong>Her Platform ve 1.7.0 Yükseltmesi</strong>: Masaüstü ve Web 1.7.0, Web çoklu hesap ve Android ile uyumlu mobil arayüz, yeni Windows yükleyicisi</summary>
 
 <img src="site/img/desktop-chat.webp" width="420" align="right" alt="Masaüstü sohbet penceresi" />
 
 - **Altı platform:** Web, Mac, Windows, Linux (x64 / arm64), Android ve iOS aynı Host'a bağlanır; böylece bilgisayarınızda başlattığınız bir görevi telefonunuzdan takip edebilirsiniz.
-- **Masaüstü otomatik güncelleme:** Masaüstü (şu an önerilen **1.7.0**, 1.3.3'ten beri desteklenir), kendi Host'unuzdaki İstemci güncellemeleri üzerinden yeni sürümleri denetler ve yalnızca değişenleri indiren delta güncellemeleri destekler.
-- **Android yerinde yükseltme:** Android sürümlerinin tümü RokBot sürüm anahtarıyla imzalanmıştır; bu nedenle yeni sürüm, eskisini kaldırmadan üzerine kurulur.
-- **Yerel Android istemcisi:** Yerel ekranlar artı sistem paylaşımı ve yerel bir görsel görüntüleyici.
+- **Masaüstü 1.7.0 ve delta otomatik güncelleme:** macOS, Windows ve Linux masaüstü tabanları **1.7.0** sürümüne yükseltildi (yeniden tasarlanmış Windows kurulum sihirbazı ve kayan yazma alanından tekerlek kaydırma iletimi dâhil); 1.3.3'ten beri kendi Host'unuzdaki İstemci güncellemeleri üzerinden delta güncellemeleri destekler.
+- **Web çoklu hesap ve mobil uyum:** Web istemcisi birleşik hesap/bağlantı geçişli çoklu hesap kasası ekler ve mobil düzen, kaydırma hareketleri ile oturum açmayı Android ile hizalar.
+- **Android yerinde yükseltme:** Android sürümlerinin tümü (`1.27.0-rokbot.6`) RokBot sürüm anahtarıyla imzalanmıştır; yeni sürüm eskisini kaldırmadan üzerine kurulur, yerel ekranlar, sistem paylaşımı ve yerel görsel görüntüleyici sunar.
 
 <br clear="right" />
 
 </details>
 
 <details>
-<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>Sohbet Deneyimi</strong>: öneriler, satır içi tamamlama, ses, görsel üretimi, boyut sınırı olmayan yüklemeler</summary>
+<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>Sohbet Deneyimi</strong>: öneriler, satır içi tamamlama, akışlı ses, görsel üretimi, boyut sınırı olmayan yüklemeler</summary>
 
 - **Girdi önerileri:** Yazma alanı odaklandığında, mevcut konuşmadan üretilen öneriler üstünde görünür ve tek dokunuşla gönderilir; boş bir sohbette yalnızca Host üzerinde tutulan ve istemciler arasında senkronize edilen hızlı ifadeleriniz gösterilir. Çubuğu tamamen veya yalnızca yapay zeka üretimi kısmını kapatabilirsiniz.
 - **Satır içi tamamlama:** Siz yazarken gri hayalet metin cümlenin geri kalanını önerir; kabul etmek için Tab veya Sağ Ok tuşuna basın. IME uyumludur ve kendi anahtarına sahiptir.
 - **Hızlı ve asla yanlış Bot'tan değil:** Öneriler Bot başına tutulur ve her Bot yanıtından sonra önceden getirilir; böylece odaklanmadan öneriye kadar geçen süre yaklaşık 1960 ms'den yaklaşık 165 ms'ye düşer; üretilirken bir parıltı görünür ve ayarlar Ayarlar'ın en üst düzeyinde yer alır.
 - **Boyut sınırı olmadan yüklemeler:** Bilgisayarınız ile Bot'un çalışma alanı arasındaki dosyalar parçalar hâlinde aktarılır ve varsayılan olarak dosya başına boyut sınırı yoktur.
-- **Ses ve akışlı sesli aramalar:** Yapılandırdığınız konuşma tanıma ve sentezleme servisleriyle sesli giriş ve akışlı sesli aramalar; model yanıtları cümle bazlı TTS ön belleğine bölünerek gecikme azaltılır (WAV→PCM yedek önbelleği, başlangıç titreşim tamponu, VAD histerezisi, ASR normalleştirme ve Masaüstü/Web mikrofon AGC dâhil), arama çubuğu dişlisinden Bot başına ses ve hız canlı değiştirilebilir ve Android 1.27 sesli arama girişini varsayılan olarak açar.
 - **Görsel üretimi:** Görsel ve video üretiminin her biri kendi modelini alır, sonuçlar ek olarak gelir ve masaüstü medya görüntüleyici toplu indirmeyi destekler.
 
 <table>
@@ -242,6 +241,25 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
     <td align="center"><img src="site/img/android-image-generation.webp" width="200" alt="Görsel üreten bir tasarım Bot'uyla sohbet eden Android istemcisi" /><br /><sub>Görsel üretimi</sub></td>
   </tr>
 </table>
+
+</details>
+
+<details>
+<summary><img src="docs/images/icons/message.svg" width="18" height="18" alt="" /> <strong>Akışlı Sesli Aramalar ve Canlı Ayar</strong>: cümle bazlı ön getirmeli TTS, canlı ses/hız seçimi, VAD histerezisi ve mikrofon AGC</summary>
+
+- **Cümle bazlı ön getirmeli TTS:** Model sesli arama sırasında metin akışı üretirken iç SSE kanalı (`voice-call-stream`) cümleleri bölerek sonraki cümleyi önceden sentezler; ilk ses gecikmesini düşürür ve sesli aramalarda boş yanıt tekrarını atlar.
+- **Yedek önbellek ve pürüzsüz oynatma:** `VoiceSynthesis`, sağlayıcı/model başına WAV→PCM geri dönüşünü önbelleğe alır, küçük ses parçalarını `240 ms` başlangıç tamponuyla birleştirir ve önizlemelerde özgün WAV örnekleme hızını korur.
+- **VAD histerezisi ve mikrofon AGC:** `VoiceActivity` çift eşikli histerezis ile cümle içi kesilmeleri önler, `normalizeAsrPcm` kısık sesleri dengeler ve Masaüstü/Web varsayılan olarak `autoGainControl: true` açar.
+- **Arama çubuğu dişlisi ve Android girişi:** Arama çubuğundaki dişliyle Bot başına ses ve hız canlı seçilebilir; Android 1.27 sesli arama girişini varsayılan olarak gösterir.
+
+</details>
+
+<details>
+<summary><img src="docs/images/icons/bot.svg" width="18" height="18" alt="" /> <strong>Görev İlerleme Kapsülü ve Proaktif Kontroller</strong>: Muse tarzı kapsül, canlı etkinlik özeti, durdurunca temizleme ve sessiz saatler</summary>
+
+- **Muse tarzı görev ilerleme kapsülü:** Masaüstü, web ve Android üst çubuğunda açılıp kapatılabilen kapsül; etkin görev sayısı ve canlı yürütme özeti gösterir, kullanıcı turu durdurduğunda bitmemiş görevleri otomatik temizler.
+- **Kişiliğe uyarlanabilir proaktif etkileşimler:** `proactive-engine` Bot'ların kişiliklerine uygun arka plan kontrolleri yapmasını sağlar; küresel/Bot bazlı sessiz saatler ve tek tıkla deneme mesajları desteklenir.
+- **Özel senaryo rotası:** **Models** sayfası proaktif kontroller için hafif model atanabilen 7. senaryo rotasını (`proactive`) içerir.
 
 </details>
 
@@ -321,7 +339,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 </details>
 
 <details>
-<summary><img src="docs/images/icons/monitor.svg" width="18" height="18" alt="" /> <strong>Uzak Bilgisayar ve Yerel Yürütme</strong>: Bot için bir Linux masaüstü; onay verdiğinizde kendi bilgisayarınız da</summary>
+<summary><img src="docs/images/icons/monitor.svg" width="18" height="18" alt="" /> <strong>Uzak Bilgisayar, Çoklu Box Kayıt Defteri ve Instabox</strong>: Bot başına bulut/yerel masaüstü, Box'sız mod ve yerel denetim</summary>
 
 <img src="site/img/desktop-live-vnc.webp" width="420" align="right" alt="Bot'un bilgisayarını canlı izleyen ve devralan masaüstü istemcisi" />
 
@@ -360,11 +378,15 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 
 | Alan | Resmî uygulama | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| Barındırma ve veri | Resmî bulut | Kendi sunucusunda Docker | Kendi sunucusunda, ARM64 ve yedekleme/geri yükleme ile | Kendi imajlarınızı kullanabilen kaynak veya imaj moduyla kendi sunucusunda |
-| Model yönlendirme | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 7 senaryo rotası, her biri için en fazla 8 yedek |
-| İstemciler | Resmî uygulamalar | macOS, iOS | Windows ve web ekler | Altı platform; Linux ve yerel Android ekler |
-| Sohbet ve Botlar | Resmî bulut özellikleri | Çekirdek sohbet ve bulut masaüstü | Uygulama kataloğu, webhook'lar, kullanım istatistikleri | Girdi önerileri ve tamamlama, yerel canvas, kullanım raporları, kendini yöneten Botlar, yerel grup oluşturma |
-| Gizlilik | Resmî hesap ve telemetri | Telemetri kapalı | Telemetri kapalı | Her yerde telemetri kapalı, yalnızca yazılabilir API anahtarları |
+| Barındırma ve yönetim | Resmî bulut | Kendi sunucusunda Docker | Kendi sunucusunda, ARM64 ve yedekleme/geri yükleme ile | Kaynak/imaj kurulumu, 5 grup 24 sayfalık yönetici konsolu ve tanılama |
+| Çoklu kullanıcı ve izinler | Tek hesap | Tek kullanıcı | Tek kullanıcı | Kullanıcı bazlı yalıtım, tek kullanımlık davet, kullanıcı bazlı izin/model politikası, geri alma |
+| Yürütme bilgisayarları (Box) | Resmî bulut | Tek Docker kapsayıcısı | Tek Docker kapsayıcısı | 3 kademeli Box (paylaşımlı/kişisel/havuz), çoklu Box kayıt defteri, Bot başına yönlendirme/Box'sız mod, tek tıkla Instabox |
+| Model yönlendirme ve kullanım | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 7 senaryo rotası (proaktif dâhil) + 8 yedek, anında model yenileme, TTFT/verim ve CSV raporları |
+| Akışlı sesli aramalar | Resmî bulut sesi | Yok / temel | Yok / temel | Yerel akışlı sesli arama (cümle bazlı TTS, WAV→PCM önbellek, VAD histerezisi, AGC, canlı ses/hız seçimi) |
+| Görev ve proaktif işbirliği | Resmî bulut | Yok | Yok | Muse tarzı görev ilerleme kapsülü (gizlenebilir/durdurulunca temizlenir) + kişiliğe uyarlanabilir proaktif kontroller |
+| İstemciler ve güncellemeler | Resmî uygulamalar | macOS, iOS | Windows ve web ekler | Altı platform (Linux ve yerel Android 1.27 dâhil), masaüstü 1.7.0 delta güncelleme, Web çoklu hesap ve mobil uyum |
+| Sohbet ve Botlar | Resmî bulut özellikleri | Çekirdek sohbet ve bulut masaüstü | Uygulama kataloğu, webhook'lar, kullanım istatistikleri | Girdi önerileri ve tamamlama, yerel canvas, kendini yöneten Botlar, 6 Botlu grup sohbeti, yerel dosya/GUI kontrolü |
+| Gizlilik ve güvenlik | Resmî hesap ve telemetri | Telemetri kapalı | Telemetri kapalı | Her yerde telemetri kapalı, yalnızca yazılabilir API anahtarları, günlük maskeleme ve sembolik bağlantı koruması |
 
 ## Belgeler
 

@@ -437,8 +437,8 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
   const gpCtx = vm.createContext({
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
-    $: harness.JSX, Q: harness.React, K: Button, He: Toggle, L: Dialog,
-    vr: { actionWeakBorder: {} }, Wn: Section, X: Row,
+    $: harness.JSX, Q: harness.React, J: Button, q: Toggle, bt: Dialog,
+    vr: { actionWeakBorder: {} }, qn: Section, X: Row,
     // rok-usage-dashboard.js draws into a real element; here a stub that calls `dashboard.mount`.
     rokMountUsageDashboard: (element, options) => { dashboard.mounted = { element, options }; dashboard.mount?.(options); return { refresh() {}, destroy() { dashboard.destroyed = true; } }; },
     ROK_USAGE_DASHBOARD_CSS: '.rud{display:grid}',
@@ -460,8 +460,8 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
   const eaCtx = vm.createContext({
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
-    X: eaReact, Z: harness.JSX, BS: harness.ReactDOM, Yt: () => doc.body,
-    DD: lD, OD: uD, yXr: { passThrough: {} }, MPt: () => null, IN: () => null, Pw: Dialog,
+    Z: eaReact, Q: harness.JSX, fg: harness.ReactDOM, oc: () => doc.body,
+    au: lD, Tu: uD, _Fn: { passThrough: {} }, VWt: () => null, b0: () => null, zp: Dialog,
     __out: eaExports,
   });
   eaCtx.globalThis = eaCtx;
@@ -471,7 +471,7 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
   const uvCtx = vm.createContext({
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
-    x: harness.JSX, h: Section, oe: Row, te: Button, t: Text, re: { body2: {}, sm: {} },
+    E: harness.JSX, x: Section, fe: Row, g: Button, oe: Text, b: { body2: {}, sm: {} },
     __out: uvExports,
   });
   uvCtx.globalThis = uvCtx;
@@ -481,7 +481,7 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
   const libCtx = vm.createContext({
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
-    D: harness.React, V: harness.JSX, GrokButton: Button, de: () => null,
+    O: harness.React, V: harness.JSX, GrokButton: Button, de: () => null,
     __out: libExports,
   });
   libCtx.globalThis = libCtx;
@@ -491,7 +491,7 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
   const compCtx = vm.createContext({
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
-    Q: harness.JSX, $e: Section, Y: Row, W: Button, Ie: { body2: {}, sm: {} },
+    Q: harness.JSX, Qe: Section, Y: Row, P: Button, W: { body2: {}, sm: {} },
     __out: compExports,
   });
   compCtx.globalThis = compCtx;
@@ -684,7 +684,7 @@ test('handles reload error polling, timer cleanup on close, canConfigureModel=fa
   assert.equal(Boolean(win.__rokModelModalHostMounted), false);
 });
 
-test('update-view.js renders RokBot 1.3.0 and non-blocking inline update states without alert/confirm', async () => {
+test('update-view.js renders RokBot 1.7.0 and non-blocking inline update states without alert/confirm', async () => {
   const harness = createReactTestHarness();
   let alertCalled = false;
   const origAlert = globalThis.alert;
@@ -713,7 +713,7 @@ test('update-view.js renders RokBot 1.3.0 and non-blocking inline update states 
       }));
       const txt = collectText(harness.getTree());
       assert.match(txt, /RokBot/);
-      assert.match(txt, /1\.3\.0/);
+      assert.match(txt, /1\.7\.0/);
       if (status.state.type === 'downloading') {
         assert.doesNotMatch(txt, /NaN%|Infinity%/);
         if (status.state.progress === 0.5) assert.match(txt, /50%/);

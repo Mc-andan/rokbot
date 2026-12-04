@@ -394,6 +394,7 @@ window.localBot = Object.freeze({
   },
   proactiveTrigger: (agentId, payload) => gateway.request(`/local/proactive/${encodeURIComponent(String(agentId ?? ''))}/trigger`, payload ?? {}, timeout(90000), 'POST'),
   onTaskProgress: callback => gateway.onChannel('task-progress', callback),
+  onAutomations: callback => gateway.onChannel('automations', callback),
 });
 
 officialPreload(name => {
@@ -419,7 +420,7 @@ if (settingsNavUi && typeof MutationObserver === 'function') {
     const target = m.target;
     if (!target) return false;
     if (target === document.documentElement && m.type === 'attributes' && m.attributeName === 'class') return true;
-    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-proactive-nav], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav]'));
+    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-proactive-page], [data-rokbot-proactive-nav], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav]'));
   };
   let navObserver = null;
   const runNavSync = () => {
@@ -480,6 +481,7 @@ const tasksProactiveController = globalThis.RokBotTasksProactive?.installTasksPr
   triggerProactive: (agentId, payload) => window.localBot.proactiveTrigger(agentId, payload),
   onTaskProgress: cb => window.localBot.onTaskProgress(cb),
 });
+globalThis.__rokbotTasksProactiveController = tasksProactiveController;
 // Data for the desktop Bot details page (mac/clients/desktop/bot-profile.cjs).
 globalThis.RokBotBotProfile?.installBotProfile?.({
   document,
@@ -494,6 +496,8 @@ globalThis.RokBotBotProfile?.installBotProfile?.({
   saveProactiveSettings: payload => window.localBot.proactiveSettingsPut(payload),
   triggerProactive: (id, payload) => window.localBot.proactiveTrigger(id, payload),
   openTaskDrawer: id => tasksProactiveController?.openDrawer?.(id),
+  onTaskProgress: cb => window.localBot.onTaskProgress(cb),
+  onAutomations: cb => window.localBot.onAutomations(cb),
 });
 globalThis.RokBotGroupCreate?.installGroupCreate?.({
   document,

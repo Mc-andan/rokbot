@@ -573,6 +573,60 @@
     return true;
   }
 
+  /**
+   * Forward vertical wheel events from the floating composer dock (which sits outside the
+   * transcript scroll container) to the conversation scroller, unless an inner scrollable
+   * element (such as a multi-line draft) can still scroll in that direction.
+   */
+  function forwardComposerWheel(doc, event) {
+    if (!doc || !event || event.defaultPrevented || event.ctrlKey || event.metaKey) return false;
+    const rawTarget = event.target;
+    const target = rawTarget && typeof rawTarget === 'object' && rawTarget.nodeType === 1
+      ? rawTarget
+      : rawTarget?.parentElement;
+    if (!target || typeof target.closest !== 'function') return false;
+
+    const found = transcriptScroller(doc);
+    const scroller = found?.scroller;
+    if (!scroller || scroller.contains(target)) return false;
+
+    const main = findChatMain(doc);
+    const form = main?.querySelector?.('.sand-prompt-form') ?? doc.querySelector('.sand-prompt-form');
+    const dock = form?.parentElement && form.parentElement !== main && form.parentElement !== doc.body && !form.parentElement.contains(scroller)
+      ? form.parentElement
+      : null;
+    const composerRoot = dock ?? form;
+    const inSuggestions = Boolean(target.closest('.rokbot-suggestions'));
+    if (!inSuggestions && !(composerRoot && composerRoot.contains(target))) return false;
+
+    const win = doc.defaultView;
+    const dy = event.deltaMode === 1 ? event.deltaY * 16
+      : event.deltaMode === 2 ? event.deltaY * (scroller.clientHeight || win?.innerHeight || 600)
+      : event.deltaY;
+    if (!dy || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return false;
+
+    const boundary = dock ?? form ?? target.closest('.rokbot-suggestions');
+    for (let node = target; node && node !== doc.body; node = node.parentElement) {
+      const style = win?.getComputedStyle?.(node);
+      if (style && /(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) {
+        const canScrollUp = dy < 0 && node.scrollTop > 0;
+        const canScrollDown = dy > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+        if (canScrollUp || canScrollDown) return false;
+        if (style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') return false;
+      }
+      if (node === boundary) break;
+    }
+
+    if (scroller.scrollHeight <= scroller.clientHeight + 1) return false;
+    const prevTop = scroller.scrollTop;
+    scroller.scrollTop = prevTop + dy;
+    if (scroller.scrollTop !== prevTop) {
+      event.preventDefault?.();
+      return true;
+    }
+    return false;
+  }
+
   // ---- when a completion may show (no DOM) -------------------------------------------------------
 
   /** Inside a ``` fence that is not closed yet, or an open `inline code` span. */
@@ -1949,6 +2003,9 @@
     // Prime settings (a tiny GET, no model call) so phrases show immediately on first focus.
     void syncSettings(true).then(() => schedulePrefetch());
 
+    const onWheel = ev => { forwardComposerWheel(doc, ev); };
+    doc.addEventListener('wheel', onWheel, { passive: false });
+
     const observer = new MutationObserver(mutations => {
       if (mutations.every(m => m.target instanceof Element && (m.target.closest('.rokbot-suggestions') || m.target.closest('.rokbot-ghost') || m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host') || m.target.closest('[data-rokbot-about-settings]') || m.target.closest('[data-rokbot-about-page]') || m.target.closest('[data-rokbot-about-nav]') || m.target.closest('[data-rokbot-proactive-page]') || m.target.closest('[data-rokbot-proactive-nav]') || m.target.closest('[data-rokbot-settings-pane]') || m.target.closest('.rokbot-task-capsule') || m.target.closest('.rokbot-task-popover') || m.target.closest('.rokbot-row-progress')))) return;
       // A page at the bottom keeps its last message in view while the input area changes height.
@@ -1970,6 +2027,7 @@
       observer.disconnect();
       completion.dispose();
       doc.removeEventListener('selectionchange', onSelectionChange);
+      doc.removeEventListener('wheel', onWheel);
       win?.removeEventListener?.('resize', onSelectionChange);
       win?.removeEventListener?.('scroll', onSelectionChange, true);
       settingsUi?.destroy();
@@ -2556,6 +2614,7 @@
     inspectTranscript,
     currentAgentId,
     acceptSuggestionResponse,
+    forwardComposerWheel,
     installComposerSuggestions,
     installSuggestionsSettingsPage,
   };

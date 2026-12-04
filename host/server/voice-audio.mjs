@@ -352,6 +352,40 @@ export function decodeAudio(value) {
   return pcm;
 }
 
+const VAD_DETECTION_GAIN = 2;
+const VAD_MIN_RMS = 140;
+const VAD_HOLD_MIN_RMS = 80;
+const clampInt16 = value => Math.max(-32768, Math.min(32767, Math.round(value)));
+
+/**
+ * Conservative peak-limited RMS normalization for ASR input: gently lifts very quiet
+ * non-AGC captures (< RMS 600) by at most 3x, leaving normal/AGC speech unmodified.
+ */
+export function normalizeAsrPcm(pcm) {
+  if (!Buffer.isBuffer(pcm) || pcm.length < 2) return pcm;
+  const usable = pcm.length - (pcm.length % 2);
+  if (usable <= 0) return pcm;
+  let sumSq = 0;
+  let peak = 0;
+  const count = usable / 2;
+  for (let i = 0; i < usable; i += 2) {
+    const sample = pcm.readInt16LE(i);
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+    sumSq += sample * sample;
+  }
+  const rms = Math.sqrt(sumSq / count);
+  if (rms < 40 || rms >= 600 || peak <= 0 || peak >= 10000) return pcm;
+  const gain = Math.min(3, 1400 / rms, 24000 / peak);
+  if (gain <= 1.15) return pcm;
+  const out = Buffer.allocUnsafe(pcm.length);
+  for (let i = 0; i < usable; i += 2) {
+    out.writeInt16LE(clampInt16(pcm.readInt16LE(i) * gain), i);
+  }
+  if (usable < pcm.length) pcm.copy(out, usable, usable);
+  return out;
+}
+
 /** WebRTC speech detection, 20 ms frames, onset confirmation and a short pre-roll. */
 export class VoiceActivity {
   constructor({ onStart, onEnd, onDecision, silenceMs = 700, maxMs = 30_000, onsetMs = 120, buffered = false } = {}) {
@@ -372,15 +406,22 @@ export class VoiceActivity {
   frame(data) {
     let sum = 0;
     // WebRTC accepts 48 kHz, not the clients' 24 kHz. Linear 2x interpolation
-    // is only used for detection; ASR receives the original unmodified PCM.
+    // and detection gain are only used for detection; ASR receives unmodified PCM.
     for (let i = 0; i < data.length; i += 2) {
       const sample = data.readInt16LE(i), next = i + 2 < data.length ? data.readInt16LE(i + 2) : sample;
-      sum += sample ** 2;
-      this.analysisFrame[i] = sample; this.analysisFrame[i + 1] = (sample + next) / 2;
+      const detectedSample = clampInt16(sample * VAD_DETECTION_GAIN);
+      const detectedNext = clampInt16(next * VAD_DETECTION_GAIN);
+      sum += detectedSample ** 2;
+      this.analysisFrame[i] = detectedSample; this.analysisFrame[i + 1] = Math.round((detectedSample + detectedNext) / 2);
     }
     const rms = Math.sqrt(sum / (data.length / 2));
-    const voiced = this.detector.processFrame(this.analysisFrame) === VADEvent.VOICE &&
-      rms > Math.max(350, Math.min(2200, this.noise * 3.5));
+    const webrtcVoiced = this.detector.processFrame(this.analysisFrame) === VADEvent.VOICE;
+    const startThreshold = Math.max(VAD_MIN_RMS, Math.min(1800, this.noise * 3.0));
+    const holdThreshold = Math.max(VAD_HOLD_MIN_RMS, Math.min(1200, this.noise * 1.8));
+    // Hysteresis while active keeps softer syllables and brief natural dips from ending the turn early.
+    const voiced = this.active
+      ? ((webrtcVoiced && rms > holdThreshold) || rms > startThreshold)
+      : (webrtcVoiced && rms > startThreshold);
     this.offsetMs += 20;
     if (!this.active) {
       const decision = this.onset.push(voiced, this);

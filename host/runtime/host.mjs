@@ -22,6 +22,7 @@ import { summarizeAgent } from './host-summarize.mjs';
 import { installModelRejectionGuard } from './model-rejection-guard.mjs';
 import { preserveGatewayReplyFields } from './local-harness-bridge.mjs';
 import { createListArrangement, withListArrangement, subscribeWithListArrangement, transcriptTailReader, rosterRefresher } from './list-arrangement.mjs';
+import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
 import { installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
 
@@ -292,7 +293,7 @@ try {
       ...(autoCompaction ? { autoCompaction } : {}),
     };
   };
-  const hostApi = withListArrangement(preserveGatewayReplyFields(withLocalOnboarding(withLibraryCleanup(host.getApi(), host, library), host, { library })), listArrangement);
+  const hostApi = withListArrangement(withLocalVoiceCall(preserveGatewayReplyFields(withLocalOnboarding(withLibraryCleanup(host.getApi(), host, library), host, { library })), host), listArrangement);
   const baseSetHostSettings = hostApi.setHostSettings?.bind(hostApi);
   if (typeof baseSetHostSettings === 'function') {
     hostApi.setHostSettings = async (args, ...rest) => {
@@ -306,7 +307,9 @@ try {
   const subscribeGateway = listener => {
     const unsubHost = host.subscribe(listener);
     const unsubProgress = host.transcript?.rokbotTaskProgress?.subscribe?.(listener);
+    const unsubVoice = subscribeVoiceCallStream(listener);
     return () => {
+      try { unsubVoice?.(); } catch {}
       try { unsubProgress?.(); } catch {}
       return unsubHost();
     };

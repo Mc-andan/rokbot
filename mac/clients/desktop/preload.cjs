@@ -8,6 +8,7 @@ require('./voice-call-settings-loader.cjs');
 require('./migrate-settings.cjs');
 require('./about-settings-loader.cjs');
 require('./brand-text-loader.cjs');
+require('./voice-mic-agc.cjs');
 require('../dist/electron-preload/preload.cjs');
 const { ipcRenderer, contextBridge } = require('electron');
 contextBridge.exposeInMainWorld('localBot', {

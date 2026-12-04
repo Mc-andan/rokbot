@@ -435,3 +435,55 @@ test('self-host server: POST /admin/api/voice/test preserves 48 kHz WAV and supp
   });
   assert.equal(emptyText.status, 400);
 });
+
+test('VoiceSynthesis caches wav-to-pcm fallback per provider/endpoint/model', async t => {
+  const value = await fixture(t);
+  const formatsSeen = [];
+  const pcm44 = sinePcm16({ freqHz: 1000, sampleRate: 44_100, durationSec: 0.05 });
+  const origin = await upstream(t, async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    formatsSeen.push(body.response_format);
+    if (body.response_format === 'wav') {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'wav unsupported' } }));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'audio/pcm;rate=44100;channels=1' });
+    response.end(pcm44);
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'fish-audio/s3-pro:free', voice: 'v1',
+  } });
+
+  await Array.fromAsync(value.synthesis.stream('第一句测试音频长度。'));
+  await Array.fromAsync(value.synthesis.stream('第二句测试直接走PCM。'));
+  assert.deepEqual(formatsSeen, ['wav', 'pcm', 'pcm']);
+  await value.synthesis.close();
+});
+
+test('VoiceSynthesis.stream coalesces tiny upstream PCM fragments into jitter-buffered chunks without losing bytes', async t => {
+  const value = await fixture(t);
+  // 60 tiny ~1368-byte chunks @ 44.1 kHz (total ~82080 bytes ≈ 0.93s ≈ 44640 bytes @ 24 kHz)
+  const full44 = sinePcm16({ freqHz: 440, sampleRate: 44_100, durationSec: 1.0 });
+  const origin = await upstream(t, async (_request, response) => {
+    response.writeHead(200, { 'content-type': 'audio/pcm;rate=44100;channels=1' });
+    const step = 1368;
+    for (let off = 0; off < full44.length; off += step) {
+      response.write(full44.subarray(off, Math.min(full44.length, off + step)));
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    response.end();
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'fish-audio/s3-pro:free', voice: 'v1',
+  } });
+
+  const chunks = await Array.fromAsync(value.synthesis.stream('一段用于测试流式音频分包合并的示例文本。'));
+  const totalOut = Buffer.concat(chunks).length;
+  assert.ok(chunks.length < 10, `expected coalesced chunks < 10, got ${chunks.length}`);
+  assert.ok(chunks[0].length >= 11_520, `expected initial pre-buffer >= 11520 bytes, got ${chunks[0].length}`);
+  assert.ok(Math.abs(totalOut - 24_000 * 2 * 1.0) <= 4, `expected ~48000 bytes, got ${totalOut}`);
+  await value.synthesis.close();
+});

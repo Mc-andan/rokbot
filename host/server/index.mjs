@@ -50,7 +50,7 @@ import { WebServices } from '../runtime/web-services.mjs';
 import { mediaInternal } from './media-internal.mjs';
 import { provisionTeachSkill } from '../runtime/host-teach.mjs';
 import { PromptSettings } from './prompt-settings.mjs';
-import { internalHostClient } from './internal-host.mjs';
+import { internalHostClient, internalHostEvents } from './internal-host.mjs';
 import { mobileAppIntentMethods, mobileAppIntentRpc } from './mobile-app-intents.mjs';
 import { clientCompatMethods, handleClientCompatRpc } from './client-compat-api.mjs';
 import { UserProfilePhoto, PROFILE_RPC_PATHS } from './user-profile-photo.mjs';
@@ -687,6 +687,7 @@ export async function createSelfHostServer(options = {}) {
   }
   const voice = new Voice({ config: voiceConfig, speech, synthesis, auth, connections,
     hostCall: internalHostClient(hostUrl, internalToken),
+    hostEvents: internalHostEvents(hostUrl, internalToken),
     canUseVoice: (dev) => userPermissionsFor(dev).voice !== false });
   const modelContextSyncIntervalMs = options.modelContextSyncIntervalMs ?? 6 * 60 * 60_000;
   const modelContextSyncTimer = options.modelAutoSync !== false && modelContextSyncIntervalMs > 0

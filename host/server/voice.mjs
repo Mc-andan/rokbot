@@ -4,8 +4,8 @@ import { check, hash, secret } from './security.mjs';
 import { VoiceSession } from './voice-session.mjs';
 
 export class Voice {
-  constructor({ config, speech, synthesis, hostCall, auth, connections, canUseVoice = null }) {
-    Object.assign(this, { config, speech, synthesis, hostCall, auth, connections, canUseVoice });
+  constructor({ config, speech, synthesis, hostCall, hostEvents = null, auth, connections, canUseVoice = null }) {
+    Object.assign(this, { config, speech, synthesis, hostCall, hostEvents, auth, connections, canUseVoice });
     this.tickets = new Map(); this.sessions = new Map();
     this.websockets = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false,
       handleProtocols: protocols => [...protocols].find(value => value.startsWith('xai-client-secret.')) ?? false });
@@ -48,7 +48,8 @@ export class Voice {
     this.tickets.delete(key);
     this.websockets.handleUpgrade(request, socket, head, ws => {
       this.connections.track(ticket.deviceId, socket);
-      const session = new VoiceSession({ ...ticket, ws, speech: this.speech, synthesis: this.synthesis, hostCall: this.hostCall,
+      const session = new VoiceSession({ ...ticket, ws, speech: this.speech, synthesis: this.synthesis,
+        hostCall: this.hostCall, hostEvents: this.hostEvents,
         onClose: () => this.sessions.delete(ticket.deviceId) });
       this.sessions.set(ticket.deviceId, session);
     });

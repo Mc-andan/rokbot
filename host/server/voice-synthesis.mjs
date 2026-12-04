@@ -4,7 +4,9 @@ import { parseSampleRateHeader, PcmResampler, pcmToInt16LE, pcmWav, WavStreamDec
 
 export const MAX_SYNTHESIS_BYTES = VOICE_OUTPUT.sampleRate * 2 * 300;
 const MAX_UPSTREAM_BYTES = MAX_SYNTHESIS_BYTES * 4;
-const maxChunkBytes = 24_000;
+const INITIAL_BUFFER_BYTES = 11_520; // 240 ms @ 24 kHz 16-bit mono
+const MIN_CHUNK_BYTES = 7_680; // 160 ms @ 24 kHz 16-bit mono
+const maxChunkBytes = 24_000; // 500 ms @ 24 kHz 16-bit mono
 const ALLOWED_TYPES = new Set([
   'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave',
   'audio/pcm', 'audio/x-pcm', 'audio/raw', 'application/octet-stream',
@@ -44,17 +46,31 @@ function upstreamError(status) {
   return new HttpError(502, `Voice service returned HTTP ${status}`);
 }
 
-async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal }) {
-  let response = await fetch(config.endpoint, {
-    ...synthesisRequest(text, config, { format: 'wav', nativeSampleRate }),
-    method: 'POST', redirect: 'error', signal,
-  });
-  if (!response.ok && [400, 415, 422].includes(response.status) && !signal.aborted) {
-    await response.body?.cancel().catch(() => {});
+function providerFormatKey(config) {
+  return `${config.provider}\0${config.endpoint}\0${config.model}`;
+}
+
+async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal, preferPcm = false }) {
+  let response = null;
+  let usedPcmFallback = false;
+  if (preferPcm) {
     response = await fetch(config.endpoint, {
       ...synthesisRequest(text, config, { format: 'pcm', nativeSampleRate }),
       method: 'POST', redirect: 'error', signal,
     });
+  } else {
+    response = await fetch(config.endpoint, {
+      ...synthesisRequest(text, config, { format: 'wav', nativeSampleRate }),
+      method: 'POST', redirect: 'error', signal,
+    });
+    if (!response.ok && [400, 415, 422].includes(response.status) && !signal.aborted) {
+      await response.body?.cancel().catch(() => {});
+      usedPcmFallback = true;
+      response = await fetch(config.endpoint, {
+        ...synthesisRequest(text, config, { format: 'pcm', nativeSampleRate }),
+        method: 'POST', redirect: 'error', signal,
+      });
+    }
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
@@ -63,7 +79,7 @@ async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal }
   const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   check(!type || ALLOWED_TYPES.has(type), 502, 'Voice service did not return playable audio');
   check(response.body, 502, 'Voice service returned no audio');
-  return { response, fallbackSampleRate: parseSampleRateHeader(response.headers) ?? VOICE_OUTPUT.sampleRate };
+  return { response, fallbackSampleRate: parseSampleRateHeader(response.headers) ?? VOICE_OUTPUT.sampleRate, usedPcmFallback };
 }
 
 function* yieldAlignedChunks(buffer, signal) {
@@ -73,13 +89,35 @@ function* yieldAlignedChunks(buffer, signal) {
   }
 }
 
-/** Yields 24 kHz mono 16-bit PCM as it arrives, resampling higher-rate WAV/PCM streams on the fly. */
+/** Yields 24 kHz mono 16-bit PCM as it arrives, coalescing tiny fragments and buffering initial jitter. */
 async function* audioChunks(body, { signal, fallbackSampleRate }) {
   const reader = body.getReader();
   const decoder = new WavStreamDecoder({ fallbackSampleRate });
   let resampler = null;
   let upstreamBytes = 0;
   let outputBytes = 0;
+  let pending = [];
+  let pendingBytes = 0;
+  let emittedAny = false;
+
+  const enqueueOut = (out) => {
+    if (!out.length) return;
+    outputBytes += out.length;
+    check(outputBytes <= MAX_SYNTHESIS_BYTES, 502, 'Voice service audio exceeds five minutes');
+    pending.push(out);
+    pendingBytes += out.length;
+  };
+
+  async function* flushPending(force = false) {
+    const threshold = emittedAny ? MIN_CHUNK_BYTES : INITIAL_BUFFER_BYTES;
+    if (!pendingBytes || (!force && pendingBytes < threshold)) return;
+    const joined = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+    pending = [];
+    pendingBytes = 0;
+    emittedAny = true;
+    yield* yieldAlignedChunks(joined, signal);
+  }
+
   try {
     while (true) {
       signal.throwIfAborted();
@@ -90,33 +128,21 @@ async function* audioChunks(body, { signal, fallbackSampleRate }) {
       const pcmChunk = decoder.push(value);
       if (decoder.format && !resampler) resampler = new PcmResampler(decoder.format, VOICE_OUTPUT.sampleRate);
       if (resampler && pcmChunk.length) {
-        const out = resampler.push(pcmChunk);
-        if (out.length) {
-          outputBytes += out.length;
-          check(outputBytes <= MAX_SYNTHESIS_BYTES, 502, 'Voice service audio exceeds five minutes');
-          yield* yieldAlignedChunks(out, signal);
-        }
+        enqueueOut(resampler.push(pcmChunk));
+        yield* flushPending(false);
       }
     }
     const tailIn = decoder.finish();
     if (!resampler && decoder.format) resampler = new PcmResampler(decoder.format, VOICE_OUTPUT.sampleRate);
     if (resampler && tailIn.length) {
-      const out = resampler.push(tailIn);
-      if (out.length) {
-        outputBytes += out.length;
-        check(outputBytes <= MAX_SYNTHESIS_BYTES, 502, 'Voice service audio exceeds five minutes');
-        yield* yieldAlignedChunks(out, signal);
-      }
+      enqueueOut(resampler.push(tailIn));
+      yield* flushPending(false);
     }
     if (resampler) {
       check(resampler.remainder.length === 0, 502, 'Voice service returned incomplete PCM audio');
-      const flushed = resampler.flush();
-      if (flushed.length) {
-        outputBytes += flushed.length;
-        check(outputBytes <= MAX_SYNTHESIS_BYTES, 502, 'Voice service audio exceeds five minutes');
-        yield* yieldAlignedChunks(flushed, signal);
-      }
+      enqueueOut(resampler.flush());
     }
+    yield* flushPending(true);
     check(outputBytes > 0 && outputBytes % 2 === 0, 502, 'Voice service returned incomplete PCM audio');
   } finally {
     await reader.cancel().catch(() => {});
@@ -167,6 +193,7 @@ export class VoiceSynthesis {
     this.config = config;
     this.active = new Set();
     this.limiter = new RateLimit();
+    this.pcmOnlyProviders = new Set();
     this.closed = false;
   }
   resolve(agent, preference, override) {
@@ -182,6 +209,7 @@ export class VoiceSynthesis {
     // supplied, the configured deterministic selection applies its voice; a caller's
     // per-call preference (voice-config.mjs callVoicePreference) overrides both.
     const config = this.resolve(agent, preference, override);
+    const key = providerFormatKey(config);
     check(this.active.size < MAX_VOICE_CONCURRENT, 429, 'Voice synthesis is busy; try again');
     const abort = new AbortController();
     const timeout = AbortSignal.timeout(config.timeoutMs);
@@ -191,7 +219,12 @@ export class VoiceSynthesis {
     try {
       combined.throwIfAborted();
       this.limiter.check('synthesis', 120);
-      const fetched = await fetchSynthesisResponse(text.trim(), config, { nativeSampleRate: false, signal: combined });
+      const fetched = await fetchSynthesisResponse(text.trim(), config, {
+        nativeSampleRate: false,
+        signal: combined,
+        preferPcm: this.pcmOnlyProviders.has(key),
+      });
+      if (fetched.usedPcmFallback) this.pcmOnlyProviders.add(key);
       response = fetched.response;
       yield* audioChunks(response.body, { signal: combined, fallbackSampleRate: fetched.fallbackSampleRate });
     } catch (error) {
@@ -211,6 +244,7 @@ export class VoiceSynthesis {
     check(typeof text === 'string' && text.trim().length > 0, 400, 'Voice text is required');
     check(text.length <= MAX_VOICE_TEXT, 413, 'Voice text is too long');
     const config = this.resolve(agent, preference, override);
+    const key = providerFormatKey(config);
     check(this.active.size < MAX_VOICE_CONCURRENT, 429, 'Voice synthesis is busy; try again');
     const abort = new AbortController();
     const timeout = AbortSignal.timeout(config.timeoutMs);
@@ -220,7 +254,12 @@ export class VoiceSynthesis {
     try {
       combined.throwIfAborted();
       this.limiter.check('synthesis', 120);
-      const fetched = await fetchSynthesisResponse(text.trim(), config, { nativeSampleRate: true, signal: combined });
+      const fetched = await fetchSynthesisResponse(text.trim(), config, {
+        nativeSampleRate: true,
+        signal: combined,
+        preferPcm: this.pcmOnlyProviders.has(key),
+      });
+      if (fetched.usedPcmFallback) this.pcmOnlyProviders.add(key);
       response = fetched.response;
       return await readWavAudio(response.body, { signal: combined, fallbackSampleRate: fetched.fallbackSampleRate });
     } catch (error) {

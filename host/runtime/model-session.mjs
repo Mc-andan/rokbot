@@ -11,6 +11,7 @@ import { optimizeMessageImages } from './image-context.mjs';
 import { chatEndpoint, chatTurn, convertChatMessages, convertChatTools } from './openai-chat.mjs';
 import { responsesEndpoint, responsesTurn } from './openai-responses.mjs';
 import { anthropicEndpoint, anthropicTurn } from './anthropic-messages.mjs';
+import { emitActiveVoiceCallDelta } from './local-voice-call.mjs';
 
 export const OBSERVED_CEILING_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_OBSERVED_CEILINGS = 256;
@@ -297,7 +298,7 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
   summaryThresholdTokens = 0, contextMode, effortsMode, mapError = error => error, onUsage = async () => {}, selectRequest,
   onFallback = async () => {}, idleTimeoutMs = 300_000, profileId, providerId, effort, efforts, imageContext, contextPruning,
   observedCeilings = DEFAULT_OBSERVED_CEILINGS, routeCooldowns = DEFAULT_ROUTE_COOLDOWNS,
-  contextCacheTracker = DEFAULT_CONTEXT_CACHE_TRACKER, contextCachePath } = {}) {
+  contextCacheTracker = DEFAULT_CONTEXT_CACHE_TRACKER, contextCachePath, voiceStreamEnabled = true } = {}) {
   if (typeof model !== 'string' || !model.trim() || model !== model.trim() || model.length > 256 || /[\r\n\0]/.test(model)) {
     throw new TypeError('model must be an explicitly selected, nonempty model ID');
   }
@@ -539,6 +540,9 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
                 // Reasoning, its signature and redacted reasoning are hidden. A fallback is still safe
                 // until text or a tool call escapes.
                 if (!HIDDEN_PARTS.has(next.value?.type)) emittedVisibleOutput = true;
+                if (trackModel && voiceStreamEnabled && next.value?.type === 'text-delta' && typeof next.value.textDelta === 'string' && next.value.textDelta) {
+                  emitActiveVoiceCallDelta(next.value.textDelta);
+                }
                 yield next.value;
               }
               activeIterator = undefined;

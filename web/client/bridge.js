@@ -34,6 +34,31 @@ import {
 // Before the renderer sets any inline style (module scripts run in document order).
 const anchorFallback = installAnchorFallback();
 
+// Enable Chromium native AGC for voice calls when echoCancellation is enabled and autoGainControl is omitted.
+(() => {
+  const md = globalThis.navigator?.mediaDevices;
+  if (!md || typeof md.getUserMedia !== 'function' || md.__rokbotVoiceAgcPatched) return;
+  md.__rokbotVoiceAgcPatched = true;
+  const original = md.getUserMedia.bind(md);
+  md.getUserMedia = (constraints) => {
+    if (
+      constraints &&
+      typeof constraints === 'object' &&
+      constraints.audio &&
+      typeof constraints.audio === 'object' &&
+      !Array.isArray(constraints.audio) &&
+      constraints.audio.echoCancellation === true &&
+      constraints.audio.autoGainControl === undefined
+    ) {
+      return original({
+        ...constraints,
+        audio: { ...constraints.audio, autoGainControl: true },
+      });
+    }
+    return original(constraints);
+  };
+})();
+
 const settings = { theme: 'system', language: 'system', realtimeVoice: false, botColor: false, spellCheck: true, ...androidBoot.settings };
 const systemLocale = androidBoot.systemLocale || navigator.language || 'en';
 let systemDark = androidBoot.systemDark === true;

@@ -16,10 +16,10 @@
 
 <p align="center">
   <a href="docs/media/rokbot-promo.mp4">
-    <img src="docs/media/rokbot-promo-teaser.webp" width="800" alt="RokBot 宣传片预告动图：多用户隔离、Instabox 云电脑、多 Bot 群聊、本地画布、六端接力与模型自选" />
+    <img src="docs/media/rokbot-promo-teaser.webp" width="800" alt="RokBot 宣传片预告动图：流式语音通话、任务进度胶囊、多用户隔离、Instabox 云电脑、多 Bot 群聊、本地画布与 1.7.1 六端接力" />
   </a>
   <br />
-  <sub><a href="docs/media/rokbot-promo.mp4">观看完整宣传片（78 秒，带配音与中英字幕）</a></sub>
+  <sub><a href="docs/media/rokbot-promo.mp4">观看完整宣传片（93 秒，带配音与中英字幕）</a></sub>
 </p>
 
 <!-- 用户可在 GitHub 网页编辑器中把 mp4 拖入此处，生成 user-attachments 链接后即可内嵌播放 -->

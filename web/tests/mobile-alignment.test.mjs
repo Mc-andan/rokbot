@@ -326,7 +326,10 @@ test('android.css and workspace.css enforce non-clipping Bot Details cards, full
   assert.match(androidCss, /\.rokbot-bot-profile__card\s*\{[^}]*flex:\s*none;/);
   assert.match(androidCss, /\.rokbot-bot-profile__hub\s*>\s*\*,\s*[\r\n\s]*html\.rokbot-phone \.rokbot-bot-profile__proactive-view\s*>\s*\*\s*\{[^}]*flex:\s*none;/);
   assert.match(androidCss, /\.rokbot-bot-profile__avatar\s*>\s*\*,[\s\S]*?\.sand-agent-avatar[\s\S]*?width:\s*100% !important;/);
-  assert.match(androidCss, /\.sand-prompt-shell\s*\{[^}]*outline:\s*0 !important;/);
+  assert.match(androidCss, /\.sand-prompt-shell:not\(#\\#\):not\(#\\#\):not\(#\\#\):not\(#\\#\)\s*\{[^}]*border:\s*0 !important;[^}]*outline:\s*0 !important;/);
+  assert.match(androidCss, /html\.rokbot-phone\[data-theme\*="light"\]\s*\{[^}]*--rokbot-paper:\s*#FFFFFF;[^}]*--rokbot-label:\s*#111111;[^}]*--rokbot-label-time:\s*#B5B5BA;/);
+  assert.match(androidCss, /\.sand-pinned-grid[\s\S]*?width:\s*88px !important;[\s\S]*?height:\s*88px !important;/);
+  assert.match(androidCss, /\.sand-agent-item__avatar[\s\S]*?width:\s*50px !important;[\s\S]*?height:\s*50px !important;/);
   assert.match(workspaceCss, /html\.rokbot-phone \.sand-chat-header__identity-row:has\(> \.rokbot-task-capsule:not\(\[hidden\]\)\) > :not\(\.rokbot-task-capsule\)\s*\{[^}]*max-width:\s*calc\(100% - 110px\) !important;/);
   assert.match(workspaceCss, /html\.rokbot-phone \.sand-chat-header__identity\s*\{[^}]*flex:\s*0 1 auto !important;/);
 });

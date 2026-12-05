@@ -23,7 +23,7 @@ test('phones: the toggle stays in the top-right header beside New Bot, the botto
   }
   assert.match(css, /html\.rokbot-phone :is\(\.rokbot-nav-back, \.sand-agents-sidebar__new-actions \.sand-kit-icon-button:not\(\.sand-agents-sidebar__search\)/);
   assert.doesNotMatch(css, /rokbot-list-mode-toggle ~/);
-  assert.match(rule(`html.rokbot-phone button.sand-agents-sidebar__search${X4}`), /left: 64px !important/);
+  assert.match(rule(`html.rokbot-phone button.sand-agents-sidebar__search${X4}`), /left: 72px !important/);
 });
 
 test('phones: the pressed toggle keeps the official selected tint', () => {

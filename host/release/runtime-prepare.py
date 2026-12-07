@@ -26,9 +26,15 @@ def prepare(source, volume, image_ref, archive=None):
         app = volume / 'app'
         marker = app / '.prepared.json'
         if app.exists():
-            if marker.is_file() and json.loads(marker.read_text()) == identity:
-                return
-            raise ValueError('Prepared volume belongs to another release or is incomplete; use a new volume')
+            if not marker.is_file() or json.loads(marker.read_text()) != identity:
+                raise ValueError('Prepared volume belongs to another release or is incomplete; use a new volume')
+        # A killed Prepare cannot run TemporaryDirectory's cleanup. The lock
+        # keeps retries from removing the staging directory of an active run.
+        for abandoned in volume.glob('.prepare-*'):
+            if abandoned.is_dir() and not abandoned.is_symlink():
+                shutil.rmtree(abandoned)
+        if app.exists():
+            return
         # Never modify a previously prepared application or the separate user-data volume.
         with tempfile.TemporaryDirectory(prefix='.prepare-', dir=volume) as temp:
             stage = Path(temp)
@@ -36,7 +42,7 @@ def prepare(source, volume, image_ref, archive=None):
             cmd = [sys.executable, str(source / 'release/patch-host.py'), '--output', str(generated)]
             if archive:
                 cmd.extend(['--archive', str(archive)])
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, check=True, pass_fds=(lock.fileno(),))
             target = stage / 'app'
             shutil.copytree(source, target, symlinks=True)
             original = target / 'artifacts' / ('host-' + spec['archive']['version'])

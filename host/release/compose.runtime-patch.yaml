@@ -38,6 +38,9 @@ services:
     entrypoint: ["/exec-daemon/node", "/opt/rokbot/app/deploy/supervisor.mjs"]
     init: true
     restart: unless-stopped
+    labels:
+      # Changing the name behind the prepared volume key alone does not recreate Host.
+      dev.rokbot.runtime-patch-revision: ${ROKBOT_PATCH_REVISION:?set unique release revision}
     security_opt:
       - no-new-privileges:true
     cap_drop:

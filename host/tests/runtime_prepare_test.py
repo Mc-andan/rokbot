@@ -51,6 +51,14 @@ class PrepareTests(unittest.TestCase):
             module.prepare(self.source, self.volume, 'ghcr.io/example/patch:latest')
         self.assertFalse(self.volume.exists())
 
+    def test_retry_clears_abandoned_staging_directory(self):
+        abandoned = self.volume / '.prepare-interrupted'
+        abandoned.mkdir(parents=True)
+        (abandoned / 'partial-download.tgz').write_bytes(b'partial')
+        module.prepare(self.source, self.volume, self.ref)
+        self.assertFalse(abandoned.exists())
+        self.assertTrue((self.volume / 'app/.prepared.json').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

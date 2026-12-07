@@ -31,6 +31,20 @@ jobs:
           ROKBOT_PATCH_IMAGE: ghcr.io/example/rokbot-patch@sha256:0000000000000000000000000000000000000000000000000000000000000000
           ROKBOT_PATCH_REVISION: ci
         run: docker compose -f host/release/compose.runtime-patch.yaml config --quiet
+      - name: Save the tested patch image for publishing
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v20') && vars.ROKBOT_PUBLISH_PATCH_IMAGE == '1'
+        run: |
+          set -euo pipefail
+          docker save rokbot-patch:local | gzip > rokbot-patch.tar.gz
+          sha256sum rokbot-patch.tar.gz > rokbot-patch.tar.gz.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v20') && vars.ROKBOT_PUBLISH_PATCH_IMAGE == '1'
+        with:
+          name: tested-patch-image
+          path: rokbot-patch.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
   publish:
     # Explicit maintainer opt-in; fork PRs never receive registry write permissions.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v20') && vars.ROKBOT_PUBLISH_PATCH_IMAGE == '1'
@@ -41,11 +55,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          persist-credentials: false
-      - name: Build patch-only image
-        run: bash host/release/build-patch-image.sh
+          name: tested-patch-image
+      - name: Load the tested patch image
+        run: |
+          sha256sum -c rokbot-patch.tar.gz.sha256
+          docker load --input rokbot-patch.tar.gz
       - name: Publish patch-only image
         env:
           GH_TOKEN: ${{ github.token }}

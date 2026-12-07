@@ -327,11 +327,33 @@ function clipCompletion(completion) {
   return { ...completion, result: `${completion.result.slice(0, RESULT_MAX - 1)}…` };
 }
 
+/** The local group room a runner is taking a member turn in right now, if any (local-harness-bridge). */
+function roomOfRunner(runner) {
+  try {
+    return nonEmpty(runner?.rokbotGroupRoomId?.());
+  } catch {
+    return undefined;
+  }
+}
+
+/** Entries grouped by the room they were started in ('' for the bot's 1:1 chat), in first-seen order. */
+function byRoom(entries) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const roomId = entry.roomId ?? '';
+    if (!groups.has(roomId)) groups.set(roomId, []);
+    groups.get(roomId).push(entry);
+  }
+  return groups;
+}
+
 /**
  * @param {object} deps
  * @param {string} deps.filePath           host-pending-wakes.json path
- * @param {(agentId: string, prompt: string, info: {source: string}) => Promise<string>} deps.deliver
- *        runs a hidden wake turn for the bot; resolves 'delivered' | 'superseded' | 'paused' | 'cancelled'
+ * @param {(agentId: string, prompt: string, info: {source: string, roomId?: string}) => Promise<string>} deps.deliver
+ *        runs a hidden wake turn for the bot; resolves 'delivered' | 'superseded' | 'paused' | 'cancelled'.
+ *        `roomId` names the local group room the work was started in (during a member's room turn):
+ *        the wake belongs in that room, not in the bot's 1:1 chat.
  * @param {() => boolean} [deps.isReady]   local turns may run (resume-ownership released, inference ready)
  * @param {(agentId: string) => boolean} [deps.isAgentGone]
  * @param {(agentId: string) => Promise<object|undefined>} [deps.getRunner] runner for re-watching shells
@@ -564,6 +586,7 @@ export class BackgroundRecovery {
     const key = pendingWakeKey(agentId, event.kind, workId);
     const now = this.now();
     const existing = this.store.get(key);
+    const roomId = roomOfRunner(runner) ?? existing?.roomId;
     // A resumed subagent re-arms the id it settled under: drop the old result and retry state so the
     // delivery of that result does not remove the new run's marker, and a restart does not replay it.
     const {
@@ -583,6 +606,7 @@ export class BackgroundRecovery {
       ...(event.subagentType ? { subagentType: event.subagentType } : {}),
       ...(event.automationRunUuid ? { automationRunUuid: event.automationRunUuid } : {}),
       ...(event.quietOrigin ? { quietOrigin: event.quietOrigin } : {}),
+      ...(roomId ? { roomId } : {}),
       status: 'running',
       hostBootId: this.bootId,
       lastSeenAtMs: now,
@@ -717,6 +741,7 @@ export class BackgroundRecovery {
       prompt: clip(prompt, 1500),
       requestSource: options?.requestSource ?? 'turn',
       ...(options?.hidden ? { hidden: true } : {}),
+      ...(roomOfRunner(runner) ? { roomId: roomOfRunner(runner) } : {}),
       status: 'running',
       hostBootId: this.bootId,
       lastSeenAtMs: now,
@@ -1076,13 +1101,16 @@ export class BackgroundRecovery {
     this.delivering.add(agentId);
     try {
       const { completions, notices } = this.pendingFor(agentId);
-      if (completions.length > 0) {
-        const payloads = completions.map((entry) => entry.completedPayload);
-        await this.attemptDelivery(agentId, completions, this.completionPrompt(payloads), 'background-completion');
+      // Work started in a group room is answered in that room, the rest in the bot's 1:1 chat: one
+      // wake per room, so neither carries the other's results.
+      for (const [roomId, group] of byRoom(completions)) {
+        const payloads = group.map((entry) => entry.completedPayload);
+        await this.attemptDelivery(agentId, group, this.completionPrompt(payloads), 'background-completion', roomId);
       }
-      if (notices.length > 0 && !this.shuttingDown && !this.disposed) {
-        const prompt = buildNoticePrompt(notices.map((entry) => ({ entry, notice: entry.pendingNotice })), this.now());
-        await this.attemptDelivery(agentId, notices, prompt, `background-${notices[0].pendingNotice.type}`);
+      for (const [roomId, group] of byRoom(notices)) {
+        if (this.shuttingDown || this.disposed) break;
+        const prompt = buildNoticePrompt(group.map((entry) => ({ entry, notice: entry.pendingNotice })), this.now());
+        await this.attemptDelivery(agentId, group, prompt, `background-${group[0].pendingNotice.type}`, roomId);
       }
     } finally {
       this.delivering.delete(agentId);
@@ -1104,12 +1132,12 @@ export class BackgroundRecovery {
     return ids.length > 0 ? `${prompt}\n\nTask ids (for CheckSubagent or Task resume):\n${ids.join('\n')}` : prompt;
   }
 
-  async attemptDelivery(agentId, entries, prompt, source) {
+  async attemptDelivery(agentId, entries, prompt, source, roomId = '') {
     let outcome;
     let failure;
     this.ownPrompts.add(prompt);
     try {
-      outcome = await this.ownRun.run(true, () => this.deliverWake(agentId, prompt, { source }));
+      outcome = await this.ownRun.run(true, () => this.deliverWake(agentId, prompt, { source, ...(roomId ? { roomId } : {}) }));
     } catch (error) {
       failure = error;
       outcome = 'error';
@@ -1129,7 +1157,7 @@ export class BackgroundRecovery {
         }
       }
       this.store.flush();
-      this.log(`[rokbot:background] woke ${agentId} (${source}, ${entries.length} item(s))`);
+      this.log(`[rokbot:background] woke ${agentId} (${source}, ${entries.length} item(s)${roomId ? `, in room ${roomId}` : ''})`);
       this.notifyChange(agentId);
       return true;
     }

@@ -1,0 +1,38 @@
+# Build only the patch stage. Never fetch, package or publish the original Host or Box.
+name: Patch-only container
+on:
+  push:
+    tags: ['v20*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'host/**'
+      - '.github/workflows/patch-container.yml'
+permissions:
+  contents: read
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build patch stage
+        run: docker build --platform linux/amd64 -f host/release/Dockerfile.base -t rokbot-patch-base:local host
+      - name: Include distribution notices
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          cp -a LICENSE NOTICE LICENSES "$dir/"
+          printf 'FROM rokbot-patch-base:local\nCOPY LICENSE NOTICE /opt/rokbot/\nCOPY LICENSES /opt/rokbot/LICENSES/\n' > "$dir/Dockerfile"
+          docker build -t rokbot-patch:local "$dir"
+      - name: Check patch image and preparation script
+        run: |
+          docker run --rm --network none --entrypoint python3 rokbot-patch:local /opt/rokbot/release/runtime-prepare.py --help
+          docker run --rm --network none --entrypoint sh rokbot-patch:local -c 'test ! -e /opt/rokbot/artifacts && test ! -e /opt/rokbot/seed && test -f /opt/rokbot/NOTICE'
+      - name: Check Compose configuration
+        env:
+          ROKBOT_PATCH_IMAGE: ghcr.io/example/rokbot-patch@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          ROKBOT_PATCH_REVISION: ci
+        run: docker compose -f host/release/compose.runtime-patch.yaml config --quiet

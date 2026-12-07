@@ -43,6 +43,10 @@ def prepare(source, volume, image_ref, archive=None):
             original.mkdir(parents=True)
             shutil.move(str(generated / 'original'), str(original / 'sand-host'))
             shutil.move(str(generated / 'seed'), str(target / 'seed'))
+            # patch-host.py creates a private output directory; the runtime user
+            # must be able to traverse the generated directories after mounting.
+            for directory in (original / 'sand-host', target / 'seed'):
+                directory.chmod(0o755)
             (target / 'web-bundle').mkdir(exist_ok=True)
             (target / '.prepared.json').write_text(json.dumps(identity) + '\n')
             # Atomic visibility: failed downloads/patches never leave an app directory.

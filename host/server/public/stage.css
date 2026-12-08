@@ -171,7 +171,7 @@ label.composer { padding-right: 22px; }
 @media (max-height: 640px) { .auth-horizon { --face: min(80vmin, 640px); } }
 
 /* Overview header: balanced status card with compact Host illustration on the right. */
-.page.overview { gap: var(--space-6); max-width: 1040px; padding: var(--space-8) var(--space-8) 72px; }
+.page.overview { gap: var(--space-6); padding-block: var(--space-8) 72px; }
 .page.overview .page-body, .page.overview .module { gap: var(--space-6); }
 .hero {
   --hero-spacing: var(--space-6);
@@ -225,7 +225,7 @@ label.composer { padding-right: 22px; }
 .usage-count { border-radius: 3px; cursor: help; -webkit-touch-callout: none; user-select: none; }
 .usage-count:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: 1px; }
 @media (max-width: 640px) {
-  .page.overview { gap: var(--space-6); padding: var(--space-4) var(--space-4) 56px; }
+  .page.overview { padding-block: var(--space-4) 56px; }
   .hero { --hero-spacing: var(--space-4); }
   .hero-title { font: var(--text-heading3); font-weight: var(--weight-semibold); text-wrap: balance; }
   .hero-usage { font: var(--text-secondary); }

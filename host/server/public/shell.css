@@ -73,8 +73,20 @@
 .account { flex: 1; min-width: 0; min-height: 44px; padding-left: var(--space-2); }
 .account.active::before { display: none; }
 .account .avatar { width: 28px; height: 28px; }
+:root:not([data-private-hidden="true"]) .account-name-mask,
+[data-private-hidden="true"] #account-name { display: none; }
 .account-copy { display: flex; flex-direction: column; min-width: 0; }
+[data-private-hidden="true"] .account-copy { overflow: visible; }
 .account-copy strong { overflow: hidden; font: var(--text-secondary); font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.account-copy .account-name-mask {
+  align-self: flex-start;
+  width: min(48px, 100%);
+  padding-inline: 4px;
+  letter-spacing: .12em;
+  text-overflow: clip;
+  filter: blur(4px);
+  user-select: none;
+}
 .account-copy .status { display: block; overflow: hidden; font: var(--text-meta); text-overflow: ellipsis; }
 .account-copy .status::before { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .avatar { display: grid; place-items: center; flex: none; overflow: hidden; border-radius: var(--radius-full); background: var(--sand-bg-secondary-hover); color: var(--sand-text-secondary); font: var(--text-secondary); font-weight: var(--weight-semibold); }

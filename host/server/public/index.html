@@ -50,8 +50,12 @@
         </div>
         <div class="sidebar-foot">
           <a id="account" class="nav-item account" href="#/account" data-route="account">
-            <span id="account-avatar" class="avatar" data-private></span>
-            <span class="account-copy"><strong id="account-name" data-private></strong><span id="header-health" class="status" role="status">正在检查</span></span>
+            <span id="account-avatar" class="avatar" data-private aria-hidden="true"></span>
+            <span class="account-copy">
+              <strong id="account-name" data-private></strong>
+              <strong class="account-name-mask">账户</strong>
+              <span id="header-health" class="status" role="status">正在检查</span>
+            </span>
           </a>
           <button id="privacy-toggle" class="icon-btn" type="button" aria-label="隐藏敏感信息"></button>
         </div>

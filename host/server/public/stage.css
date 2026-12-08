@@ -174,7 +174,7 @@ label.composer { padding-right: 22px; }
 .page.overview { gap: var(--space-6); padding-block: var(--space-8) 72px; }
 .page.overview .page-body, .page.overview .module { gap: var(--space-6); }
 .hero {
-  --hero-spacing: var(--space-6);
+  --hero-spacing: var(--space-4);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "copy host";
@@ -186,11 +186,11 @@ label.composer { padding-right: 22px; }
   background: var(--sand-bg-elevated);
   box-shadow: var(--shadow-card);
 }
-.hero-copy { display: flex; flex-direction: column; gap: var(--space-2); grid-area: copy; align-self: center; min-width: 0; }
+.hero-copy { display: flex; flex-direction: column; gap: var(--space-1); grid-area: copy; align-self: center; min-width: 0; }
 .hero-title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-1); color: var(--sand-text-primary); font: var(--text-page-title); letter-spacing: -0.012em; overflow-wrap: anywhere; }
 .hero-usage { color: var(--sand-text-secondary); font: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .hero-host { grid-area: host; align-self: center; }
-.hero-host .face { --size: 76px; box-shadow: inset calc(var(--size) * -.05) calc(var(--size) * -.07) calc(var(--size) * .14) var(--sand-face-inner-shadow), 0 calc(var(--size) * .1) calc(var(--size) * .18) calc(var(--size) * -.08) var(--sand-face-drop-shadow); }
+.hero-host .face { --size: 56px; box-shadow: inset calc(var(--size) * -.05) calc(var(--size) * -.07) calc(var(--size) * .14) var(--sand-face-inner-shadow), 0 calc(var(--size) * .1) calc(var(--size) * .18) calc(var(--size) * -.08) var(--sand-face-drop-shadow); }
 .crew {
   --crew-face-size: 48px;
   display: flex;
@@ -226,11 +226,11 @@ label.composer { padding-right: 22px; }
 .usage-count:focus-visible { outline: 2px solid var(--sand-border-focus-primary); outline-offset: 1px; }
 @media (max-width: 640px) {
   .page.overview { padding-block: var(--space-4) 56px; }
-  .hero { --hero-spacing: var(--space-4); }
+  .hero { --hero-spacing: var(--space-3); }
   .hero-title { font: var(--text-heading3); font-weight: var(--weight-semibold); text-wrap: balance; }
   .hero-usage { font: var(--text-secondary); }
   .hero-host { align-self: center; }
-  .hero-host .face { --size: 56px; }
+  .hero-host .face { --size: 44px; }
   .crew { --crew-face-size: 40px; column-gap: var(--space-3); }
   .crew-name { max-width: 52px; }
 }

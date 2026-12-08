@@ -5,10 +5,12 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.Layout;
+import android.text.Selection;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
+import android.view.View;
 import android.widget.EditText;
 
 import java.util.ArrayList;
@@ -33,35 +35,314 @@ final class ComposerPluginMentions {
         }
     }
 
-    private static final int TAG_WATCHER = 0x726f6b61;
     private static final WeakHashMap<Editable, List<Object>> sAppliedSpans = new WeakHashMap<>();
+    private static final WeakHashMap<EditText, String> sWatchedLastState = new WeakHashMap<>();
 
     private ComposerPluginMentions() {}
 
+    private static boolean isAtChar(char c) {
+        return c == '@' || c == '\uFF20';
+    }
+
+    private static boolean containsAtChar(String s) {
+        return s != null && (s.indexOf('@') >= 0 || s.indexOf('\uFF20') >= 0);
+    }
+
+    private static String stateKeyFor(EditText editText, CharSequence cs) {
+        String txt = cs != null ? cs.toString() : "";
+        int caret = editText.getSelectionEnd();
+        return txt + "|" + caret;
+    }
+
     static void attach(Activity activity, EditText editText) {
         if (activity == null || editText == null) return;
-        if (!Boolean.TRUE.equals(editText.getTag(TAG_WATCHER))) {
-            editText.setTag(TAG_WATCHER, Boolean.TRUE);
-            final boolean[] reapplying = new boolean[1];
-            editText.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                @Override
-                public void afterTextChanged(Editable s) {
-                    if (reapplying[0] || s == null) return;
-                    reapplying[0] = true;
-                    try {
-                        applySpans(activity, s);
-                    } finally {
-                        reapplying[0] = false;
+        try {
+            if (!sWatchedLastState.containsKey(editText)) {
+                sWatchedLastState.put(editText, "");
+                final boolean[] reapplying = new boolean[1];
+                final int[] pendingDelete = new int[]{-1, -1};
+                final int[] lastEditCaret = new int[]{-1};
+                editText.addTextChangedListener(new TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                        pendingDelete[0] = -1;
+                        pendingDelete[1] = -1;
+                        if (reapplying[0] || !(s instanceof Spanned) || count <= 0 || after >= count) return;
+                        Spanned spanned = (Spanned) s;
+                        MentionMarkerSpan[] markers = spanned.getSpans(0, spanned.length(), MentionMarkerSpan.class);
+                        if (markers == null || markers.length == 0) return;
+
+                        int netRemoved = count - after;
+                        int delEndBefore = start + count;
+                        for (MentionMarkerSpan m : markers) {
+                            int mStart = spanned.getSpanStart(m);
+                            int mEnd = spanned.getSpanEnd(m);
+                            if (mStart < 0 || mEnd <= mStart) continue;
+                            // Case A: backspace deleted the trailing space right after `@pluginName`
+                            if (count == 1 && after == 0 && start == mEnd && s.charAt(start) == ' ') {
+                                pendingDelete[0] = mStart;
+                                pendingDelete[1] = mEnd;
+                                return;
+                            }
+                            // Case B: deletion overlapped any character inside `@pluginName`
+                            if (start < mEnd && delEndBefore > mStart) {
+                                int remStart = Math.min(mStart, start);
+                                int remEnd = Math.max(remStart, mEnd - netRemoved);
+                                // Also absorb the single trailing separator space if it was left intact
+                                if (delEndBefore <= mEnd && mEnd < s.length() && s.charAt(mEnd) == ' ') {
+                                    remEnd++;
+                                }
+                                if (remEnd > remStart) {
+                                    pendingDelete[0] = remStart;
+                                    pendingDelete[1] = remEnd;
+                                    return;
+                                }
+                            }
+                        }
                     }
+
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                        if (!reapplying[0] && count > 0) {
+                            lastEditCaret[0] = start + count;
+                        } else if (!reapplying[0]) {
+                            lastEditCaret[0] = start;
+                        }
+                    }
+
+                    @Override
+                    public void afterTextChanged(Editable s) {
+                        if (reapplying[0] || s == null) return;
+                        reapplying[0] = true;
+                        try {
+                            if (pendingDelete[0] >= 0 && pendingDelete[1] > pendingDelete[0]) {
+                                int dStart = Math.max(0, Math.min(pendingDelete[0], s.length()));
+                                int dEnd = Math.max(dStart, Math.min(pendingDelete[1], s.length()));
+                                pendingDelete[0] = -1;
+                                pendingDelete[1] = -1;
+                                if (dEnd > dStart) {
+                                    s.delete(dStart, dEnd);
+                                    lastEditCaret[0] = dStart;
+                                }
+                            }
+                            applySpans(activity, s);
+                        } finally {
+                            reapplying[0] = false;
+                        }
+                        final int hintCaret = lastEditCaret[0];
+                        lastEditCaret[0] = -1;
+                        sWatchedLastState.put(editText, stateKeyFor(editText, s));
+                        updateMentionPopupForTrigger(activity, editText, s, hintCaret);
+                        // Post once after IME/Selection settles so caret at start=0 -> 1 never skips `@`
+                        editText.post(() -> {
+                            if (!activity.isFinishing() && !activity.isDestroyed() && editText.isAttachedToWindow()) {
+                                Editable cur = editText.getText();
+                                if (cur != null) {
+                                    sWatchedLastState.put(editText, stateKeyFor(editText, cur));
+                                    updateMentionPopupForTrigger(activity, editText, cur, -1);
+                                }
+                            }
+                        });
+                    }
+                });
+                editText.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {}
+                    @Override public void onViewDetachedFromWindow(View v) { ComposerMentionPopup.dismiss(); }
+                });
+            }
+            Editable ed = editText.getText();
+            if (ed != null) {
+                applySpans(activity, ed);
+                String stateKey = stateKeyFor(editText, ed);
+                if (editText.hasFocus() && !stateKey.equals(sWatchedLastState.get(editText)) && containsAtChar(ed.toString())) {
+                    sWatchedLastState.put(editText, stateKey);
+                    updateMentionPopupForTrigger(activity, editText, ed, editText.getSelectionEnd());
+                } else {
+                    sWatchedLastState.put(editText, stateKey);
+                }
+            }
+            ComposerPlusSheet.prefetchAsync(activity, null);
+            ComposerPlusSheet.prefetchBotsAsync(activity, null);
+        } catch (Throwable t) {
+            android.util.Log.w("RokBotMention", "attach failed", t);
+        }
+    }
+
+    static void replaceTriggerWithBotMention(Activity activity, EditText composer,
+                                             int triggerStart, int triggerEnd,
+                                             ComposerPlusSheet.BotOption bot) {
+        if (activity == null || composer == null || bot == null) return;
+        attach(activity, composer);
+        Editable ed = composer.getText();
+        if (ed == null) return;
+
+        String label = bot.name != null && !bot.name.trim().isEmpty() ? bot.name.trim() : bot.id;
+        int safeStart = Math.max(0, Math.min(triggerStart, ed.length()));
+        int safeEnd = Math.max(safeStart, Math.min(triggerEnd, ed.length()));
+        String token = "@" + label + " ";
+
+        ed.replace(safeStart, safeEnd, token);
+        int cursorPos = Math.min(ed.length(), safeStart + token.length());
+        try {
+            Selection.setSelection(ed, cursorPos);
+            composer.setSelection(cursorPos);
+        } catch (Throwable ignored) {}
+        ComposerMentionPopup.dismiss();
+    }
+
+    static void replaceTriggerWithMention(Activity activity, EditText composer,
+                                          int triggerStart, int triggerEnd,
+                                          ComposerPlusSheet.PluginOption option, String displayName) {
+        if (activity == null || composer == null || option == null) return;
+        attach(activity, composer);
+        Editable ed = composer.getText();
+        if (ed == null) return;
+
+        String label = (displayName != null && !displayName.trim().isEmpty())
+                ? displayName.trim()
+                : ComposerPlusSheet.resolveDisplayName(activity, option);
+        if (label.isEmpty()) label = option.id;
+
+        int safeStart = Math.max(0, Math.min(triggerStart, ed.length()));
+        int safeEnd = Math.max(safeStart, Math.min(triggerEnd, ed.length()));
+        String token = "@" + label + " ";
+
+        ed.replace(safeStart, safeEnd, token);
+        int cursorPos = Math.min(ed.length(), safeStart + token.length());
+        try {
+            Selection.setSelection(ed, cursorPos);
+            composer.setSelection(cursorPos);
+        } catch (Throwable ignored) {}
+        applySpans(activity, ed);
+        ComposerMentionPopup.dismiss();
+    }
+
+    private static void updateMentionPopupForTrigger(Activity activity, EditText editText, Editable s, int hintCaret) {
+        if (activity == null || editText == null || s == null || !editText.isAttachedToWindow()) {
+            ComposerMentionPopup.dismiss();
+            return;
+        }
+        String text = s.toString();
+        int caret = editText.getSelectionEnd();
+        if (caret < 0) {
+            caret = Selection.getSelectionEnd(s);
+        }
+        if ((caret <= 0 || caret > text.length()) && hintCaret > 0 && hintCaret <= text.length()) {
+            caret = hintCaret;
+        }
+        if (caret < 0 || caret > text.length()) caret = text.length();
+
+        int atIdx = findActiveTriggerAt(s, text, caret);
+        List<ComposerPlusSheet.PluginOption> all = ComposerPlusSheet.getCachedOptions();
+        int cacheSize = all != null ? all.size() : 0;
+        if (atIdx < 0) {
+            if (containsAtChar(text)) {
+                android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=-1 cache=" + cacheSize + " filtered=0");
+            } else if (s.length() == 1) {
+                android.util.Log.i("RokBotMention", "singleChar=0x" + Integer.toHexString(s.charAt(0)));
+            }
+            ComposerMentionPopup.dismiss();
+            return;
+        }
+        String query = text.substring(atIdx + 1, caret).trim();
+        if (all == null || all.isEmpty()) {
+            if (!ComposerPlusSheet.hasLoadedPluginsOnce()) {
+                android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=" + atIdx + " cache=0; prefetching...");
+                ComposerPlusSheet.prefetchAsync(activity, () -> {
+                    if (editText.isAttachedToWindow()) {
+                        Editable cur = editText.getText();
+                        if (cur != null) updateMentionPopupForTrigger(activity, editText, cur, -1);
+                    }
+                });
+                ComposerPlusSheet.prefetchBotsAsync(activity, null);
+            }
+            // Zero plugins enabled -> stay out of the way so native RN @bot picker works normally
+            ComposerMentionPopup.dismiss();
+            return;
+        }
+        List<ComposerPlusSheet.BotOption> allBots = ComposerPlusSheet.getCachedBots();
+        if (allBots == null || allBots.isEmpty()) {
+            ComposerPlusSheet.prefetchBotsAsync(activity, () -> {
+                if (editText.isAttachedToWindow()) {
+                    Editable cur = editText.getText();
+                    if (cur != null) updateMentionPopupForTrigger(activity, editText, cur, -1);
                 }
             });
         }
-        Editable ed = editText.getText();
-        if (ed != null) {
-            applySpans(activity, ed);
+        List<ComposerPlusSheet.BotOption> filteredBots = filterBots(allBots, query);
+        List<ComposerPlusSheet.PluginOption> filtered = filterPlugins(activity, all, query);
+        android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=" + atIdx
+                + " bots=" + filteredBots.size() + " plugins=" + filtered.size());
+        if (filteredBots.isEmpty() && filtered.isEmpty()) {
+            ComposerMentionPopup.dismiss();
+            return;
         }
+        final int trigStart = atIdx;
+        final int trigEnd = caret;
+        ComposerMentionPopup.showOrUpdate(activity, editText, query, filteredBots, filtered, new ComposerMentionPopup.Listener() {
+            @Override
+            public void onSelectBot(ComposerPlusSheet.BotOption bot) {
+                replaceTriggerWithBotMention(activity, editText, trigStart, trigEnd, bot);
+            }
+
+            @Override
+            public void onSelectPlugin(ComposerPlusSheet.PluginOption option, String displayName) {
+                replaceTriggerWithMention(activity, editText, trigStart, trigEnd, option, displayName);
+            }
+
+            @Override
+            public void onOpenPluginUi(ComposerPlusSheet.PluginOption option) {
+                RokBotBootstrap.openPluginUiFromMention(activity, option);
+            }
+        });
+    }
+
+    private static List<ComposerPlusSheet.BotOption> filterBots(
+            List<ComposerPlusSheet.BotOption> all, String query) {
+        if (all == null || all.isEmpty()) return java.util.Collections.emptyList();
+        String q = query != null ? query.trim().toLowerCase() : "";
+        if (q.isEmpty()) return all;
+        List<ComposerPlusSheet.BotOption> out = new ArrayList<>();
+        for (ComposerPlusSheet.BotOption bot : all) {
+            if (bot.name.toLowerCase().contains(q) || bot.id.toLowerCase().contains(q)) {
+                out.add(bot);
+            }
+        }
+        return out;
+    }
+
+    private static int findActiveTriggerAt(Spanned spanned, String text, int caret) {
+        if (caret <= 0 || caret > text.length()) return -1;
+        for (int i = caret - 1; i >= 0; i--) {
+            char c = text.charAt(i);
+            if (isAtChar(c)) {
+                if (i > 0 && !Character.isWhitespace(text.charAt(i - 1)) && text.charAt(i - 1) != '\u200B') {
+                    return -1;
+                }
+                if (caret - i - 1 > 24) return -1;
+                MentionMarkerSpan[] markers = spanned.getSpans(i, Math.min(text.length(), i + 1), MentionMarkerSpan.class);
+                if (markers != null && markers.length > 0) return -1;
+                return i;
+            }
+            if (Character.isWhitespace(c)) return -1;
+        }
+        return -1;
+    }
+
+    private static List<ComposerPlusSheet.PluginOption> filterPlugins(
+            Context ctx, List<ComposerPlusSheet.PluginOption> all, String query) {
+        String q = query != null ? query.trim().toLowerCase() : "";
+        if (q.isEmpty()) return all;
+        List<ComposerPlusSheet.PluginOption> out = new ArrayList<>();
+        for (ComposerPlusSheet.PluginOption opt : all) {
+            String title = ComposerPlusSheet.resolveDisplayName(ctx, opt).toLowerCase();
+            if (title.contains(q)
+                    || opt.id.toLowerCase().contains(q)
+                    || opt.titleZh.toLowerCase().contains(q)
+                    || opt.titleEn.toLowerCase().contains(q)) {
+                out.add(opt);
+            }
+        }
+        return out;
     }
 
     static void insertCleanMention(Activity activity, EditText composer,

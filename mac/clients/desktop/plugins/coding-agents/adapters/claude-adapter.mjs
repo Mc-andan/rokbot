@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
@@ -85,6 +86,46 @@ export async function detectClaude({
     available: Boolean(executable),
     executable: executable ?? null,
   };
+}
+
+/**
+ * Read local Claude Code CLI configuration (`~/.claude/settings.json`) plus official CLI aliases.
+ */
+export async function discoverClaudeModels({
+  home = homedir(),
+  env = process.env,
+  readFileImpl = readFile,
+} = {}) {
+  let defaultModel = '';
+  const configDir = typeof env?.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
+    ? env.CLAUDE_CONFIG_DIR.trim()
+    : (home ? path.join(home, '.claude') : '');
+  if (configDir) {
+    try {
+      const raw = JSON.parse(await readFileImpl(path.join(configDir, 'settings.json'), 'utf8'));
+      if (typeof raw?.model === 'string' && raw.model.trim()) {
+        defaultModel = raw.model.trim();
+      }
+    } catch {}
+  }
+
+  const models = [];
+  const seen = new Set();
+  if (defaultModel) {
+    seen.add(defaultModel);
+    models.push({ id: defaultModel, name: `${defaultModel} (CLI 默认)`, isDefault: true });
+  }
+  for (const alias of [
+    { id: 'opus', name: 'Opus (Claude CLI Alias)' },
+    { id: 'sonnet', name: 'Sonnet (Claude CLI Alias)' },
+    { id: 'haiku', name: 'Haiku (Claude CLI Alias)' },
+  ]) {
+    if (!seen.has(alias.id)) {
+      seen.add(alias.id);
+      models.push(alias);
+    }
+  }
+  return { models, defaultModel };
 }
 
 function serializeToolOutput(content) {
@@ -213,11 +254,17 @@ export function createClaudeSessionAdapter({
           let allowed = false;
           if (typeof onApprovalRequest === 'function') {
             try {
+              const rawInput = req.input && typeof req.input === 'object' ? req.input : {};
+              const command = String(rawInput.command ?? rawInput.cmd ?? '').trim();
+              const filePath = String(rawInput.file_path ?? rawInput.path ?? '').trim();
               const result = await onApprovalRequest({
                 id: String(msg.request_id ?? ''),
                 kind: req.subtype ?? 'permission',
                 title: req.tool_name ? `Approve ${req.tool_name}` : 'Approve tool action',
-                detail: JSON.stringify(req.input ?? req),
+                detail: command || filePath || JSON.stringify(req.input ?? req),
+                ...(command ? { command } : {}),
+                ...(filePath ? { filePath } : {}),
+                rawInput,
                 rawParams: msg,
               });
               const decision = typeof result === 'string' ? result : result?.decision;

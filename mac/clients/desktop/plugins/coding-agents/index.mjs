@@ -10,18 +10,21 @@ import {
   ANTIGRAVITY_APP,
   createAntigravitySessionAdapter,
   detectAntigravity,
+  discoverAntigravityModels,
   findAntigravity,
 } from './adapters/antigravity-adapter.mjs';
 import {
   CLAUDE_APP,
   createClaudeSessionAdapter,
   detectClaude,
+  discoverClaudeModels,
   findClaude,
 } from './adapters/claude-adapter.mjs';
 import {
   CODEX_APP,
   createCodexSessionAdapter,
   detectCodex,
+  discoverCodexModels,
   findCodex,
 } from './adapters/codex-adapter.mjs';
 import {
@@ -66,6 +69,7 @@ const PLUGIN_DESCRIPTOR = Object.freeze({
   icon: 'terminal',
   category: 'development',
   experimental: true,
+  defaultEnabled: false,
   slot: 'coding-agent',
   priority: 100,
   platforms: Object.freeze(['darwin', 'win32', 'linux']),
@@ -508,7 +512,7 @@ export function createCodingAgentsPlugin(options = {}) {
     if (cachedEngines && !refresh) return cachedEngines;
 
     const overrides = options.engines ?? {};
-    const [antigravity, claude, codex] = await Promise.all([
+    const [rawAgy, rawClaude, rawCodex] = await Promise.all([
       overrides.antigravity?.executable
         ? Promise.resolve({
             id: 'antigravity',
@@ -537,6 +541,42 @@ export function createCodingAgentsPlugin(options = {}) {
           })
         : detectCodex({ env, home, platform, findExecutable: finders.codex }),
     ]);
+
+    const prev = cachedEngines ?? {};
+    const skipCliProbe = options.discoverModels === false;
+    const [agyModels, claudeModels, codexModels] = await Promise.all([
+      Array.isArray(overrides.antigravity?.models)
+        ? Promise.resolve({ models: overrides.antigravity.models, defaultModel: overrides.antigravity.defaultModel || '' })
+        : (skipCliProbe || overrides.antigravity?.executable || !rawAgy.available
+            ? Promise.resolve({ models: prev.antigravity?.models ?? [], defaultModel: prev.antigravity?.defaultModel ?? '' })
+            : discoverAntigravityModels({ executable: rawAgy.executable, env, force: refresh })),
+      Array.isArray(overrides.claude?.models)
+        ? Promise.resolve({ models: overrides.claude.models, defaultModel: overrides.claude.defaultModel || '' })
+        : (skipCliProbe
+            ? Promise.resolve({ models: prev.claude?.models ?? [], defaultModel: prev.claude?.defaultModel ?? '' })
+            : discoverClaudeModels({ home, env })),
+      Array.isArray(overrides.codex?.models)
+        ? Promise.resolve({ models: overrides.codex.models, defaultModel: overrides.codex.defaultModel || '' })
+        : (skipCliProbe
+            ? Promise.resolve({ models: prev.codex?.models ?? [], defaultModel: prev.codex?.defaultModel ?? '' })
+            : discoverCodexModels({ home, env })),
+    ]);
+
+    const antigravity = {
+      ...rawAgy,
+      models: agyModels.models,
+      ...(agyModels.defaultModel ? { defaultModel: agyModels.defaultModel } : {}),
+    };
+    const claude = {
+      ...rawClaude,
+      models: claudeModels.models,
+      ...(claudeModels.defaultModel ? { defaultModel: claudeModels.defaultModel } : {}),
+    };
+    const codex = {
+      ...rawCodex,
+      models: codexModels.models,
+      ...(codexModels.defaultModel ? { defaultModel: codexModels.defaultModel } : {}),
+    };
 
     cachedEngines = { antigravity, claude, codex };
     if (refresh) emitEventFn('engines.updated', cachedEngines);
@@ -731,6 +771,18 @@ export function createCodingAgentsPlugin(options = {}) {
         session.externalSessionId = event.externalSessionId;
       }
 
+      if (event.type === 'models_discovered' && event.engine && cachedEngines?.[event.engine]) {
+        const cur = cachedEngines[event.engine];
+        if (Array.isArray(event.models) && event.models.length > 0) {
+          cur.models = event.models;
+        }
+        if (event.currentModelId) {
+          cur.defaultModel = event.currentModelId;
+        }
+        emitEventFn('engines.updated', cachedEngines);
+        return;
+      }
+
       if (event.type === 'turn_started') {
         session.status = 'running';
         session.error = null;
@@ -822,6 +874,10 @@ export function createCodingAgentsPlugin(options = {}) {
         kind: req.kind ?? 'permission',
         title: req.title ?? 'Approve action',
         detail: req.detail ?? '',
+        ...(req.command ? { command: req.command } : {}),
+        ...(req.cwd ? { cwd: req.cwd } : {}),
+        ...(req.filePath ? { filePath: req.filePath } : {}),
+        ...(req.rawInput && typeof req.rawInput === 'object' ? { rawInput: req.rawInput } : {}),
         options: req.options ?? null,
       };
       session.status = 'needs_approval';
@@ -832,6 +888,8 @@ export function createCodingAgentsPlugin(options = {}) {
         kind: approval.kind,
         title: approval.title,
         detail: approval.detail,
+        ...(approval.command ? { command: approval.command } : {}),
+        ...(approval.filePath ? { filePath: approval.filePath } : {}),
       });
       notifyImmediate(session, { type: 'approval_requested', approval });
 
@@ -1287,6 +1345,17 @@ export function createCodingAgentsPlugin(options = {}) {
       if (command === 'engines' || command === 'engines.list') {
         const engines = await detectAllEngines({ refresh: Boolean(args?.refresh) });
         return { engines };
+      }
+      if (command === 'models.list') {
+        const engines = await detectAllEngines({ refresh: Boolean(args?.refresh) });
+        const modelsByEngine = {};
+        for (const [k, eng] of Object.entries(engines)) {
+          modelsByEngine[k] = {
+            models: Array.isArray(eng?.models) ? eng.models : [],
+            defaultModel: eng?.defaultModel ?? '',
+          };
+        }
+        return { engines, modelsByEngine };
       }
       if (command === 'sessions.list') {
         let list = [...sessions.values()];

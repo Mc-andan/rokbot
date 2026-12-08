@@ -26,16 +26,20 @@ import {
 import {
   createCodexSessionAdapter,
   detectCodex,
+  discoverCodexModels,
 } from '../clients/desktop/plugins/coding-agents/adapters/codex-adapter.mjs';
 import {
   createClaudeSessionAdapter,
   detectClaude,
+  discoverClaudeModels,
   findClaude,
 } from '../clients/desktop/plugins/coding-agents/adapters/claude-adapter.mjs';
 import {
   createAntigravitySessionAdapter,
   detectAntigravity,
+  discoverAntigravityModels,
   findAntigravity,
+  parseAntigravityModelsOutput,
 } from '../clients/desktop/plugins/coding-agents/adapters/antigravity-adapter.mjs';
 import {
   CODING_AGENTS_PLUGIN_ID,
@@ -1205,6 +1209,69 @@ test('coding-agents files.attach writes attachment inside session folder and Ant
       dataBase64: Buffer.alloc(1600 * 1024).toString('base64'),
     }));
 
+    await plugin.close();
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('coding-agents defaults to disabled and discovers real local CLI models', async () => {
+  const { createCodingAgentsPlugin } = await import('../clients/desktop/plugins/coding-agents/index.mjs');
+  const tmp = await mkdtemp(path.join(tmpdir(), 'rokbot-models-disc-'));
+  try {
+    // 1. parseAntigravityModelsOutput handles spinner frames + spacing
+    const rawAgy = '\r⠋ Fetching available models...\r⠙ Fetching available models...\ngemini-4-neon-high             Gemini 4 Neon (High)\nclaude-opus-5-5-high           Claude Opus 5.5 (High)\n';
+    assert.deepEqual(parseAntigravityModelsOutput(rawAgy), [
+      { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+    ]);
+
+    const agyRes = await discoverAntigravityModels({
+      executable: '/usr/local/bin/agy',
+      execFileImpl: async () => ({ stdout: rawAgy }),
+    });
+    assert.equal(agyRes.defaultModel, 'gemini-4-neon-high');
+    assert.equal(agyRes.models.length, 2);
+
+    // 2. discoverClaudeModels reads ~/.claude/settings.json
+    const claudeDir = path.join(tmp, '.claude');
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(path.join(claudeDir, 'settings.json'), JSON.stringify({ model: 'claude-opus-5-5' }));
+    const claudeRes = await discoverClaudeModels({ home: tmp, env: {} });
+    assert.equal(claudeRes.defaultModel, 'claude-opus-5-5');
+    assert.equal(claudeRes.models[0].id, 'claude-opus-5-5');
+    assert.ok(claudeRes.models.some(m => m.id === 'sonnet'));
+
+    // 3. discoverCodexModels reads ~/.codex/config.toml & models_cache.json
+    const codexDir = path.join(tmp, '.codex');
+    await mkdir(codexDir, { recursive: true });
+    await writeFile(path.join(codexDir, 'config.toml'), 'model = "gpt-5.3-codex"\n');
+    await writeFile(path.join(codexDir, 'models_cache.json'), JSON.stringify({
+      models: [{ slug: 'gpt-5.4', display_name: 'GPT-5.4' }],
+    }));
+    const codexRes = await discoverCodexModels({ home: tmp, env: {} });
+    assert.equal(codexRes.defaultModel, 'gpt-5.3-codex');
+    assert.deepEqual(codexRes.models.map(m => m.id), ['gpt-5.3-codex', 'gpt-5.4']);
+
+    // 4. coding-agents descriptor has defaultEnabled: false and models.list returns live catalogs
+    const plugin = createCodingAgentsPlugin({
+      profile: tmp,
+      config: { server: 'http://127.0.0.1:0' },
+      decideLocalUse: async () => ({ kind: 'allow' }),
+      home: tmp,
+      engines: {
+        antigravity: { executable: '/mock/agy', models: agyRes.models, defaultModel: agyRes.defaultModel },
+        claude: { executable: '/mock/claude', models: claudeRes.models, defaultModel: claudeRes.defaultModel },
+        codex: { executable: '/mock/codex', models: codexRes.models, defaultModel: codexRes.defaultModel },
+      },
+    });
+    assert.equal(plugin.defaultEnabled, false);
+    assert.equal(plugin.descriptor.defaultEnabled, false);
+    await plugin.init();
+    const listed = await plugin.handleCommand('models.list', {});
+    assert.equal(listed.modelsByEngine.antigravity.defaultModel, 'gemini-4-neon-high');
+    assert.equal(listed.modelsByEngine.claude.models[0].id, 'claude-opus-5-5');
+    assert.equal(listed.modelsByEngine.codex.models[1].id, 'gpt-5.4');
     await plugin.close();
   } finally {
     await rm(tmp, { recursive: true, force: true });

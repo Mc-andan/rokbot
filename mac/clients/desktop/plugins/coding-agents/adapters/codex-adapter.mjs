@@ -1,5 +1,7 @@
 import { CodexProcess, findCodex as findRawCodex } from '../../../codex-process.mjs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import path from 'node:path';
 import { collectVersionManagerBinDirs, enrichAdapterEnv, normalizePermissionMode } from './base.mjs';
 
 export function findCodex({ env = process.env, home = homedir(), platform = process.platform } = {}) {
@@ -30,6 +32,48 @@ export async function detectCodex({
     available: Boolean(executable),
     executable: executable ?? null,
   };
+}
+
+/**
+ * Read local Codex CLI configuration (`~/.codex/config.toml` & `models_cache.json`).
+ */
+export async function discoverCodexModels({
+  home = homedir(),
+  env = process.env,
+  readFileImpl = readFile,
+} = {}) {
+  const codexHome = typeof env?.CODEX_HOME === 'string' && env.CODEX_HOME.trim()
+    ? env.CODEX_HOME.trim()
+    : (home ? path.join(home, '.codex') : '');
+  let defaultModel = '';
+  const models = [];
+  const seen = new Set();
+
+  if (codexHome) {
+    try {
+      const toml = await readFileImpl(path.join(codexHome, 'config.toml'), 'utf8');
+      const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(String(toml ?? ''));
+      if (m?.[1]?.trim()) {
+        defaultModel = m[1].trim();
+        seen.add(defaultModel);
+        models.push({ id: defaultModel, name: `${defaultModel} (CLI 默认)`, isDefault: true });
+      }
+    } catch {}
+
+    try {
+      const cache = JSON.parse(await readFileImpl(path.join(codexHome, 'models_cache.json'), 'utf8'));
+      const list = Array.isArray(cache) ? cache : (Array.isArray(cache?.models) ? cache.models : []);
+      for (const entry of list) {
+        const id = String(typeof entry === 'string' ? entry : (entry?.slug ?? entry?.id ?? entry?.model ?? '')).trim();
+        const name = String(typeof entry === 'string' ? entry : (entry?.display_name ?? entry?.name ?? id)).trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        models.push({ id, name: name || id });
+      }
+    } catch {}
+  }
+
+  return { models, defaultModel };
 }
 
 function mapPermissionConfig(permissionMode, cwd) {
@@ -224,9 +268,15 @@ export function createCodexSessionAdapter({
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
       const kind = method === 'item/fileChange/requestApproval' ? 'file_change' : 'command';
       const title = kind === 'file_change' ? 'Approve file changes' : 'Approve command execution';
+      const commandText = kind === 'command'
+        ? (Array.isArray(params.command) ? params.command.join(' ') : String(params.command ?? '').trim())
+        : '';
+      const filePath = kind === 'file_change' && Array.isArray(params.changes) && params.changes[0]?.path
+        ? String(params.changes[0].path)
+        : '';
       const detail = kind === 'file_change'
         ? (params.reason ?? JSON.stringify(params.changes ?? params))
-        : (Array.isArray(params.command) ? params.command.join(' ') : String(params.command ?? params.reason ?? ''));
+        : (commandText || String(params.reason ?? ''));
       let decision = 'decline';
       if (typeof onApprovalRequest === 'function') {
         try {
@@ -235,6 +285,10 @@ export function createCodexSessionAdapter({
             kind,
             title,
             detail,
+            ...(commandText ? { command: commandText } : {}),
+            ...(filePath ? { filePath } : {}),
+            ...(params.cwd ? { cwd: String(params.cwd) } : {}),
+            rawInput: params,
             rawParams: params,
           });
           const raw = typeof result === 'string' ? result : result?.decision;

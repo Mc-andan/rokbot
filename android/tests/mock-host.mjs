@@ -279,9 +279,35 @@ export class MockHostServer {
             running: true,
             hasUi: true,
             engines: {
-              antigravity: { available: true, version: '2.0' },
-              claude: { available: true, version: '1.0' },
-              codex: { available: true, version: '0.9' },
+              antigravity: {
+                available: true,
+                version: '2.0',
+                defaultModel: 'gemini-4-neon-high',
+                models: [
+                  { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                  { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+                  { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+                ],
+              },
+              claude: {
+                available: true,
+                version: '1.0',
+                defaultModel: 'claude-opus-5-5',
+                models: [
+                  { id: 'claude-opus-5-5', name: 'claude-opus-5-5' },
+                  { id: 'sonnet', name: 'Sonnet (alias)' },
+                  { id: 'opus', name: 'Opus (alias)' },
+                ],
+              },
+              codex: {
+                available: true,
+                version: '0.9',
+                defaultModel: 'gpt-5.3-codex',
+                models: [
+                  { id: 'gpt-5.3-codex', name: 'gpt-5.3-codex' },
+                  { id: 'gpt-5.4', name: 'GPT-5.4' },
+                ],
+              },
             },
           },
           {
@@ -307,8 +333,8 @@ export class MockHostServer {
         {
           id: 'sess-e2e-1',
           machineId: 'mac-studio-e2e',
-          engine: 'claude',
-          status: 'idle',
+          engine: 'antigravity',
+          status: 'needs_approval',
           repoName: 'rokbot',
           repoDir: '/Users/dev/rokbot',
           branch: 'feat/android-plugins',
@@ -318,13 +344,31 @@ export class MockHostServer {
           updatedAt: now,
           events: [
             { id: 'ev-1', type: 'user_message', text: '验证安卓端 Orca 编码工作台与 Tailcat 远程接入', createdAt: now - 30000 },
-            { id: 'ev-2', type: 'assistant_message', text: '已完成插件路由与回环代理校验，支持行级 Diff 审查与工作区切换。', createdAt: now - 10000 },
+            { id: 'ev-t1', type: 'tool_call', toolName: 'Read', title: 'runtime/local-tool-permission.ts', status: 'completed', input: { file_path: 'runtime/local-tool-permission.ts' }, createdAt: now - 25000 },
+            { id: 'ev-t2', type: 'tool_call', toolName: 'Read', title: 'desktop/local-policy.ts', status: 'completed', input: { file_path: 'desktop/local-policy.ts' }, createdAt: now - 20000 },
+            { id: 'ev-t3', type: 'tool_call', toolName: 'Edit', title: 'runtime/auto-approve.ts', status: 'completed', input: { file_path: 'runtime/auto-approve.ts' }, createdAt: now - 15000 },
+            { id: 'ev-2', type: 'assistant_message', engine: 'antigravity', text: '已完成插件路由与回环代理校验，支持结构化审批与模型自动发现。', createdAt: now - 10000 },
           ],
           timeline: [
             { id: 'ev-1', type: 'user_message', text: '验证安卓端 Orca 编码工作台与 Tailcat 远程接入', createdAt: now - 30000 },
-            { id: 'ev-2', type: 'assistant_message', text: '已完成插件路由与回环代理校验，支持行级 Diff 审查与工作区切换。', createdAt: now - 10000 },
+            { id: 'ev-t1', type: 'tool_call', toolName: 'Read', title: 'runtime/local-tool-permission.ts', status: 'completed', input: { file_path: 'runtime/local-tool-permission.ts' }, createdAt: now - 25000 },
+            { id: 'ev-t2', type: 'tool_call', toolName: 'Read', title: 'desktop/local-policy.ts', status: 'completed', input: { file_path: 'desktop/local-policy.ts' }, createdAt: now - 20000 },
+            { id: 'ev-t3', type: 'tool_call', toolName: 'Edit', title: 'runtime/auto-approve.ts', status: 'completed', input: { file_path: 'runtime/auto-approve.ts' }, createdAt: now - 15000 },
+            { id: 'ev-2', type: 'assistant_message', engine: 'antigravity', text: '已完成插件路由与回环代理校验，支持结构化审批与模型自动发现。', createdAt: now - 10000 },
           ],
-          pendingApprovals: [],
+          pendingApprovals: [
+            {
+              id: 'appr-e2e-1',
+              toolName: 'Run Command',
+              title: 'Run Command',
+              command: 'git grep -n -E "local-tool-permission|requiresApproval" host mac',
+              cwd: '/Users/dev/rokbot',
+              input: {
+                CommandLine: 'git grep -n -E "local-tool-permission|requiresApproval" host mac',
+                Cwd: '/Users/dev/rokbot',
+              },
+            },
+          ],
           pendingQuestions: [],
         },
       ],
@@ -389,14 +433,17 @@ export class MockHostServer {
         size: 128,
       };
     }
-    if (command === 'engines') {
-      return {
-        engines: {
-          antigravity: { available: true, version: '2.0' },
-          claude: { available: true, version: '1.0' },
-          codex: { available: true, version: '0.9' },
-        },
+    if (command === 'engines' || command === 'models.list') {
+      const m = this.pluginMachines.find(x => x.machineId === machineId) || this.pluginMachines[0];
+      const engines = m?.plugins?.find(p => p.id === 'coding-agents')?.engines || {
+        antigravity: { available: true, version: '2.0', defaultModel: 'gemini-4-neon-high', models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] },
+        claude: { available: true, version: '1.0', defaultModel: 'claude-opus-5-5', models: [{ id: 'claude-opus-5-5', name: 'claude-opus-5-5' }] },
+        codex: { available: true, version: '0.9', defaultModel: 'gpt-5.3-codex', models: [{ id: 'gpt-5.3-codex', name: 'gpt-5.3-codex' }] },
       };
+      if (command === 'models.list') {
+        return { modelsByEngine: engines };
+      }
+      return { engines };
     }
     if (command === 'repos.list') {
       return { repos: this.pluginRepos };

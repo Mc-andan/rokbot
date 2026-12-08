@@ -152,6 +152,7 @@ export function createClaudeSessionAdapter({
   cwd,
   permissionMode = 'default',
   model,
+  effort,
   onEvent = () => {},
   onApprovalRequest,
   spawnImpl = spawn,
@@ -191,6 +192,7 @@ export function createClaudeSessionAdapter({
 
       const effectiveSessionId = opts.externalSessionId ?? externalSessionId;
       const effectiveModel = opts.model ?? model;
+      const effectiveEffort = String(opts.effort ?? effort ?? '').trim().toLowerCase();
       const effectivePermMode = normalizePermissionMode(opts.permissionMode ?? permissionMode);
 
       const args = [
@@ -204,6 +206,7 @@ export function createClaudeSessionAdapter({
       ];
       if (effectiveSessionId) args.push('--resume', effectiveSessionId);
       if (effectiveModel) args.push('--model', effectiveModel);
+      if (/^(low|medium|high|max)$/.test(effectiveEffort)) args.push('--effort', effectiveEffort);
 
       const child = spawnImpl(executable, args, {
         cwd,
@@ -299,6 +302,21 @@ export function createClaudeSessionAdapter({
             if (msg.session_id) externalSessionId = msg.session_id;
 
             if (msg.type === 'system' && msg.subtype === 'init') {
+              if (Array.isArray(msg.slash_commands) || Array.isArray(msg.mcp_servers)) {
+                const commands = Array.isArray(msg.slash_commands)
+                  ? msg.slash_commands
+                      .map(c => (typeof c === 'string'
+                        ? { name: c.startsWith('/') ? c : `/${c}`, description: '' }
+                        : { name: String(c?.name || '').startsWith('/') ? String(c.name) : `/${String(c?.name || '')}`, description: String(c?.description || '') }))
+                      .filter(c => c.name.length > 1)
+                  : [];
+                const mcpServers = Array.isArray(msg.mcp_servers)
+                  ? msg.mcp_servers.map(s => String(typeof s === 'string' ? s : (s?.name || '')).trim()).filter(Boolean)
+                  : [];
+                if (commands.length > 0 || mcpServers.length > 0) {
+                  emit({ type: 'commands_discovered', engine: 'claude', commands, mcpServers });
+                }
+              }
               emit({
                 type: 'turn_started',
                 externalSessionId,

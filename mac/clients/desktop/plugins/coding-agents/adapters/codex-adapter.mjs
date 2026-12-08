@@ -46,6 +46,7 @@ export async function discoverCodexModels({
     ? env.CODEX_HOME.trim()
     : (home ? path.join(home, '.codex') : '');
   let defaultModel = '';
+  let defaultEffort = '';
   const models = [];
   const seen = new Set();
 
@@ -57,6 +58,10 @@ export async function discoverCodexModels({
         defaultModel = m[1].trim();
         seen.add(defaultModel);
         models.push({ id: defaultModel, name: `${defaultModel} (CLI 默认)`, isDefault: true });
+      }
+      const eff = /^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m.exec(String(toml ?? ''));
+      if (eff?.[1]?.trim()) {
+        defaultEffort = eff[1].trim().toLowerCase();
       }
     } catch {}
 
@@ -73,7 +78,7 @@ export async function discoverCodexModels({
     } catch {}
   }
 
-  return { models, defaultModel };
+  return { models, defaultModel, ...(defaultEffort ? { defaultEffort } : {}) };
 }
 
 function mapPermissionConfig(permissionMode, cwd) {
@@ -124,6 +129,7 @@ export function createCodexSessionAdapter({
   cwd,
   permissionMode = 'default',
   model,
+  effort,
   onEvent = () => {},
   onApprovalRequest,
   onInputRequest,
@@ -382,6 +388,7 @@ export function createCodexSessionAdapter({
       const client = await ensureConnected();
 
       const effectiveModel = opts.model ?? model;
+      const effectiveEffort = String(opts.effort ?? effort ?? '').trim().toLowerCase();
       const permConfig = mapPermissionConfig(opts.permissionMode ?? permissionMode, cwd);
       const requestedSessionId = opts.externalSessionId ?? threadId;
 
@@ -422,6 +429,7 @@ export function createCodexSessionAdapter({
           approvalPolicy: permConfig.approvalPolicy,
           sandboxPolicy: permConfig.sandboxPolicy,
           ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(/^(low|medium|high|xhigh|minimal)$/.test(effectiveEffort) ? { effort: effectiveEffort } : {}),
         });
         if (activeTurn && turnStarted?.turn?.id) {
           activeTurn.turnId = turnStarted.turn.id;

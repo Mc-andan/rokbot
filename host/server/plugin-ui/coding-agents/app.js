@@ -57,6 +57,9 @@ function createSvgIcon(name, size = 14, className = '') {
     add('line', { x1: 10.2, y1: 10.2, x2: 13.5, y2: 13.5 });
   } else if (name === 'sparkles') {
     add('path', { d: 'M8 2.2 9.1 5.9 12.8 7 9.1 8.1 8 11.8 6.9 8.1 3.2 7 6.9 5.9z' });
+  } else if (name === 'code') {
+    add('polyline', { points: '5.5 4.5 2 8 5.5 11.5' });
+    add('polyline', { points: '10.5 4.5 14 8 10.5 11.5' });
   } else if (name === 'layers') {
     add('polygon', { points: '8 2 14 5.2 8 8.4 2 5.2 8 2' });
     add('polyline', { points: '2 8.2 8 11.4 14 8.2' });
@@ -486,6 +489,7 @@ const state = {
   machines: [],
   selectedMachineId: null,
   enginesByMachine: new Map(),
+  toolsByKey: new Map(),
   reposByMachine: new Map(),
   sessionsByMachine: new Map(),
   openTabIds: [],
@@ -675,6 +679,8 @@ function normalizeEngine(item) {
     }
   }
   const defaultModel = typeof item?.defaultModel === 'string' ? item.defaultModel.trim() : '';
+  const defaultEffort = typeof item?.defaultEffort === 'string' ? item.defaultEffort.trim().toLowerCase() : '';
+  const tools = item?.tools && typeof item.tools === 'object' ? item.tools : null;
   return {
     id: meta.id,
     short: meta.short,
@@ -683,6 +689,8 @@ function normalizeEngine(item) {
     version: item?.version || null,
     models,
     defaultModel,
+    defaultEffort,
+    tools,
   };
 }
 
@@ -930,12 +938,13 @@ function makeStatusDotClass(status) {
 
 // --- Custom Pickers, Model/Engine Sheet, File Attachments & @ / Tools (Zero Native Selects) ---
 function getComposerConfig(session) {
-  if (!session) return { engine: 'antigravity', model: '', permissionMode: 'acceptEdits' };
+  if (!session) return { engine: 'antigravity', model: '', effort: '', permissionMode: 'acceptEdits' };
   let cfg = state.composerConfigBySession.get(session.id);
   if (!cfg) {
     cfg = {
       engine: String(session.engine || 'claude').toLowerCase(),
       model: session.model || '',
+      effort: session.effort || '',
       permissionMode: session.permissionMode || 'acceptEdits',
     };
     state.composerConfigBySession.set(session.id, cfg);
@@ -945,8 +954,95 @@ function getComposerConfig(session) {
 
 function setComposerConfig(sessionId, patch) {
   if (!sessionId) return;
-  const cur = state.composerConfigBySession.get(sessionId) || { engine: 'claude', model: '', permissionMode: 'acceptEdits' };
+  const cur = state.composerConfigBySession.get(sessionId) || { engine: 'claude', model: '', effort: '', permissionMode: 'acceptEdits' };
   state.composerConfigBySession.set(sessionId, { ...cur, ...patch });
+}
+
+function parseModelDisplayParts(entry) {
+  const rawName = String(entry?.zh || entry?.en || entry?.name || entry?.id || '').trim();
+  const id = String(entry?.id || '').trim();
+  if (!id) return { family: rawName, variant: '', id: '' };
+  const m = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(rawName);
+  if (m) {
+    return { family: m[1].trim(), variant: m[2].trim(), id };
+  }
+  return { family: rawName, variant: '', id };
+}
+
+function groupModelsByFamily(models = [], defaultModelId = '') {
+  const groups = [];
+  const byFamily = new Map();
+  for (const entry of models) {
+    if (!entry?.id) continue;
+    const parts = parseModelDisplayParts(entry);
+    let grp = byFamily.get(parts.family);
+    if (!grp) {
+      grp = { family: parts.family, variants: [], hasDefault: false };
+      byFamily.set(parts.family, grp);
+      groups.push(grp);
+    }
+    const isDef = Boolean(defaultModelId && entry.id === defaultModelId) || Boolean(entry.isLiveDefault);
+    if (isDef) grp.hasDefault = true;
+    grp.variants.push({
+      id: entry.id,
+      name: entry.zh || entry.name || entry.id,
+      variant: parts.variant || entry.id,
+      isDefault: isDef,
+      desc: entry.descEn || entry.description || entry.id,
+    });
+  }
+  return groups;
+}
+
+const DEFAULT_ENGINE_TOOLS = {
+  antigravity: {
+    commands: [],
+    skills: [],
+    mcpServers: [],
+    capabilities: { groupModelsByFamily: true, supportsEffort: false, effortLevels: [], modes: ['default', 'acceptEdits', 'plan'] },
+  },
+  claude: {
+    commands: [],
+    skills: [],
+    mcpServers: [],
+    capabilities: { groupModelsByFamily: false, supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'max'], modes: ['default', 'acceptEdits', 'plan'] },
+  },
+  codex: {
+    commands: [],
+    skills: [],
+    mcpServers: [],
+    capabilities: { groupModelsByFamily: false, supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh'], modes: ['default', 'acceptEdits', 'plan'] },
+  },
+};
+
+function getToolsForEngine(engineId, session = getSelectedSession(), machineId = state.selectedMachineId) {
+  const key = String(engineId || 'claude').toLowerCase();
+  const sessKey = `${machineId || ''}:${session?.id || ''}:${key}`;
+  const cached = state.toolsByKey.get(sessKey);
+  if (cached) return cached;
+  const eng = getEngines(machineId).map(normalizeEngine).find(e => e.id === key);
+  if (eng?.tools) return eng.tools;
+  return DEFAULT_ENGINE_TOOLS[key] || DEFAULT_ENGINE_TOOLS.claude;
+}
+
+async function loadEngineTools(machineId, engineId, session) {
+  if (!machineId || !engineId) return null;
+  const key = String(engineId).toLowerCase();
+  const sessKey = `${machineId}:${session?.id || ''}:${key}`;
+  if (state.toolsByKey.has(sessKey)) return state.toolsByKey.get(sessKey);
+  state.toolsByKey.set(sessKey, getToolsForEngine(key, session, machineId));
+  try {
+    const res = await sendCommand(machineId, 'tools.list', {
+      engine: key,
+      ...(session?.id ? { sessionId: session.id } : {}),
+      ...(session?.cwd ? { cwd: session.cwd } : {}),
+    });
+    if (res?.tools) {
+      state.toolsByKey.set(sessKey, res.tools);
+      return res.tools;
+    }
+  } catch {}
+  return state.toolsByKey.get(sessKey);
 }
 
 function getModelsForEngine(engineId, machineId = state.selectedMachineId) {
@@ -1004,17 +1100,22 @@ function findModelLabel(engine, modelId, machineId = state.selectedMachineId) {
 
 function formatModelPillLabel(cfg) {
   const engName = ENGINE_META[cfg.engine]?.name || cfg.engine || 'Agent';
+  const engineObj = getEngines(state.selectedMachineId).map(normalizeEngine).find(e => e.id === String(cfg.engine || '').toLowerCase());
+  const effTag = cfg.effort ? ` · ${cfg.effort[0].toUpperCase()}${cfg.effort.slice(1)}` : '';
   if (!cfg.model) {
-    const engineObj = getEngines(state.selectedMachineId).map(normalizeEngine).find(e => e.id === String(cfg.engine || '').toLowerCase());
     const defId = engineObj?.defaultModel;
     if (defId) {
       const defModel = (engineObj.models || []).find(m => m.id === defId);
-      const shortDef = defModel?.name || defId;
-      return `${engName} · ${shortDef}`;
+      const parts = parseModelDisplayParts({ id: defId, name: defModel?.name || defId });
+      const shortModel = parts.variant ? `${parts.family} · ${parts.variant}` : parts.family;
+      return `${engName} · ${shortModel}${effTag}`;
     }
-    return `${engName} · ${state.lang === 'zh' ? '默认' : 'Auto'}`;
+    return `${engName} · ${state.lang === 'zh' ? '默认' : 'Auto'}${effTag}`;
   }
-  return `${engName} · ${findModelLabel(cfg.engine, cfg.model)}`;
+  const foundName = findModelLabel(cfg.engine, cfg.model);
+  const parts = parseModelDisplayParts({ id: cfg.model, name: foundName });
+  const shortModel = parts.variant ? `${parts.family} · ${parts.variant}` : parts.family;
+  return `${engName} · ${shortModel}${effTag}`;
 }
 
 async function refreshEngineModels(machineId = state.selectedMachineId) {
@@ -1139,13 +1240,21 @@ function openEngineModelSheet(anchorEl) {
 
   let modelQuery = '';
   let refreshingModels = false;
+  let expandedFamily = null;
+  void loadEngineTools(state.selectedMachineId, cfg.engine, session).then(() => {
+    if (!els.pickerRoot.hidden) renderSheet();
+  });
 
   const renderSheet = () => {
     panel.replaceChildren();
+    const handle = document.createElement('div');
+    handle.className = 'orca-sheet-handle';
+    panel.appendChild(handle);
+
     const head = document.createElement('div');
     head.className = 'orca-picker-head';
     const titleEl = document.createElement('span');
-    titleEl.textContent = state.lang === 'zh' ? '选择引擎、模型与权限' : 'Engine, Model & Mode';
+    titleEl.textContent = state.lang === 'zh' ? 'Model' : 'Model';
     const headActions = document.createElement('div');
     headActions.className = 'orca-sheet-head-actions';
     const refreshBtn = document.createElement('button');
@@ -1154,11 +1263,13 @@ function openEngineModelSheet(anchorEl) {
     refreshBtn.disabled = refreshingModels;
     refreshBtn.textContent = refreshingModels
       ? (state.lang === 'zh' ? '扫描中...' : 'Scanning...')
-      : (state.lang === 'zh' ? '刷新模型' : 'Refresh');
+      : (state.lang === 'zh' ? '刷新' : 'Refresh');
     refreshBtn.addEventListener('click', async () => {
       refreshingModels = true;
       renderSheet();
       await refreshEngineModels(state.selectedMachineId);
+      state.toolsByKey.delete(`${state.selectedMachineId || ''}:${session.id}:${cfg.engine}`);
+      await loadEngineTools(state.selectedMachineId, cfg.engine, session);
       refreshingModels = false;
       renderSheet();
     });
@@ -1171,13 +1282,8 @@ function openEngineModelSheet(anchorEl) {
     head.append(titleEl, headActions);
     panel.appendChild(head);
 
-    const engLbl = document.createElement('div');
-    engLbl.className = 'orca-sheet-section-lbl';
-    engLbl.textContent = state.lang === 'zh' ? '编码引擎' : 'Engine';
-    panel.appendChild(engLbl);
-
     const engSeg = document.createElement('div');
-    engSeg.className = 'orca-segmented';
+    engSeg.className = 'orca-segmented orca-sheet-eng-seg';
     for (const eng of ['antigravity', 'claude', 'codex']) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -1186,9 +1292,13 @@ function openEngineModelSheet(anchorEl) {
       b.addEventListener('click', () => {
         cfg.engine = eng;
         modelQuery = '';
+        expandedFamily = null;
         const catalog = getModelsForEngine(eng);
         if (cfg.model && catalog.length > 1 && !catalog.some(m => m.id === cfg.model)) cfg.model = '';
-        setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model });
+        setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, effort: cfg.effort });
+        void loadEngineTools(state.selectedMachineId, eng, session).then(() => {
+          if (!els.pickerRoot.hidden) renderSheet();
+        });
         renderAgentPane();
         renderSheet();
       });
@@ -1197,18 +1307,16 @@ function openEngineModelSheet(anchorEl) {
     panel.appendChild(engSeg);
 
     const catalog = getModelsForEngine(cfg.engine);
-    const modLbl = document.createElement('div');
-    modLbl.className = 'orca-sheet-section-lbl';
-    modLbl.textContent = state.lang === 'zh'
-      ? `模型选择 (${Math.max(0, catalog.length - 1)} 可用)`
-      : `Model (${Math.max(0, catalog.length - 1)} discovered)`;
-    panel.appendChild(modLbl);
+    const engineRec = getEngines(state.selectedMachineId).map(normalizeEngine).find(e => e.id === cfg.engine);
+    const cliTools = getToolsForEngine(cfg.engine, session, state.selectedMachineId);
+    const caps = cliTools?.capabilities || DEFAULT_ENGINE_TOOLS[cfg.engine]?.capabilities || {};
+    const useGroupedFamilies = Boolean(caps.groupModelsByFamily) && catalog.length > 1;
 
-    if (catalog.length > 6) {
+    if (catalog.length > 8) {
       const searchIn = document.createElement('input');
       searchIn.type = 'search';
       searchIn.className = 'orca-input-sm orca-sheet-filter';
-      searchIn.placeholder = state.lang === 'zh' ? '筛选模型名称或 ID...' : 'Filter models by name or ID...';
+      searchIn.placeholder = state.lang === 'zh' ? '筛选模型...' : 'Filter models...';
       searchIn.value = modelQuery;
       searchIn.addEventListener('input', () => {
         modelQuery = searchIn.value;
@@ -1223,45 +1331,147 @@ function openEngineModelSheet(anchorEl) {
     }
 
     const needle = modelQuery.trim().toLowerCase();
-    const visibleModels = needle
-      ? catalog.filter(m => !m.id || m.id.toLowerCase().includes(needle) || String(m.zh || '').toLowerCase().includes(needle) || String(m.en || '').toLowerCase().includes(needle))
-      : catalog;
-
     const listWrap = document.createElement('div');
     listWrap.className = 'orca-sheet-model-list';
-    for (const m of visibleModels) {
-      const opt = document.createElement('button');
-      opt.type = 'button';
-      const isSel = cfg.model === m.id;
-      opt.className = `orca-picker-opt${isSel ? ' is-selected' : ''}`;
-      const copy = document.createElement('span');
-      copy.className = 'orca-picker-opt-copy';
-      const title = document.createElement('span');
-      title.className = 'orca-picker-opt-title';
-      title.textContent = state.lang === 'zh' ? m.zh : m.en;
-      const sub = document.createElement('span');
-      sub.className = 'orca-picker-opt-sub mono';
-      sub.textContent = state.lang === 'zh' ? m.descZh : m.descEn;
-      copy.append(title, sub);
-      opt.appendChild(copy);
-      if (isSel) opt.appendChild(createSvgIcon('check', 14, 'orca-picker-check'));
-      opt.addEventListener('click', () => {
-        cfg.model = m.id;
-        setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, permissionMode: cfg.permissionMode });
-        closeCustomPicker();
-        renderAgentPane();
-      });
-      listWrap.appendChild(opt);
+
+    if (useGroupedFamilies && !needle) {
+      const activeModelId = cfg.model || engineRec?.defaultModel || '';
+      const families = groupModelsByFamily(catalog.slice(1), engineRec?.defaultModel || '');
+      for (const fam of families) {
+        const activeVariant = fam.variants.find(v => v.id === activeModelId) || null;
+        const isGroupActive = Boolean(activeVariant);
+        const isExpanded = expandedFamily === fam.family || (expandedFamily === null && isGroupActive && fam.variants.length > 1);
+        const primaryVar = activeVariant || fam.variants[0];
+
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = `orca-family-row${isGroupActive ? ' is-selected' : ''}`;
+
+        const copy = document.createElement('span');
+        copy.className = 'orca-family-copy';
+        const famName = document.createElement('span');
+        famName.className = 'orca-family-name';
+        famName.textContent = fam.family;
+        const famTier = document.createElement('span');
+        famTier.className = 'orca-family-tier';
+        famTier.textContent = primaryVar?.variant || '';
+        copy.append(famName, famTier);
+
+        if (fam.hasDefault) {
+          const badge = document.createElement('span');
+          badge.className = 'orca-family-badge';
+          badge.textContent = state.lang === 'zh' ? '默认' : 'Default';
+          copy.appendChild(badge);
+        }
+        row.appendChild(copy);
+
+        const right = document.createElement('span');
+        right.className = 'orca-family-right';
+        if (isGroupActive) right.appendChild(createSvgIcon('check', 15, 'orca-picker-check'));
+        if (fam.variants.length > 1) {
+          right.appendChild(createSvgIcon(isExpanded ? 'chevron-down' : 'chevron-right', 13, 'orca-family-chev'));
+        }
+        row.appendChild(right);
+
+        row.addEventListener('click', () => {
+          if (fam.variants.length <= 1) {
+            cfg.model = primaryVar?.id || '';
+            setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, effort: cfg.effort, permissionMode: cfg.permissionMode });
+            closeCustomPicker();
+            renderAgentPane();
+            return;
+          }
+          expandedFamily = (expandedFamily === fam.family || (expandedFamily === null && isGroupActive)) ? '' : fam.family;
+          renderSheet();
+        });
+        listWrap.appendChild(row);
+
+        if (isExpanded && fam.variants.length > 1) {
+          const chips = document.createElement('div');
+          chips.className = 'orca-variant-chips';
+          for (const v of fam.variants) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            const chipSel = (cfg.model ? cfg.model === v.id : v.isDefault);
+            chip.className = `orca-variant-chip${chipSel ? ' is-active' : ''}`;
+            chip.textContent = v.variant;
+            chip.title = v.id;
+            chip.addEventListener('click', () => {
+              cfg.model = v.id;
+              setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, effort: cfg.effort, permissionMode: cfg.permissionMode });
+              closeCustomPicker();
+              renderAgentPane();
+            });
+            chips.appendChild(chip);
+          }
+          listWrap.appendChild(chips);
+        }
+      }
+    } else {
+      const visibleModels = needle
+        ? catalog.filter(m => !m.id || m.id.toLowerCase().includes(needle) || String(m.zh || '').toLowerCase().includes(needle) || String(m.en || '').toLowerCase().includes(needle))
+        : catalog;
+      for (const m of visibleModels) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        const isSel = cfg.model === m.id;
+        opt.className = `orca-picker-opt${isSel ? ' is-selected' : ''}`;
+        const copy = document.createElement('span');
+        copy.className = 'orca-picker-opt-copy';
+        const title = document.createElement('span');
+        title.className = 'orca-picker-opt-title';
+        title.textContent = state.lang === 'zh' ? m.zh : m.en;
+        const sub = document.createElement('span');
+        sub.className = 'orca-picker-opt-sub mono';
+        sub.textContent = state.lang === 'zh' ? m.descZh : m.descEn;
+        copy.append(title, sub);
+        opt.appendChild(copy);
+        if (isSel) opt.appendChild(createSvgIcon('check', 14, 'orca-picker-check'));
+        opt.addEventListener('click', () => {
+          cfg.model = m.id;
+          setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, effort: cfg.effort, permissionMode: cfg.permissionMode });
+          closeCustomPicker();
+          renderAgentPane();
+        });
+        listWrap.appendChild(opt);
+      }
     }
+
     if (catalog.length <= 1) {
       const hint = document.createElement('div');
       hint.className = 'orca-sheet-empty-hint';
       hint.textContent = state.lang === 'zh'
-        ? '未检测到该 CLI 的模型列表，可点击上方“刷新模型”或下方手动输入模型 ID。'
+        ? '未检测到该 CLI 的模型列表，可点击右上角“刷新”或手动输入模型 ID。'
         : 'No models discovered from local CLI. Click Refresh or enter a model ID below.';
       listWrap.appendChild(hint);
     }
     panel.appendChild(listWrap);
+
+    if (caps.supportsEffort && Array.isArray(caps.effortLevels) && caps.effortLevels.length > 0) {
+      const effLbl = document.createElement('div');
+      effLbl.className = 'orca-sheet-section-lbl';
+      effLbl.textContent = cfg.engine === 'codex'
+        ? (state.lang === 'zh' ? '推理强度 (Reasoning Effort)' : 'Reasoning Effort')
+        : (state.lang === 'zh' ? '思考深度 (Thinking Effort)' : 'Thinking Effort');
+      panel.appendChild(effLbl);
+
+      const effSeg = document.createElement('div');
+      effSeg.className = 'orca-segmented';
+      for (const lv of ['', ...caps.effortLevels]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `orca-seg-btn${(cfg.effort || '') === lv ? ' is-active' : ''}`;
+        b.textContent = lv ? `${lv[0].toUpperCase()}${lv.slice(1)}` : (state.lang === 'zh' ? '默认' : 'Auto');
+        b.addEventListener('click', () => {
+          cfg.effort = lv;
+          setComposerConfig(session.id, { effort: lv });
+          renderAgentPane();
+          renderSheet();
+        });
+        effSeg.appendChild(b);
+      }
+      panel.appendChild(effSeg);
+    }
 
     const customRow = document.createElement('div');
     customRow.className = 'orca-sheet-custom-row';
@@ -1276,7 +1486,7 @@ function openEngineModelSheet(anchorEl) {
     customApply.textContent = state.lang === 'zh' ? '应用' : 'Apply';
     customApply.addEventListener('click', () => {
       cfg.model = customIn.value.trim();
-      setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, permissionMode: cfg.permissionMode });
+      setComposerConfig(session.id, { engine: cfg.engine, model: cfg.model, effort: cfg.effort, permissionMode: cfg.permissionMode });
       closeCustomPicker();
       renderAgentPane();
     });
@@ -1304,6 +1514,31 @@ function openEngineModelSheet(anchorEl) {
       permSeg.appendChild(b);
     }
     panel.appendChild(permSeg);
+
+    const skillCount = Array.isArray(cliTools?.skills) ? cliTools.skills.length : 0;
+    const cmdCount = Array.isArray(cliTools?.commands) ? cliTools.commands.length : 0;
+    const mcpList = Array.isArray(cliTools?.mcpServers) ? cliTools.mcpServers : [];
+    const totalToolsCount = skillCount + cmdCount + mcpList.length;
+    const toolsFooter = document.createElement('button');
+    toolsFooter.type = 'button';
+    toolsFooter.className = 'orca-tools-footer-btn';
+    const tfLeft = document.createElement('span');
+    tfLeft.className = 'orca-tools-footer-left';
+    tfLeft.appendChild(createSvgIcon('code', 14));
+    const tfText = document.createElement('span');
+    const summaryParts = [];
+    if (skillCount > 0) summaryParts.push(state.lang === 'zh' ? `${skillCount} 技能` : `${skillCount} skills`);
+    if (cmdCount > 0) summaryParts.push(state.lang === 'zh' ? `${cmdCount} 命令` : `${cmdCount} commands`);
+    if (mcpList.length > 0) summaryParts.push(`MCP: ${mcpList.slice(0, 3).join(', ')}`);
+    const detailStr = summaryParts.length > 0 ? summaryParts.join(' · ') : (state.lang === 'zh' ? '打开 / 快捷指令与技能' : 'Open / tools & skills');
+    tfText.textContent = `${ENGINE_META[cfg.engine]?.name || cfg.engine} 工具与技能 (${totalToolsCount}) · ${detailStr}`;
+    tfLeft.appendChild(tfText);
+    toolsFooter.append(tfLeft, createSvgIcon('chevron-right', 14, 'orca-family-chev'));
+    toolsFooter.addEventListener('click', () => {
+      closeCustomPicker();
+      triggerMentionInsert('/');
+    });
+    panel.appendChild(toolsFooter);
   };
 
   renderSheet();
@@ -1555,8 +1790,8 @@ function triggerMentionInsert(char) {
   const pos = ta.selectionStart ?? ta.value.length;
   const before = ta.value.slice(0, pos);
   const after = ta.value.slice(pos);
-  const needSpace = char === '@' && before.length > 0 && !/\s$/.test(before) ? ' ' : '';
-  const inserted = char === '/' ? '/' : `${needSpace}@`;
+  const needSpace = (char === '@' || char === '/') && before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const inserted = `${needSpace}${char}`;
   ta.value = `${before}${inserted}${after}`;
   const nextPos = before.length + inserted.length;
   ta.focus();
@@ -1589,15 +1824,16 @@ function renderComposerSuggest() {
     btn.className = `orca-suggest-item${idx === activeIdx ? ' is-active' : ''}`;
     const main = document.createElement('span');
     main.className = 'orca-suggest-main';
-    main.appendChild(createSvgIcon(item.icon || 'file-text', 13));
+    main.appendChild(createSvgIcon(item.icon || 'file-text', 14, 'orca-suggest-icon'));
     const title = document.createElement('span');
-    title.className = 'orca-suggest-title mono';
+    title.className = `orca-suggest-title${item.mode === 'slash' ? '' : ' mono'}`;
     title.textContent = item.title;
     main.appendChild(title);
     const sub = document.createElement('span');
     sub.className = 'orca-suggest-sub';
     sub.textContent = item.sub || '';
-    btn.append(main, sub);
+    main.appendChild(sub);
+    btn.appendChild(main);
     btn.addEventListener('mousedown', e => e.preventDefault());
     btn.addEventListener('click', () => applySuggestItem(item));
     els.composerSuggest.appendChild(btn);
@@ -1613,11 +1849,17 @@ function applySuggestItem(item) {
   const pos = ta.selectionStart ?? ta.value.length;
   if (mode === 'slash') {
     const zh = state.lang === 'zh';
-    ta.value = `${zh ? item.promptZh : item.promptEn} `;
+    const insertion = item.insertText || `${zh ? item.promptZh : item.promptEn} `;
+    const before = startIdx >= 0 ? ta.value.slice(0, startIdx) : '';
+    const after = ta.value.slice(pos).replace(/^\s*/, '');
+    ta.value = `${before}${insertion}${after}`;
+    const nextCursor = before.length + insertion.length;
     hideComposerSuggest();
     state.drafts.set(session.id, ta.value);
+    syncComposerActionButtons(session);
     syncComposerHeight();
     ta.focus();
+    try { ta.setSelectionRange(nextCursor, nextCursor); } catch {}
     return;
   }
   if (item.ctxId) {
@@ -1640,6 +1882,7 @@ function applySuggestItem(item) {
   const nextCursor = before.length + replacement.length;
   state.drafts.set(session.id, ta.value);
   hideComposerSuggest();
+  syncComposerActionButtons(session);
   syncComposerHeight();
   ta.focus();
   try { ta.setSelectionRange(nextCursor, nextCursor); } catch {}
@@ -1654,20 +1897,79 @@ function updateComposerSuggest() {
   const ta = els.composerInput;
   const pos = ta.selectionStart ?? ta.value.length;
   const before = ta.value.slice(0, pos);
+  const cfg = getComposerConfig(session);
+  const zh = state.lang === 'zh';
 
-  const slashMatch = /^\/([a-zA-Z0-9_-]*)$/.exec(before.trimStart());
+  const slashMatch = /(^|\s)\/([a-zA-Z0-9_:-]*)$/.exec(before);
   if (slashMatch) {
-    const q = slashMatch[1].toLowerCase();
-    const items = SLASH_COMMANDS
-      .filter(c => !q || c.cmd.slice(1).includes(q))
-      .map(c => ({
+    const q = slashMatch[2].toLowerCase();
+    const startIdx = before.length - slashMatch[2].length - 1;
+    const toolsData = getToolsForEngine(cfg.engine, session, state.selectedMachineId);
+    if (state.selectedMachineId && !state.toolsByKey.has(`${state.selectedMachineId}:${session.id}:${cfg.engine}`)) {
+      void loadEngineTools(state.selectedMachineId, cfg.engine, session).then(() => {
+        if (state.suggestState.open && state.suggestState.mode === 'slash') updateComposerSuggest();
+      });
+    }
+
+    const seen = new Set();
+    const rawItems = [];
+    for (const sk of (toolsData?.skills || [])) {
+      const name = String(sk?.name || sk?.id || '').trim();
+      if (!name || seen.has(`skill:${name}`)) continue;
+      seen.add(`skill:${name}`);
+      rawItems.push({
+        mode: 'slash',
+        icon: 'code',
+        title: name,
+        sub: sk.description || (zh ? `${ENGINE_META[cfg.engine]?.short || ''} 技能` : 'Skill'),
+        insertText: `/${name} `,
+        searchKey: `${name} ${sk.description || ''}`.toLowerCase(),
+      });
+    }
+    for (const cmd of (toolsData?.commands || [])) {
+      const cname = String(cmd?.name || '').trim();
+      if (!cname || seen.has(cname)) continue;
+      seen.add(cname);
+      rawItems.push({
+        mode: 'slash',
+        icon: 'sparkles',
+        title: cname,
+        sub: cmd.description || (zh ? 'CLI 斜杠指令' : 'CLI slash command'),
+        insertText: `${cname} `,
+        searchKey: `${cname} ${cmd.description || ''}`.toLowerCase(),
+      });
+    }
+    for (const mcpName of (toolsData?.mcpServers || [])) {
+      const mname = String(mcpName || '').trim();
+      if (!mname || seen.has(`mcp:${mname}`)) continue;
+      seen.add(`mcp:${mname}`);
+      rawItems.push({
+        mode: 'slash',
+        icon: 'wrench',
+        title: `mcp:${mname}`,
+        sub: zh ? '已配置 MCP 服务工具' : 'Configured MCP server',
+        insertText: zh ? `使用 ${mname} MCP 工具 ` : `Use ${mname} MCP server `,
+        searchKey: `mcp ${mname}`.toLowerCase(),
+      });
+    }
+    for (const c of SLASH_COMMANDS) {
+      if (seen.has(c.cmd)) continue;
+      seen.add(c.cmd);
+      rawItems.push({
+        mode: 'slash',
         icon: 'sparkles',
         title: c.cmd,
-        sub: state.lang === 'zh' ? c.zh : c.en,
+        sub: zh ? c.zh : c.en,
         promptZh: c.promptZh,
         promptEn: c.promptEn,
-      }));
-    state.suggestState = { open: items.length > 0, mode: 'slash', query: q, startIdx: 0, items, activeIdx: 0 };
+        searchKey: `${c.cmd} ${c.zh} ${c.en}`.toLowerCase(),
+      });
+    }
+
+    const items = rawItems
+      .filter(it => !q || it.searchKey.includes(q))
+      .slice(0, 14);
+    state.suggestState = { open: items.length > 0, mode: 'slash', query: q, startIdx, items, activeIdx: 0 };
     renderComposerSuggest();
     return;
   }
@@ -3194,6 +3496,7 @@ async function handleSendPrompt(event) {
       engine,
       permissionMode,
       ...(model ? { model } : {}),
+      ...(cfg.effort ? { effort: cfg.effort } : {}),
     });
     await loadSessionDetail(machineId, sessionId);
   } catch (err) {
@@ -4075,6 +4378,22 @@ function applyPluginEvent(raw) {
         : e));
       state.enginesByMachine.set(machineId, next);
       if (state.selectedSessionId === sessionId) renderAgentPane();
+    }
+    return;
+  }
+
+  if (type === 'commands_discovered' && machineId) {
+    const targetEng = String(ev.engine || detail.session?.engine || '').toLowerCase();
+    if (targetEng) {
+      const sessKey = `${machineId}:${sessionId}:${targetEng}`;
+      const existing = getToolsForEngine(targetEng, detail.session, machineId);
+      const nextTools = {
+        ...existing,
+        ...(Array.isArray(ev.commands) && ev.commands.length > 0 ? { commands: ev.commands } : {}),
+        ...(Array.isArray(ev.mcpServers) && ev.mcpServers.length > 0 ? { mcpServers: ev.mcpServers } : {}),
+      };
+      state.toolsByKey.set(sessKey, nextTools);
+      if (state.suggestState.open && state.suggestState.mode === 'slash') updateComposerSuggest();
     }
     return;
   }

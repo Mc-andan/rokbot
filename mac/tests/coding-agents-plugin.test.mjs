@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1272,6 +1274,111 @@ test('coding-agents defaults to disabled and discovers real local CLI models', a
     assert.equal(listed.modelsByEngine.antigravity.defaultModel, 'gemini-4-neon-high');
     assert.equal(listed.modelsByEngine.claude.models[0].id, 'claude-opus-5-5');
     assert.equal(listed.modelsByEngine.codex.models[1].id, 'gpt-5.4');
+    await plugin.close();
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('per-CLI skills/tools discovery, tab-separated agy models, tools.list command, and Claude --effort flag', async () => {
+  const { discoverCliTools } = await import('../clients/desktop/plugins/coding-agents/cli-tools.mjs');
+  const tmp = await mkdtemp(path.join(tmpdir(), 'rokbot-cli-tools-'));
+  try {
+    // 1. Tab-separated real `agy models` output parses cleanly
+    const tabAgy = 'Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\n';
+    assert.deepEqual(parseAntigravityModelsOutput(tabAgy), [
+      { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    ]);
+
+    // 2. Seed Antigravity, Claude, Codex local skills, commands, MCP servers, and effort config
+    const agySkillDir = path.join(tmp, '.gemini', 'antigravity', 'builtin', 'skills', 'generative_ui');
+    await mkdir(agySkillDir, { recursive: true });
+    await writeFile(path.join(agySkillDir, 'SKILL.md'), '---\nname: generative_ui\ndescription: Render interactive UI artifacts\n---\nBody\n');
+
+    const claudeCmdDir = path.join(tmp, '.claude', 'commands');
+    const claudeSkillDir = path.join(tmp, '.claude', 'skills', 'frontend-design');
+    await mkdir(claudeCmdDir, { recursive: true });
+    await mkdir(claudeSkillDir, { recursive: true });
+    await writeFile(path.join(claudeCmdDir, 'ship.md'), '---\ndescription: Ship release branch cleanly\n---\n');
+    await writeFile(path.join(claudeSkillDir, 'SKILL.md'), '---\nname: frontend-design\ndescription: Distinct UI polish\n---\n');
+    await writeFile(path.join(tmp, '.claude', 'settings.json'), JSON.stringify({
+      model: 'claude-opus-5-5',
+      mcpServers: { github: { command: 'npx' }, sentry: { command: 'npx' } },
+    }));
+
+    const codexSkillDir = path.join(tmp, '.codex', 'skills', 'codex-audit');
+    const codexPromptDir = path.join(tmp, '.codex', 'prompts');
+    await mkdir(codexSkillDir, { recursive: true });
+    await mkdir(codexPromptDir, { recursive: true });
+    await writeFile(path.join(codexSkillDir, 'SKILL.md'), '---\nname: codex-audit\ndescription: Security audit workflow\n---\n');
+    await writeFile(path.join(codexPromptDir, 'fixup.md'), 'Quick fixup commit\n');
+    await writeFile(path.join(tmp, '.codex', 'config.toml'), 'model = "gpt-5.3-codex"\nmodel_reasoning_effort = "xhigh"\n');
+
+    const [agyTools, claudeTools, codexTools, codexMod] = await Promise.all([
+      discoverCliTools({ engine: 'antigravity', home: tmp, env: {} }),
+      discoverCliTools({ engine: 'claude', home: tmp, env: {} }),
+      discoverCliTools({ engine: 'codex', home: tmp, env: {} }),
+      discoverCodexModels({ home: tmp, env: {} }),
+    ]);
+
+    assert.equal(agyTools.capabilities.groupModelsByFamily, true);
+    assert.ok(agyTools.skills.some(s => s.name === 'generative_ui' && s.description.includes('interactive')));
+    assert.ok(agyTools.commands.some(c => c.name === '/plan'));
+
+    assert.equal(claudeTools.capabilities.supportsEffort, true);
+    assert.deepEqual(claudeTools.mcpServers.sort(), ['github', 'sentry']);
+    assert.ok(claudeTools.commands.some(c => c.name === '/ship'));
+    assert.ok(claudeTools.skills.some(s => s.name === 'frontend-design'));
+
+    assert.equal(codexTools.capabilities.supportsEffort, true);
+    assert.equal(codexMod.defaultEffort, 'xhigh');
+    assert.ok(codexTools.skills.some(s => s.name === 'codex-audit'));
+    assert.ok(codexTools.commands.some(c => c.name === '/fixup'));
+
+    // 3. Claude adapter forwards --effort flag and coding-agents serves tools.list
+    const seenArgs = [];
+    const adapter = createClaudeSessionAdapter({
+      executable: '/mock/claude',
+      cwd: tmp,
+      effort: 'max',
+      spawnImpl(cmd, args) {
+        seenArgs.push([cmd, ...args]);
+        const fake = new EventEmitter();
+        fake.stdin = new PassThrough();
+        fake.stdout = new PassThrough();
+        fake.stderr = new PassThrough();
+        fake.exitCode = null;
+        fake.kill = () => { fake.exitCode = 0; fake.emit('close', 0, null); };
+        setTimeout(() => {
+          fake.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-1', slash_commands: ['/compact'], mcp_servers: [{ name: 'github' }] })}\n`);
+          fake.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })}\n`);
+          fake.exitCode = 0;
+          fake.emit('close', 0, null);
+        }, 10);
+        return fake;
+      },
+    });
+    await adapter.send('hello', { effort: 'high' });
+    assert.ok(seenArgs[0].includes('--effort'));
+    assert.equal(seenArgs[0][seenArgs[0].indexOf('--effort') + 1], 'high');
+
+    const plugin = createCodingAgentsPlugin({
+      profile: tmp,
+      config: { server: 'http://127.0.0.1:0' },
+      decideLocalUse: async () => ({ kind: 'allow' }),
+      home: tmp,
+      engines: {
+        antigravity: { executable: '/mock/agy', models: [] },
+        claude: { executable: '/mock/claude', models: [] },
+        codex: { executable: '/mock/codex', models: [] },
+      },
+    });
+    await plugin.init();
+    const tRes = await plugin.handleCommand('tools.list', { engine: 'claude' });
+    assert.equal(tRes.engine, 'claude');
+    assert.ok(tRes.tools.skills.some(s => s.name === 'frontend-design'));
+    assert.ok(tRes.tools.mcpServers.includes('github'));
     await plugin.close();
   } finally {
     await rm(tmp, { recursive: true, force: true });

@@ -109,11 +109,19 @@ final class ComposerPlusSheet {
         final String id;
         final String name;
         final String avatarColor;
+        final String avatarShape;
+        final String avatarDataUrl;
 
         BotOption(String id, String name, String avatarColor) {
+            this(id, name, avatarColor, "", null);
+        }
+
+        BotOption(String id, String name, String avatarColor, String avatarShape, String avatarDataUrl) {
             this.id = id;
             this.name = name;
             this.avatarColor = avatarColor;
+            this.avatarShape = avatarShape != null ? avatarShape : "";
+            this.avatarDataUrl = (avatarDataUrl != null && avatarDataUrl.startsWith("data:image")) ? avatarDataUrl : null;
         }
     }
 
@@ -222,6 +230,7 @@ final class ComposerPlusSheet {
         new Thread(() -> {
             try {
                 JSONArray list = HostApiClient.listAgents(appCtx);
+                RokBotAvatars.remember(appCtx, list);
                 sCachedBots = parseBots(list);
                 sCachedBotsAtMs = System.currentTimeMillis();
             } catch (Throwable t) {
@@ -254,7 +263,9 @@ final class ComposerPlusSheet {
             if (name.isEmpty()) name = id;
             String color = cleanOpt(item, "avatarColor");
             if (color.isEmpty()) color = "#3B82F6";
-            out.add(new BotOption(id, name, color));
+            String shape = cleanOpt(item, "avatarShape");
+            String image = cleanOpt(item, "avatarDataUrl");
+            out.add(new BotOption(id, name, color, shape, image.startsWith("data:image") ? image : null));
         }
         return Collections.unmodifiableList(out);
     }

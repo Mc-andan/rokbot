@@ -132,8 +132,8 @@ final class ComposerMentionPopup {
 
             int screenW = activity.getResources().getDisplayMetrics().widthPixels;
             int screenH = activity.getResources().getDisplayMetrics().heightPixels;
-            mPopWidth = Math.min(UiChrome.dp(activity, 280), Math.round(screenW * 0.76f));
-            mMaxCardHeight = Math.max(UiChrome.dp(activity, 220), Math.round(screenH * 0.40f));
+            mPopWidth = Math.max(UiChrome.dp(activity, 260), screenW - UiChrome.dp(activity, 32));
+            mMaxCardHeight = Math.max(UiChrome.dp(activity, 260), Math.round(screenH * 0.44f));
 
             mCard = new LinearLayout(activity);
             mCard.setOrientation(LinearLayout.VERTICAL);
@@ -317,8 +317,7 @@ final class ComposerMentionPopup {
                 }
             }
 
-            int x = Math.max(UiChrome.dp(mActivity, 14),
-                    Math.min(screenW - mPopWidth - UiChrome.dp(mActivity, 14), compX - UiChrome.dp(mActivity, 8)));
+            int x = Math.max(UiChrome.dp(mActivity, 16), (screenW - mPopWidth) / 2);
             int y = Math.max(UiChrome.dp(mActivity, 56), compY - popH - UiChrome.dp(mActivity, 12));
             return new int[]{x, y, popH};
         }
@@ -335,13 +334,24 @@ final class ComposerMentionPopup {
             return heading;
         }
 
+        private View makeDivider() {
+            View div = new View(mActivity);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(mActivity.getResources().getDisplayMetrics().density * 0.6f)));
+            dlp.leftMargin = UiChrome.dp(mActivity, 18);
+            dlp.rightMargin = UiChrome.dp(mActivity, 18);
+            div.setLayoutParams(dlp);
+            div.setBackgroundColor(mPalette.dark ? 0xFF2C313B : 0xFFECEEF2);
+            return div;
+        }
+
         private View makeBotRow(ComposerPlusSheet.BotOption bot) {
             LinearLayout row = new LinearLayout(mActivity);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setContentDescription("composer_mention_bot_" + bot.id);
-            row.setMinimumHeight(UiChrome.dp(mActivity, 44));
-            row.setPadding(UiChrome.dp(mActivity, 20), UiChrome.dp(mActivity, 8), UiChrome.dp(mActivity, 16), UiChrome.dp(mActivity, 8));
+            row.setMinimumHeight(UiChrome.dp(mActivity, 52));
+            row.setPadding(UiChrome.dp(mActivity, 18), UiChrome.dp(mActivity, 9), UiChrome.dp(mActivity, 18), UiChrome.dp(mActivity, 9));
             row.setClickable(true);
             row.setFocusable(true);
             row.setBackground(new RippleDrawable(
@@ -354,28 +364,22 @@ final class ComposerMentionPopup {
                 if (l != null) l.onSelectBot(bot);
             });
 
-            int dotSize = UiChrome.dp(mActivity, 20);
-            View dot = new View(mActivity);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dotSize, dotSize);
-            dlp.rightMargin = UiChrome.dp(mActivity, 14);
-            dot.setLayoutParams(dlp);
-            int parsedColor = 0xFF3B82F6;
-            try {
-                if (bot.avatarColor != null && !bot.avatarColor.isEmpty()) {
-                    parsedColor = Color.parseColor(bot.avatarColor);
-                }
-            } catch (Throwable ignored) {}
-            GradientDrawable circle = new GradientDrawable();
-            circle.setShape(GradientDrawable.OVAL);
-            circle.setColor(parsedColor);
-            dot.setBackground(circle);
-            row.addView(dot);
+            View avatarView = RokBotAvatars.makeView(
+                    mActivity,
+                    new RokBotAvatars.Look(bot.avatarShape, bot.avatarColor, bot.avatarDataUrl, bot.name),
+                    30,
+                    mPalette);
+            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                    UiChrome.dp(mActivity, 30), UiChrome.dp(mActivity, 30));
+            alp.rightMargin = UiChrome.dp(mActivity, 14);
+            avatarView.setLayoutParams(alp);
+            row.addView(avatarView);
 
             TextView nameTv = new TextView(mActivity);
             nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             nameTv.setText(bot.name);
             nameTv.setTextColor(mPalette.textPrimary);
-            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
             nameTv.setSingleLine(true);
             nameTv.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(nameTv);
@@ -389,23 +393,22 @@ final class ComposerMentionPopup {
             boolean hasPlugins = options != null && !options.isEmpty();
 
             if (hasBots) {
-                mRowsGroup.addView(makeSectionHeading(
-                        Localize.t(mActivity, "机器人", "Bots"),
-                        "composer_mention_bots_heading",
-                        false));
                 int botLimit = Math.min(bots.size(), 5);
                 for (int i = 0; i < botLimit; i++) {
+                    if (i > 0) mRowsGroup.addView(makeDivider());
                     mRowsGroup.addView(makeBotRow(bots.get(i)));
                 }
             }
 
             if (hasPlugins) {
+                if (hasBots) mRowsGroup.addView(makeDivider());
                 mRowsGroup.addView(makeSectionHeading(
                         Localize.t(mActivity, "插件", "Plugins"),
                         "composer_mention_heading",
                         hasBots));
                 int limit = Math.min(options.size(), 6);
                 for (int i = 0; i < limit; i++) {
+                    if (i > 0) mRowsGroup.addView(makeDivider());
                     ComposerPlusSheet.PluginOption opt = options.get(i);
                     String displayTitle = ComposerPlusSheet.resolveDisplayName(mActivity, opt);
                     int iconKind = PluginModel.CODING_AGENTS_ID.equals(opt.id) ? ICON_TERMINAL : ICON_PLUGIN;

@@ -1828,6 +1828,9 @@
           id,
           name,
           avatarColor: typeof a.avatarColor === 'string' && a.avatarColor.trim() ? a.avatarColor.trim() : '#3b82f6',
+          avatarDataUrl: typeof a.avatarDataUrl === 'string' && a.avatarDataUrl.startsWith('data:image/')
+            ? a.avatarDataUrl
+            : '',
         });
       }
       return out;
@@ -4058,7 +4061,7 @@
       }
     }
 
-    function makeMentionMenuRow({ iconName, dotColor = '', dataAttr = null, title, sub = '', active = false, onClick, actionLabel = '', onAction = null }) {
+    function makeMentionMenuRow({ iconName, dotColor = '', avatarDataUrl = '', dataAttr = null, title, sub = '', active = false, onClick, actionLabel = '', onAction = null }) {
       const row = doc.createElement('div');
       row.className = `rokbot-cplus-menu__row${active ? ' is-active' : ''}`;
       if (dataAttr) row.setAttribute(dataAttr[0], dataAttr[1]);
@@ -4069,7 +4072,16 @@
       main.setAttribute('role', 'option');
       const iconBox = doc.createElement('span');
       iconBox.className = 'rokbot-cplus-menu__icon';
-      if (dotColor) {
+      if (avatarDataUrl && avatarDataUrl.startsWith('data:image/')) {
+        const img = doc.createElement('img');
+        img.src = avatarDataUrl;
+        img.alt = title || '';
+        img.style.width = '20px';
+        img.style.height = '20px';
+        img.style.borderRadius = '999px';
+        img.style.objectFit = 'cover';
+        iconBox.appendChild(img);
+      } else if (dotColor) {
         const dot = doc.createElement('span');
         dot.className = 'rokbot-cplus-menu__dot';
         dot.style.backgroundColor = dotColor;
@@ -4167,6 +4179,7 @@
         for (const { entry, idx } of botEntries) {
           mentionMenuEl.appendChild(makeMentionMenuRow({
             dotColor: entry.avatarColor || '#3b82f6',
+            avatarDataUrl: entry.avatarDataUrl || '',
             dataAttr: ['data-rokbot-mention-bot', entry.id],
             title: entry.name,
             active: idx === mentionState.activeIdx,

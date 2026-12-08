@@ -30,7 +30,7 @@ export function parseAntigravityModelsOutput(stdout = '') {
   for (const rawLine of lines) {
     const clean = rawLine.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
     if (!clean || /fetching available models/i.test(clean) || /^usage:/i.test(clean)) continue;
-    const m = /^([a-z0-9][a-z0-9._:-]+)\s{2,}(.+)$/i.exec(clean);
+    const m = /^([a-z0-9][a-z0-9._:-]+)(?:\t|\s{2,})(.+)$/i.exec(clean);
     if (!m) continue;
     const id = m[1].trim();
     const name = m[2].trim();
@@ -270,6 +270,19 @@ export function createAntigravitySessionAdapter({
         ? u.entries.map(e => `[${e.status ?? 'pending'}] ${e.content ?? e.title ?? ''}`).join('\n')
         : JSON.stringify(u);
       emit({ type: 'thought', text });
+      return;
+    }
+    if (kind === 'available_commands_update' && Array.isArray(u.availableCommands)) {
+      emit({
+        type: 'commands_discovered',
+        engine: 'antigravity',
+        commands: u.availableCommands
+          .map(c => ({
+            name: String(c?.name ?? '').startsWith('/') ? String(c.name) : `/${String(c?.name ?? '').trim()}`,
+            description: String(c?.description ?? '').trim(),
+          }))
+          .filter(c => c.name.length > 1),
+      });
     }
   }
 

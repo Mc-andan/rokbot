@@ -729,8 +729,18 @@ async function run() {
         'Workbench model selector must NOT open native Android AlertDialog',
       );
       capturePng('android-plugin-zh-model-sheet.png');
-      adb('shell', 'input', 'tap', '540', '420');
-      await sleep(350);
+      const toolsFooterNode = sheetNodes.find(n => ((n.text || '') + ' ' + (n['content-desc'] || '')).includes('工具与技能'));
+      if (toolsFooterNode) {
+        tap(toolsFooterNode);
+        await sleep(600);
+        capturePng('android-plugin-zh-slash-menu.png');
+        if (dismissImeIfShown()) await sleep(250);
+        adb('shell', 'input', 'tap', '540', '420');
+        await sleep(350);
+      } else {
+        adb('shell', 'input', 'tap', '540', '420');
+        await sleep(350);
+      }
     }
 
     // Switch to Terminal tab -> tap command input -> verify IME opens (`mInputShown=true`)

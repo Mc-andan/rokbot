@@ -165,7 +165,7 @@ label.composer { padding-right: 22px; }
 .send-btn svg { width: 18px; height: 18px; }
 @keyframes bubble-in { from { opacity: 0; transform: translateY(6px) scale(.97); } }
 @keyframes spin { to { transform: rotate(1turn); } }
-.auth-horizon { --face: min(92vmin, 820px); position: relative; height: calc(var(--face) * .34); }
+.auth-horizon { --face: min(92vmin, 820px); position: relative; height: calc(var(--face) * .34); overflow: clip; }
 .login-face { --size: var(--face); position: absolute; top: 0; left: 50%; transform: translateX(-50%); }
 .login-face .face-eyes { top: 12%; left: 33%; width: 34%; height: 15%; }
 @media (max-height: 640px) { .auth-horizon { --face: min(80vmin, 640px); } }

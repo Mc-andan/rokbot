@@ -21,6 +21,7 @@ services:
     environment:
       <<: *proxy-environment
       ROKBOT_PATCH_IMAGE: ${ROKBOT_PATCH_IMAGE:?set immutable patch image digest}
+      ROKBOT_PATCH_IMAGE_ID: ${ROKBOT_PATCH_IMAGE_ID:-}
     volumes:
       - type: volume
         source: prepared
@@ -39,8 +40,8 @@ services:
     init: true
     restart: unless-stopped
     labels:
-      # Changing the name behind the prepared volume key alone does not recreate Host.
-      dev.rokbot.runtime-patch-revision: ${ROKBOT_PATCH_REVISION:?set unique release revision}
+      # prepare re-keys or re-patches the volume itself; this label recreates Host for a new release.
+      dev.rokbot.runtime-patch-revision: ${ROKBOT_PATCH_REVISION:-latest}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -149,7 +150,9 @@ services:
 
 volumes:
   prepared:
-    name: ${COMPOSE_PROJECT_NAME:-rokbot}_prepared_${ROKBOT_PATCH_REVISION:?set unique release revision}
+    # One volume per project: prepare switches `app` atomically and keeps the previous generation
+    # for rollback, so the release is not part of the volume name.
+    name: ${COMPOSE_PROJECT_NAME:-rokbot}_prepared
   host-data:
   box-home:
   box-workspace:

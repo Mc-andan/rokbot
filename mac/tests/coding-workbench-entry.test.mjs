@@ -827,3 +827,80 @@ test('coding-workbench-entry leaves native @ picker untouched when zero plugins 
     ui.destroy();
   }
 });
+
+test('coding-workbench-entry scopes group @ mentions with @everyone and derives varied bot colors', async () => {
+  const { makeEl, doc } = makeDom();
+  const form = makeEl('form');
+  form.className = 'sand-prompt-form';
+  const composerTa = makeEl('textarea');
+  composerTa.placeholder = '向群聊提问';
+  composerTa.value = '@';
+  composerTa.selectionStart = 1;
+  composerTa.selectionEnd = 1;
+  composerTa.getBoundingClientRect = () => ({ left: 40, top: 600, right: 500, bottom: 644, width: 460, height: 44 });
+  form.append(composerTa);
+  doc.body.appendChild(form);
+  for (const node of [form, composerTa]) {
+    const prevMatches = node.matches.bind(node);
+    node.matches = sel => {
+      for (const s of String(sel).split(',').map(x => x.trim())) {
+        if (s === '.sand-prompt-form' && node.classList.contains('sand-prompt-form')) return true;
+        if (s === 'textarea' && node.tagName === 'TEXTAREA') return true;
+      }
+      return prevMatches(sel);
+    };
+  }
+
+  const walk = (root, pred) => {
+    const res = [];
+    const visit = n => {
+      if (!n || typeof n !== 'object') return;
+      if (pred(n)) res.push(n);
+      for (const c of n.children || []) visit(c);
+    };
+    visit(root);
+    return res;
+  };
+
+  const ui = codingEntry.installCodingWorkbenchEntry({
+    document: doc,
+    window: { location: { origin: 'https://prokbot.cosfoc.com', pathname: '/agents/grp-1', hash: '' } },
+    locale: 'zh-CN',
+    openWorkbench: () => {},
+    getPlugins: async () => ({
+      machines: [{
+        machineId: 'mac-plus-1',
+        plugins: [
+          { id: 'coding-agents', name: 'Coding Agents', enabled: true, hasUi: true },
+        ],
+      }],
+    }),
+    listAgents: async () => [
+      { id: 'grp-1', name: '赚钱小组', isGroup: true, memberAgentIds: ['bot-a', 'bot-b'] },
+      { id: 'bot-a', name: '赚米', avatarUrl: '/avatars/bot-a?v=2' },
+      { id: 'bot-b', name: '选题雷达' },
+      { id: 'bot-other', name: '无关Bot' },
+    ],
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    composerTa.dispatchEvent({ type: 'input', bubbles: true });
+    const menu = doc.body.querySelector('[data-rokbot-mention-menu="1"]');
+    assert.ok(menu, 'group mention menu renders');
+    const rowEveryone = walk(menu, n => n.getAttribute?.('data-rokbot-mention-bot') === 'everyone')[0];
+    const rowA = walk(menu, n => n.getAttribute?.('data-rokbot-mention-bot') === 'bot-a')[0];
+    const rowB = walk(menu, n => n.getAttribute?.('data-rokbot-mention-bot') === 'bot-b')[0];
+    const rowOther = walk(menu, n => n.getAttribute?.('data-rokbot-mention-bot') === 'bot-other')[0];
+    assert.ok(rowEveryone, 'group mention menu includes everyone');
+    assert.ok(rowA, 'includes group member bot-a');
+    assert.ok(rowB, 'includes group member bot-b');
+    assert.equal(rowOther, undefined, 'excludes non-member bot-other');
+    const avatarImg = walk(rowA, n => n.tagName === 'IMG')[0];
+    assert.ok(avatarImg && String(avatarImg.src).endsWith('/avatars/bot-a?v=2'), 'renders slim /avatars/:id image');
+    const dotB = walk(rowB, n => String(n.className || '').includes('rokbot-cplus-menu__dot'))[0];
+    assert.ok(dotB && dotB.style?.backgroundColor && dotB.style.backgroundColor !== '#3b82f6', 'derives RokBot hue instead of flat #3b82f6');
+  } finally {
+    ui.destroy();
+  }
+});

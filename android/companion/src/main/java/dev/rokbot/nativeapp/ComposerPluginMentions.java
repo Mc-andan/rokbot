@@ -13,6 +13,7 @@ import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.EditText;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,8 +38,26 @@ final class ComposerPluginMentions {
 
     private static final WeakHashMap<Editable, List<Object>> sAppliedSpans = new WeakHashMap<>();
     private static final WeakHashMap<EditText, String> sWatchedLastState = new WeakHashMap<>();
+    private static WeakReference<Activity> sActivePopupActivity = new WeakReference<>(null);
+    private static WeakReference<EditText> sActivePopupEdit = new WeakReference<>(null);
 
     private ComposerPluginMentions() {}
+
+    static void refreshActivePopupOnMain() {
+        Activity act = sActivePopupActivity.get();
+        EditText ed = sActivePopupEdit.get();
+        if (act == null || ed == null || act.isFinishing() || act.isDestroyed() || !ComposerMentionPopup.isShowing()) {
+            return;
+        }
+        act.runOnUiThread(() -> {
+            if (!act.isFinishing() && !act.isDestroyed() && ed.isAttachedToWindow() && ComposerMentionPopup.isShowing()) {
+                Editable text = ed.getText();
+                if (text != null) {
+                    updateMentionPopupForTrigger(act, ed, text, -1);
+                }
+            }
+        });
+    }
 
     private static boolean isAtChar(char c) {
         return c == '@' || c == '\uFF20';
@@ -175,7 +194,9 @@ final class ComposerPluginMentions {
         Editable ed = composer.getText();
         if (ed == null) return;
 
-        String label = bot.name != null && !bot.name.trim().isEmpty() ? bot.name.trim() : bot.id;
+        String label = bot.isEveryone
+                ? "everyone"
+                : (bot.name != null && !bot.name.trim().isEmpty() ? bot.name.trim() : bot.id);
         int safeStart = Math.max(0, Math.min(triggerStart, ed.length()));
         int safeEnd = Math.max(safeStart, Math.min(triggerEnd, ed.length()));
         String token = "@" + label + " ";
@@ -244,22 +265,17 @@ final class ComposerPluginMentions {
             return;
         }
         String query = text.substring(atIdx + 1, caret).trim();
-        if (all == null || all.isEmpty()) {
-            if (!ComposerPlusSheet.hasLoadedPluginsOnce()) {
-                android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=" + atIdx + " cache=0; prefetching...");
-                ComposerPlusSheet.prefetchAsync(activity, () -> {
-                    if (editText.isAttachedToWindow()) {
-                        Editable cur = editText.getText();
-                        if (cur != null) updateMentionPopupForTrigger(activity, editText, cur, -1);
-                    }
-                });
-                ComposerPlusSheet.prefetchBotsAsync(activity, null);
-            }
-            // Zero plugins enabled -> stay out of the way so native RN @bot picker works normally
-            ComposerMentionPopup.dismiss();
-            return;
+        if ((all == null || all.isEmpty()) && !ComposerPlusSheet.hasLoadedPluginsOnce()) {
+            android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=" + atIdx + " plugins=0; prefetching...");
+            ComposerPlusSheet.prefetchAsync(activity, () -> {
+                if (editText.isAttachedToWindow()) {
+                    Editable cur = editText.getText();
+                    if (cur != null) updateMentionPopupForTrigger(activity, editText, cur, -1);
+                }
+            });
         }
-        List<ComposerPlusSheet.BotOption> allBots = ComposerPlusSheet.getCachedBots();
+        String currentAgentId = resolveActiveAgentId(editText);
+        List<ComposerPlusSheet.BotOption> allBots = ComposerPlusSheet.getBotsForAgent(currentAgentId);
         if (allBots == null || allBots.isEmpty()) {
             ComposerPlusSheet.prefetchBotsAsync(activity, () -> {
                 if (editText.isAttachedToWindow()) {
@@ -269,13 +285,17 @@ final class ComposerPluginMentions {
             });
         }
         List<ComposerPlusSheet.BotOption> filteredBots = filterBots(allBots, query);
-        List<ComposerPlusSheet.PluginOption> filtered = filterPlugins(activity, all, query);
+        List<ComposerPlusSheet.PluginOption> filtered = (all != null && !all.isEmpty())
+                ? filterPlugins(activity, all, query)
+                : java.util.Collections.emptyList();
         android.util.Log.i("RokBotMention", "trigger len=" + text.length() + " caret=" + caret + " atIdx=" + atIdx
-                + " bots=" + filteredBots.size() + " plugins=" + filtered.size());
+                + " agent=" + currentAgentId + " bots=" + filteredBots.size() + " plugins=" + filtered.size());
         if (filteredBots.isEmpty() && filtered.isEmpty()) {
             ComposerMentionPopup.dismiss();
             return;
         }
+        sActivePopupActivity = new WeakReference<>(activity);
+        sActivePopupEdit = new WeakReference<>(editText);
         final int trigStart = atIdx;
         final int trigEnd = caret;
         ComposerMentionPopup.showOrUpdate(activity, editText, query, filteredBots, filtered, new ComposerMentionPopup.Listener() {
@@ -296,6 +316,38 @@ final class ComposerPluginMentions {
         });
     }
 
+    private static String resolveActiveAgentId(EditText editText) {
+        String navId = ComposerSuggestionsOverlay.getActiveAgentId();
+        String hintName = extractAskHintName(editText != null ? editText.getHint() : null);
+        if (hintName != null) {
+            String byHint = ComposerPlusSheet.findUniqueConversationIdByName(hintName);
+            if (byHint != null && !byHint.isEmpty()) {
+                return byHint;
+            }
+        }
+        if (navId != null && !navId.isEmpty()) {
+            return navId;
+        }
+        String viewing = RokBotBootstrap.getViewingAgentId();
+        if (viewing != null && !viewing.isEmpty()) {
+            return viewing;
+        }
+        return RokBotBootstrap.getLastAgentId();
+    }
+
+    private static String extractAskHintName(CharSequence hintCs) {
+        if (hintCs == null) return null;
+        String hint = hintCs.toString().trim();
+        if (hint.isEmpty()) return null;
+        if (hint.startsWith("向 ") && hint.endsWith(" 提问") && hint.length() > 5) {
+            return hint.substring(2, hint.length() - 3).trim();
+        }
+        if ((hint.startsWith("Ask ") || hint.startsWith("ask ")) && hint.length() > 4) {
+            return hint.substring(4).trim();
+        }
+        return null;
+    }
+
     private static List<ComposerPlusSheet.BotOption> filterBots(
             List<ComposerPlusSheet.BotOption> all, String query) {
         if (all == null || all.isEmpty()) return java.util.Collections.emptyList();
@@ -303,7 +355,15 @@ final class ComposerPluginMentions {
         if (q.isEmpty()) return all;
         List<ComposerPlusSheet.BotOption> out = new ArrayList<>();
         for (ComposerPlusSheet.BotOption bot : all) {
-            if (bot.name.toLowerCase().contains(q) || bot.id.toLowerCase().contains(q)) {
+            if (bot == null) continue;
+            if (bot.isEveryone) {
+                if ("everyone".contains(q) || "all".contains(q) || "所有人".contains(q)) {
+                    out.add(bot);
+                }
+                continue;
+            }
+            if ((bot.name != null && bot.name.toLowerCase().contains(q))
+                    || (bot.id != null && bot.id.toLowerCase().contains(q))) {
                 out.add(bot);
             }
         }

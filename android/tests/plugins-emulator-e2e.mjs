@@ -323,6 +323,42 @@ async function run() {
     // 1. CodingLinkCardOverlay converts it into a rich native Coding Task Card (hiding raw LAN IP)
     // 2. Tapping it over an active Host/Tailcat tunnel still routes through PluginWorkbenchActivity cleanly!
     const workbenchLink = 'http://192.168.31.88:18443/plugin-ui/coding-agents/?session=sess-e2e-1&machine=mac-studio-e2e';
+    // Seed realistic group + varied-shape bots + slim /avatars/:id custom photo bot
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAK0lEQVR4nGP4n236HwVfTEPFBOQZhoMBJGpAlx8WBgx8LAy8AQMfCwNtAADRBumfzYMjIAAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    host.agentAvatarBytes.set('bot-ikun', tinyPng);
+    host.agents.push(
+      host._makeAgentSummary({ id: 'bot-earn', name: '赚米', avatarShape: '', avatarColor: '' }),
+      host._makeAgentSummary({ id: 'bot-radar', name: '选题雷达', avatarShape: 'tablet', avatarColor: 'cyan' }),
+      host._makeAgentSummary({ id: 'bot-builder', name: '建站工', avatarShape: 'wedge', avatarColor: 'magenta' }),
+      host._makeAgentSummary({
+        id: 'bot-ikun',
+        name: 'ikun 总管',
+        avatarShape: '',
+        avatarColor: '',
+        avatarVersion: 1,
+        avatarUrl: '/avatars/bot-ikun?v=1',
+      }),
+      host._makeAgentSummary({ id: 'bot-content', name: '内容官', avatarShape: '', avatarColor: '' }),
+      host._makeAgentSummary({ id: 'bot-outsider', name: '流量与变现', avatarShape: '', avatarColor: '' }),
+      host._makeAgentSummary({
+        id: 'group-earn',
+        name: '赚米军团',
+        kind: 'group',
+        isGroup: true,
+        memberIds: ['bot-earn', 'bot-radar', 'bot-builder', 'bot-ikun', 'bot-content'],
+        memberAgentIds: ['bot-earn', 'bot-radar', 'bot-builder', 'bot-ikun', 'bot-content'],
+      }),
+    );
+    host._getOrSeedTranscript('group-earn').push({
+      kind: 'send-message',
+      id: 'msg-grp-seed-1',
+      seq: 1,
+      streaming: false,
+      message: { type: 'text', content: '@赚米 准备好了' },
+    });
     const codingTranscript = host._getOrSeedTranscript('agent-coding');
     codingTranscript.push({
       kind: 'send-message',
@@ -576,13 +612,20 @@ async function run() {
       popupH >= 450,
       `Unified @ mention popup height (${popupH}px) must fit both Bots and Plugins sections`,
     );
-    const codingMentionRow = followedNodes.find(n => n['content-desc'] === 'composer_mention_plugin_coding-agents');
+    let codingMentionRow = followedNodes.find(n => n['content-desc'] === 'composer_mention_plugin_coding-agents');
     if (codingMentionRow) {
       tap(codingMentionRow);
     } else {
-      const rowTapX = Math.round(popupFollowed.x1 + 180);
-      const rowTapY = Math.round(popupFollowed.y1 + popupH * 0.70);
-      adb('shell', 'input', 'tap', String(rowTapX), String(rowTapY));
+      // Narrow via @coding query when many bots fill the scrollable list
+      adb('shell', 'input', 'tap', String(postImeCollapseTop.et.cx), String(postImeCollapseTop.et.cy));
+      await sleep(250);
+      adb('shell', 'input', 'text', 'coding');
+      await sleep(450);
+      const pf = await waitForCondition(async () => {
+        const f = await getPopupFrame();
+        return f && (f.y2 - f.y1) >= 260 && (f.y2 - f.y1) <= 600 ? f : null;
+      }, 'Filtered @coding PopupWindow resized to 1 bot + 1 plugin', 6000);
+      adb('shell', 'input', 'tap', String(Math.round(pf.x1 + 240)), String(Math.round(pf.y2 - 72)));
     }
 
     const expectedMentionLen = '@编码工作台 '.length;
@@ -633,6 +676,48 @@ async function run() {
     }, 'Single backspace atomically removed entire @编码工作台 block (cursor at 0)', 6000);
     if (dismissImeIfShown()) await sleep(350);
     console.log('[PluginE2E] 5a. Dynamic @ mention popup, keyboard tracking, PluginDetailSheet & whole-block backspace verified.');
+
+    // 5a-4. Verify Group Chat `@` mention popup (`@everyone`, exact group members, varied shapes/colors, /avatars/:id photo, zero unrelated bots)
+    console.log('[PluginE2E] 5a-4. Opening group-earn chat to verify group @ mentions & avatar rendering...');
+    adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'rokbot-local://agent/group-earn', TARGET_PKG);
+    await waitForTopActivity(t => isMainActivity(t) && t.views.some(v => v.visible), 'MainActivity group-earn chat', 12000);
+    await sleep(1400);
+    const grpPreTop = await waitForCondition(async () => {
+      const top = await dumpTopActivity();
+      const et = top.views.find(v => v.visible && /EditText|textinput/i.test(v.className) && v.rect.y1 > 1200 && v.rect.w > 200);
+      return et ? { top, et } : null;
+    }, 'Group chat composer EditText', 12000);
+    adb('shell', 'input', 'tap', String(grpPreTop.et.cx), String(grpPreTop.et.cy));
+    await waitForCondition(() => isImeShown(), 'Group chat soft keyboard visible for @ trigger', 6000);
+    await sleep(300);
+    adb('shell', 'input', 'text', '@');
+    const grpPopupFrame = await waitForCondition(getPopupFrame, 'Group ComposerMentionPopup visible', 10000);
+    await waitForCondition(
+      () => host.requestLogs.some(r => r.pathname === '/avatars/bot-ikun'),
+      'Custom /avatars/bot-ikun fetched via authenticated HostApiClient',
+      8000,
+    );
+    await sleep(450);
+    await waitForCondition(
+      () => /trigger len=1 caret=1 atIdx=0 agent=group-earn bots=6\b/.test(adbSafe('logcat', '-d', '-t', '80', '-s', 'RokBotMention:V')),
+      'Group @ menu scoped to group-earn (everyone + 5 members)',
+      6000,
+    );
+    capturePng('android-plugin-zh-group-at-mention.png');
+    adb('shell', 'input', 'tap', String(Math.round(grpPopupFrame.x1 + 220)), String(Math.round(grpPopupFrame.y1 + 78)));
+    await waitForCondition(
+      () => /\bmCursorSelEnd=10\b/.test(adbSafe('shell', 'dumpsys', 'input_method')),
+      'Group @everyone inserted (@everyone  len=10)',
+      6000,
+    );
+    if (dismissImeIfShown()) await sleep(350);
+    for (let i = 0; i < 10; i++) {
+      adb('shell', 'input', 'keyevent', 'KEYCODE_DEL');
+    }
+    await sleep(350);
+    adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'rokbot-local://agent/agent-coding', TARGET_PKG);
+    await waitForTopActivity(t => isMainActivity(t) && t.views.some(v => v.visible), 'Return to agent-coding chat', 12000);
+    await sleep(1200);
 
     const cmdCountBeforeChatLink = host.pluginCommands.length;
     const isLinkCardView = v =>

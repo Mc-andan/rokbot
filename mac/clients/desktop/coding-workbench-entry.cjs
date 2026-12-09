@@ -248,6 +248,11 @@
     } else if (name === 'arrow-down') {
       add('line', { x1: 8, y1: 3, x2: 8, y2: 12.5 });
       add('polyline', { points: '4 9 8 13 12 9' });
+    } else if (name === 'users') {
+      add('circle', { cx: 6.2, cy: 5.5, r: 2.1 });
+      add('path', { d: 'M2.5 13c.2-2.1 1.7-3.3 3.7-3.3s3.5 1.2 3.7 3.3' });
+      add('circle', { cx: 11.4, cy: 6.2, r: 1.6 });
+      add('path', { d: 'M10.8 10.1c1.5.2 2.6 1.2 2.8 2.9' });
     }
     return svg;
   }
@@ -1719,6 +1724,7 @@
     const isMac = isMacPlatform(win);
     let latestPluginsSnapshot = null;
     let cachedBots = [];
+    let cachedGroups = new Map(); // id -> { id, name, memberIds }
     let botsFetchedAt = 0;
     let botsInFlight = false;
     let mentionMenuEl = null;
@@ -1813,27 +1819,83 @@
       } catch {}
     }
 
-    function normalizeBotItems(raw) {
+    const BOT_HUE_HEX = {
+      black: '#000000',
+      brown: '#936439',
+      red: '#FF263C',
+      orange: '#FF6700',
+      yellow: '#FF9800',
+      green: '#00C972',
+      teal: '#00BCA6',
+      cyan: '#00BCA6',
+      blue: '#1084FE',
+      violet: '#9159FE',
+      purple: '#9159FE',
+      magenta: '#FF309B',
+      pink: '#FF309B',
+      gray: '#777777',
+      grey: '#777777',
+    };
+    const BOT_DEALT_HUES = ['brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'];
+
+    function deriveBotColorHex(id, rawColor) {
+      const c = typeof rawColor === 'string' ? rawColor.trim().toLowerCase() : '';
+      if (c && BOT_HUE_HEX[c]) return BOT_HUE_HEX[c];
+      if (/^#[0-9a-f]{3,8}$/i.test(c)) return c;
+      if (!id) return '#1084FE';
+      let h = 2166136261;
+      for (let i = 0; i < id.length; i++) {
+        h ^= id.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      let a = ((h >>> 0) + 1831565813) | 0;
+      let e = Math.imul(a ^ (a >>> 15), 1 | a);
+      e = (e + Math.imul(e ^ (e >>> 7), 61 | e)) ^ e;
+      const idx = Math.floor((((e ^ (e >>> 14)) >>> 0) / 4294967296) * BOT_DEALT_HUES.length);
+      return BOT_HUE_HEX[BOT_DEALT_HUES[idx]] || '#1084FE';
+    }
+
+    function normalizeAgentRoster(raw) {
       const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.agents) ? raw.agents : []);
       const seen = new Set();
       const out = [];
+      const groups = new Map();
       for (const a of list) {
         if (!a || typeof a !== 'object') continue;
-        if (String(a.kind || '').toLowerCase() === 'group' || a.isGroup) continue;
         const id = String(a.id || '').trim();
+        if (!id) continue;
+        if (String(a.kind || '').toLowerCase() === 'group' || a.isGroup) {
+          const rawMembers = Array.isArray(a.memberAgentIds)
+            ? a.memberAgentIds
+            : (Array.isArray(a.memberIds) ? a.memberIds : []);
+          const memberIds = rawMembers
+            .map(m => (typeof m === 'string' ? m.trim() : String(m?.id || m?.agentId || '').trim()))
+            .filter(Boolean);
+          groups.set(id, { id, name: String(a.name || id).trim(), memberIds });
+          continue;
+        }
         const name = String(a.name || id).trim();
-        if (!id || !name || seen.has(id)) continue;
+        if (!name || seen.has(id)) continue;
         seen.add(id);
+        const avatarDataUrl = typeof a.avatarDataUrl === 'string' && a.avatarDataUrl.startsWith('data:image/')
+          ? a.avatarDataUrl
+          : '';
+        const avatarUrl = typeof a.avatarUrl === 'string' && a.avatarUrl.trim() ? a.avatarUrl.trim() : '';
         out.push({
           id,
           name,
-          avatarColor: typeof a.avatarColor === 'string' && a.avatarColor.trim() ? a.avatarColor.trim() : '#3b82f6',
-          avatarDataUrl: typeof a.avatarDataUrl === 'string' && a.avatarDataUrl.startsWith('data:image/')
-            ? a.avatarDataUrl
-            : '',
+          avatarColor: deriveBotColorHex(id, a.avatarColor),
+          avatarDataUrl,
+          avatarUrl,
         });
       }
-      return out;
+      return { bots: out, groups };
+    }
+
+    function resolveActiveAgentIdFromEnv() {
+      const href = String(win?.location?.pathname || '') + String(win?.location?.hash || '');
+      const m = /\/agents\/([A-Za-z0-9_-]{1,128})/.exec(href);
+      return m ? m[1] : '';
     }
 
     async function refreshBotsCache() {
@@ -1843,7 +1905,9 @@
       try {
         const res = await listAgents();
         if (!destroyed && res) {
-          cachedBots = normalizeBotItems(res);
+          const parsed = normalizeAgentRoster(res);
+          cachedBots = parsed.bots;
+          cachedGroups = parsed.groups;
           botsFetchedAt = Date.now();
           if (mentionState.open && mentionState.input) updateMentionPicker(mentionState.input);
         }
@@ -4072,9 +4136,9 @@
       main.setAttribute('role', 'option');
       const iconBox = doc.createElement('span');
       iconBox.className = 'rokbot-cplus-menu__icon';
-      if (avatarDataUrl && avatarDataUrl.startsWith('data:image/')) {
+      if (avatarDataUrl && (avatarDataUrl.startsWith('data:image/') || avatarDataUrl.startsWith('/avatars/'))) {
         const img = doc.createElement('img');
-        img.src = avatarDataUrl;
+        img.src = avatarDataUrl.startsWith('/avatars/') ? `${baseOrigin()}${avatarDataUrl}` : avatarDataUrl;
         img.alt = title || '';
         img.style.width = '20px';
         img.style.height = '20px';
@@ -4087,7 +4151,8 @@
         dot.style.backgroundColor = dotColor;
         iconBox.appendChild(dot);
       } else {
-        iconBox.appendChild(createSvgIcon(doc, iconName === 'terminal' ? 'terminal' : 'puzzle', 14));
+        const mappedIcon = iconName === 'terminal' ? 'terminal' : (iconName === 'users' ? 'users' : 'puzzle');
+        iconBox.appendChild(createSvgIcon(doc, mappedIcon, 14));
       }
       const meta = doc.createElement('div');
       meta.className = 'rokbot-cplus-menu__meta';
@@ -4178,10 +4243,11 @@
         mentionMenuEl.appendChild(secBots);
         for (const { entry, idx } of botEntries) {
           mentionMenuEl.appendChild(makeMentionMenuRow({
-            dotColor: entry.avatarColor || '#3b82f6',
-            avatarDataUrl: entry.avatarDataUrl || '',
+            iconName: entry.isEveryone ? 'users' : '',
+            dotColor: entry.isEveryone ? '' : (entry.avatarColor || '#1084FE'),
+            avatarDataUrl: entry.avatarDataUrl || entry.avatarUrl || '',
             dataAttr: ['data-rokbot-mention-bot', entry.id],
-            title: entry.name,
+            title: entry.isEveryone ? 'everyone' : entry.name,
             active: idx === mentionState.activeIdx,
             onClick: () => selectMentionOption(entry),
           }));
@@ -4244,9 +4310,24 @@
         return;
       }
       void refreshBotsCache();
-      const filteredBots = cachedBots
-        .filter(bot => !query || bot.name.toLowerCase().includes(query) || bot.id.toLowerCase().includes(query))
-        .slice(0, 5)
+      const activeId = resolveActiveAgentIdFromEnv();
+      const activeGroup = activeId ? cachedGroups.get(activeId) : null;
+      let scopedBots = cachedBots;
+      if (activeGroup) {
+        const byId = new Map(cachedBots.map(b => [b.id, b]));
+        const members = activeGroup.memberIds.map(id => byId.get(id)).filter(Boolean);
+        scopedBots = [
+          { id: 'everyone', name: 'everyone', isEveryone: true, avatarColor: '' },
+          ...(members.length > 0 ? members : cachedBots),
+        ];
+      }
+      const filteredBots = scopedBots
+        .filter(bot => {
+          if (!query) return true;
+          if (bot.isEveryone) return 'everyone'.includes(query) || 'all'.includes(query) || '所有人'.includes(query);
+          return bot.name.toLowerCase().includes(query) || bot.id.toLowerCase().includes(query);
+        })
+        .slice(0, activeGroup ? scopedBots.length : 5)
         .map(bot => ({ kind: 'bot', ...bot }));
       const filteredPlugins = allPlugins
         .filter(item => {
@@ -4296,6 +4377,9 @@
     win?.visualViewport?.addEventListener?.('scroll', repositionFloatingUi);
     if (typeof getPlugins === 'function') {
       void refreshPluginsStatus();
+    }
+    if (typeof listAgents === 'function') {
+      void refreshBotsCache();
     }
 
     if (typeof onPluginsChanged === 'function') {

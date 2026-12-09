@@ -191,6 +191,8 @@ public class RokBotBootstrap {
                     AppUpdater.onReactActivityResumed(activity);
                     ListArrangement.onReactResumed(activity);
                     TailcatManager.get().onForegroundActivityResumed(activity);
+                    ComposerPlusSheet.prefetchAsync(activity, null);
+                    ComposerPlusSheet.prefetchBotsAsync(activity, null);
                 }
             }
 
@@ -1240,6 +1242,12 @@ public class RokBotBootstrap {
                         }
                     }
                 });
+                decor.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (newFocus instanceof EditText && Storage.isPaired(activity)) {
+                        ComposerPluginMentions.attach(activity, (EditText) newFocus);
+                    }
+                });
             } catch (Throwable ignored) {}
         });
     }
@@ -1285,7 +1293,7 @@ public class RokBotBootstrap {
                                     }
                                 }
                             }
-                            if (mPendingTap == null) {
+                            if (mPendingTap == null && !TaskProgressOverlay.isPointInOverlay(decor, ev.getRawX(), ev.getRawY())) {
                                 HitResult hit = findNativeTargetAtPoint(mActivity, decor, ev.getRawX(), ev.getRawY());
                                 if (hit != null) {
                                     mPendingTap = new PendingTap(hit.target, hit.hitRect, hit.inScrollable, ev.getRawX(), ev.getRawY());
@@ -2379,22 +2387,37 @@ public class RokBotBootstrap {
 
         List<EditText> allVisible = new ArrayList<>();
         collectVisibleEditTexts(root, allVisible);
-        if (allVisible.size() != 1) return null;
+        if (allVisible.isEmpty()) return null;
 
-        EditText et = allVisible.get(0);
-        CharSequence hintCs = et.getHint();
-        String hint = hintCs != null ? hintCs.toString().toLowerCase() : "";
-        if (hint.contains("search") || hint.contains("搜索") || hint.contains("查找")) return null;
-
+        EditText focusedBest = null;
+        int focusedTop = -1;
+        EditText bottomBest = null;
+        int bottomTop = -1;
         int[] loc = new int[2];
-        et.getLocationOnScreen(loc);
-        int w = et.getWidth();
-        int h = et.getHeight();
-        float dpW = w / density;
-        float dpH = h / density;
-        if (dpW < 100f || dpH < 20f || dpH > 180f) return null;
-        if (loc[1] + h < screenH * 0.50f || loc[1] < screenH * 0.30f) return null;
-        return et;
+        for (EditText et : allVisible) {
+            if (et == null) continue;
+            CharSequence hintCs = et.getHint();
+            String hint = hintCs != null ? hintCs.toString().toLowerCase() : "";
+            if (hint.contains("search") || hint.contains("搜索") || hint.contains("查找")) continue;
+
+            et.getLocationOnScreen(loc);
+            int w = et.getWidth();
+            int h = et.getHeight();
+            float dpW = w / density;
+            float dpH = h / density;
+            if (dpW < 100f || dpH < 20f || dpH > 180f) continue;
+            if (loc[1] < screenH * 0.18f) continue;
+
+            if (et.isFocused() && loc[1] >= focusedTop) {
+                focusedBest = et;
+                focusedTop = loc[1];
+            }
+            if (loc[1] >= bottomTop) {
+                bottomBest = et;
+                bottomTop = loc[1];
+            }
+        }
+        return focusedBest != null ? focusedBest : bottomBest;
     }
 
     private static void collectVisibleEditTexts(View v, List<EditText> out) {

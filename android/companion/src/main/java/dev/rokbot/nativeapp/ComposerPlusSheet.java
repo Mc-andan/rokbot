@@ -105,16 +105,51 @@ final class ComposerPlusSheet {
         }
     }
 
+    static final class BotOption {
+        final String id;
+        final String name;
+        final String avatarColor;
+        final String avatarShape;
+        final String avatarDataUrl;
+
+        BotOption(String id, String name, String avatarColor) {
+            this(id, name, avatarColor, "", null);
+        }
+
+        BotOption(String id, String name, String avatarColor, String avatarShape, String avatarDataUrl) {
+            this.id = id;
+            this.name = name;
+            this.avatarColor = avatarColor;
+            this.avatarShape = avatarShape != null ? avatarShape : "";
+            this.avatarDataUrl = (avatarDataUrl != null && avatarDataUrl.startsWith("data:image")) ? avatarDataUrl : null;
+        }
+    }
+
     private static final long CACHE_TTL_MS = 15_000L;
     private static volatile List<PluginOption> sCachedOptions = Collections.emptyList();
     private static volatile long sCachedAtMs = 0L;
     private static volatile boolean sPrefetching = false;
+    private static volatile boolean sHasLoadedPluginsOnce = false;
+    private static final List<Runnable> sPrefetchWaiters = new ArrayList<>();
+
+    private static volatile List<BotOption> sCachedBots = Collections.emptyList();
+    private static volatile long sCachedBotsAtMs = 0L;
+    private static volatile boolean sBotsPrefetching = false;
+    private static final List<Runnable> sBotWaiters = new ArrayList<>();
     private static WeakReference<SheetDialog> sActive = new WeakReference<>(null);
 
     private ComposerPlusSheet() {}
 
     static List<PluginOption> getCachedOptions() {
         return sCachedOptions;
+    }
+
+    static boolean hasLoadedPluginsOnce() {
+        return sHasLoadedPluginsOnce;
+    }
+
+    static List<BotOption> getCachedBots() {
+        return sCachedBots;
     }
 
     static PluginOption findPluginById(String pluginId) {
@@ -126,10 +161,27 @@ final class ComposerPlusSheet {
     }
 
     static void prefetchAsync(Activity activity) {
+        prefetchAsync(activity, null);
+    }
+
+    static void prefetchAsync(Activity activity, Runnable onReady) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (!Storage.isPaired(activity)) return;
         long now = System.currentTimeMillis();
-        if (sPrefetching || (!sCachedOptions.isEmpty() && now - sCachedAtMs < CACHE_TTL_MS)) return;
+        if (!sCachedOptions.isEmpty() && now - sCachedAtMs < CACHE_TTL_MS) {
+            if (onReady != null) activity.runOnUiThread(onReady);
+            return;
+        }
+        if (onReady != null) {
+            synchronized (sPrefetchWaiters) {
+                sPrefetchWaiters.add(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        activity.runOnUiThread(onReady);
+                    }
+                });
+            }
+        }
+        if (sPrefetching) return;
         sPrefetching = true;
         final Context appCtx = activity.getApplicationContext();
         new Thread(() -> {
@@ -138,11 +190,84 @@ final class ComposerPlusSheet {
                 List<PluginOption> parsed = parsePlugins(res);
                 sCachedOptions = parsed;
                 sCachedAtMs = System.currentTimeMillis();
-            } catch (Throwable ignored) {
+                sHasLoadedPluginsOnce = true;
+            } catch (Throwable t) {
+                android.util.Log.w("RokBotMention", "prefetch plugins failed", t);
             } finally {
                 sPrefetching = false;
+                List<Runnable> callbacks;
+                synchronized (sPrefetchWaiters) {
+                    callbacks = new ArrayList<>(sPrefetchWaiters);
+                    sPrefetchWaiters.clear();
+                }
+                for (Runnable cb : callbacks) {
+                    try { cb.run(); } catch (Throwable ignored) {}
+                }
             }
         }, "rokbot-composer-plugins-prefetch").start();
+    }
+
+    static void prefetchBotsAsync(Activity activity, Runnable onReady) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (!Storage.isPaired(activity)) return;
+        long now = System.currentTimeMillis();
+        if (!sCachedBots.isEmpty() && now - sCachedBotsAtMs < CACHE_TTL_MS) {
+            if (onReady != null) activity.runOnUiThread(onReady);
+            return;
+        }
+        if (onReady != null) {
+            synchronized (sBotWaiters) {
+                sBotWaiters.add(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        activity.runOnUiThread(onReady);
+                    }
+                });
+            }
+        }
+        if (sBotsPrefetching) return;
+        sBotsPrefetching = true;
+        final Context appCtx = activity.getApplicationContext();
+        new Thread(() -> {
+            try {
+                JSONArray list = HostApiClient.listAgents(appCtx);
+                RokBotAvatars.remember(appCtx, list);
+                sCachedBots = parseBots(list);
+                sCachedBotsAtMs = System.currentTimeMillis();
+            } catch (Throwable t) {
+                android.util.Log.w("RokBotMention", "prefetch bots failed", t);
+            } finally {
+                sBotsPrefetching = false;
+                List<Runnable> callbacks;
+                synchronized (sBotWaiters) {
+                    callbacks = new ArrayList<>(sBotWaiters);
+                    sBotWaiters.clear();
+                }
+                for (Runnable cb : callbacks) {
+                    try { cb.run(); } catch (Throwable ignored) {}
+                }
+            }
+        }, "rokbot-composer-bots-prefetch").start();
+    }
+
+    static List<BotOption> parseBots(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return Collections.emptyList();
+        List<BotOption> out = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            String kind = item.optString("kind", "");
+            if ("group".equalsIgnoreCase(kind) || item.optBoolean("isGroup", false)) continue;
+            String id = cleanOpt(item, "id");
+            if (id.isEmpty()) continue;
+            String name = cleanOpt(item, "name");
+            if (name.isEmpty()) name = id;
+            String color = cleanOpt(item, "avatarColor");
+            if (color.isEmpty()) color = "#3B82F6";
+            String shape = cleanOpt(item, "avatarShape");
+            String image = cleanOpt(item, "avatarDataUrl");
+            out.add(new BotOption(id, name, color, shape, image.startsWith("data:image") ? image : null));
+        }
+        return Collections.unmodifiableList(out);
     }
 
     static void show(Activity activity, Listener listener) {

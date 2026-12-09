@@ -114,6 +114,8 @@ final class ComposerMentionPopup {
         private int mLastX = Integer.MIN_VALUE;
         private int mLastY = Integer.MIN_VALUE;
         private int mLastH = Integer.MIN_VALUE;
+        private static int sReactTestIdKey = -1;
+        private final java.util.List<WeakReference<View>> mSuppressedRnMenus = new java.util.ArrayList<>();
 
         private final ViewTreeObserver.OnGlobalLayoutListener mGlobalLayoutListener;
         private final ViewTreeObserver.OnPreDrawListener mPreDrawListener;
@@ -234,6 +236,7 @@ final class ComposerMentionPopup {
 
             anchor.post(this::updatePosition);
             anchor.postDelayed(this::updatePosition, 80L);
+            suppressRnMentionMenu(decor);
         }
 
         void update(List<ComposerPlusSheet.BotOption> bots,
@@ -241,6 +244,7 @@ final class ComposerMentionPopup {
             mListener = listener;
             renderRows(bots, options);
             updatePosition();
+            suppressRnMentionMenu(mDecorRef.get());
         }
 
         void updatePosition() {
@@ -250,6 +254,7 @@ final class ComposerMentionPopup {
                 dismiss();
                 return;
             }
+            suppressRnMentionMenu(mDecorRef.get());
             int[] pos = computePopupPosition();
             if (pos[0] == mLastX && pos[1] == mLastY && pos[2] == mLastH) {
                 return;
@@ -282,6 +287,57 @@ final class ComposerMentionPopup {
             try {
                 if (mPopup.isShowing()) mPopup.dismiss();
             } catch (Throwable ignored) {}
+            restoreRnMentionMenus();
+        }
+
+        private void suppressRnMentionMenu(View root) {
+            if (root == null) return;
+            hideMentionMenuTree(root, 0);
+        }
+
+        private void hideMentionMenuTree(View v, int depth) {
+            if (v == null || depth > 72 || v.getVisibility() == View.GONE) return;
+            String testId = reactTestIdOf(mActivity, v);
+            if ("mention-menu".equals(testId)) {
+                if (v.getVisibility() == View.VISIBLE) {
+                    v.setVisibility(View.INVISIBLE);
+                    mSuppressedRnMenus.add(new WeakReference<>(v));
+                }
+                return;
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    hideMentionMenuTree(vg.getChildAt(i), depth + 1);
+                }
+            }
+        }
+
+        private void restoreRnMentionMenus() {
+            for (WeakReference<View> ref : mSuppressedRnMenus) {
+                View v = ref.get();
+                if (v != null && v.getVisibility() == View.INVISIBLE) {
+                    v.setVisibility(View.VISIBLE);
+                }
+            }
+            mSuppressedRnMenus.clear();
+        }
+
+        private static String reactTestIdOf(Context ctx, View v) {
+            if (ctx == null || v == null) return null;
+            if (sReactTestIdKey == -1) {
+                int key = 0;
+                for (String pkg : new String[]{ctx.getPackageName(), "ai.x.grok.bot", "co.anysphere.sand"}) {
+                    try {
+                        key = ctx.getResources().getIdentifier("react_test_id", "id", pkg);
+                    } catch (Throwable ignored) {}
+                    if (key != 0) break;
+                }
+                sReactTestIdKey = key;
+            }
+            if (sReactTestIdKey == 0) return null;
+            Object tag = v.getTag(sReactTestIdKey);
+            return tag instanceof String ? (String) tag : null;
         }
 
         private int[] computePopupPosition() {
@@ -350,8 +406,8 @@ final class ComposerMentionPopup {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setContentDescription("composer_mention_bot_" + bot.id);
-            row.setMinimumHeight(UiChrome.dp(mActivity, 52));
-            row.setPadding(UiChrome.dp(mActivity, 18), UiChrome.dp(mActivity, 9), UiChrome.dp(mActivity, 18), UiChrome.dp(mActivity, 9));
+            row.setMinimumHeight(UiChrome.dp(mActivity, 48));
+            row.setPadding(UiChrome.dp(mActivity, 16), UiChrome.dp(mActivity, 8), UiChrome.dp(mActivity, 16), UiChrome.dp(mActivity, 8));
             row.setClickable(true);
             row.setFocusable(true);
             row.setBackground(new RippleDrawable(
@@ -364,22 +420,33 @@ final class ComposerMentionPopup {
                 if (l != null) l.onSelectBot(bot);
             });
 
-            View avatarView = RokBotAvatars.makeView(
-                    mActivity,
-                    new RokBotAvatars.Look(bot.avatarShape, bot.avatarColor, bot.avatarDataUrl, bot.name),
-                    30,
-                    mPalette);
+            View avatarView;
+            if (bot.isEveryone) {
+                ImageView iv = new ImageView(mActivity);
+                iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                iv.setImageDrawable(new EveryoneIconDrawable(
+                        mActivity,
+                        mPalette,
+                        UiChrome.dp(mActivity, 28)));
+                avatarView = iv;
+            } else {
+                avatarView = RokBotAvatars.makeView(
+                        mActivity,
+                        new RokBotAvatars.Look(bot.avatarShape, bot.avatarColor, bot.avatarDataUrl, bot.name),
+                        28,
+                        mPalette);
+            }
             LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                    UiChrome.dp(mActivity, 30), UiChrome.dp(mActivity, 30));
-            alp.rightMargin = UiChrome.dp(mActivity, 14);
+                    UiChrome.dp(mActivity, 28), UiChrome.dp(mActivity, 28));
+            alp.rightMargin = UiChrome.dp(mActivity, 12);
             avatarView.setLayoutParams(alp);
             row.addView(avatarView);
 
             TextView nameTv = new TextView(mActivity);
             nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            nameTv.setText(bot.name);
+            nameTv.setText(bot.isEveryone ? "everyone" : bot.name);
             nameTv.setTextColor(mPalette.textPrimary);
-            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
             nameTv.setSingleLine(true);
             nameTv.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(nameTv);
@@ -393,8 +460,7 @@ final class ComposerMentionPopup {
             boolean hasPlugins = options != null && !options.isEmpty();
 
             if (hasBots) {
-                int botLimit = Math.min(bots.size(), 5);
-                for (int i = 0; i < botLimit; i++) {
+                for (int i = 0; i < bots.size(); i++) {
                     if (i > 0) mRowsGroup.addView(makeDivider());
                     mRowsGroup.addView(makeBotRow(bots.get(i)));
                 }
@@ -563,6 +629,62 @@ final class ComposerMentionPopup {
             @Override public int getIntrinsicHeight() { return mSize; }
             @Override public void setAlpha(int alpha) { mPaint.setAlpha(alpha); }
             @Override public void setColorFilter(ColorFilter cf) { mPaint.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        }
+
+        private static final class EveryoneIconDrawable extends Drawable {
+            private final int mSize;
+            private final Paint mBgPaint;
+            private final Paint mInkPaint;
+
+            EveryoneIconDrawable(Context ctx, UiChrome.Palette p, int sizePx) {
+                mSize = sizePx;
+                mBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                mBgPaint.setStyle(Paint.Style.FILL);
+                mBgPaint.setColor(p.dark ? 0xFF33363E : 0xFFECEEF2);
+
+                mInkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                mInkPaint.setColor(p.textSecondary);
+                mInkPaint.setStyle(Paint.Style.STROKE);
+                mInkPaint.setStrokeWidth(Math.max(1.4f, UiChrome.dp(ctx, 1.5f)));
+                mInkPaint.setStrokeCap(Paint.Cap.ROUND);
+                mInkPaint.setStrokeJoin(Paint.Join.ROUND);
+            }
+
+            @Override
+            public void draw(Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                float s = Math.min(b.width(), b.height());
+                float cx = b.exactCenterX();
+                float cy = b.exactCenterY();
+                canvas.drawCircle(cx, cy, s / 2f, mBgPaint);
+
+                float ox = cx - s / 2f;
+                float oy = cy - s / 2f;
+                float u = s / 28f;
+                // Side heads & shoulders
+                canvas.drawCircle(ox + 8.5f * u, oy + 11.2f * u, 2.0f * u, mInkPaint);
+                canvas.drawArc(new RectF(ox + 5.0f * u, oy + 14.5f * u, ox + 11.5f * u, oy + 20.0f * u),
+                        195f, 125f, false, mInkPaint);
+                canvas.drawCircle(ox + 19.5f * u, oy + 11.2f * u, 2.0f * u, mInkPaint);
+                canvas.drawArc(new RectF(ox + 16.5f * u, oy + 14.5f * u, ox + 23.0f * u, oy + 20.0f * u),
+                        220f, 125f, false, mInkPaint);
+                // Center head & shoulders
+                canvas.drawCircle(ox + 14.0f * u, oy + 10.0f * u, 2.5f * u, mInkPaint);
+                canvas.drawArc(new RectF(ox + 9.2f * u, oy + 14.2f * u, ox + 18.8f * u, oy + 21.5f * u),
+                        190f, 160f, false, mInkPaint);
+            }
+
+            @Override public int getIntrinsicWidth() { return mSize; }
+            @Override public int getIntrinsicHeight() { return mSize; }
+            @Override public void setAlpha(int alpha) {
+                mBgPaint.setAlpha(alpha);
+                mInkPaint.setAlpha(alpha);
+            }
+            @Override public void setColorFilter(ColorFilter cf) {
+                mBgPaint.setColorFilter(cf);
+                mInkPaint.setColorFilter(cf);
+            }
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         }
     }

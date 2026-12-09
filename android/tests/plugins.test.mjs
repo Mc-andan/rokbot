@@ -233,3 +233,49 @@ test('Android companion sources enforce Home guard, WebView IME/file upload, Mar
   assert.ok(modelSrc.includes('&embed=android'));
   assert.ok(modelSrc.includes('buildWorkbenchPath(pluginId, sessionId, machineId, dark, chinese, false)'));
 });
+
+test('Android @ mention picker supports group scoping, @everyone, identity shapes, and multi-EditText screens', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const nativeDir = path.resolve(__dir, '../companion/src/main/java/dev/rokbot/nativeapp');
+
+  const plusSrc = await readFile(path.join(nativeDir, 'ComposerPlusSheet.java'), 'utf8');
+  assert.ok(plusSrc.includes('boolean isEveryone'));
+  assert.ok(plusSrc.includes('everyoneOption()'));
+  assert.ok(plusSrc.includes('parseGroupIds('));
+  assert.ok(plusSrc.includes('parseGroupMembers('));
+  assert.ok(plusSrc.includes('getBotsForAgent('));
+  assert.ok(plusSrc.includes('resolveBotsForAgent('));
+  assert.ok(plusSrc.includes('RokBotAvatarShapes.defaultColorForId'));
+  assert.ok(plusSrc.includes('RokBotAvatarShapes.defaultShapeForId'));
+
+  const popupSrc = await readFile(path.join(nativeDir, 'ComposerMentionPopup.java'), 'utf8');
+  assert.ok(popupSrc.includes('EveryoneIconDrawable'));
+  assert.ok(popupSrc.includes('UiChrome.dp(mActivity, 48)'));
+  assert.ok(popupSrc.includes('UiChrome.dp(mActivity, 28)'));
+  assert.equal(popupSrc.includes('Math.min(bots.size(), 5)'), false, 'must not truncate bot mention list at 5');
+
+  const mentionsSrc = await readFile(path.join(nativeDir, 'ComposerPluginMentions.java'), 'utf8');
+  assert.ok(mentionsSrc.includes('ComposerPlusSheet.getBotsForAgent'));
+  assert.ok(mentionsSrc.includes('ComposerSuggestionsOverlay.getActiveAgentId'));
+  assert.ok(mentionsSrc.includes('extractAskHintName'));
+  assert.ok(mentionsSrc.includes('bot.isEveryone'));
+  assert.equal(mentionsSrc.includes('Zero plugins enabled'), false, 'must still show bot mentions when zero plugins are enabled');
+
+  assert.ok(plusSrc.includes('fetchAvatarDataUrl'));
+  assert.ok(plusSrc.includes('findUniqueConversationIdByName'));
+  assert.ok(popupSrc.includes('suppressRnMentionMenu'));
+
+  const hostApiSrc = await readFile(path.join(nativeDir, 'HostApiClient.java'), 'utf8');
+  assert.ok(hostApiSrc.includes('fetchAvatarDataUrl'));
+
+  const bootstrapSrc = await readFile(path.join(nativeDir, 'RokBotBootstrap.java'), 'utf8');
+  const finderStart = bootstrapSrc.indexOf('private static EditText findSingleChatComposerInput');
+  const finderEnd = bootstrapSrc.indexOf('private static void collectVisibleEditTexts');
+  const finderBody = bootstrapSrc.slice(finderStart, finderEnd);
+  assert.equal(finderBody.includes('allVisible.size() != 1'), false, 'composer finder must tolerate multiple visible EditTexts');
+  assert.ok(finderBody.includes('isFocused()'));
+  assert.ok(bootstrapSrc.includes('addOnGlobalFocusChangeListener'));
+});

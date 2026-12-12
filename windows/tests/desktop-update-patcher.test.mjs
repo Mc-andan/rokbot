@@ -190,8 +190,8 @@ test('Windows 1.11.1 pins, notification-policy.json, and desktop local-client bu
   assert.deepEqual(policy, {
     source: 'dist/electron-main/main-app.cjs',
     sourceSha256: '4b935ad63ad06b181f0d178d070c2dda3c10eac90a8a3c2100f6d398e1fa63d9',
-    sha256: '434ee3bc2e0f42175f976b35659c3a2aac34caa5c79d3f15dc64c3fafdd032f5',
-    byteOffset: 3863237,
+    sha256: '3e0652e520025be5cd9e342a4d0e8a67f54457b2bb3faf14304e6cbfadcd6d30',
+    byteOffset: 3863248,
     byteLength: 4522,
     exportName: 'VU',
   });

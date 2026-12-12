@@ -56,7 +56,8 @@ test('Linux x64 and arm64 1.11.1 supported.json, notification-policy.json, recip
     }
     const policy = JSON.parse(await readFile(path.join(directory, 'notification-policy.json'), 'utf8'));
     assert.equal(policy.exportName, 'VU');
-    assert.equal(policy.byteOffset, 3863237);
+    assert.equal(policy.sha256, '3e0652e520025be5cd9e342a4d0e8a67f54457b2bb3faf14304e6cbfadcd6d30');
+    assert.equal(policy.byteOffset, 3863248);
     assert.equal(policy.byteLength, 4522);
 
     const { binaryPath } = resolveLinuxTailcatBinary(repoRoot, arch);

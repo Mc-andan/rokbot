@@ -40,6 +40,7 @@ const macPatchDir = fileURLToPath(new URL('../patchers/desktop', import.meta.url
 const macPatchCli = fileURLToPath(new URL('../patchers/desktop/patch.mjs', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const cachedMac123 = fileURLToPath(new URL('../.cache/Grok_Bot_1.2.3.dmg', import.meta.url));
+const cachedMac1111 = fileURLToPath(new URL('../.cache/Grok_Bot_1.11.1.dmg', import.meta.url));
 
 function p256Pair() {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -447,8 +448,8 @@ test('notification-policy.json pins 1.11.1 VU export and extractNotificationPoli
   assert.deepEqual(policy, {
     source: 'dist/electron-main/main-app.cjs',
     sourceSha256: '9a4f100d91fbc5ef6716258e1c6a917cc09f434a4ec2ac488b3391ed7bc5c42d',
-    sha256: '434ee3bc2e0f42175f976b35659c3a2aac34caa5c79d3f15dc64c3fafdd032f5',
-    byteOffset: 3863237,
+    sha256: '3e0652e520025be5cd9e342a4d0e8a67f54457b2bb3faf14304e6cbfadcd6d30',
+    byteOffset: 3863248,
     byteLength: 4522,
     exportName: 'VU',
   });
@@ -487,6 +488,53 @@ test('notification-policy.json pins 1.11.1 VU export and extractNotificationPoli
 
   await writeFile(path.join(policyDir, 'notification-policy.json'), JSON.stringify({ ...validPolicy, exportName: 'bad-name!' }));
   await assert.rejects(extractNotificationPolicy(unpacked, policyDir), /导出名无效/);
+
+  const badSyntaxSlice = Buffer.from('tivity:!1}}var VU=class{};'.padEnd(4522, ' '));
+  const badSyntaxSource = Buffer.concat([Buffer.alloc(2967236, 0x20), badSyntaxSlice, Buffer.from('-suffix')]);
+  await writeFile(path.join(unpacked, 'dist/electron-main/main-app.cjs'), badSyntaxSource);
+  await writeFile(path.join(policyDir, 'notification-policy.json'), JSON.stringify({
+    ...validPolicy,
+    sourceSha256: sha(badSyntaxSource),
+    sha256: sha(badSyntaxSlice),
+    exportName: 'VU',
+  }));
+  await assert.rejects(extractNotificationPolicy(unpacked, policyDir), /语法无效/);
+
+  const missingSymbolSlice = Buffer.from('var OtherClass=class{};'.padEnd(4522, ' '));
+  const missingSymbolSource = Buffer.concat([Buffer.alloc(2967236, 0x20), missingSymbolSlice, Buffer.from('-suffix')]);
+  await writeFile(path.join(unpacked, 'dist/electron-main/main-app.cjs'), missingSymbolSource);
+  await writeFile(path.join(policyDir, 'notification-policy.json'), JSON.stringify({
+    ...validPolicy,
+    sourceSha256: sha(missingSymbolSource),
+    sha256: sha(missingSymbolSlice),
+    exportName: 'VU',
+  }));
+  await assert.rejects(extractNotificationPolicy(unpacked, policyDir), /缺少导出符号/);
+});
+
+test('1.11.1 DMG extractNotificationPolicy produces valid ESM NotificationDecider module', { skip: process.platform !== 'darwin' || !existsSync(cachedMac1111) }, async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'rokbot-policy-1111-'));
+  const mount = path.join(tmp, 'mount');
+  const unpacked = path.join(tmp, 'unpacked');
+  await mkdir(mount, { recursive: true });
+  await mkdir(path.join(unpacked, 'dist/electron-main'), { recursive: true });
+  let mounted = false;
+  t.after(async () => {
+    if (mounted) await execFileAsync('hdiutil', ['detach', mount]).catch(() => {});
+    await rm(tmp, { recursive: true, force: true });
+  });
+  await execFileAsync('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, cachedMac1111]);
+  mounted = true;
+  const asar = createRequire(path.join(macPatchDir, 'package.json'))('@electron/asar');
+  const asarPath = path.join(mount, 'Grok Bot.app/Contents/Resources/app.asar');
+  await writeFile(path.join(unpacked, 'dist/electron-main/main-app.cjs'), asar.extractFile(asarPath, 'dist/electron-main/main-app.cjs'));
+  const extractedPath = path.join(tmp, 'notification-policy.mjs');
+  await writeFile(extractedPath, await extractNotificationPolicy(unpacked, macPatchDir));
+  const { NotificationDecider } = await import(pathToFileURL(extractedPath).href);
+  const decider = new NotificationDecider();
+  assert.equal(typeof decider.decide, 'function');
+  assert.equal(typeof decider.seedBaseline, 'function');
+  assert.equal(typeof decider.retainOnly, 'function');
 });
 
 test('chmodNativeHelpers restores executable permissions on all 1.2.3 native binaries including sand-meeting-recorder', async t => {

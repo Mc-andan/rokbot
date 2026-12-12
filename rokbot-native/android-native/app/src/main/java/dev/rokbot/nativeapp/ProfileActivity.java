@@ -70,11 +70,15 @@ public class ProfileActivity extends Activity {
         card.setLayoutParams(clp);
 
         int avPx = UiChrome.dp(this, 84);
+        String initialName = Storage.getAccountDisplayName(this);
+        if (initialName == null || initialName.trim().isEmpty()) initialName = "RokBot User";
+        String rawColorKey = Storage.getDeviceId(this);
+        final String avatarColorKey = (rawColorKey == null || rawColorKey.trim().isEmpty()) ? "user" : rawColorKey;
         mAvatar = new ImageView(this);
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(avPx, avPx);
         avLp.bottomMargin = UiChrome.dp(this, 10);
         mAvatar.setLayoutParams(avLp);
-        mAvatar.setImageBitmap(UiChrome.decodeCircleAvatar("U", mAvatarDataUrl, avPx));
+        mAvatar.setImageBitmap(UiChrome.decodeCircleAvatar(initialName, mAvatarDataUrl, avPx, avatarColorKey));
         mAvatar.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -127,7 +131,7 @@ public class ProfileActivity extends Activity {
         root.addView(UiChrome.makePillButton(this, Localize.t(this, "移除头像", "Remove Photo"), false, p, v -> {
             mAvatarDataUrl = null;
             mAvatar.setImageBitmap(UiChrome.decodeCircleAvatar(
-                    mNameInput.getText().toString().trim(), null, UiChrome.dp(this, 84)));
+                    mNameInput.getText().toString().trim(), null, UiChrome.dp(this, 84), avatarColorKey));
             mStatus.setText(Localize.t(this, "头像已移除（点击保存生效）", "Photo removed (tap Save Profile to apply)"));
         }));
 
@@ -166,7 +170,9 @@ public class ProfileActivity extends Activity {
                     mNameInput.setText(name);
                     String dataUrl = p.isNull("avatarDataUrl") ? "" : p.optString("avatarDataUrl", "");
                     mAvatarDataUrl = dataUrl.startsWith("data:image/") ? dataUrl : null;
-                    mAvatar.setImageBitmap(UiChrome.decodeCircleAvatar(name, mAvatarDataUrl, UiChrome.dp(this, 84)));
+                    String colorKey = Storage.getDeviceId(this);
+                    if (colorKey == null || colorKey.trim().isEmpty()) colorKey = "user";
+                    mAvatar.setImageBitmap(UiChrome.decodeCircleAvatar(name, mAvatarDataUrl, UiChrome.dp(this, 84), colorKey));
                     mStatus.setText(Localize.t(this, "点击头像更换图片", "Tap avatar to change"));
                 });
             } catch (Throwable t) {
@@ -221,8 +227,12 @@ public class ProfileActivity extends Activity {
                     if (cropped != orig) cropped.recycle();
                     orig.recycle();
                     mAvatarDataUrl = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    String rawKey = Storage.getDeviceId(this);
+                    final String finalColorKey = (rawKey == null || rawKey.trim().isEmpty()) ? "user" : rawKey;
+                    String rawLabel = mNameInput.getText().toString().trim();
+                    final String finalLabel = rawLabel.isEmpty() ? "RokBot User" : rawLabel;
                     mMain.post(() -> mAvatar.setImageBitmap(
-                            UiChrome.decodeCircleAvatar("U", mAvatarDataUrl, UiChrome.dp(this, 84))));
+                            UiChrome.decodeCircleAvatar(finalLabel, mAvatarDataUrl, UiChrome.dp(this, 84), finalColorKey)));
                 } catch (Throwable ignored) {}
             }).start();
         }

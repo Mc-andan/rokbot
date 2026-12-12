@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -81,6 +82,20 @@ public class SuggestionsSettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         buildUi();
         loadFromHost();
+    }
+
+    @Override
+    protected void onPause() {
+        if (mAddInput != null && mAddInput.hasFocus()) {
+            mAddInput.clearFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(mAddInput.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {}
+        }
+        super.onPause();
     }
 
     @Override

@@ -207,7 +207,6 @@ public final class UiChrome {
             if (window != null) {
                 int bg = dark ? 0xFF141414 : 0xFFFCFCFC;
                 window.setBackgroundDrawable(new ColorDrawable(bg));
-                window.getDecorView().setBackgroundColor(bg);
             }
         } catch (Throwable ignored) {}
     }
@@ -575,17 +574,32 @@ public final class UiChrome {
         return iv;
     }
 
+    public static int avatarColorForKey(String key) {
+        if (key == null || key.isEmpty()) return AVATAR_PALETTE[0];
+        int hash = 0;
+        for (int i = 0; i < key.length(); i++) {
+            hash = (hash * 31 + key.charAt(i));
+        }
+        int idx = ((hash % AVATAR_PALETTE.length) + AVATAR_PALETTE.length) % AVATAR_PALETTE.length;
+        return AVATAR_PALETTE[idx];
+    }
+
     public static Bitmap decodeCircleAvatar(String label, String avatarDataUrl, int sizePx) {
+        return decodeCircleAvatar(label, avatarDataUrl, sizePx, null);
+    }
+
+    public static Bitmap decodeCircleAvatar(String label, String avatarDataUrl, int sizePx, String colorKey) {
         int px = Math.max(48, sizePx);
         String safeLabel = (label != null && !label.trim().isEmpty()) ? label.trim() : "G";
+        String resolvedKey = (colorKey != null && !colorKey.trim().isEmpty()) ? colorKey.trim() : safeLabel;
         boolean hasDataUri = avatarDataUrl != null && avatarDataUrl.startsWith("data:");
-        String cacheKey = (hasDataUri ? ("img:" + avatarDataUrl.hashCode()) : ("mono:" + safeLabel)) + "@" + px;
+        String cacheKey = (hasDataUri ? ("img:" + avatarDataUrl.hashCode()) : ("mono:" + safeLabel + ":" + resolvedKey)) + "@" + px;
         Bitmap cached = getAvatarCache().get(cacheKey);
         if (cached != null && !cached.isRecycled()) return cached;
 
         Bitmap src = hasDataUri ? decodeDataUrlBitmap(avatarDataUrl) : null;
         if (src == null && hasDataUri) {
-            cacheKey = "mono:" + safeLabel + "@" + px;
+            cacheKey = "mono:" + safeLabel + ":" + resolvedKey + "@" + px;
             Bitmap monoCached = getAvatarCache().get(cacheKey);
             if (monoCached != null && !monoCached.isRecycled()) return monoCached;
         }
@@ -605,7 +619,7 @@ public final class UiChrome {
             paint.setShader(new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
             canvas.drawCircle(px / 2f, px / 2f, px / 2f, paint);
         } else {
-            int bgColor = AVATAR_PALETTE[Math.abs(safeLabel.hashCode()) % AVATAR_PALETTE.length];
+            int bgColor = avatarColorForKey(resolvedKey);
             paint.setColor(bgColor);
             canvas.drawCircle(px / 2f, px / 2f, px / 2f, paint);
 
@@ -839,6 +853,15 @@ public final class UiChrome {
 
         public void setOnCheckedChangeListener(OnCheckedChangeListener listener) {
             mListener = listener;
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (mAnimator != null) {
+                mAnimator.cancel();
+                mAnimator = null;
+            }
+            super.onDetachedFromWindow();
         }
 
         @Override

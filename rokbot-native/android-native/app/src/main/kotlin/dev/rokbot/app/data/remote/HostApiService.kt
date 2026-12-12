@@ -945,7 +945,7 @@ class HostApiService(
 
     suspend fun listConnectorTools(connectorId: String): List<ConnectorToolItem> {
         val raw = runCatching {
-            postJsonRaw("/local/mobile-rpc/ListSandMcpTools", buildJsonObject { put("serverId", connectorId) })
+            getRaw("/local/connectors/${encodeSegment(connectorId)}/tools")
         }.getOrNull() ?: runCatching {
             rpcRaw("listMcpServerTools", buildJsonObject { put("serverId", connectorId) })
         }.getOrNull() ?: return emptyList()
@@ -964,10 +964,14 @@ class HostApiService(
         val body = buildJsonObject {
             put("agentId", agentId)
             put("serverId", connectorId)
+            put("connectorId", connectorId)
             put("toolName", toolName)
             put("permission", permission)
         }
-        return runCatching { postJsonRaw("/local/mobile-rpc/SetGrokBotMcpToolPermissions", body) }.isSuccess ||
+        return runCatching {
+            requestRaw("PUT", "/local/agents/${encodeSegment(agentId)}/tool-permissions", body.toString(), 20L)
+        }.isSuccess ||
+            runCatching { postJsonRaw("/local/mobile-rpc/SetRokBotMcpToolPermissions", body) }.isSuccess ||
             runCatching {
                 rpcUnit("toggleMcpToolDisabled", buildJsonObject {
                     put("serverId", connectorId)

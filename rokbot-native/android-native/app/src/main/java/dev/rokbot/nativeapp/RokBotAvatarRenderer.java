@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import java.util.LinkedHashMap;
@@ -466,12 +467,27 @@ final class RokBotAvatarRenderer {
         canvas.drawRect(x, y, x + dot, y + dot, crisp(color));
     }
 
+    private static int mixColor(int a, int b, float t) {
+        float cl = Math.max(0f, Math.min(1f, t));
+        float inv = 1f - cl;
+        return Color.argb(
+                Math.round(Color.alpha(a) * inv + Color.alpha(b) * cl),
+                Math.round(Color.red(a) * inv + Color.red(b) * cl),
+                Math.round(Color.green(a) * inv + Color.green(b) * cl),
+                Math.round(Color.blue(a) * inv + Color.blue(b) * cl)
+        );
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | ((Math.max(0, Math.min(255, alpha))) << 24);
+    }
+
     private static void drawOrb(Canvas canvas, Path shape, float s,
                                 double t, float blink, boolean isActive, Palette pal, boolean isDark) {
         canvas.save();
         float sc = s / 100f;
         double speed = isActive ? 3.2 : 1.9;
-        double wave = isActive ? 0.055 : 0.04;
+        double wave = isActive ? 0.05 : 0.032;
         float sx = (float) (1.0 + wave * Math.sin(t * speed));
         float sy = (float) (1.0 + wave * Math.cos(t * speed * 1.15));
 
@@ -481,19 +497,73 @@ final class RokBotAvatarRenderer {
         canvas.translate(-s / 2f, -s / 2f);
         canvas.scale(sc, sc);
 
-        drawShapeBody(canvas, shape, pal, isDark);
+        int deepShell = mixColor(pal.bot, 0xFF060B1A, 0.78f);
+        int midShell = mixColor(pal.mid, 0xFF0E234E, 0.45f);
+        int fluidCore = mixColor(pal.mid, 0xFF22D3EE, 0.58f);
+        int fluidHalo = mixColor(pal.top, 0xFF38BDF8, 0.52f);
+        float driftX = (float) (Math.cos(t * 1.1) * 4.5);
+        float driftY = (float) (Math.sin(t * 0.9) * 4.5);
 
-        Paint eye = fill(Color.WHITE);
+        int save = canvas.save();
+        canvas.clipPath(shape);
+
+        Paint shellPaint = fill(deepShell);
+        shellPaint.setShader(new RadialGradient(48f, 46f, 58f,
+                new int[] { midShell, deepShell, 0xFF040814 },
+                new float[] { 0f, 0.68f, 1f },
+                Shader.TileMode.CLAMP));
+        canvas.drawRect(0f, 0f, 100f, 100f, shellPaint);
+
+        Paint corePaint = fill(fluidCore);
+        corePaint.setShader(new RadialGradient(46f + driftX, 53f + driftY, 39f,
+                new int[] { withAlpha(fluidCore, 235), withAlpha(pal.mid, 174), 0x00040814 },
+                new float[] { 0f, 0.46f, 1f },
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(46f + driftX, 53f + driftY, 42f, corePaint);
+
+        Paint haloPaint = fill(fluidHalo);
+        haloPaint.setShader(new RadialGradient(58f - driftX, 40f - driftY, 28f,
+                new int[] { withAlpha(fluidHalo, 122), 0x00040814 },
+                new float[] { 0f, 1f },
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(58f - driftX, 40f - driftY, 30f, haloPaint);
+
+        Paint specPaint = fill(Color.WHITE);
+        specPaint.setShader(new RadialGradient(34f, 28f, 22f,
+                new int[] { 0x58FFFFFF, 0x00FFFFFF },
+                new float[] { 0f, 1f },
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(34f, 28f, 22f, specPaint);
+
+        canvas.drawCircle(50f, 50f, 32f, stroke(0x52E0F2FE, 1.8f));
+
+        Paint meniscus = stroke(mixColor(pal.mid, 0xFF38BDF8, 0.55f), 4.2f);
+        meniscus.setShader(new LinearGradient(10f, 10f, 90f, 90f,
+                withAlpha(mixColor(pal.accent, 0xFF60A5FA, 0.5f), 216),
+                withAlpha(mixColor(pal.mid, 0xFF1D4ED8, 0.4f), 230),
+                Shader.TileMode.CLAMP));
+        canvas.drawPath(shape, meniscus);
+
+        canvas.restoreToCount(save);
+
+        int rimColor = mixColor(pal.mid, 0xFF38BDF8, 0.5f);
+        canvas.drawPath(shape, stroke(withAlpha(rimColor, isDark ? 140 : 184), 1.6f));
+
+        Paint eye = fill(0xDDF0F9FF);
         float eyeSy = Math.max(0.1f, 1f - blink);
-        float gx = isActive ? (float) (Math.sin(t * 4.0) * 3.0) : 0f;
-        float gy = isActive ? -2.2f : 0f;
-        drawTiltedCapsule(canvas, eye, 40.5f + gx, 52f + gy, 9.2f, 22f, -24f, eyeSy);
-        drawTiltedCapsule(canvas, eye, 59.5f + gx, 48f + gy, 9.2f, 18f, -24f, eyeSy);
+        float gx = isActive ? (float) (Math.sin(t * 4.0) * 2.8) : 0f;
+        float gy = isActive ? -2.0f : 0f;
+        drawTiltedCapsule(canvas, eye, 41f + gx, 53f + gy, 7.6f, 17.5f, -24f, eyeSy);
+        drawTiltedCapsule(canvas, eye, 58.5f + gx, 49.5f + gy, 7.6f, 14.5f, -24f, eyeSy);
 
-        double satA = t * (isActive ? 2.8 : 1.1) - 0.8;
-        float satDist = 44f;
-        canvas.drawCircle(50f + (float) (Math.cos(satA) * satDist),
-                50f + (float) (Math.sin(satA) * satDist * 0.88), 4.6f, fill(pal.accent));
+        canvas.drawCircle(33f, 36.5f, 2.8f, fill(0xCCE0F2FE));
+
+        double satA = t * (isActive ? 2.6 : 1.1) - 1.75;
+        float satDist = 32f;
+        float satX = 50f + (float) (Math.cos(satA) * satDist);
+        float satY = 50f + (float) (Math.sin(satA) * satDist);
+        canvas.drawCircle(satX, satY, 7.4f, fill(withAlpha(pal.accent, 92)));
+        canvas.drawCircle(satX, satY, 4.0f, fill(0xFFF0F9FF));
         canvas.restore();
     }
 

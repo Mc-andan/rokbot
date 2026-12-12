@@ -22,6 +22,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.lifecycleScope
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.ChatScreen
 import dev.rokbot.app.ui.components.LocalAvatarStyle
@@ -40,11 +41,14 @@ import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.Localize
 import dev.rokbot.nativeapp.Storage
 import dev.rokbot.nativeapp.UiChrome
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<Uri?>(null)
+    private var resumeRefreshJob: Job? = null
 
     private val repository: ChatRepository
         get() = (application as RokBotApp).repository
@@ -176,7 +180,10 @@ class MainActivity : ComponentActivity() {
         if (pairedNow != repository.homeState.value.isPaired) {
             repository.onPairingStateChanged()
         } else if (pairedNow) {
-            kotlinx.coroutines.MainScope().launch { repository.refreshHomeFromHost() }
+            resumeRefreshJob?.cancel()
+            resumeRefreshJob = lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { repository.refreshHomeFromHost() }
+            }
         }
     }
 

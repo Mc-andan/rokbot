@@ -147,7 +147,8 @@ fun AgentAvatar(
                     GroupAvatarMosaic(
                         members = members,
                         gatewayUrl = gatewayUrl,
-                        fallbackStyle = effectiveStyle
+                        fallbackStyle = effectiveStyle,
+                        size = size
                     )
                 } else {
                     BotAvatarLeaf(
@@ -267,62 +268,70 @@ fun SingleAvatarCore(
 private fun GroupAvatarMosaic(
     members: List<AgentSummary>,
     gatewayUrl: String?,
-    fallbackStyle: BotAvatarStyle
+    fallbackStyle: BotAvatarStyle,
+    size: Dp
 ) {
     val colors = RokBotPalette
+    val shown = members.take(4)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bgSurface2)
+            .background(colors.bgSurface2),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                val m = members.getOrNull(0)
-                if (m != null) {
-                    BotAvatarLeaf(
-                        agent = m,
-                        avatarUrl = resolveAvatarUrl(m, gatewayUrl),
-                        style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
-                        size = 22.dp,
-                        isActive = false
-                    )
-                }
-            }
-            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                val m = members.getOrNull(1)
-                if (m != null) {
-                    BotAvatarLeaf(
-                        agent = m,
-                        avatarUrl = resolveAvatarUrl(m, gatewayUrl),
-                        style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
-                        size = 22.dp,
-                        isActive = false
-                    )
-                }
-            }
-        }
-        if (members.size > 2) {
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                    val m = members.getOrNull(2)
-                    if (m != null) {
+        if (shown.size <= 2) {
+            val cellSize = (size * 0.43f).coerceAtLeast(10.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.forEach { m ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
                         BotAvatarLeaf(
                             agent = m,
                             avatarUrl = resolveAvatarUrl(m, gatewayUrl),
                             style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
-                            size = 22.dp,
+                            size = cellSize,
                             isActive = false
                         )
                     }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                    val m = members.getOrNull(3)
-                    if (m != null) {
+            }
+        } else {
+            val cellSize = (size * 0.40f).coerceAtLeast(9.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.take(2).forEach { m ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
                         BotAvatarLeaf(
                             agent = m,
                             avatarUrl = resolveAvatarUrl(m, gatewayUrl),
                             style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
-                            size = 22.dp,
+                            size = cellSize,
+                            isActive = false
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.drop(2).forEach { m ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
+                        BotAvatarLeaf(
+                            agent = m,
+                            avatarUrl = resolveAvatarUrl(m, gatewayUrl),
+                            style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
+                            size = cellSize,
                             isActive = false
                         )
                     }

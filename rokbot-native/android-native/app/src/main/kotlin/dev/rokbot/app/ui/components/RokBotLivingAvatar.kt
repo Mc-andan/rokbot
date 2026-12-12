@@ -8,10 +8,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -119,58 +120,68 @@ fun RokBotGroupLivingMosaic(
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
+    val shown = memberAvatars.take(4)
     Column(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(colors.bgSurface2)
+            .background(colors.bgSurface2),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val half = size * 0.48f
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            memberAvatars.getOrNull(0)?.let { (id, style, shape) ->
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                    RokBotLivingAvatar(
-                        id = id,
-                        style = style,
-                        shapeKey = shape,
-                        baseColor = memberColors.getOrElse(0) { AvatarHelpers.colorFor(id) },
-                        size = half
-                    )
-                }
-            }
-            memberAvatars.getOrNull(1)?.let { (id, style, shape) ->
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
-                    RokBotLivingAvatar(
-                        id = id,
-                        style = style,
-                        shapeKey = shape,
-                        baseColor = memberColors.getOrElse(1) { AvatarHelpers.colorFor(id) },
-                        size = half
-                    )
-                }
-            }
-        }
-        if (memberAvatars.size > 2) {
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                memberAvatars.getOrNull(2)?.let { (id, style, shape) ->
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+        if (shown.size <= 2) {
+            val cellSize = size * 0.43f
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.forEachIndexed { idx, (id, style, shape) ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
                         RokBotLivingAvatar(
                             id = id,
                             style = style,
                             shapeKey = shape,
-                            baseColor = memberColors.getOrElse(2) { AvatarHelpers.colorFor(id) },
-                            size = half
+                            baseColor = memberColors.getOrElse(idx) { AvatarHelpers.colorFor(id) },
+                            size = cellSize
                         )
                     }
                 }
-                memberAvatars.getOrNull(3)?.let { (id, style, shape) ->
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+            }
+        } else {
+            val cellSize = size * 0.40f
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.take(2).forEachIndexed { idx, (id, style, shape) ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
                         RokBotLivingAvatar(
                             id = id,
                             style = style,
                             shapeKey = shape,
-                            baseColor = memberColors.getOrElse(3) { AvatarHelpers.colorFor(id) },
-                            size = half
+                            baseColor = memberColors.getOrElse(idx) { AvatarHelpers.colorFor(id) },
+                            size = cellSize
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                shown.drop(2).forEachIndexed { idx, (id, style, shape) ->
+                    Box(modifier = Modifier.size(cellSize), contentAlignment = Alignment.Center) {
+                        RokBotLivingAvatar(
+                            id = id,
+                            style = style,
+                            shapeKey = shape,
+                            baseColor = memberColors.getOrElse(idx + 2) { AvatarHelpers.colorFor(id) },
+                            size = cellSize
                         )
                     }
                 }
@@ -319,31 +330,124 @@ private fun DrawScope.drawOrbStyle(
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
     val speed = if (isActive) 3.2 else 1.8
-    val wave = if (isActive) 0.055 else 0.036
+    val wave = if (isActive) 0.05 else 0.032
     val sx = (1.0 + wave * sin(t * speed)).toFloat()
     val sy = (1.0 + wave * cos(t * speed * 1.15)).toFloat()
-    val tilt = (sin(t * speed * 0.7) * 2.2).toFloat()
+    val tilt = (sin(t * speed * 0.7) * 2.0).toFloat()
 
     withTransform({
         rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        drawShapeBody(path, s, pal, isDark)
-        val eyeSy = (1f - blink).coerceAtLeast(0.1f)
-        val gx = if (isActive) (sin(t * 4.0) * 3.0 * u).toFloat() else 0f
-        val gy = if (isActive) -2.2f * u else 0f
-        drawTiltedEye(40.5f * u + gx, 52f * u + gy, 9.2f * u, 22f * u, -24f, eyeSy)
-        drawTiltedEye(59.5f * u + gx, 48f * u + gy, 9.2f * u, 18f * u, -24f, eyeSy)
+        // Multi-layered 3D fluid glass sphere depth (dark outer rim + luminous fluid core + specular sheen)
+        val deepShell = lerp(pal.bot, Color(0xFF060B1A), 0.78f)
+        val midShell = lerp(pal.mid, Color(0xFF0E234E), 0.45f)
+        val fluidCore = lerp(pal.mid, Color(0xFF22D3EE), 0.58f)
+        val fluidHalo = lerp(pal.top, Color(0xFF38BDF8), 0.52f)
+        val driftX = (cos(t * 1.1) * 4.5f * u).toFloat()
+        val driftY = (sin(t * 0.9) * 4.5f * u).toFloat()
 
-        val satA = t * (if (isActive) 2.6 else 1.1) - 0.8
-        val satDist = 44f * u
-        drawCircle(
-            color = pal.accent,
-            radius = 4.6f * u,
-            center = Offset(
-                50f * u + (cos(satA) * satDist).toFloat(),
-                50f * u + (sin(satA) * satDist * 0.88).toFloat()
+        clipPath(path) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    0.0f to midShell,
+                    0.68f to deepShell,
+                    1.0f to Color(0xFF040814),
+                    center = Offset(48f * u, 46f * u),
+                    radius = 58f * u
+                )
             )
+            // Primary luminous cyan-tinted fluid core
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to fluidCore.copy(alpha = 0.92f),
+                    0.46f to pal.mid.copy(alpha = 0.68f),
+                    0.85f to Color.Transparent,
+                    center = Offset(46f * u + driftX, 53f * u + driftY),
+                    radius = 39f * u
+                ),
+                radius = 42f * u,
+                center = Offset(46f * u + driftX, 53f * u + driftY)
+            )
+            // Secondary counter-drifting aurora lobe
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to fluidHalo.copy(alpha = 0.48f),
+                    0.7f to Color.Transparent,
+                    center = Offset(58f * u - driftX, 40f * u - driftY),
+                    radius = 28f * u
+                ),
+                radius = 30f * u,
+                center = Offset(58f * u - driftX, 40f * u - driftY)
+            )
+            // Top-left glass specular highlight
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0x58FFFFFF),
+                    0.65f to Color.Transparent,
+                    center = Offset(34f * u, 28f * u),
+                    radius = 22f * u
+                ),
+                radius = 22f * u,
+                center = Offset(34f * u, 28f * u)
+            )
+            // Inner orbital ring
+            drawCircle(
+                color = Color(0x52E0F2FE),
+                radius = 32f * u,
+                center = Offset(50f * u, 50f * u),
+                style = Stroke(width = (1.8f * u).coerceAtLeast(1f))
+            )
+            // Inner glowing meniscus rim
+            drawPath(
+                path = path,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        lerp(pal.accent, Color(0xFF60A5FA), 0.5f).copy(alpha = 0.85f),
+                        lerp(pal.mid, Color(0xFF1D4ED8), 0.4f).copy(alpha = 0.9f)
+                    ),
+                    start = Offset(10f * u, 10f * u),
+                    end = Offset(90f * u, 90f * u)
+                ),
+                style = Stroke(width = 4.2f * u)
+            )
+        }
+
+        // Crisp outer atmospheric rim highlight
+        drawPath(
+            path = path,
+            color = lerp(pal.mid, Color(0xFF38BDF8), 0.5f).copy(alpha = if (isDark) 0.55f else 0.72f),
+            style = Stroke(width = (1.6f * u).coerceAtLeast(1f))
+        )
+
+        // Subtle luminous eyes inside the fluid core
+        val eyeSy = (1f - blink).coerceAtLeast(0.1f)
+        val gx = if (isActive) (sin(t * 4.0) * 2.8 * u).toFloat() else 0f
+        val gy = if (isActive) -2.0f * u else 0f
+        drawTiltedEye(41f * u + gx, 53f * u + gy, 7.6f * u, 17.5f * u, -24f, eyeSy, Color(0xDDF0F9FF))
+        drawTiltedEye(58.5f * u + gx, 49.5f * u + gy, 7.6f * u, 14.5f * u, -24f, eyeSy, Color(0xDDF0F9FF))
+
+        // Inner glass glint dot
+        drawCircle(
+            color = Color(0xCCE0F2FE),
+            radius = 2.8f * u,
+            center = Offset(33f * u, 36.5f * u)
+        )
+
+        // Orbiting satellite sphere riding the orbital ring
+        val satA = t * (if (isActive) 2.6 else 1.1) - 1.75
+        val satDist = 32f * u
+        val sxPos = 50f * u + (cos(satA) * satDist).toFloat()
+        val syPos = 50f * u + (sin(satA) * satDist).toFloat()
+        drawCircle(
+            color = pal.accent.copy(alpha = 0.36f),
+            radius = 7.4f * u,
+            center = Offset(sxPos, syPos)
+        )
+        drawCircle(
+            color = Color(0xFFF0F9FF),
+            radius = 4.0f * u,
+            center = Offset(sxPos, syPos)
         )
     }
 }

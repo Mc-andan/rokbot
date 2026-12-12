@@ -825,37 +825,41 @@ private fun ChatTopBar(
 
         Spacer(Modifier.width(10.dp))
 
-        Surface(
-            onClick = onOpenDetail,
-            shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 2.dp,
-            modifier = Modifier.weight(1f, fill = false)
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
         ) {
-            Row(
-                modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                onClick = onOpenDetail,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, colors.border),
+                shadowElevation = 2.dp
             ) {
-                AgentAvatar(
-                    agent = agent,
-                    allAgents = allAgents,
-                    gatewayUrl = gatewayUrl,
-                    size = 28.dp
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = agent.name.ifBlank { agent.id },
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AgentAvatar(
+                        agent = agent,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        size = 28.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = agent.name.ifBlank { agent.id },
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(10.dp))
 
         Box {
             CircleIconButton(

@@ -10,7 +10,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
@@ -117,11 +117,10 @@ fun RokBotTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            val paperColor = colors.bgPaper.toArgb()
+        val paperColor = colors.bgPaper.toArgb()
+        LaunchedEffect(isDark, paperColor) {
+            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
             window.setBackgroundDrawable(ColorDrawable(paperColor))
-            window.decorView.setBackgroundColor(paperColor)
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !isDark
             insetsController.isAppearanceLightNavigationBars = !isDark

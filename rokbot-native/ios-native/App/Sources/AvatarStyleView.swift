@@ -122,11 +122,11 @@ struct AvatarStyleView: View {
                                     } label: {
                                         VStack(spacing: 5) {
                                             BotAvatarClipShape(kind: shapeKind)
-                                                .fill(active ? p.accent : p.bgSurface2)
-                                                .frame(width: 22, height: 22)
+                                                .fill(active ? p.accent : p.textMuted.opacity(scheme == .dark ? 0.35 : 0.25))
+                                                .frame(width: 24, height: 24)
                                                 .overlay(
                                                     BotAvatarClipShape(kind: shapeKind)
-                                                        .stroke(active ? p.accent : p.border, lineWidth: 1)
+                                                        .stroke(active ? p.accent : p.textSecondary.opacity(0.65), lineWidth: 1.5)
                                                 )
                                             Text(shapeKind.label)
                                                 .font(.system(size: 11, weight: active ? .bold : .medium))

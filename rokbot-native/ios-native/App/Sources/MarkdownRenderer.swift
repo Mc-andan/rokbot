@@ -153,21 +153,18 @@ private struct ElevatedMarkdownTableCard: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 // Header Row
-                HStack(spacing: 0) {
+                GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
                         inlineCell(cell)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
-                            .frame(minWidth: 104, alignment: textAlign(for: idx))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                        if idx < headers.count - 1 {
-                            Rectangle()
-                                .fill(palette.borderSubtle)
-                                .frame(width: 1)
-                        }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .frame(maxWidth: .infinity, alignment: textAlign(for: idx))
+                            .gridColumnAlignment(gridAlign(for: idx))
                     }
                 }
                 .background(palette.tableHeaderBg)
@@ -177,26 +174,25 @@ private struct ElevatedMarkdownTableCard: View {
                     Rectangle()
                         .fill(palette.border)
                         .frame(height: 0.7)
+                        .gridCellUnsizedAxes(.horizontal)
 
-                    HStack(spacing: 0) {
+                    GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
                             inlineCell(cell)
-                                .font(.system(size: 13))
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(textColor)
                                 .tint(accentColor)
-                                .frame(minWidth: 104, alignment: textAlign(for: cIdx))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                            if cIdx < row.count - 1 {
-                                Rectangle()
-                                    .fill(palette.borderSubtle)
-                                    .frame(width: 1)
-                            }
+                                .lineLimit(3)
+                                .fixedSize(horizontal: cell.count <= 24, vertical: true)
+                                .frame(maxWidth: cell.count > 24 ? 190 : nil, alignment: textAlign(for: cIdx))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
                         }
                     }
                     .background(rIdx.isMultiple(of: 2) ? palette.bgCard : palette.bgSurface2.opacity(0.35))
                 }
             }
+            .padding(.trailing, 4)
         }
         .background(palette.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -205,6 +201,15 @@ private struct ElevatedMarkdownTableCard: View {
                 .stroke(palette.border, lineWidth: 1)
         )
         .shadow(color: palette.shadowAmbient, radius: 6, y: 2)
+    }
+
+    private func gridAlign(for col: Int) -> HorizontalAlignment {
+        guard alignments.indices.contains(col) else { return .leading }
+        switch alignments[col] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
     }
 
     private func textAlign(for col: Int) -> Alignment {

@@ -462,8 +462,8 @@ private struct AgentListRow: View {
                         .lineLimit(1)
                     } else {
                         Text(rowPreview)
-                            .font(.system(size: RokBotType.listPreviewSize))
-                            .foregroundStyle(p.textSecondary)
+                            .font(.system(size: RokBotType.listPreviewSize, weight: groupKey == .pending ? .medium : .regular))
+                            .foregroundStyle(groupKey == .pending ? p.warning : p.textSecondary)
                             .lineLimit(1)
                     }
 

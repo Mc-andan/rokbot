@@ -65,6 +65,7 @@ private struct RootContentView: View {
                                     path.append(.detail(id))
                                 }
                             )
+                            .id("chat-\(agentId)")
                         case .detail(let agentId):
                             BotDetailView(
                                 agentId: agentId,
@@ -81,6 +82,7 @@ private struct RootContentView: View {
                                     session.activeChatAgentId = id
                                 }
                             )
+                            .id("detail-\(agentId)")
                         }
                     }
                 }

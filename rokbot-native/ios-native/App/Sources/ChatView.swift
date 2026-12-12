@@ -227,7 +227,20 @@ struct ChatView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
-        .task { await vm.onAppear() }
+        .task(id: agentId) {
+            if vm.agentId != agentId {
+                vm.onDisappear()
+                vm = ChatViewModel(agentId: agentId, session: session)
+            }
+            await vm.onAppear()
+        }
+        .onChange(of: agentId) { _, nextId in
+            if vm.agentId != nextId {
+                vm.onDisappear()
+                vm = ChatViewModel(agentId: nextId, session: session)
+                Task { await vm.onAppear() }
+            }
+        }
         .onDisappear { vm.onDisappear() }
         .sheet(isPresented: $showAttachSheet) {
             attachSheet(palette: p)

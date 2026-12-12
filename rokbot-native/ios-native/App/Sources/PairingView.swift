@@ -448,12 +448,14 @@ struct PairingView: View {
     }
 
     private func applyConnectParams(_ params: RokBotConnectUriParams) {
-        hostURL = params.url
+        if let url = params.url, !url.isEmpty {
+            hostURL = url
+            Task { await probeHost() }
+        }
         if let code = params.code {
             authMode = 0
             pairingCode = String(PairRequest.normalizePairingKey(code).prefix(6))
         }
-        Task { await probeHost() }
     }
 
     private func pasteMagicLinkOrHost() {

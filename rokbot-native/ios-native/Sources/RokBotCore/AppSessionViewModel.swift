@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - Deep Link Router (API_CONTRACT §11)
 
 public struct RokBotConnectUriParams: Sendable, Equatable {
-    public var url: String
+    public var url: String?
     public var code: String?
     public var token: String?
     public var auto: Bool
@@ -14,7 +14,7 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
     public var agentId: String?
 
     public init(
-        url: String,
+        url: String? = nil,
         code: String? = nil,
         token: String? = nil,
         auto: Bool = false,
@@ -58,12 +58,14 @@ public enum RokBotDeepLink: Sendable, Equatable {
             items.first(where: { $0.name.lowercased() == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        guard let rawTarget = queryValue("url"), !rawTarget.isEmpty,
-              let targetURL = URL(string: rawTarget),
-              let targetScheme = targetURL.scheme?.lowercased(),
-              (targetScheme == "http" || targetScheme == "https"),
-              targetURL.host != nil else {
-            return nil
+        let rawTarget = queryValue("url")
+        if let rawTarget, !rawTarget.isEmpty {
+            guard let targetURL = URL(string: rawTarget),
+                  let targetScheme = targetURL.scheme?.lowercased(),
+                  (targetScheme == "http" || targetScheme == "https"),
+                  targetURL.host != nil else {
+                return nil
+            }
         }
 
         let rawCode = queryValue("code").flatMap { $0.isEmpty ? nil : PairRequest.normalizePairingKey($0) }
@@ -87,8 +89,15 @@ public enum RokBotDeepLink: Sendable, Equatable {
         default: theme = nil
         }
 
+        // Allow tab/theme-only deep links (e.g. `rokbot-local://connect?tab=connectors`) when url= is omitted,
+        // while still rejecting bare `rokbot-local://connect?code=XXX` with no url and no tab/theme.
+        let normalizedUrl = (rawTarget?.isEmpty == false) ? rawTarget : nil
+        if normalizedUrl == nil && tab == nil && theme == nil {
+            return nil
+        }
+
         return RokBotConnectUriParams(
-            url: rawTarget,
+            url: normalizedUrl,
             code: rawCode,
             token: token,
             auto: auto,
@@ -441,7 +450,7 @@ public final class AppSessionViewModel {
                 setAppearance(theme)
             }
             pendingConnectParams = params
-            if params.auto && (params.code != nil || params.token != nil) {
+            if params.auto && (params.code != nil || params.token != nil) && params.url != nil {
                 Task { await performAutoConnect(params) }
             } else if isPaired {
                 navigateForDeepLinkTab(params.tab, agentId: params.agentId)
@@ -499,10 +508,11 @@ public final class AppSessionViewModel {
         isAutoPairing = true
         defer { isAutoPairing = false }
         do {
+            guard let targetUrl = params.url ?? hostProfile?.gatewayUrl else { return }
             if let code = params.code, !code.isEmpty {
-                try await pair(hostURLString: params.url, pairingKey: code, password: nil, username: nil)
+                try await pair(hostURLString: targetUrl, pairingKey: code, password: nil, username: nil)
             } else if let token = params.token, !token.isEmpty,
-                      let baseURL = URL(string: params.url) {
+                      let baseURL = URL(string: targetUrl) {
                 let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: getOrCreateInstallId(), user: nil)
                 try secrets.saveSecret(token, forAccount: profile.hostId)
                 try await store.saveHostProfile(profile)

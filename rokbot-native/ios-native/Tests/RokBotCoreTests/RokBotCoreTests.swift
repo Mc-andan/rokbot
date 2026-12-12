@@ -363,7 +363,14 @@ struct HTTPClientTests {
         #expect(p2?.agentId == "bot-2")
         #expect(p2?.theme == .light)
 
-        // Missing or invalid target url must return nil
+        // Allow tab/theme-only rokbot-local://connect deep links when url= is omitted
+        let tabOnly = RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?tab=connectors&theme=dark")!)
+        #expect(tabOnly != nil)
+        #expect(tabOnly?.url == nil)
+        #expect(tabOnly?.tab == "connectors")
+        #expect(tabOnly?.theme == .dark)
+
+        // Missing url without tab/theme or invalid target url must return nil
         #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?code=HNJD3D")!) == nil)
         #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?url=javascript:alert(1)")!) == nil)
         #expect(RokBotDeepLink.parseConnectUri(URL(string: "https://example.com/connect?url=http://localhost")!) == nil)

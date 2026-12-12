@@ -237,33 +237,43 @@ struct ConnectorsView: View {
             .font(.system(size: 13))
             .foregroundStyle(p.textSecondary)
 
-            HStack(spacing: 8) {
-                ForEach(["screen", "input", "accessibility"], id: \.self) { cap in
-                    Text(cap)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(p.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(p.bgSurface2)
-                        .clipShape(Capsule())
-                }
-                Spacer()
-                Button {
-                    Task { await vm.testCuaScreenshot() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.system(size: 12))
-                        Text(L10n.t("测试截屏", "Test CUA"))
-                            .font(.system(size: 12, weight: .bold))
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(["screen", "input", "accessibility"], id: \.self) { cap in
+                            Text(cap)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(p.bgSurface2)
+                                .clipShape(Capsule())
+                        }
                     }
-                    .foregroundStyle(p.accentText)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(p.accent)
-                    .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await vm.testCuaScreenshot() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.system(size: 12))
+                            Text(L10n.t("测试截屏", "Test CUA"))
+                                .font(.system(size: 12.5, weight: .bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(p.accentText)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(p.accent)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(16)
@@ -282,7 +292,7 @@ struct ConnectorsView: View {
         let health = vm.healthResults[conn.id]
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: conn.category.systemImage)
+                Image(systemName: resolvedConnectorSymbol(iconName: nil, id: conn.catalogId ?? conn.id, category: conn.category))
                     .font(.system(size: 16))
                     .foregroundStyle(p.textPrimary)
                     .frame(width: 36, height: 36)
@@ -373,7 +383,7 @@ struct ConnectorsView: View {
         let installed = vm.isInstalled(item)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: item.iconName ?? "terminal")
+                Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
                     .font(.system(size: 16))
                     .foregroundStyle(p.textPrimary)
                     .frame(width: 32, height: 32)
@@ -427,7 +437,7 @@ struct ConnectorsView: View {
     private func catalogRow(_ item: ConnectorCatalogItem, palette p: RokBotPalette) -> some View {
         let installed = vm.isInstalled(item)
         return HStack(spacing: 12) {
-            Image(systemName: item.iconName ?? item.category.systemImage)
+            Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
                 .font(.system(size: 16))
                 .foregroundStyle(p.textPrimary)
                 .frame(width: 38, height: 38)
@@ -515,6 +525,63 @@ struct ConnectorsView: View {
             Spacer()
         }
         .padding(.leading, 4)
+    }
+
+    private func resolvedConnectorSymbol(iconName: String?, id: String, category: ConnectorCategory) -> String {
+        let lowerId = id.lowercased()
+        let lowerIcon = (iconName ?? "").lowercased()
+        if lowerId.contains("cua") || lowerIcon.contains("cua") {
+            return "desktopcomputer"
+        }
+        if lowerId.contains("git") && !lowerId.contains("github") {
+            return "arrow.triangle.branch"
+        }
+        if lowerId.contains("github") {
+            return "chevron.left.forwardslash.chevron.right"
+        }
+        if lowerId.contains("sqlite") || lowerId.contains("postgres") || lowerId.contains("duckdb") || lowerIcon.contains("database") || lowerIcon.contains("cylinder") {
+            return "cylinder.split.1x2"
+        }
+        if lowerId.contains("filesystem") || lowerId.contains("drive") || lowerIcon.contains("folder") {
+            return "folder"
+        }
+        if lowerId.contains("fetch") || lowerIcon.contains("globe") {
+            return "globe"
+        }
+        if lowerId.contains("mail") || lowerId.contains("gmail") {
+            return "envelope"
+        }
+        if lowerId.contains("calendar") {
+            return "calendar"
+        }
+        if lowerId.contains("docs") || lowerId.contains("notion") {
+            return "doc.text"
+        }
+        if lowerId.contains("sheets") {
+            return "tablecells"
+        }
+        if lowerId.contains("slack") || lowerId.contains("discord") || lowerId.contains("feishu") || lowerId.contains("telegram") {
+            return "bubble.left.and.bubble.right"
+        }
+        if lowerId.contains("linear") || lowerId.contains("jira") {
+            return "checklist"
+        }
+        if lowerId.contains("sentry") {
+            return "ant"
+        }
+        if lowerId.contains("hubspot") || lowerId.contains("salesforce") {
+            return "briefcase"
+        }
+        if lowerId.contains("stripe") {
+            return "creditcard"
+        }
+        if lowerId.contains("figma") {
+            return "paintbrush"
+        }
+        if let iconName, !iconName.isEmpty, UIImage(systemName: iconName) != nil {
+            return iconName
+        }
+        return category.systemImage
     }
 }
 

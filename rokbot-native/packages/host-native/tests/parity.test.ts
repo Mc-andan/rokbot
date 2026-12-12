@@ -97,9 +97,30 @@ describe('Schema Migration, Admin Analytics, Skills/Automations/Proactive & Andr
 
     const ovRes = await fetch(`${server.url}/admin/api/overview`, { headers: { Cookie: adminCookie } });
     expect(ovRes.status).toBe(200);
-    const ov = (await ovRes.json()) as { ok: boolean; tokenUsage: { today: { total: number }; byModel: unknown[] } };
+    const ov = (await ovRes.json()) as {
+      ok: boolean;
+      devicesCount: number;
+      connectedDesktopsCount: number;
+      activeBotsCount: number;
+      tokenUsage: {
+        today: { total: number; totalTokens: number };
+        d7: { total: number };
+        d30: { total: number };
+        hourlyBuckets: unknown[];
+        dailyBuckets: unknown[];
+        byModel: unknown[];
+      };
+    };
     expect(ov.ok).toBe(true);
+    expect(ov.devicesCount).toBeGreaterThanOrEqual(1);
+    expect(typeof ov.connectedDesktopsCount).toBe('number');
+    expect(typeof ov.activeBotsCount).toBe('number');
     expect(ov.tokenUsage.today.total).toBeGreaterThan(0);
+    expect(ov.tokenUsage.today.totalTokens).toBe(ov.tokenUsage.today.total);
+    expect(ov.tokenUsage.d7.total).toBeGreaterThan(0);
+    expect(ov.tokenUsage.d30.total).toBeGreaterThan(0);
+    expect(ov.tokenUsage.hourlyBuckets.length).toBe(24);
+    expect(ov.tokenUsage.dailyBuckets.length).toBe(30);
     expect(ov.tokenUsage.byModel.length).toBeGreaterThan(0);
 
     // Auto-approve rules CRUD
@@ -303,5 +324,22 @@ describe('Schema Migration, Admin Analytics, Skills/Automations/Proactive & Andr
     });
     expect(mktRes.status).toBe(200);
     expect(((await mktRes.json()) as { items: { id: string }[] }).items.some((i) => i.id === 'cua-driver')).toBe(true);
+
+    // 6. POST /local/agents/:id/tool-permissions & cleanroom SetRokBotMcpToolPermissions
+    const postPermRes = await fetch(`${server.url}/local/agents/main/tool-permissions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultLevel: 'ask', tools: { fs_list_dir: 'allow' } }),
+    });
+    expect(postPermRes.status).toBe(200);
+    expect(((await postPermRes.json()) as { tools: Record<string, string> }).tools.fs_list_dir).toBe('allow');
+
+    const rpcPermRes = await fetch(`${server.url}/local/mobile-rpc/SetRokBotMcpToolPermissions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'main', tools: { git_status: 'allow' } }),
+    });
+    expect(rpcPermRes.status).toBe(200);
+    expect(((await rpcPermRes.json()) as { ok: boolean; permissions: { tools: Record<string, string> } }).permissions.tools.git_status).toBe('allow');
   });
 });

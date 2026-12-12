@@ -41,17 +41,17 @@ function formatInTz(ms: number, tz: string, mode: 'date' | 'hour'): string {
 }
 
 function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0): UsageRow[] {
-  const useEvents =
-    (db.db.prepare('SELECT COUNT(*) AS c FROM token_usage_events').get() as { c: number }).c > 0;
-  const rows = useEvents
-    ? role === 'admin'
+  const eventRows =
+    role === 'admin'
       ? (db.db
           .prepare('SELECT * FROM token_usage_events WHERE created_at_ms >= ? ORDER BY created_at_ms DESC')
           .all(sinceMs) as Record<string, unknown>[])
       : (db.db
           .prepare('SELECT * FROM token_usage_events WHERE user_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC')
-          .all(userId, sinceMs) as Record<string, unknown>[])
-    : role === 'admin'
+          .all(userId, sinceMs) as Record<string, unknown>[]);
+
+  const ledgerRows =
+    role === 'admin'
       ? (db.db
           .prepare('SELECT * FROM usage_ledger WHERE created_at_ms >= ? ORDER BY created_at_ms DESC')
           .all(sinceMs) as Record<string, unknown>[])
@@ -59,7 +59,8 @@ function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0)
           .prepare('SELECT * FROM usage_ledger WHERE user_id = ? AND created_at_ms >= ? ORDER BY created_at_ms DESC')
           .all(userId, sinceMs) as Record<string, unknown>[]);
 
-  return rows.map((r) => ({
+  const byId = new Map<string, UsageRow>();
+  const mapRow = (r: Record<string, unknown>): UsageRow => ({
     id: String(r.id),
     userId: String(r.user_id),
     agentId: String(r.agent_id),
@@ -76,7 +77,18 @@ function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0)
     latencyMs: r.latency_ms !== null && r.latency_ms !== undefined ? Number(r.latency_ms) : null,
     costUsd: r.cost_usd !== null && r.cost_usd !== undefined ? Number(r.cost_usd) : null,
     createdAtMs: Number(r.created_at_ms),
-  }));
+  });
+
+  // Load ledger first, then let token_usage_events override/enrich matching IDs
+  for (const r of ledgerRows) {
+    const mapped = mapRow(r);
+    byId.set(mapped.id, mapped);
+  }
+  for (const r of eventRows) {
+    const mapped = mapRow(r);
+    byId.set(mapped.id, mapped);
+  }
+  return [...byId.values()].sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
 function summarizeCounts(rows: UsageRow[]) {
@@ -126,6 +138,10 @@ function summarizeCounts(rows: UsageRow[]) {
     cached,
     cacheWrite,
     reasoning,
+    totalTokens: total,
+    inputTokens: input,
+    outputTokens: output,
+    cachedTokens: cached,
     failed,
     cancelled,
     statusRecorded: requests,

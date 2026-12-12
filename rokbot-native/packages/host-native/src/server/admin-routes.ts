@@ -181,7 +181,7 @@ export async function handleAdminApi(
   const userItemMatch = /^\/users\/([^/]+)$/.exec(sub);
   if (userItemMatch) {
     const targetId = decodeURIComponent(userItemMatch[1]!);
-    if (method === 'PUT' || method === 'PATCH') {
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
       const existing = deps.db.getUserById(targetId);
       if (!existing) throw notFound(`user not found: ${targetId}`);
@@ -252,6 +252,7 @@ export async function handleAdminApi(
       activeBotsCount: agents.filter((a) => a.isRunning).length,
       totalBotsCount: agents.length,
       agents,
+      bots: agents,
       tokenUsage: {
         today: todayPeriod,
         d7: d7Period,
@@ -261,6 +262,7 @@ export async function handleAdminApi(
         byModel: d30Period?.models ?? [],
       },
       computers,
+      connectedDesktopsCount: computers.filter((c) => c.connected).length,
       connectorsSummary: {
         total: installedConns.length,
         connected: installedConns.filter((c) => c.status === 'connected').length,
@@ -343,7 +345,7 @@ export async function handleAdminApi(
       sendJson(res, 200, deps.connectors.getBotToolPermissions(agentId));
       return true;
     }
-    if (method === 'PUT' || method === 'PATCH') {
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
       sendJson(
         res,
@@ -417,7 +419,7 @@ export async function handleAdminApi(
   const aaRuleMatch = /^\/auto-approve\/rules\/([^/]+)$/.exec(sub);
   if (aaRuleMatch) {
     const ruleId = decodeURIComponent(aaRuleMatch[1]!);
-    if (method === 'PUT' || method === 'PATCH') {
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
       const rule = deps.connectors.updateAutoApproveRule(
         ruleId,

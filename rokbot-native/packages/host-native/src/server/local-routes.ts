@@ -1405,7 +1405,7 @@ export async function handleLocalRoute(
         sendJson(res, 200, deps.connectors.getBotToolPermissions(agentId));
         return true;
       }
-      if (method === 'PUT' || method === 'PATCH') {
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
         const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
         sendJson(
           res,
@@ -1705,7 +1705,7 @@ export async function handleLocalRoute(
 
   const mobileRpcMatch = /^\/local\/mobile-rpc\/([^/]+)$/.exec(pathname);
   if (mobileRpcMatch && method === 'POST') {
-    await readJson(req, 128 * 1024);
+    const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const rpcMethod = decodeURIComponent(mobileRpcMatch[1]!);
     if (rpcMethod === 'ListMarketplaces') {
       sendJson(res, 200, { marketplaces: [] });
@@ -1717,8 +1717,17 @@ export async function handleLocalRoute(
       return true;
     }
     if (rpcMethod === 'GetAvailableMcpServers') {
-      const rows = deps.db.db.prepare('SELECT id, name, kind, url, enabled FROM connectors').all();
-      sendJson(res, 200, { servers: rows });
+      sendJson(res, 200, { servers: deps.connectors.listInstalled() });
+      return true;
+    }
+    if (rpcMethod === 'SetRokBotMcpToolPermissions') {
+      const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
+      deps.auth.assertAgentAccess(auth, agentId);
+      const permissions = deps.connectors.setBotToolPermissions(
+        agentId,
+        body as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
+      );
+      sendJson(res, 200, { ok: true, permissions });
       return true;
     }
     sendJson(res, 200, { ok: true, method: rpcMethod });

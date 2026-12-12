@@ -1,0 +1,799 @@
+import Foundation
+
+// MARK: - Composer Attachment State
+
+public struct ComposerAttachment: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var localPath: String
+    public var name: String
+    public var mimeType: String
+    public var sizeBytes: Int
+    public var uploadId: String
+    public var progress: Double
+    public var committedPath: String?
+    public var error: String?
+
+    public var isUploaded: Bool { committedPath != nil }
+}
+
+public struct SuggestionChip: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var text: String
+    public var kind: String // "phrase" | "ai" | "frequent"
+}
+
+// MARK: - Chat ViewModel (UX_SPEC §4)
+
+@MainActor
+@Observable
+public final class ChatViewModel {
+    public let agentId: String
+    public private(set) var entries: [TranscriptEntry] = []
+    public private(set) var nextBeforeSeq: Double?
+    public private(set) var isLoadingInitial: Bool = false
+    public private(set) var isLoadingOlder: Bool = false
+    public private(set) var isRunning: Bool = false
+    public private(set) var firstNewEntryId: String?
+    public private(set) var unreadBelowCount: Int = 0
+    public private(set) var taskProgressText: String?
+
+    // Composer & drafts
+    public var composerText: String = "" {
+        didSet { onComposerTextChanged() }
+    }
+    public var quote: DraftQuote?
+    public private(set) var attachments: [ComposerAttachment] = []
+    public private(set) var ghostCompletion: String?
+    public private(set) var suggestions: [SuggestionChip] = []
+    public private(set) var isSuggestionsLoading: Bool = false
+    public private(set) var isSuggestionsDismissed: Bool = false
+
+    // Multi-select & delete
+    public var isMultiSelectMode: Bool = false
+    public var selectedIds: Set<String> = []
+
+    // Search in chat
+    public var searchQuery: String = ""
+    public private(set) var searchHits: [SearchHit] = []
+
+    // Tool outputs keyed by toolCallId
+    public private(set) var toolResultsByCallId: [String: TranscriptEntry] = [:]
+
+    public let voiceCall: VoiceCallEngine
+    public let audioHelper = AudioHelper()
+
+    private let session: AppSessionViewModel
+    private let http: RokBotHTTPClient
+    private let store: PersistenceStore
+    private var hostId: String = ""
+    private var lastViewedAtOnOpen: Double = 0
+    private var draftSaveTask: Task<Void, Never>?
+    private var completionTask: Task<Void, Never>?
+    private var suggestionDebounceTask: Task<Void, Never>?
+    private var uploadTasks: [String: Task<Void, Never>] = [:]
+    private var outboxEntries: [OutboxItem] = []
+
+    public init(agentId: String, session: AppSessionViewModel) {
+        self.agentId = agentId
+        self.session = session
+        self.http = session.http
+        self.store = session.store
+        self.voiceCall = VoiceCallEngine(http: session.http)
+    }
+
+    public var visibleEntries: [TranscriptEntry] {
+        entries.filter { TranscriptNormaliser.isVisibleInChat($0) }
+    }
+
+    public var canSend: Bool {
+        let hasText = !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAttachments = !attachments.isEmpty
+        let allUploaded = attachments.allSatisfy { $0.isUploaded }
+        return (hasText || hasAttachments) && allUploaded
+    }
+
+    public func onAppear() async {
+        hostId = session.hostProfile?.hostId ?? ""
+        if let agent = session.home.agent(for: agentId) {
+            isRunning = agent.isRunning || agent.isComposingMessage
+            lastViewedAtOnOpen = agent.lastViewedAt
+        }
+
+        if !hostId.isEmpty {
+            let cached = await store.loadTail(hostId: hostId, agentId: agentId)
+            if !cached.isEmpty {
+                applyTranscriptList(cached, replace: true)
+            }
+            if let draft = await store.loadDraft(hostId: hostId, agentId: agentId) {
+                composerText = draft.text
+                quote = draft.quote
+                attachments = draft.attachments.map {
+                    ComposerAttachment(
+                        id: $0.id,
+                        localPath: $0.localPath,
+                        name: $0.name,
+                        mimeType: $0.mimeType,
+                        sizeBytes: $0.size,
+                        uploadId: $0.uploadId,
+                        progress: $0.committedPath != nil ? 1.0 : 0.0,
+                        committedPath: $0.committedPath,
+                        error: nil
+                    )
+                }
+            }
+            outboxEntries = (await store.loadOutbox(hostId: hostId)).filter { $0.agentId == agentId }
+            mergeOutboxIntoEntries()
+        }
+
+        session.registerChatListeners(
+            transcript: { [weak self] event in
+                self?.handleSSE(event)
+            },
+            extras: { _ in }
+        )
+
+        await loadInitialWindow()
+        await prefetchSuggestions()
+    }
+
+    public func onDisappear() {
+        flushDraftSaveSync()
+        session.clearChatListeners()
+        completionTask?.cancel()
+        suggestionDebounceTask?.cancel()
+        audioHelper.stopPlayback()
+        Task { await session.home.refreshDraftIndicator(for: agentId) }
+    }
+
+    // MARK: - Windowed Loading (§2.3)
+
+    public func loadInitialWindow() async {
+        isLoadingInitial = entries.isEmpty
+        defer { isLoadingInitial = false }
+
+        do {
+            let page = try await http.openAgentWindowed(id: agentId, limit: 80)
+            nextBeforeSeq = page.nextBeforeSeq
+            applyTranscriptList(page.entries, replace: true)
+            computeFirstNewDivider()
+            try? await http.markAgentRead(id: agentId)
+            if !hostId.isEmpty {
+                try? await store.saveTail(entries.filter { $0.localSendStatus == nil }, hostId: hostId, agentId: agentId)
+            }
+        } catch {
+            // Keep cached tail when offline.
+        }
+    }
+
+    public func loadOlderPage() async {
+        guard !isLoadingOlder, let beforeSeq = nextBeforeSeq else { return }
+        isLoadingOlder = true
+        defer { isLoadingOlder = false }
+        do {
+            let page = try await http.getAgentTranscriptWindow(id: agentId, beforeSeq: beforeSeq, limit: 80)
+            nextBeforeSeq = page.nextBeforeSeq
+            prependOlder(page.entries)
+        } catch {
+            // Ignore transient load error.
+        }
+    }
+
+    // MARK: - Sending & Outbox
+
+    public func sendMessage() async {
+        guard canSend else { return }
+        let rawText = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var finalPrompt = rawText
+        if let quote {
+            let quotedLines = quote.excerpt.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n")
+            finalPrompt = rawText.isEmpty ? quotedLines : "\(quotedLines)\n\n\(rawText)"
+        }
+
+        let nonce = UUID().uuidString.lowercased()
+        let attPaths = attachments.compactMap(\.committedPath)
+        let attNames = attachments.map(\.name)
+        let attRefs = attachments.map {
+            AttachmentRef(
+                kind: TranscriptNormaliser.inferAttachmentKind(mime: $0.mimeType, filename: $0.name),
+                path: $0.committedPath,
+                name: $0.name,
+                mimeType: $0.mimeType,
+                sizeBytes: $0.sizeBytes
+            )
+        }
+
+        let optimistic = TranscriptEntry(
+            id: "local-\(nonce)",
+            kind: "message",
+            timestampMs: Date().timeIntervalSince1970 * 1000,
+            role: "user",
+            content: finalPrompt,
+            clientNonce: nonce,
+            replyTo: quote?.entryId,
+            attachments: attRefs,
+            localSendStatus: .sending
+        )
+        entries.append(optimistic)
+
+        // Reset composer immediately (keep keyboard open per UX_SPEC §4.4)
+        let prevQuote = quote
+        composerText = ""
+        quote = nil
+        attachments = []
+        ghostCompletion = nil
+        if !hostId.isEmpty {
+            await store.deleteDraft(hostId: hostId, agentId: agentId)
+            await session.home.refreshDraftIndicator(for: agentId)
+        }
+
+        do {
+            _ = try await http.sendPrompt(
+                agentId: agentId,
+                clientNonce: nonce,
+                prompt: finalPrompt,
+                attachmentPaths: attPaths,
+                attachmentNames: attNames
+            )
+        } catch {
+            // Persist in failed-send outbox (§9.3)
+            let isPerm = (error as? RokBotError)?.isPermanentSendFailure ?? false
+            let outbox = OutboxItem(
+                agentId: agentId,
+                clientNonce: nonce,
+                prompt: finalPrompt,
+                attachmentPaths: attPaths,
+                attachmentNames: attNames,
+                replyTo: prevQuote?.entryId,
+                attempts: 1,
+                nextAttemptAtMs: Date().timeIntervalSince1970 * 1000 + 2000,
+                lastError: error.localizedDescription,
+                isPermanentFailure: isPerm
+            )
+            await session.enqueueOutbox(outbox)
+            if let idx = entries.firstIndex(where: { $0.id == optimistic.id }) {
+                entries[idx].localSendStatus = .failed
+                entries[idx].localSendError = error.localizedDescription
+            }
+        }
+    }
+
+    public func retryFailedEntry(_ entry: TranscriptEntry) async {
+        guard let nonce = entry.clientNonce else { return }
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[idx].localSendStatus = .sending
+            entries[idx].localSendError = nil
+        }
+        if !hostId.isEmpty {
+            let list = await store.loadOutbox(hostId: hostId)
+            if let match = list.first(where: { $0.clientNonce == nonce }) {
+                await session.retryOutboxItem(id: match.id)
+                outboxEntries = (await store.loadOutbox(hostId: hostId)).filter { $0.agentId == agentId }
+                if !outboxEntries.contains(where: { $0.clientNonce == nonce }) {
+                    entries.removeAll { $0.id == entry.id }
+                } else if let updated = outboxEntries.first(where: { $0.clientNonce == nonce }),
+                          let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                    entries[idx].localSendStatus = .failed
+                    entries[idx].localSendError = updated.lastError
+                }
+            }
+        }
+    }
+
+    public func discardFailedEntry(_ entry: TranscriptEntry) async {
+        entries.removeAll { $0.id == entry.id }
+        guard let nonce = entry.clientNonce, !hostId.isEmpty else { return }
+        let list = await store.loadOutbox(hostId: hostId)
+        for item in list where item.clientNonce == nonce {
+            await session.discardOutboxItem(id: item.id)
+        }
+    }
+
+    public func stopRun() async {
+        try? await http.interruptAgentRun(id: agentId)
+        isRunning = false
+    }
+
+    public func startFreshConversation() async {
+        try? await http.startFreshConversation(id: agentId)
+        entries.removeAll()
+        if !hostId.isEmpty {
+            await store.deleteTail(hostId: hostId, agentId: agentId)
+        }
+    }
+
+    // MARK: - Attachments (512 KiB chunked upload)
+
+    public func addAttachment(data: Data, filename: String, mimeType: String) {
+        let safeName = RokBotHTTPClient.sanitizeFilename(filename)
+        do {
+            try RokBotHTTPClient.validateUploadSize(filename: safeName, byteCount: data.count)
+        } catch {
+            session.showToast(error.localizedDescription)
+            return
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(safeName)")
+        try? data.write(to: tempURL)
+
+        let id = UUID().uuidString
+        let uploadId = UUID().uuidString
+        let item = ComposerAttachment(
+            id: id,
+            localPath: tempURL.path,
+            name: safeName,
+            mimeType: mimeType,
+            sizeBytes: data.count,
+            uploadId: uploadId,
+            progress: 0.0,
+            committedPath: nil,
+            error: nil
+        )
+        attachments.append(item)
+        scheduleDraftSave()
+
+        uploadTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let committed = try await self.http.uploadAttachmentChunked(
+                    agentId: self.agentId,
+                    uploadId: uploadId,
+                    filename: safeName,
+                    data: data
+                ) { progress in
+                    await MainActor.run {
+                        if let idx = self.attachments.firstIndex(where: { $0.id == id }) {
+                            self.attachments[idx].progress = progress
+                        }
+                    }
+                }
+                if let idx = self.attachments.firstIndex(where: { $0.id == id }) {
+                    self.attachments[idx].committedPath = committed
+                    self.attachments[idx].progress = 1.0
+                }
+                self.scheduleDraftSave()
+            } catch is CancellationError {
+                return
+            } catch {
+                if let idx = self.attachments.firstIndex(where: { $0.id == id }) {
+                    self.attachments[idx].error = error.localizedDescription
+                }
+                self.session.showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    public func removeAttachment(id: String) {
+        uploadTasks[id]?.cancel()
+        uploadTasks.removeValue(forKey: id)
+        attachments.removeAll { $0.id == id }
+        scheduleDraftSave()
+    }
+
+    // MARK: - Approvals, Forms & Feedback
+
+    public func resolveApproval(_ entry: TranscriptEntry, decision: String) async {
+        guard let apr = entry.approval else { return }
+        do {
+            try await http.resolveApproval(
+                agentId: agentId,
+                entryId: entry.id,
+                approvalType: apr.approvalType,
+                decision: decision
+            )
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                switch decision {
+                case "deny": entries[idx].approval?.status = .denied
+                case "always": entries[idx].approval?.status = .alwaysAllowed
+                default: entries[idx].approval?.status = .approved
+                }
+            }
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func respondWidget(_ entry: TranscriptEntry, value: String) async {
+        do {
+            try await http.respondToWidget(agentId: agentId, entryId: entry.id, value: .string(value))
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx].form?.resolved = true
+                entries[idx].form?.valueText = value
+            }
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func dismissWidget(_ entry: TranscriptEntry) async {
+        do {
+            try await http.dismissWidget(agentId: agentId, entryId: entry.id)
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx].form?.resolved = true
+                entries[idx].form?.dismissed = true
+            }
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func submitForm(_ entry: TranscriptEntry, values: [String: String]) async {
+        let jsonValues = values.mapValues(JSONValue.string)
+        do {
+            try await http.submitUserForm(agentId: agentId, entryId: entry.id, values: jsonValues)
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx].form?.resolved = true
+            }
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func vote(_ entry: TranscriptEntry, up: Bool) async {
+        try? await http.voteFeedback(agentId: agentId, entryId: entry.id, vote: up ? "up" : "down")
+        session.showToast(up ? L10n.t("已赞", "Liked") : L10n.t("已反馈", "Feedback sent"))
+    }
+
+    // MARK: - Quote, Multi-Select & Delete (§4.5, §4.7)
+
+    public func quoteEntry(_ entry: TranscriptEntry) {
+        guard TranscriptNormaliser.isDeletable(entry) else { return }
+        let raw = entry.content?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = entry.attachments.first?.name ?? L10n.t("[附件]", "[Attachment]")
+        let excerpt = (raw?.isEmpty == false ? raw! : fallback)
+        quote = DraftQuote(entryId: entry.id, excerpt: String(excerpt.prefix(160)))
+        scheduleDraftSave()
+    }
+
+    public func clearQuote() {
+        quote = nil
+        scheduleDraftSave()
+    }
+
+    public func enterMultiSelect(initialId: String? = nil) {
+        isMultiSelectMode = true
+        selectedIds.removeAll()
+        if let initialId {
+            selectedIds.insert(initialId)
+        }
+    }
+
+    public func exitMultiSelect() {
+        isMultiSelectMode = false
+        selectedIds.removeAll()
+    }
+
+    public func toggleSelect(_ entry: TranscriptEntry) {
+        guard TranscriptNormaliser.isDeletable(entry) else { return }
+        if selectedIds.contains(entry.id) {
+            selectedIds.remove(entry.id)
+        } else {
+            if selectedIds.count >= 500 {
+                session.showToast(L10n.t("单次最多选择 500 条消息", "Maximum 500 messages per delete"))
+                return
+            }
+            selectedIds.insert(entry.id)
+        }
+    }
+
+    public func selectAllDeletable() {
+        let ids = visibleEntries.filter { TranscriptNormaliser.isDeletable($0) }.prefix(500).map(\.id)
+        selectedIds = Set(ids)
+    }
+
+    public func deleteSelectedMessages() async {
+        let idsToDelete = Array(selectedIds)
+        guard !idsToDelete.isEmpty else { return }
+        let localOnlyIds = Set(entries.filter { $0.localSendStatus != nil && selectedIds.contains($0.id) }.map(\.id))
+        let remoteIds = idsToDelete.filter { !localOnlyIds.contains($0) }
+
+        let backup = entries
+        entries.removeAll { selectedIds.contains($0.id) }
+        exitMultiSelect()
+
+        for id in localOnlyIds {
+            if let entry = backup.first(where: { $0.id == id }) {
+                await discardFailedEntry(entry)
+            }
+        }
+
+        if !remoteIds.isEmpty {
+            do {
+                _ = try await http.deleteMessages(agentId: agentId, ids: remoteIds)
+                if !hostId.isEmpty {
+                    try? await store.saveTail(entries.filter { $0.localSendStatus == nil }, hostId: hostId, agentId: agentId)
+                }
+            } catch {
+                entries = backup
+                session.showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Dictation, TTS & Search
+
+    public func readAloud(_ text: String) async {
+        guard !text.isEmpty else { return }
+        do {
+            let (data, _) = try await http.synthesizeSpeech(text: text, agentId: agentId)
+            try audioHelper.playAudioData(data)
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func stopDictationAndTranscribe() async {
+        guard let wav = audioHelper.stopDictationRecording() else { return }
+        do {
+            let text = try await http.transcribeAudio(wavBase64: wav.base64EncodedString())
+            if !text.isEmpty {
+                composerText = composerText.isEmpty ? text : "\(composerText) \(text)"
+            }
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    public func searchInChat() async {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            searchHits = []
+            return
+        }
+        searchHits = (try? await http.searchConversation(agentId: agentId, query: q)) ?? []
+    }
+
+    // MARK: - Suggestions & Ghost Completion (§4.3, §4.4)
+
+    public func acceptGhostCompletion() {
+        guard let ghost = ghostCompletion, !ghost.isEmpty else { return }
+        composerText += ghost
+        ghostCompletion = nil
+    }
+
+    public func tapSuggestion(_ chip: SuggestionChip) {
+        let shown = suggestions.map(\.text)
+        composerText = chip.text
+        Task {
+            try? await http.postSuggestionFeedback(agentId: agentId, action: "tap", text: chip.text, shown: shown)
+        }
+    }
+
+    public func dismissSuggestions() {
+        let shown = suggestions.map(\.text)
+        isSuggestionsDismissed = true
+        suggestions = []
+        if !hostId.isEmpty {
+            let now = Date().timeIntervalSince1970 * 1000
+            Task { try? await store.saveSuggestionsDismissedAt(now, hostId: hostId, agentId: agentId) }
+        }
+        Task {
+            try? await http.postSuggestionFeedback(agentId: agentId, action: "dismiss", text: "", shown: shown)
+        }
+    }
+
+    public func loadSuggestionsIfNeeded() async {
+        guard !isSuggestionsDismissed, composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isSuggestionsLoading = true
+        defer { isSuggestionsLoading = false }
+        let lastId = entries.last?.id
+        guard let json = try? await http.fetchSuggestions(agentId: agentId, lastEntryId: lastId, prefetch: false) else { return }
+        if json["enabled"]?.bool == false { return }
+        var chips: [SuggestionChip] = []
+        if let items = json["items"]?.array {
+            for (idx, item) in items.enumerated() {
+                if let text = item["text"]?.text {
+                    let kind = item["type"]?.text ?? "ai"
+                    chips.append(SuggestionChip(id: item["id"]?.text ?? "\(idx)-\(text)", text: text, kind: kind))
+                }
+            }
+        } else if let list = json["suggestions"]?.array {
+            for (idx, item) in list.enumerated() {
+                if let text = item.text {
+                    chips.append(SuggestionChip(id: "\(idx)-\(text)", text: text, kind: "ai"))
+                }
+            }
+        }
+        self.suggestions = chips
+    }
+
+    private func prefetchSuggestions() async {
+        _ = try? await http.fetchSuggestions(agentId: agentId, lastEntryId: entries.last?.id, prefetch: true)
+        await loadSuggestionsIfNeeded()
+    }
+
+    private func onComposerTextChanged() {
+        scheduleDraftSave()
+        completionTask?.cancel()
+        ghostCompletion = nil
+
+        let text = composerText
+        guard text.count >= 4, !text.hasSuffix("\n") else { return }
+        completionTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if let comp = try? await self.http.fetchCompletion(agentId: self.agentId, text: text),
+               !Task.isCancelled, self.composerText == text {
+                self.ghostCompletion = comp
+            }
+        }
+    }
+
+    // MARK: - Draft Persistence (§9.2)
+
+    private func scheduleDraftSave() {
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.saveDraftNow()
+        }
+    }
+
+    private func flushDraftSaveSync() {
+        draftSaveTask?.cancel()
+        Task { await saveDraftNow() }
+    }
+
+    private func saveDraftNow() async {
+        guard !hostId.isEmpty else { return }
+        let draftAttachments = attachments.map {
+            DraftAttachment(
+                id: $0.id,
+                localPath: $0.localPath,
+                name: $0.name,
+                mimeType: $0.mimeType,
+                size: $0.sizeBytes,
+                uploadId: $0.uploadId,
+                uploadedOffset: Int($0.progress * Double($0.sizeBytes)),
+                committedPath: $0.committedPath
+            )
+        }
+        let draft = AgentDraft(text: composerText, quote: quote, attachments: draftAttachments)
+        try? await store.saveDraft(draft, hostId: hostId, agentId: agentId)
+    }
+
+    // MARK: - SSE Event Handling
+
+    private func handleSSE(_ event: HostSSEEvent) {
+        switch event.channel {
+        case "transcript":
+            let type = event.payload["type"]?.string
+            if type == "snapshot" {
+                let target = event.payload["activeAgentId"]?.text ?? event.payload["agentId"]?.text
+                guard target == agentId else { return }
+                let list = (event.payload["entries"]?.array ?? []).compactMap { TranscriptNormaliser.normalise($0) }
+                applyTranscriptList(list, replace: true)
+            } else if type == "appended" || type == "updated" {
+                guard event.payload["agentId"]?.text == agentId else { return }
+                if let raw = event.payload["entry"], let entry = TranscriptNormaliser.normalise(raw) {
+                    upsertTranscriptEntry(entry)
+                }
+            } else if type == "removed" {
+                guard event.payload["agentId"]?.text == agentId else { return }
+                let ids = Set(event.payload["entryIds"]?.array?.compactMap(\.string) ?? [])
+                entries.removeAll { ids.contains($0.id) }
+            }
+
+        case "reasoning":
+            guard event.payload["agentId"]?.text == agentId,
+                  let entryId = event.payload["entryId"]?.text,
+                  let delta = event.payload["delta"]?.string else { return }
+            if let idx = entries.firstIndex(where: { $0.id == entryId }) {
+                entries[idx].content = (entries[idx].content ?? "") + delta
+                entries[idx].isStreaming = true
+            } else {
+                var e = TranscriptEntry(id: entryId, kind: "reasoning", content: delta, isStreaming: true)
+                e.timestampMs = Date().timeIntervalSince1970 * 1000
+                entries.append(e)
+            }
+
+        case "task-progress":
+            guard event.payload["agentId"]?.text == agentId else { return }
+            let snap = event.payload["snapshot"]
+            taskProgressText = snap?["summary"]?.text ?? snap?["title"]?.text ?? snap?["currentStep"]?.text
+
+        default:
+            break
+        }
+    }
+
+    private func applyTranscriptList(_ newList: [TranscriptEntry], replace: Bool) {
+        if replace {
+            let localFailed = entries.filter { $0.localSendStatus != nil }
+            entries = newList
+            reconcileToolResults()
+            for item in localFailed {
+                if let nonce = item.clientNonce, newList.contains(where: { $0.clientNonce == nonce }) {
+                    continue
+                }
+                entries.append(item)
+            }
+            updateRunningStateFromTail()
+        }
+    }
+
+    private func prependOlder(_ older: [TranscriptEntry]) {
+        let existingIds = Set(entries.map(\.id))
+        let unique = older.filter { !existingIds.contains($0.id) }
+        entries.insert(contentsOf: unique, at: 0)
+        reconcileToolResults()
+    }
+
+    private func upsertTranscriptEntry(_ entry: TranscriptEntry) {
+        if entry.kind == "tool-result", let callId = entry.toolCallId {
+            toolResultsByCallId[callId] = entry
+        }
+        if entry.kind == "turn-started" {
+            isRunning = true
+        } else if entry.kind == "turn-ended" {
+            isRunning = false
+            isSuggestionsDismissed = false
+            suggestionDebounceTask?.cancel()
+            suggestionDebounceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await self?.prefetchSuggestions()
+            }
+        }
+
+        // Reconcile optimistic bubble by clientNonce
+        if let nonce = entry.clientNonce,
+           let localIdx = entries.firstIndex(where: { $0.localSendStatus != nil && $0.clientNonce == nonce }) {
+            entries.remove(at: localIdx)
+        }
+
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[idx] = entry
+        } else {
+            entries.append(entry)
+        }
+
+        if !hostId.isEmpty {
+            let toSave = entries.filter { $0.localSendStatus == nil }
+            Task { try? await store.saveTail(toSave, hostId: hostId, agentId: agentId) }
+        }
+    }
+
+    private func reconcileToolResults() {
+        for e in entries where e.kind == "tool-result" {
+            if let callId = e.toolCallId {
+                toolResultsByCallId[callId] = e
+            }
+        }
+    }
+
+    private func updateRunningStateFromTail() {
+        for e in entries.reversed() {
+            if e.kind == "turn-ended" { isRunning = false; return }
+            if e.kind == "turn-started" { isRunning = true; return }
+            if e.isStreaming { isRunning = true; return }
+        }
+    }
+
+    private func computeFirstNewDivider() {
+        guard lastViewedAtOnOpen > 0 else { return }
+        firstNewEntryId = visibleEntries.first(where: { entry in
+            entry.role != "user" && entry.kind != "user-attachment" && entry.timestampMs > lastViewedAtOnOpen
+        })?.id
+    }
+
+    private func mergeOutboxIntoEntries() {
+        for item in outboxEntries {
+            if !entries.contains(where: { $0.clientNonce == item.clientNonce }) {
+                entries.append(TranscriptEntry(
+                    id: "outbox-\(item.id)",
+                    kind: "message",
+                    timestampMs: item.createdAtMs,
+                    role: "user",
+                    content: item.prompt,
+                    clientNonce: item.clientNonce,
+                    localSendStatus: .failed,
+                    localSendError: item.lastError
+                ))
+            }
+        }
+    }
+
+    public func resetUnreadBelow() {
+        unreadBelowCount = 0
+    }
+}

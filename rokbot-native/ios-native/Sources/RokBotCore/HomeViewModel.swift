@@ -1,0 +1,196 @@
+import Foundation
+
+// MARK: - Home ViewModel (UX_SPEC §3)
+
+@MainActor
+@Observable
+public final class HomeViewModel {
+    public private(set) var agents: [AgentSummary] = []
+    public private(set) var settings: HostSettings = HostSettings()
+    public private(set) var groups: [HomeSectionGroup] = []
+    public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
+    public private(set) var collapseState: SectionCollapseState = SectionCollapseState()
+    public private(set) var searchResults: [SearchHit] = []
+    public private(set) var isSearching: Bool = false
+
+    private let http: RokBotHTTPClient
+    private let store: PersistenceStore
+    private var hostId: String = ""
+
+    public init(http: RokBotHTTPClient, store: PersistenceStore) {
+        self.http = http
+        self.store = store
+    }
+
+    public func configure(hostId: String) async {
+        self.hostId = hostId
+        collapseState = await store.loadSectionCollapse(hostId: hostId)
+        draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
+    }
+
+    public func reset() {
+        hostId = ""
+        agents = []
+        settings = HostSettings()
+        groups = []
+        draftsByAgentId = [:]
+        collapseState = SectionCollapseState()
+        searchResults = []
+    }
+
+    public func applyCachedSnapshot(_ snap: HomeSnapshot) async {
+        agents = snap.agents
+        settings = HostSettings(raw: .object([
+            "pinnedAgentIds": .array(snap.pinnedAgentIds.map(JSONValue.string)),
+        ]))
+        rebuildGroups()
+    }
+
+    public func applyFreshData(agents: [AgentSummary], settings: HostSettings) async {
+        self.agents = agents
+        self.settings = settings
+        if !hostId.isEmpty {
+            draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
+        }
+        rebuildGroups()
+    }
+
+    public func replaceRoster(_ newAgents: [AgentSummary]) {
+        agents = newAgents
+        rebuildGroups()
+    }
+
+    public func upsertAgent(_ agent: AgentSummary) {
+        if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
+            agents[idx] = agent
+        } else {
+            agents.append(agent)
+        }
+        rebuildGroups()
+    }
+
+    public func removeAgent(id: String) {
+        agents.removeAll { $0.id == id }
+        draftsByAgentId.removeValue(forKey: id)
+        rebuildGroups()
+    }
+
+    public func updateSettings(_ newSettings: HostSettings) {
+        settings = newSettings
+        rebuildGroups()
+    }
+
+    public func refreshDraftIndicator(for agentId: String) async {
+        guard !hostId.isEmpty else { return }
+        if let d = await store.loadDraft(hostId: hostId, agentId: agentId), !d.isEmpty {
+            draftsByAgentId[agentId] = d
+        } else {
+            draftsByAgentId.removeValue(forKey: agentId)
+        }
+    }
+
+    public func toggleSection(_ key: HomeGroupKey, rowCount: Int) {
+        let next = !collapseState.isCollapsed(key, rowCount: rowCount)
+        collapseState.setCollapsed(key, value: next)
+        guard !hostId.isEmpty else { return }
+        let snapshot = collapseState
+        Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
+    }
+
+    public func isPinned(_ agentId: String) -> Bool {
+        settings.pinnedAgentIds.contains(agentId)
+    }
+
+    public func togglePin(_ agentId: String) async throws {
+        var pins = settings.pinnedAgentIds
+        if let idx = pins.firstIndex(of: agentId) {
+            pins.remove(at: idx)
+        } else {
+            pins.insert(agentId, at: 0)
+        }
+        let updated = try await http.setHostSettings(["pinnedAgentIds": .array(pins.map(JSONValue.string))])
+        updateSettings(updated)
+    }
+
+    public func toggleReadState(_ agent: AgentSummary) async throws {
+        let group = HomeArrangement.groupFor(agent)
+        if group == .unread || agent.hasUnread || agent.unreadCount > 0 {
+            try await http.markAgentRead(id: agent.id)
+            if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
+                agents[idx].hasUnread = false
+                agents[idx].unreadCount = 0
+                agents[idx].lastViewedAt = Date().timeIntervalSince1970 * 1000
+                rebuildGroups()
+            }
+        } else {
+            try await http.setAgentUnread(id: agent.id, unread: true)
+            if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
+                agents[idx].hasUnread = true
+                agents[idx].unreadCount = max(1, agents[idx].unreadCount)
+                rebuildGroups()
+            }
+        }
+    }
+
+    public func toggleNotifications(_ agent: AgentSummary) async throws {
+        let next = !agent.notifyOnUpdatesEnabled
+        try await http.setAgentNotifyOnUpdates(id: agent.id, enabled: next)
+        if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
+            agents[idx].notifyOnUpdatesEnabled = next
+        }
+    }
+
+    public func hideAgent(_ agentId: String) async throws {
+        try await http.setAgentHiddenFromSidebar(id: agentId, hidden: true)
+        removeAgent(id: agentId)
+    }
+
+    public func deleteAgent(_ agentId: String) async throws {
+        try await http.deleteAgents(ids: [agentId])
+        removeAgent(id: agentId)
+        if !hostId.isEmpty {
+            await store.purgeAgentData(hostId: hostId, agentId: agentId)
+        }
+    }
+
+    public func createBot(name: String, title: String?, description: String?) async throws -> AgentSummary {
+        let created = try await http.createAgent(name: name, title: title, description: description)
+        upsertAgent(created)
+        return created
+    }
+
+    public func createGroup(name: String?, memberIds: [String]) async throws -> AgentSummary {
+        guard !memberIds.isEmpty, memberIds.count <= 6 else {
+            throw RokBotError.validation(L10n.t("群聊成员数为 1–6 个 Bot", "Select 1 to 6 Bots"))
+        }
+        let created = try await http.createGroup(name: name, memberAgentIds: memberIds)
+        upsertAgent(created)
+        return created
+    }
+
+    public func search(query: String) async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+        isSearching = true
+        defer { isSearching = false }
+        if let hits = try? await http.searchAgents(query: q) {
+            searchResults = hits
+        }
+    }
+
+    public func agent(for id: String) -> AgentSummary? {
+        agents.first(where: { $0.id == id })
+    }
+
+    public func memberAvatars(for group: AgentSummary) -> [AgentSummary] {
+        group.memberIds.prefix(4).compactMap { agent(for: $0) }
+    }
+
+    private func rebuildGroups() {
+        groups = HomeArrangement.arrange(agents: agents, pinnedIds: settings.pinnedAgentIds)
+    }
+}

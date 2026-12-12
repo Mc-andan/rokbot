@@ -1,0 +1,594 @@
+import Foundation
+
+// MARK: - Transcript Entry & Normaliser (API_CONTRACT §6)
+
+public enum ApprovalStatus: String, Sendable, Hashable, Codable {
+    case pending
+    case approved
+    case alwaysAllowed = "always-allowed"
+    case denied
+    case expired
+}
+
+public struct ApprovalActionOption: Sendable, Hashable, Codable, Identifiable {
+    public var id: String // "deny" | "allow-once" | "always"
+    public var label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct NormalisedApproval: Sendable, Hashable, Codable {
+    public var approvalType: String
+    public var status: ApprovalStatus
+    public var requestId: String
+    public var toolName: String?
+    public var title: String
+    public var subtitle: String?
+    public var detail: String?
+    public var reason: String?
+    public var command: String?
+    public var expiresAtMs: Double?
+    public var actions: [ApprovalActionOption]
+}
+
+public struct FormFieldDescriptor: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var label: String
+    public var type: String
+    public var options: [String]
+    public var required: Bool
+}
+
+public struct FormOptionDescriptor: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var label: String
+    public var value: String
+    public var description: String?
+}
+
+public struct NormalisedForm: Sendable, Hashable, Codable {
+    public var formType: String // "widget" | "user-form"
+    public var requestId: String
+    public var prompt: String
+    public var title: String?
+    public var description: String?
+    public var fields: [FormFieldDescriptor]
+    public var options: [FormOptionDescriptor]
+    public var resolved: Bool
+    public var dismissed: Bool
+    public var valueText: String?
+}
+
+public struct AttachmentRef: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { path ?? name }
+    public var kind: String
+    public var path: String?
+    public var name: String
+    public var mimeType: String?
+    public var width: Int?
+    public var height: Int?
+    public var sizeBytes: Int?
+    public var dataUrl: String?
+}
+
+public enum LocalSendStatus: String, Sendable, Hashable, Codable {
+    case sending
+    case failed
+}
+
+public struct TranscriptAuthor: Sendable, Hashable, Codable {
+    public var id: String
+    public var name: String
+    public var kind: String?
+}
+
+/// Canonical transcript entry covering all 14 kinds in `API_CONTRACT` §6.2 while
+/// preserving unknown kinds and original wire JSON for forward compatibility.
+public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var kind: String
+    public var seq: Double?
+    public var timestampMs: Double
+    public var batchId: String?
+    public var clientNonce: String?
+    public var requestId: String?
+    public var branched: Bool
+    public var author: TranscriptAuthor?
+    public var replyTo: String?
+    public var senderName: String?
+
+    // Payload projections
+    public var role: String?
+    public var content: String?
+    public var channel: String?
+    public var fromAgent: String?
+    public var isStreaming: Bool
+    public var durationMs: Double?
+    public var toolCallId: String?
+    public var toolName: String?
+    public var toolInput: JSONValue?
+    public var toolStatus: String?
+    public var toolOutput: String?
+    public var toolIsError: Bool
+    public var attachments: [AttachmentRef]
+
+    // Normalised views
+    public var approval: NormalisedApproval?
+    public var form: NormalisedForm?
+    public var handoffReason: String?
+    public var handoffVncUrl: String?
+    public var handoffResolved: Bool
+    public var subagentId: String?
+    public var subagentName: String?
+    public var subagentStatus: String?
+    public var subagentSummary: String?
+    public var turnStatus: String?
+    public var turnError: String?
+    public var compactionSummary: String?
+
+    // Local optimistic / outbox metadata
+    public var localSendStatus: LocalSendStatus?
+    public var localSendError: String?
+
+    public var raw: JSONValue
+
+    public init(id: String, kind: String, seq: Double? = nil, timestampMs: Double = Date().timeIntervalSince1970 * 1000,
+                role: String? = nil, content: String? = nil, isStreaming: Bool = false,
+                clientNonce: String? = nil, replyTo: String? = nil,
+                attachments: [AttachmentRef] = [],
+                localSendStatus: LocalSendStatus? = nil, localSendError: String? = nil,
+                raw: JSONValue = .object([:])) {
+        self.id = id
+        self.kind = kind
+        self.seq = seq
+        self.timestampMs = timestampMs
+        self.batchId = nil
+        self.clientNonce = clientNonce
+        self.requestId = nil
+        self.branched = false
+        self.author = nil
+        self.replyTo = replyTo
+        self.senderName = nil
+        self.role = role
+        self.content = content
+        self.channel = nil
+        self.fromAgent = nil
+        self.isStreaming = isStreaming
+        self.durationMs = nil
+        self.toolCallId = nil
+        self.toolName = nil
+        self.toolInput = nil
+        self.toolStatus = nil
+        self.toolOutput = nil
+        self.toolIsError = false
+        self.attachments = attachments
+        self.approval = nil
+        self.form = nil
+        self.handoffReason = nil
+        self.handoffVncUrl = nil
+        self.handoffResolved = false
+        self.subagentId = nil
+        self.subagentName = nil
+        self.subagentStatus = nil
+        self.subagentSummary = nil
+        self.turnStatus = nil
+        self.turnError = nil
+        self.compactionSummary = nil
+        self.localSendStatus = localSendStatus
+        self.localSendError = localSendError
+        self.raw = raw
+    }
+}
+
+public enum TranscriptNormaliser {
+    public static let approvalTypes: Set<String> = [
+        "auto-review-approval",
+        "local-tool-permission",
+        "connector-grant",
+        "virtual-card-approval",
+        "meeting-join-consent",
+        "cookie-origin-approval",
+        "publish-approval",
+        "x-money-challenge",
+        "credential-request",
+    ]
+
+    public static let nonDeletableKinds: Set<String> = [
+        "request-id", "tool-call", "tool-result", "reasoning", "thinking",
+        "status", "context-compaction", "memory-extraction",
+        "introduction-pending", "runner-event", "turn-started", "turn-ended",
+        "approval", "form", "handoff", "subagent",
+    ]
+
+    public static let hiddenWireKinds: Set<String> = [
+        "request-id", "status", "memory-extraction",
+        "introduction-pending", "runner-event",
+    ]
+
+    private static let chatEntryKinds: Set<String> = [
+        "message", "send-message", "user-attachment", "approval", "form",
+    ]
+
+    private static let questionSupersededMs: Double = 120_000
+
+    public static func normalise(_ json: JSONValue, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> TranscriptEntry? {
+        guard let rawKind = json["kind"]?.string else { return nil }
+        let id = json["id"]?.text ?? UUID().uuidString
+        let ts = json["timestampMs"]?.double ?? json["createdAtMs"]?.double ?? nowMs
+
+        // Map legacy `thinking` to `reasoning`
+        let kind = rawKind == "thinking" ? "reasoning" : rawKind
+
+        var entry = TranscriptEntry(id: id, kind: kind, seq: json["seq"]?.double, timestampMs: ts, raw: json)
+        entry.batchId = json["batchId"]?.text
+        entry.clientNonce = json["clientNonce"]?.text
+        entry.requestId = json["requestId"]?.text
+        entry.branched = json["branched"]?.bool ?? false
+        entry.replyTo = json["replyTo"]?.text
+        entry.senderName = json["senderName"]?.text
+        if let a = json["author"], let aid = a["id"]?.text {
+            entry.author = TranscriptAuthor(id: aid, name: a["name"]?.text ?? aid, kind: a["kind"]?.text)
+        }
+
+        switch kind {
+        case "message":
+            entry.role = json["role"]?.string ?? "assistant"
+            entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            entry.channel = json["channel"]?.text
+            entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text
+            entry.isStreaming = json["isStreaming"]?.bool ?? false
+            entry.attachments = parseAttachments(from: json)
+
+        case "agent-message":
+            entry.role = json["role"]?.string ?? "assistant"
+            entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            entry.attachments = parseAttachments(from: json)
+
+        case "user-attachment":
+            entry.role = "user"
+            let path = json["file_path"]?.text ?? json["path"]?.text
+            let name = json["file_name"]?.text ?? json["fileName"]?.text ?? (path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "attachment")
+            let mime = json["mimeType"]?.text ?? json["mime_type"]?.text ?? json["type"]?.text
+            let attKind = inferAttachmentKind(mime: mime, filename: name)
+            entry.attachments = [AttachmentRef(kind: attKind, path: path, name: name, mimeType: mime,
+                                               width: json["width"]?.int, height: json["height"]?.int,
+                                               sizeBytes: json["sizeBytes"]?.int)]
+
+        case "reasoning":
+            entry.content = json["text"]?.string ?? json["content"]?.string ?? ""
+            entry.isStreaming = json["isStreaming"]?.bool ?? false
+            entry.durationMs = json["durationMs"]?.double
+
+        case "tool-call":
+            entry.toolCallId = json["toolCallId"]?.text ?? id
+            entry.toolName = json["name"]?.text ?? "tool"
+            entry.toolInput = json["input"]
+            entry.toolStatus = json["status"]?.text ?? "running"
+
+        case "tool-result":
+            entry.toolCallId = json["toolCallId"]?.text ?? id
+            if let str = json["output"]?.string {
+                entry.toolOutput = str
+            } else if let obj = json["output"], !obj.isNull, let d = try? obj.encoded(), let s = String(data: d, encoding: .utf8) {
+                entry.toolOutput = s
+            }
+            entry.toolIsError = json["isError"]?.bool ?? false
+
+        case "approval":
+            entry.approval = parseNormalisedApproval(json, nowMs: nowMs)
+
+        case "form":
+            entry.form = parseNormalisedForm(json)
+
+        case "handoff":
+            entry.handoffReason = json["reason"]?.text ?? L10n.t("需要你接管电脑", "Take over computer")
+            entry.handoffVncUrl = json["vncUrl"]?.text
+            entry.handoffResolved = json["resolved"]?.bool ?? false
+
+        case "subagent":
+            entry.subagentId = json["subagentId"]?.text ?? id
+            entry.subagentName = json["name"]?.text ?? "Subagent"
+            entry.subagentStatus = json["status"]?.text ?? "running"
+            entry.subagentSummary = json["summary"]?.text
+
+        case "context-compaction":
+            entry.compactionSummary = json["summary"]?.text
+
+        case "turn-ended":
+            entry.turnStatus = json["status"]?.text
+            entry.turnError = json["error"]?.text
+
+        case "send-message":
+            let msg = json["message"] ?? .object([:])
+            let msgType = msg["type"]?.string ?? "text"
+            entry.channel = msg["channel"]?.text ?? json["channel"]?.text
+            entry.isStreaming = json["streaming"]?.bool ?? false
+            entry.role = "assistant"
+            entry.attachments = parseAttachments(from: msg)
+            if entry.attachments.isEmpty {
+                entry.attachments = parseAttachments(from: json)
+            }
+
+            if approvalTypes.contains(msgType) {
+                entry.kind = "approval"
+                entry.approval = normaliseApproval(from: json, msg: msg, approvalType: msgType, id: id, nowMs: nowMs)
+            } else if msgType == "widget" || msgType == "user-form" {
+                entry.kind = "form"
+                entry.form = normaliseForm(from: json, msg: msg, formType: msgType, id: id)
+            } else {
+                entry.content = msg["content"]?.string ?? msg["text"]?.string ?? msg["caption"]?.string ?? ""
+            }
+
+        default:
+            break
+        }
+
+        return entry
+    }
+
+    public static func isDeletable(_ entry: TranscriptEntry) -> Bool {
+        if entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        if entry.localSendStatus != nil { return true }
+        if nonDeletableKinds.contains(entry.kind) { return false }
+        if entry.kind == "message" {
+            return entry.role == "user" || entry.role == "assistant"
+        }
+        return entry.kind == "send-message" || entry.kind == "agent-message" || entry.kind == "user-attachment"
+    }
+
+    public static func isVisibleInChat(_ entry: TranscriptEntry) -> Bool {
+        if entry.branched { return false }
+        if hiddenWireKinds.contains(entry.kind) { return false }
+        if let ch = entry.channel, ch.hasPrefix("voice:") || ch.hasPrefix("meeting:") || ch.hasPrefix("meeting-request:") {
+            return false
+        }
+        if entry.kind == "message" {
+            if entry.role == "system" { return false }
+            if entry.fromAgent != nil && entry.raw["toAgent"] == nil { return false }
+        }
+        if entry.kind == "turn-started" || entry.kind == "tool-result" { return false }
+        if entry.kind == "turn-ended" && entry.turnStatus != "error" { return false }
+        return true
+    }
+
+    /// Derives `pendingAction` from the transcript tail per `API_CONTRACT` §6.3.
+    public static func derivePendingAction(from entries: [TranscriptEntry], nowMs: Double = Date().timeIntervalSince1970 * 1000) -> PendingAction? {
+        var settledQuestions = false
+        var latestBotAt: Double? = nil
+
+        for entry in entries.reversed() {
+            if entry.branched { continue }
+            guard chatEntryKinds.contains(entry.kind) else { continue }
+
+            let isUser = entry.kind == "user-attachment" || (entry.kind == "message" && entry.role == "user")
+            if isUser {
+                settledQuestions = true
+                continue
+            }
+
+            if entry.kind == "approval", let apr = entry.approval {
+                let effectiveStatus: ApprovalStatus
+                if apr.status == .pending, let exp = apr.expiresAtMs, nowMs >= exp {
+                    effectiveStatus = .expired
+                } else {
+                    effectiveStatus = apr.status
+                }
+                if effectiveStatus == .pending {
+                    return PendingAction(kind: .approval, since: entry.timestampMs, entryId: entry.id)
+                }
+            } else if entry.kind == "form", let form = entry.form {
+                if form.resolved {
+                    settledQuestions = true
+                } else {
+                    let superseded = latestBotAt.map { $0 - entry.timestampMs > questionSupersededMs } ?? false
+                    let hasPrompt = form.formType == "user-form" || !form.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if !settledQuestions && !superseded && hasPrompt {
+                        return PendingAction(kind: .question, since: entry.timestampMs, entryId: entry.id)
+                    }
+                }
+            }
+
+            if entry.timestampMs > 0 && latestBotAt == nil {
+                latestBotAt = entry.timestampMs
+            }
+        }
+
+        return nil
+    }
+
+    // MARK: - Private helpers
+
+    private static func normaliseApproval(from json: JSONValue, msg: JSONValue, approvalType: String, id: String, nowMs: Double) -> NormalisedApproval {
+        let box: JSONValue?
+        switch approvalType {
+        case "local-tool-permission", "connector-grant":
+            box = msg["ask"]
+        case "x-money-challenge":
+            box = msg["challenge"]
+        case "credential-request":
+            box = msg["credentialRequest"]
+        default:
+            box = msg["approval"]
+        }
+
+        let expiresAtMs = box?["expiresAtMs"]?.double ?? box?["expiresAt"]?.double
+        let rawStatus = box?["status"]?.string
+        let credResolved = json["credentialResolution"].map { !$0.isNull } ?? false
+        let status = mapApprovalStatus(raw: rawStatus, expiresAtMs: expiresAtMs, nowMs: nowMs, credentialResolved: credResolved)
+        let title = box?["title"]?.text ?? msg["title"]?.text ?? box?["toolName"]?.text ?? approvalType
+        let detail = box?["detail"]?.text ?? box?["command"]?.text
+
+        return NormalisedApproval(
+            approvalType: approvalType,
+            status: status,
+            requestId: box?["requestId"]?.text ?? json["requestId"]?.text ?? id,
+            toolName: box?["toolName"]?.text,
+            title: title,
+            subtitle: box?["subtitle"]?.text ?? msg["content"]?.text,
+            detail: detail,
+            reason: box?["reason"]?.text,
+            command: box?["command"]?.text,
+            expiresAtMs: expiresAtMs,
+            actions: [
+                ApprovalActionOption(id: "deny", label: L10n.t("拒绝", "Deny")),
+                ApprovalActionOption(id: "allow-once", label: L10n.t("允许一次", "Allow once")),
+                ApprovalActionOption(id: "always", label: L10n.t("始终允许", "Always allow")),
+            ]
+        )
+    }
+
+    private static func parseNormalisedApproval(_ json: JSONValue, nowMs: Double) -> NormalisedApproval {
+        let expiresAtMs = json["expiresAtMs"]?.double
+        let status = mapApprovalStatus(raw: json["status"]?.string, expiresAtMs: expiresAtMs, nowMs: nowMs, credentialResolved: false)
+        return NormalisedApproval(
+            approvalType: json["approvalType"]?.text ?? "auto-review-approval",
+            status: status,
+            requestId: json["requestId"]?.text ?? json["id"]?.text ?? "",
+            toolName: json["toolName"]?.text,
+            title: json["title"]?.text ?? L10n.t("需要确认", "Approval required"),
+            subtitle: json["subtitle"]?.text,
+            detail: json["detail"]?.text ?? json["command"]?.text,
+            reason: json["reason"]?.text,
+            command: json["command"]?.text,
+            expiresAtMs: expiresAtMs,
+            actions: [
+                ApprovalActionOption(id: "deny", label: L10n.t("拒绝", "Deny")),
+                ApprovalActionOption(id: "allow-once", label: L10n.t("允许一次", "Allow once")),
+                ApprovalActionOption(id: "always", label: L10n.t("始终允许", "Always allow")),
+            ]
+        )
+    }
+
+    private static func mapApprovalStatus(raw: String?, expiresAtMs: Double?, nowMs: Double, credentialResolved: Bool) -> ApprovalStatus {
+        if credentialResolved { return .approved }
+        switch raw {
+        case "approved", "allowed": return .approved
+        case "always", "always-allowed": return .alwaysAllowed
+        case "denied", "rejected": return .denied
+        case "expired": return .expired
+        default:
+            if let exp = expiresAtMs, nowMs >= exp { return .expired }
+            return .pending
+        }
+    }
+
+    private static func normaliseForm(from json: JSONValue, msg: JSONValue, formType: String, id: String) -> NormalisedForm {
+        let container = formType == "widget" ? msg["widget"] : msg["form"]
+        let prompt = container?["prompt"]?.text ?? msg["title"]?.text ?? msg["content"]?.text ?? ""
+        let fields = parseFields(container?["fields"]?.array ?? [])
+        let options = parseOptions(container?["options"]?.array ?? [])
+        let dismissed = json["widgetDismissed"]?.bool ?? false
+        let hasResponse = json["respondedValue"].map { !$0.isNull } ?? false
+        let hasResolution = json["formResolution"].map { !$0.isNull } ?? false
+        let resolved = formType == "widget" ? (hasResponse || dismissed) : hasResolution
+        let valueText = json["respondedValue"]?.string ?? json["formResolution"]?["summary"]?.string
+
+        return NormalisedForm(
+            formType: formType,
+            requestId: container?["requestId"]?.text ?? json["requestId"]?.text ?? id,
+            prompt: prompt,
+            title: container?["title"]?.text,
+            description: container?["description"]?.text,
+            fields: fields,
+            options: options,
+            resolved: resolved,
+            dismissed: dismissed,
+            valueText: valueText
+        )
+    }
+
+    private static func parseNormalisedForm(_ json: JSONValue) -> NormalisedForm {
+        let fields = parseFields(json["fields"]?.array ?? [])
+        let options = parseOptions(json["options"]?.array ?? [])
+        return NormalisedForm(
+            formType: json["formType"]?.text ?? "widget",
+            requestId: json["requestId"]?.text ?? json["id"]?.text ?? "",
+            prompt: json["prompt"]?.text ?? "",
+            title: json["title"]?.text,
+            description: json["description"]?.text,
+            fields: fields,
+            options: options,
+            resolved: json["resolved"]?.bool ?? false,
+            dismissed: json["status"]?.string == "dismissed",
+            valueText: json["value"]?.string
+        )
+    }
+
+    private static func parseFields(_ arr: [JSONValue]) -> [FormFieldDescriptor] {
+        arr.enumerated().compactMap { idx, item in
+            guard let id = item["id"]?.text ?? item["name"]?.text ?? (idx >= 0 ? "field_\(idx)" : nil) else { return nil }
+            let opts = item["options"]?.array?.compactMap { $0.string ?? $0["label"]?.string } ?? []
+            return FormFieldDescriptor(
+                id: id,
+                label: item["label"]?.text ?? id,
+                type: item["type"]?.text ?? "text",
+                options: opts,
+                required: item["required"]?.bool ?? false
+            )
+        }
+    }
+
+    private static func parseOptions(_ arr: [JSONValue]) -> [FormOptionDescriptor] {
+        arr.enumerated().compactMap { idx, item in
+            if let str = item.string {
+                return FormOptionDescriptor(id: "\(idx)_\(str)", label: str, value: str, description: nil)
+            }
+            let label = item["label"]?.text ?? item["title"]?.text ?? item["value"]?.text
+            let value = item["value"]?.text ?? item["id"]?.text ?? label
+            guard let label, let value else { return nil }
+            return FormOptionDescriptor(id: item["id"]?.text ?? "\(idx)_\(value)", label: label, value: value, description: item["description"]?.text)
+        }
+    }
+
+    private static func parseAttachments(from obj: JSONValue) -> [AttachmentRef] {
+        let keys = ["attachments", "selectedImages", "images", "media", "files"]
+        var result: [AttachmentRef] = []
+        for k in keys {
+            guard let items = obj[k]?.array else { continue }
+            for item in items {
+                if let str = item.string {
+                    let name = URL(fileURLWithPath: str).lastPathComponent
+                    result.append(AttachmentRef(kind: inferAttachmentKind(mime: nil, filename: name), path: str, name: name))
+                } else {
+                    let path = item["path"]?.text ?? item["file_path"]?.text ?? item["url"]?.text
+                    let name = item["fileName"]?.text ?? item["file_name"]?.text ?? item["name"]?.text
+                        ?? path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "file"
+                    let mime = item["mimeType"]?.text ?? item["mime_type"]?.text
+                    let kind = item["kind"]?.text ?? inferAttachmentKind(mime: mime, filename: name)
+                    result.append(AttachmentRef(
+                        kind: kind,
+                        path: path,
+                        name: name,
+                        mimeType: mime,
+                        width: item["width"]?.int,
+                        height: item["height"]?.int,
+                        sizeBytes: item["sizeBytes"]?.int,
+                        dataUrl: item["dataUrl"]?.text
+                    ))
+                }
+            }
+        }
+        return result
+    }
+
+    public static func inferAttachmentKind(mime: String?, filename: String) -> String {
+        if let m = mime?.lowercased() {
+            if m.hasPrefix("image/") { return "image" }
+            if m.hasPrefix("video/") { return "video" }
+            if m.hasPrefix("audio/") { return "audio" }
+            if m == "application/pdf" { return "pdf" }
+        }
+        let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
+        switch ext {
+        case "png", "jpg", "jpeg", "webp", "gif", "heic": return "image"
+        case "mp4", "mov", "webm", "mkv", "avi", "m4v": return "video"
+        case "mp3", "wav", "m4a", "ogg", "aac": return "audio"
+        case "pdf": return "pdf"
+        case "md", "markdown": return "markdown"
+        default: return "file"
+        }
+    }
+}

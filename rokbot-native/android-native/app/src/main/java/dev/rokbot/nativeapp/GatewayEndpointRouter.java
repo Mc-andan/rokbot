@@ -627,38 +627,4 @@ public final class GatewayEndpointRouter {
         }
         return h;
     }
-
-    private static boolean matchesDomain(String host, String domain) {
-        return host.equals(domain) || host.endsWith("." + domain);
-    }
-
-    public static boolean isTelemetryHost(String host) {
-        String h = normalizeHost(host);
-        if (h.isEmpty()) return false;
-        return matchesDomain(h, "sentry.io")
-                || matchesDomain(h, "appboy.com")
-                || matchesDomain(h, "braze.com")
-                || matchesDomain(h, "appsflyer.com")
-                || matchesDomain(h, "appsflyersdk.com")
-                || matchesDomain(h, "statsig.com")
-                || matchesDomain(h, "statsigcdn.com")
-                || matchesDomain(h, "statsigapi.net")
-                || matchesDomain(h, "api3.cursor.sh")
-                || matchesDomain(h, "u.expo.dev");
-    }
-
-    public static boolean isTargetCloudEndpoint(String host) {
-        String h = normalizeHost(host);
-        if (h.isEmpty()) return false;
-        return matchesDomain(h, "grok.bot")
-                || matchesDomain(h, "grok.ai")
-                || matchesDomain(h, "grok.com")
-                || matchesDomain(h, "x.ai")
-                || matchesDomain(h, "api2.cursor.sh")
-                || matchesDomain(h, "sand.cursor.sh")
-                || matchesDomain(h, "cursor.sh")
-                || matchesDomain(h, "cursor.com")
-                || matchesDomain(h, "anysphere.co")
-                || matchesDomain(h, "rokbot.local");
-    }
 }

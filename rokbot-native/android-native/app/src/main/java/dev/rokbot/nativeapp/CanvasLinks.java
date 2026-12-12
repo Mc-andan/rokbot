@@ -15,19 +15,10 @@ import java.lang.reflect.Method;
 
 /**
  * Routes RokBot canvas links (`<host>/canvas/app/<id>`) to CanvasActivity instead of the browser.
- *
- * The official app opens chat links two ways: a Custom Tab through expo-web-browser's
- * BrowserProxyActivity, or a plain ACTION_VIEW (React Native Linking). The first is caught when the
- * proxy activity is created; the second by wrapping the React activity's Instrumentation, whose
- * execStartActivity every Activity.startActivity goes through. The wrapper is installed only when
- * it can delegate to the original (checked up front), so on a platform that hides those members
- * links keep opening exactly as before. The public link (`/canvas/<token>`) is never rerouted.
  */
 final class CanvasLinks {
     private static final String TAG = "RokBotCanvasLinks";
     static final String EXTRA_ALLOW_EXTERNAL = "dev.rokbot.nativeapp.ALLOW_EXTERNAL";
-    private static final String BROWSER_PROXY = "expo.modules.webbrowser.BrowserProxyActivity";
-    private static final String EXTRA_BROWSER_URL = "expo.modules.webbrowser.EXTRA_URL";
 
     private CanvasLinks() {}
 
@@ -73,38 +64,6 @@ final class CanvasLinks {
         if (intent.getBooleanExtra(EXTRA_ALLOW_EXTERNAL, false)) return null;
         Uri data = intent.getData();
         return data == null ? null : PluginModel.parseUiLink(data.toString());
-    }
-
-    /** expo-web-browser asked for a Custom Tab with a canvas, plugin UI, or RokBot settings link: open natively instead. */
-    static boolean interceptBrowserProxy(Activity activity) {
-        if (activity == null || !BROWSER_PROXY.equals(activity.getClass().getName())) return false;
-        Intent intent = activity.getIntent();
-        String url = intent != null ? intent.getStringExtra(EXTRA_BROWSER_URL) : null;
-        if (url == null && intent != null) url = intent.getDataString();
-        String id = CanvasModel.appLinkId(url);
-        if (id == null) {
-            PluginModel.PluginLink pluginLink = PluginModel.parseUiLink(url);
-            if (pluginLink != null) {
-                intent.removeExtra(EXTRA_BROWSER_URL);
-                intent.setData(null);
-                try { openPlugin(activity, pluginLink); } catch (Throwable t) { Log.w(TAG, "plugin open failed", t); }
-                activity.setResult(Activity.RESULT_CANCELED);
-                activity.finish();
-                return true;
-            }
-            if (!SettingsDeepLinkRouter.tryOpen(activity, url)) return false;
-            intent.removeExtra(EXTRA_BROWSER_URL);
-            intent.setData(null);
-            activity.setResult(Activity.RESULT_CANCELED);
-            activity.finish();
-            return true;
-        }
-        intent.removeExtra(EXTRA_BROWSER_URL);
-        intent.setData(null);
-        try { open(activity, id, null); } catch (Throwable t) { Log.w(TAG, "open failed", t); }
-        activity.setResult(Activity.RESULT_CANCELED);
-        activity.finish();
-        return true;
     }
 
     private static Field sInstrumentationField;

@@ -11,8 +11,7 @@ import java.util.regex.Pattern;
 /**
  * Canvas links and labels shared by CanvasActivity, the Library "画布" section and the link router.
  *
- * A RokBot canvas link is the Host's in-app link `http(s)://<host>/canvas/app/<id>` (WriteCanvas
- * hands it to the model, like the official `cursor.com/canvas/<store>/<id>` chat links). It opens
+ * A RokBot canvas link is the Host's in-app link `http(s)://<host>/canvas/app/<id>`. It opens
  * in CanvasActivity with this device's credential. The public link `/canvas/<token>` exists only
  * while the user shares the canvas and stays an ordinary web link.
  */

@@ -119,8 +119,8 @@ public class AboutActivity extends Activity {
                 "rokbot.cosfoc.com", URL_WEBSITE, true);
         addLinkRow(activity, linksCard, p,
                 Localize.t(activity, "开源许可", "License"),
-                Localize.t(activity, "仅限个人、自托管与非商业使用", "Personal, self-hosted, noncommercial use only"),
-                "RokBot Noncommercial License 1.0", URL_LICENSE, true);
+                Localize.t(activity, "Apache License 2.0 开源许可", "Licensed under the Apache License 2.0"),
+                "Apache-2.0", URL_LICENSE, true);
         addLinkRow(activity, linksCard, p,
                 Localize.t(activity, "安全报告", "Security"),
                 Localize.t(activity, "漏洞请通过安全说明私下报告", "Report vulnerabilities privately via SECURITY.md"),
@@ -133,8 +133,8 @@ public class AboutActivity extends Activity {
         LinearLayout disclaimerCard = UiChrome.makeCard(activity, p);
         TextView d1 = new TextView(activity);
         d1.setText(Localize.t(activity,
-                "RokBot 是独立的开源项目，与 xAI、官方 Grok Bot 及 Cursor / Anysphere 没有任何关联，也未获得其认可；Grok、Grok Bot 及相关名称和标志归各自的权利人所有。",
-                "RokBot is an independent open-source project and is not affiliated with or endorsed by xAI, official Grok Bot, or Cursor / Anysphere. Grok, Grok Bot, and related names and marks belong to their respective owners."));
+                "RokBot 是独立的开源 AI 助手项目，与任何第三方商业服务没有任何关联，也未获得其认可；相关第三方名称和标志归各自的权利人所有。",
+                "RokBot is an independent open-source project and is not affiliated with or endorsed by any third-party commercial service. All third-party names and marks belong to their respective owners."));
         d1.setTextColor(p.textSecondary);
         d1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         d1.setLineSpacing(0f, 1.25f);
@@ -142,8 +142,8 @@ public class AboutActivity extends Activity {
 
         TextView d2 = new TextView(activity);
         d2.setText(Localize.t(activity,
-                "本软件按「现状」（AS IS）提供，不作任何明示或默示担保。本软件仅限个人学习、自托管与非商业用途，使用前请遵守适用法律法规及所接入模型服务商的使用条款。",
-                "This software is provided \"as is\", without warranty of any kind. It is intended for personal, self-hosted, and noncommercial use only. Please comply with applicable laws and your model provider's terms of service."));
+                "本软件按「现状」（AS IS）提供，不作任何明示或默示担保。使用前请遵守适用法律法规及所接入模型服务商的使用条款。",
+                "This software is provided \"as is\", without warranty of any kind. Please comply with applicable laws and your model provider's terms of service."));
         d2.setTextColor(p.textSecondary);
         d2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         d2.setLineSpacing(0f, 1.25f);

@@ -102,7 +102,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             id: ua.id,
             name: ua.file_name,
             path: ua.file_path,
-            src: api.transport.assetUrl(ua.file_path),
+            src: '',
           });
         }
       } else if (e.kind === 'send-message') {
@@ -117,7 +117,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               id: `${sm.id}-${name}`,
               name,
               path: p,
-              src: u ? api.transport.assetUrl(u) : p ? api.transport.assetUrl(p) : '',
+              src: u ? api.transport.assetUrl(u) : '',
             });
           }
         }
@@ -159,7 +159,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       ) : (
         <Virtuoso
           ref={virtuosoRef}
-          className="flex-1 px-3 sm:px-5"
+          className="flex-1"
           data={renderItems}
           firstItemIndex={firstItemIndex}
           initialTopMostItemIndex={Math.max(0, renderItems.length - 1)}
@@ -266,7 +266,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             }
 
             return (
-              <div>
+              <div className="px-3 sm:px-5">
                 {showTimeDivider && (
                   <div className="my-3 text-center text-[12.5px] text-[var(--rok-text-muted)]">
                     {formatChatDividerTime(curTs, lang, timeZone)}

@@ -902,46 +902,54 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
         </button>
       )}
 
-      <div className={`flex flex-col ${isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'}`}>
-        {!isUser && showAuthorHeader && senderLabel && (
-          <div className="flex items-center gap-1.5 mb-1 px-1">
-            <Avatar id={author?.id ?? senderLabel} name={senderLabel} size={18} />
-            <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
-              {senderLabel}
+      <div
+        className={`flex w-full min-w-0 items-center gap-1.5 ${
+          isUser ? 'justify-end' : 'justify-start'
+        }`}
+      >
+        {/* Desktop hover toolbar (left of user bubble) */}
+        {isUser && !multiSelectMode && (
+          <div className="hidden sm:flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <span className="text-[11px] text-[var(--rok-text-muted)] mr-1">
+              {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
             </span>
+            {deletable && (
+              <button
+                type="button"
+                onClick={handleQuote}
+                aria-label="Quote"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              >
+                <Reply className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setContextMenu({ x: 200, y: 200 })}
+              aria-label="More"
+              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
-        <div className="relative flex items-center gap-1.5">
-          {/* Desktop hover toolbar (left of user bubble) */}
-          {isUser && !multiSelectMode && (
-            <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-              <span className="text-[11px] text-[var(--rok-text-muted)] mr-1">
-                {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
+        <div
+          className={`flex flex-col min-w-0 ${
+            isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'
+          }`}
+        >
+          {!isUser && showAuthorHeader && senderLabel && (
+            <div className="flex items-center gap-1.5 mb-1 px-1">
+              <Avatar id={author?.id ?? senderLabel} name={senderLabel} size={18} />
+              <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                {senderLabel}
               </span>
-              {deletable && (
-                <button
-                  type="button"
-                  onClick={handleQuote}
-                  aria-label="Quote"
-                  className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-                >
-                  <Reply className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setContextMenu({ x: 200, y: 200 })}
-                aria-label="More"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
             </div>
           )}
 
           <div
-            className={`rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
+            className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
               isUser
                 ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
                 : 'bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]'
@@ -973,12 +981,13 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                       const idx = allImages.findIndex(
                         (x) => (img.path && x.path === img.path) || x.name === img.name,
                       );
-                      openLightbox(
+                      const items =
                         allImages.length > 0
-                          ? allImages
-                          : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }],
-                        Math.max(0, idx),
-                      );
+                          ? allImages.map((x, j) =>
+                              j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
+                            )
+                          : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
+                      openLightbox(items, Math.max(0, idx));
                     }}
                   />
                 ))}
@@ -1020,45 +1029,45 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 <MarkdownContent content={textContent} streaming={isStreaming} />
               ))}
           </div>
-
-          {/* Desktop hover toolbar (right of assistant bubble) */}
-          {!isUser && !multiSelectMode && (
-            <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-              {deletable && (
-                <button
-                  type="button"
-                  onClick={handleQuote}
-                  aria-label="Quote"
-                  className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-                >
-                  <Reply className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                aria-label="Copy"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-              >
-                <Copy className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setContextMenu({ x: rect.left, y: rect.bottom + 4 });
-                }}
-                aria-label="More"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-[11px] text-[var(--rok-text-muted)] ml-1">
-                {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
-              </span>
-            </div>
-          )}
         </div>
+
+        {/* Desktop hover toolbar (right of assistant bubble) */}
+        {!isUser && !multiSelectMode && (
+          <div className="hidden sm:flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            {deletable && (
+              <button
+                type="button"
+                onClick={handleQuote}
+                aria-label="Quote"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              >
+                <Reply className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              aria-label="Copy"
+              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setContextMenu({ x: rect.left, y: rect.bottom + 4 });
+              }}
+              aria-label="More"
+              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] text-[var(--rok-text-muted)] ml-1">
+              {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Action popover */}

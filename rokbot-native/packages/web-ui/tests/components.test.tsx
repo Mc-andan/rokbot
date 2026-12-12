@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, ModelRoutingConfig, UsageReportResponse } from '@rokbot/protocol';
 import { GOLDEN_MODEL_ROUTING, GOLDEN_USAGE_REPORT } from '@rokbot/protocol/fixtures';
 import { Composer } from '@/components/chat/Composer';
+import { LightboxModal } from '@/components/chat/LightboxModal';
 import { TranscriptEntryCard } from '@/components/chat/TranscriptEntryCard';
 import { LoginPage } from '@/components/login/LoginPage';
 import { SettingsModal } from '@/components/settings/SettingsModal';
@@ -263,5 +264,42 @@ describe('UI components', () => {
 
     modelSpy.mockRestore();
     usageSpy.mockRestore();
+  });
+
+  it('resolves LightboxModal path images via readAttachmentImage, allows index 0 nav, and closes on Escape', async () => {
+    const readImgSpy = vi
+      .spyOn(api, 'readAttachmentImage')
+      .mockResolvedValue({ dataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
+
+    useUiStore.setState({
+      lightbox: {
+        index: 1,
+        images: [
+          { id: 'img-0', name: 'first.png', path: '/tmp/a/first.png', src: '' },
+          { id: 'img-1', name: 'second.png', path: '/tmp/a/second.png', src: '' },
+        ],
+      },
+    });
+
+    render(<LightboxModal />);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('second.png (2/2)');
+
+    await waitFor(() => expect(readImgSpy).toHaveBeenCalledWith('/tmp/a/second.png'));
+    await waitFor(() => {
+      const img = screen.getByAltText('second.png') as HTMLImageElement;
+      expect(img.src).toContain('data:image/png;base64');
+    });
+
+    // Navigate back to index 0
+    await userEvent.click(screen.getByTestId('lightbox-prev-btn'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('first.png (1/2)');
+    await waitFor(() => expect(readImgSpy).toHaveBeenCalledWith('/tmp/a/first.png'));
+
+    // Escape closes LightboxModal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useUiStore.getState().lightbox).toBeNull();
+    readImgSpy.mockRestore();
   });
 });

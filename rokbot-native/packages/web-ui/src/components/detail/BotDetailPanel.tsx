@@ -227,7 +227,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       </div>
 
       {/* Sub-navigation pills */}
-      <div className="px-3 py-2 border-b border-[var(--rok-border)] flex items-center gap-1 overflow-x-auto no-scrollbar">
+      <div className="px-3 py-2 border-b border-[var(--rok-border)] flex flex-wrap items-center gap-1.5">
         {tabs.map((t) => (
           <button
             key={t.id}

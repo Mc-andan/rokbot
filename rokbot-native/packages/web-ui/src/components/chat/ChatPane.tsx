@@ -80,7 +80,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             id: ua.id,
             name: ua.file_name,
             path: ua.file_path,
-            src: api.transport.assetUrl(ua.file_path),
+            src: '',
           });
         }
       } else if (e.kind === 'send-message') {
@@ -94,7 +94,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               id: `${sm.id}-${name}`,
               name,
               path: p,
-              src: u ? api.transport.assetUrl(u) : p ? api.transport.assetUrl(p) : '',
+              src: u ? api.transport.assetUrl(u) : '',
             });
           }
         }

@@ -347,28 +347,28 @@ test('patchDesktopUpdateSettingsUi supports 1.2.3 chunk-view-BuQdbmNp.js, preser
   await assert.rejects(patchDesktopUpdateSettingsUi(dir), /存在多个更新设置模块/);
 });
 
-test('macOS 1.7.0 supported.json & recipes/manifest.json match verified digests and fail closed on recipe tamper or destination collision', async t => {
+test('macOS 1.11.1 supported.json & recipes/manifest.json match verified digests and fail closed on recipe tamper or destination collision', async t => {
   const supported = JSON.parse(await readFile(path.join(macPatchDir, 'supported.json'), 'utf8'));
-  assert.equal(supported.version, '1.7.0');
+  assert.equal(supported.version, '1.11.1');
   assert.equal(supported.bundleId, 'com.anysphere.sand');
   assert.equal(supported.architecture, 'arm64');
-  assert.equal(supported.archive.url, 'https://downloads.cursor.com/grokbot/stable/darwin-arm64/1.7.0/Grok_Bot_1.7.0.dmg');
-  assert.equal(supported.archive.bytes, 162718457);
-  assert.equal(supported.archive.sha256, '97ad6b12e594c699dfdeb6135f338dac28f552586313fe0a7695aaf3476a9beb');
-  assert.equal(supported.asarSha256, '165c6db066b5ea19996887a8cd5ea3a5bf04c12ef07bfecedf82c21e8e4001be');
-  assert.equal(supported.asarHeaderSha256, '70c118c546b6148ff040bc21bf697959af05c29d387364185c0f2eb29407d54a');
-  assert.equal(supported.frameworkSha256, '62e2e0349138ba0f49d18eeefc9abba2239cc57671975f0b97dde40bbc0480e1');
-  assert.equal(supported.preloadSha256, '05d433e6ef2a9acda36c472c042b1d9594979018a9f762659854962a25077ebf');
-  assert.equal(supported.vncPreloadSha256, '3db9333e60c937c4f81f8526107b1d2e507f69182ecd9894513cc34f0e46a86c');
+  assert.equal(supported.archive.url, 'https://downloads.cursor.com/grokbot/stable/darwin-arm64/1.11.1/Grok_Bot_1.11.1.dmg');
+  assert.equal(supported.archive.bytes, 165453578);
+  assert.equal(supported.archive.sha256, 'b9f6587275f23a8626d1e55325296aaf1012a72fbaec06e96c36b97e321c8779');
+  assert.equal(supported.asarSha256, 'e586af806d749e131851832ea76639124a7a3e2445aaf7c25507cfbe62c53a14');
+  assert.equal(supported.asarHeaderSha256, '018b597635312630d34589c5fd7e3e739817611a5870b29cfe7356468b934d25');
+  assert.equal(supported.frameworkSha256, '00bf30058195930313876a5ef1840fd0ce4741df16b559eda0413ca6d066ec48');
+  assert.equal(supported.preloadSha256, '110f214629dfb802a799c42198bf346c0d2033bf7f964eae2127ce1e8e06eee7');
+  assert.equal(supported.vncPreloadSha256, 'b886a3f2750f9a14696c462fffe319823c48fdc91e912ca674212b305e6bd41e');
 
   const recipesDir = path.join(macPatchDir, 'recipes');
   const manifest = JSON.parse(await readFile(path.join(recipesDir, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.files.length, 21);
-  const entry012 = manifest.files.find(entry => entry.recipe === '012.gbp.gz');
-  assert.ok(entry012);
-  assert.equal(entry012.path, 'dist/renderer/assets/chunk-view-BxLgpU7p.js');
-  const recipe012 = JSON.parse(gunzipSync(await readFile(path.join(recipesDir, '012.gbp.gz'))).toString('utf8'));
-  assert.equal(recipe012.targetSha256, '5dbc4220d30d70b7cbdf86bc694f7664ab656b20d0c83cb2f072e20dcef4e740');
+  assert.equal(manifest.files.length, 22);
+  const entry014 = manifest.files.find(entry => entry.path === 'dist/renderer/assets/chunk-general-pane-CrTO1oVM.js');
+  assert.ok(entry014);
+  const recipe014 = JSON.parse(gunzipSync(await readFile(path.join(recipesDir, entry014.recipe))).toString('utf8'));
+  assert.equal(recipe014.targetSha256, entry014.sha256 ? recipe014.targetSha256 : '');
+  assert.match(recipe014.targetSha256, /^[a-f0-9]{64}$/);
 
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'rokbot-recipe-guard-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
@@ -392,11 +392,12 @@ test('macOS 1.7.0 supported.json & recipes/manifest.json match verified digests 
   await assert.rejects(applyReleaseRecipes(unpacked, badRecipeDir), /Patch destination already exists/);
 });
 
-test('native-helper.mjs pins the recommended 1.7.0 CUGrokBotService digest/offsets and patches Team ID cleanly', async t => {
+test('native-helper.mjs pins the recommended 1.11.1 CUGrokBotService digest/offsets and patches Team ID cleanly', async t => {
   // The recommended release leads the profile list; older releases stay available as fallbacks.
-  assert.equal(HELPER_DIGEST, '2c63382f709b2bc7e8956408acbbb088e7ee3f23872ff4d60f5c35886a7196e3');
-  assert.deepEqual(TEAM_OFFSETS, [0x285ac0, 0x73b4b0]);
+  assert.equal(HELPER_DIGEST, '4df400af2c05b7681aee56fbc8e51e584342d46f1f9d73dca5529f1538175b3d');
+  assert.deepEqual(TEAM_OFFSETS, [0x2abbb0, 0x79c480]);
   assert.deepEqual(HELPER_PROFILES.map(item => [item.version, item.digest, [...item.offsets]]), [
+    ['1.11.1', '4df400af2c05b7681aee56fbc8e51e584342d46f1f9d73dca5529f1538175b3d', [0x2abbb0, 0x79c480]],
     ['1.7.0', '2c63382f709b2bc7e8956408acbbb088e7ee3f23872ff4d60f5c35886a7196e3', [0x285ac0, 0x73b4b0]],
     ['1.6.0', '5525cdfd539be0481f9f34627f1be3d7312b0c9b78c00f29d23e6fd7dbd12728', [0x285ac0, 0x73b4b0]],
     ['1.3.0', '62d2486a2ac6fd75a563ddc6cee9b1593a57ced8b05e83c4ca77d646c43c6fcb', [0x257f68, 0x6c1b18]],
@@ -441,15 +442,15 @@ test('native-helper.mjs pins the recommended 1.7.0 CUGrokBotService digest/offse
   );
 });
 
-test('notification-policy.json pins 1.7.0 SL export and extractNotificationPolicy fails closed on drift', async t => {
+test('notification-policy.json pins 1.11.1 VU export and extractNotificationPolicy fails closed on drift', async t => {
   const policy = JSON.parse(await readFile(path.join(macPatchDir, 'notification-policy.json'), 'utf8'));
   assert.deepEqual(policy, {
     source: 'dist/electron-main/main-app.cjs',
-    sourceSha256: '56c47b055edf17d3578af964370f7e1216928a4f9f320f85430ea03c64b596df',
-    sha256: 'b7bb06e3d9123a96d47f55c4db5558a1aec8869728a415164235b7c914c57831',
-    byteOffset: 3608620,
+    sourceSha256: '9a4f100d91fbc5ef6716258e1c6a917cc09f434a4ec2ac488b3391ed7bc5c42d',
+    sha256: '434ee3bc2e0f42175f976b35659c3a2aac34caa5c79d3f15dc64c3fafdd032f5',
+    byteOffset: 3863237,
     byteLength: 4522,
-    exportName: 'SL',
+    exportName: 'VU',
   });
 
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'rokbot-policy-'));

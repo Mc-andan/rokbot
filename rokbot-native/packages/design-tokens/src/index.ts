@@ -26,6 +26,38 @@ export interface RokBotColorPalette {
   ripple: string;
   /** text-primary at 16% alpha, #RRGGBBAA */
   pressOverlay: string;
+  bgSidebar: string;
+  bgGlass: string;
+  borderSubtle: string;
+  bgCodeBlock: string;
+  bgCodeHeader: string;
+  codeCommand: string;
+  pendingAccent: string;
+  tableHeaderBg: string;
+  shadowAmbient: string;
+  switchTrackOn: string;
+  switchThumbOn: string;
+  switchTrackOff: string;
+  switchThumbOff: string;
+}
+
+export type BotAvatarStyleId = 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel';
+
+export interface BotAvatarStyle {
+  id: BotAvatarStyleId;
+  nameZh: string;
+  nameEn: string;
+  subtitleZh: string;
+  subtitleEn: string;
+  accent: string;
+  default: boolean;
+}
+
+export type LogoAnimationState = 'idle' | 'connecting' | 'thinking' | 'success' | 'error';
+
+export interface LogoAnimationSpec {
+  cycleMs: number;
+  curve: string;
 }
 
 export interface TypeStyle {
@@ -44,6 +76,8 @@ export interface RokBotDesignTokens {
   source: string;
   colors: Record<ThemeMode, RokBotColorPalette>;
   avatarPalette: readonly string[];
+  botAvatarStyles: readonly BotAvatarStyle[];
+  logoAnimation: Record<LogoAnimationState, LogoAnimationSpec>;
   brand: {
     tileGradientStart: string;
     tileGradientEnd: string;
@@ -100,7 +134,20 @@ export interface RokBotDesignTokens {
   sounds: readonly SoundAssetDescriptor[];
 }
 
-export const tokens: RokBotDesignTokens = tokensData;
+export const tokens: RokBotDesignTokens = tokensData as RokBotDesignTokens;
+
+export const BOT_AVATAR_STYLES: readonly BotAvatarStyle[] = tokens.botAvatarStyles;
+export const DEFAULT_BOT_AVATAR_STYLE: BotAvatarStyleId =
+  tokens.botAvatarStyles.find((style) => style.default)?.id ?? 'orb';
+export const LOGO_ANIMATION: Record<LogoAnimationState, LogoAnimationSpec> = tokens.logoAnimation;
+
+export function getBotAvatarStyle(id?: string | null): BotAvatarStyle {
+  return (
+    BOT_AVATAR_STYLES.find((style) => style.id === id) ??
+    BOT_AVATAR_STYLES.find((style) => style.default) ??
+    BOT_AVATAR_STYLES[0]!
+  );
+}
 
 export function getPalette(mode: ThemeMode): RokBotColorPalette {
   return tokens.colors[mode];

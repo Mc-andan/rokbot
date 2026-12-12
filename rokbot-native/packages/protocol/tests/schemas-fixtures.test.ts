@@ -1,34 +1,69 @@
 import { describe, expect, it } from 'vitest';
 import {
   AgentSummarySchema,
+  AutoApproveAuditEntrySchema,
+  AutoApproveRuleSchema,
+  AutomationJobSchema,
   AutomationSummarySchema,
   AutomationWebhookCredentialSchema,
+  BOT_AVATAR_STYLE_IDS,
+  BackupExportBundleSchema,
+  BotAvatarStyleSchema,
+  BotToolPermissionsSchema,
   CanvasListResponseSchema,
   ConnectPairRequestSchema,
+  ConnectorAccountSchema,
+  ConnectorCatalogItemSchema,
+  ConnectorCategorySchema,
+  ConnectorHealthResultSchema,
+  ConnectorToolDefSchema,
+  CreateAgentRequestSchema,
+  CuaActionRequestSchema,
+  CuaActionResultSchema,
+  CuaDisplayInfoSchema,
+  CuaDriverStatusSchema,
+  CuaPermissionStatusSchema,
+  CuaWindowInfoSchema,
+  GOLDEN_ADMIN_CONSOLE,
   GOLDEN_AUTOMATIONS,
   GOLDEN_CANVASES,
+  GOLDEN_CONNECTORS,
+  GOLDEN_CUA,
   GOLDEN_GROUP_CHAT,
   GOLDEN_MODEL_ROUTING,
+  GOLDEN_PARITY,
   GOLDEN_PLUGINS,
   GOLDEN_SSE_EVENTS,
   GOLDEN_TRANSCRIPT_ENTRIES,
   GOLDEN_USAGE_REPORT,
   GOLDEN_VOICE,
   HostSseEnvelopeSchema,
+  InstalledConnectorSchema,
   LocalModelResponseSchema,
+  ModelCatalogSyncResultSchema,
   ModelRoutingConfigSchema,
+  ModelTestResultSchema,
   PluginCommandResponseSchema,
   PluginListResponseSchema,
   PluginSseEventSchema,
+  ProactiveBotConfigSchema,
+  RegisteredDesktopComputerSchema,
+  RokBotAppPackageSchema,
+  SkillRevisionSchema,
+  TokenUsageSummarySchema,
+  ToolPermissionLevelSchema,
   TranscriptEntryKindSchema,
   TranscriptEntrySchema,
   TranscriptWindowResponseSchema,
+  UpdateAgentRequestSchema,
   UsageReportResponseSchema,
   VoiceRealtimeServerEventSchema,
   VoiceSessionResponseSchema,
+  WebhookDeliveryLogSchema,
   derivePendingAction,
   isEntryDeletable,
   normaliseTranscriptEntry,
+  parseRokBotConnectUri,
 } from '../src/index.js';
 
 describe('@rokbot/protocol schemas and golden fixtures', () => {
@@ -181,5 +216,145 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
     expect(parsedWindow.entries).toHaveLength(3);
     expect(isEntryDeletable(GOLDEN_TRANSCRIPT_ENTRIES[2]!)).toBe(true); // user message
     expect(isEntryDeletable(GOLDEN_TRANSCRIPT_ENTRIES[4]!)).toBe(false); // tool-call
+  });
+
+  it('validates BotAvatarStyleSchema with orb default and avatarStyle on agent/update schemas', () => {
+    expect(BOT_AVATAR_STYLE_IDS).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
+    expect(BotAvatarStyleSchema.parse(undefined)).toBe('orb');
+    for (const style of BOT_AVATAR_STYLE_IDS) {
+      expect(BotAvatarStyleSchema.parse(style)).toBe(style);
+    }
+    expect(() => BotAvatarStyleSchema.parse('unknown-style')).toThrow();
+
+    const parsedGroup = AgentSummarySchema.parse(GOLDEN_GROUP_CHAT.group);
+    expect(parsedGroup.avatarStyle).toBe('orb');
+
+    // Backward compatibility: omitting avatarStyle remains valid
+    const legacyAgent = AgentSummarySchema.parse({
+      id: 'legacy-1',
+      name: 'Legacy Bot',
+      createdAtMs: 1000,
+      updatedAtMs: 1000,
+    });
+    expect(legacyAgent.avatarStyle).toBeUndefined();
+
+    const createReq = CreateAgentRequestSchema.parse({ name: 'Orb Bot', avatarStyle: 'visor' });
+    expect(createReq.avatarStyle).toBe('visor');
+
+    const nameOnlyUpdate = UpdateAgentRequestSchema.parse({
+      id: 'agent-1',
+      profile: { name: 'Renamed' },
+    });
+    expect(nameOnlyUpdate.avatarStyle).toBeUndefined();
+    expect(nameOnlyUpdate.profile?.avatarStyle).toBeUndefined();
+
+    const styleUpdate = UpdateAgentRequestSchema.parse({
+      id: 'agent-1',
+      profile: { avatarStyle: 'antenna' },
+    });
+    expect(styleUpdate.profile?.avatarStyle).toBe('antenna');
+  });
+
+  it('validates Wave 3A connectors, MCP, OAuth, and app package schemas', () => {
+    expect(ConnectorCategorySchema.options).toEqual([
+      'office',
+      'comm',
+      'dev',
+      'data',
+      'sales',
+      'finance',
+      'design',
+      'local',
+      'custom',
+    ]);
+    expect(ToolPermissionLevelSchema.options).toEqual(['allow', 'ask', 'deny']);
+
+    for (const item of GOLDEN_CONNECTORS.catalog) {
+      expect(ConnectorCatalogItemSchema.parse(item).category).toBe('dev');
+    }
+    for (const acct of GOLDEN_CONNECTORS.accounts) {
+      expect(ConnectorAccountSchema.parse(acct).status).toBe('active');
+    }
+    for (const conn of GOLDEN_CONNECTORS.installed) {
+      expect(InstalledConnectorSchema.parse(conn).status).toBe('connected');
+    }
+    for (const tool of GOLDEN_CONNECTORS.tools) {
+      expect(ConnectorToolDefSchema.parse(tool).enabled).toBe(true);
+    }
+    expect(BotToolPermissionsSchema.parse(GOLDEN_CONNECTORS.permissions).tools.list_pull_requests).toBe(
+      'allow',
+    );
+    expect(ConnectorHealthResultSchema.parse(GOLDEN_CONNECTORS.health).ok).toBe(true);
+    expect(RokBotAppPackageSchema.parse(GOLDEN_CONNECTORS.appPackage).id).toBe('app-release-hub');
+  });
+
+  it('validates Wave 3A Desktop CUA schemas and rejects malformed actions', () => {
+    expect(CuaDriverStatusSchema.parse(GOLDEN_CUA.status).running).toBe(true);
+    for (const display of GOLDEN_CUA.displays) {
+      expect(CuaDisplayInfoSchema.parse(display).isPrimary).toBe(true);
+    }
+    for (const win of GOLDEN_CUA.windows) {
+      expect(CuaWindowInfoSchema.parse(win).appName).toBe('RokBot');
+    }
+    expect(CuaPermissionStatusSchema.parse(GOLDEN_CUA.permissions).accessibility).toBe('granted');
+    for (const action of GOLDEN_CUA.actions) {
+      expect(() => CuaActionRequestSchema.parse(action)).not.toThrow();
+    }
+    expect(() =>
+      CuaActionRequestSchema.parse({ action: 'click', x: 'bad', y: 10 }),
+    ).toThrow();
+    expect(CuaActionResultSchema.parse(GOLDEN_CUA.actionResult).ok).toBe(true);
+    for (const comp of GOLDEN_CUA.computers) {
+      expect(RegisteredDesktopComputerSchema.parse(comp).cuaReady).toBe(true);
+    }
+  });
+
+  it('validates Wave 3A admin analytics, auto-approve, backup, and parity schemas', () => {
+    expect(TokenUsageSummarySchema.parse(GOLDEN_ADMIN_CONSOLE.tokenUsage).totalTokens).toBe(148_000);
+    expect(ModelCatalogSyncResultSchema.parse(GOLDEN_ADMIN_CONSOLE.catalogSync).totalCount).toBe(12);
+    expect(ModelTestResultSchema.parse(GOLDEN_ADMIN_CONSOLE.modelTest).ok).toBe(true);
+    for (const rule of GOLDEN_ADMIN_CONSOLE.autoApproveRules) {
+      expect(AutoApproveRuleSchema.parse(rule).action).toBe('allow');
+    }
+    for (const entry of GOLDEN_ADMIN_CONSOLE.autoApproveAudit) {
+      expect(AutoApproveAuditEntrySchema.parse(entry).decision).toBe('allow');
+    }
+    expect(BackupExportBundleSchema.parse(GOLDEN_ADMIN_CONSOLE.backupBundle).version).toBe(1);
+
+    expect(SkillRevisionSchema.parse(GOLDEN_PARITY.skillRevision).version).toBe(2);
+    expect(AutomationJobSchema.parse(GOLDEN_PARITY.automationJob).status).toBe('succeeded');
+    expect(WebhookDeliveryLogSchema.parse(GOLDEN_PARITY.webhookLog).statusCode).toBe(202);
+    expect(ProactiveBotConfigSchema.parse(GOLDEN_PARITY.proactiveConfig).mode).toBe('digest');
+  });
+
+  it('parses rokbot-local://connect deep links and rejects invalid URIs', () => {
+    expect(parseRokBotConnectUri(GOLDEN_PARITY.connectUri)).toEqual({
+      url: 'https://host.example.com:18080',
+      code: 'PAIR-123',
+      token: 'tok-abc',
+      auto: true,
+      tab: 'connectors',
+      theme: 'dark',
+    });
+
+    expect(
+      parseRokBotConnectUri('rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18080&auto=false&theme=light'),
+    ).toEqual({
+      url: 'http://127.0.0.1:18080',
+      auto: false,
+      theme: 'light',
+    });
+
+    expect(parseRokBotConnectUri('rokbot-local://connect?url=https://rokbot.local&auto')).toEqual({
+      url: 'https://rokbot.local',
+      auto: true,
+    });
+
+    // Reject non-connect routes, missing url, or non-http(s) target url
+    expect(parseRokBotConnectUri('rokbot-local://agent/main')).toBeNull();
+    expect(parseRokBotConnectUri('rokbot-local://connect?code=123')).toBeNull();
+    expect(parseRokBotConnectUri('rokbot-local://connect?url=javascript:alert(1)')).toBeNull();
+    expect(parseRokBotConnectUri('https://host.example.com/connect?url=https://a.com')).toBeNull();
+    expect(parseRokBotConnectUri('')).toBeNull();
   });
 });

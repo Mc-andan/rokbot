@@ -7,10 +7,24 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(__dirname, '..');
+const repoNativeRoot = path.resolve(pkgRoot, '../..');
 const distDir = path.join(pkgRoot, 'dist');
+const androidTokensPath = path.join(
+  repoNativeRoot,
+  'android-native/app/src/main/kotlin/dev/rokbot/design/tokens/RokBotTokens.kt',
+);
+const iosTokensPath = path.join(
+  repoNativeRoot,
+  'ios-native/Sources/RokBotCore/RokBotTokens.swift',
+);
 const checkMode = process.argv.includes('--check');
 
 const t = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'tokens.json'), 'utf8'));
+
+const CANONICAL_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel'];
+const CANONICAL_LOGO_ANIMATION_STATES = ['idle', 'connecting', 'thinking', 'success', 'error'];
+
+const strLiteral = (s) => JSON.stringify(String(s));
 
 /** camelCase -> kebab-case, splitting before digits too (bgSurface2 -> bg-surface-2). */
 export function kebab(name) {
@@ -44,6 +58,9 @@ function buildCss() {
     COLOR_KEYS.map((k) => `${indent}--rok-${kebab(k)}: ${t.colors[theme][k]};`);
   L.push(...colorVars('light', '  '));
   t.avatarPalette.forEach((c, i) => L.push(`  --rok-avatar-${i}: ${c};`));
+  for (const s of t.botAvatarStyles) {
+    L.push(`  --rok-avatar-style-${kebab(s.id)}-accent: ${s.accent};`);
+  }
   L.push(`  --rok-brand-tile-start: ${t.brand.tileGradientStart};`);
   L.push(`  --rok-brand-tile-end: ${t.brand.tileGradientEnd};`);
   for (const [k, v] of Object.entries(t.radius)) L.push(`  --rok-radius-${kebab(k)}: ${v}px;`);
@@ -54,11 +71,18 @@ function buildCss() {
     L.push(`  --rok-type-${kebab(k)}-weight: ${v.weight};`);
   }
   for (const [k, v] of Object.entries(t.motion)) L.push(`  --rok-${kebab(k)}: ${v}ms;`);
+  for (const [state, spec] of Object.entries(t.logoAnimation)) {
+    L.push(`  --rok-logo-anim-${kebab(state)}-ms: ${spec.cycleMs}ms;`);
+    L.push(`  --rok-logo-anim-${kebab(state)}-curve: ${spec.curve};`);
+  }
   L.push('}', '', '[data-theme="dark"] {', ...colorVars('dark', '  '), '}', '');
   L.push('@media (prefers-color-scheme: dark) {', '  :root:not([data-theme="light"]) {');
   L.push(...colorVars('dark', '    '), '  }', '}', '');
   L.push('@media (prefers-reduced-motion: reduce) {', '  :root {');
   for (const k of Object.keys(t.motion)) L.push(`    --rok-${kebab(k)}: 0ms;`);
+  for (const state of Object.keys(t.logoAnimation)) {
+    L.push(`    --rok-logo-anim-${kebab(state)}-ms: 0ms;`);
+  }
   L.push('  }', '}', '');
   return L.join('\n');
 }
@@ -104,6 +128,43 @@ function buildKotlin() {
     '    )',
     '}',
     '',
+    'enum class BotAvatarStyle(',
+    '    val id: String,',
+    '    val nameZh: String,',
+    '    val nameEn: String,',
+    '    val subtitleZh: String,',
+    '    val subtitleEn: String,',
+    '    val accent: Color,',
+    '    val isDefault: Boolean',
+    ') {',
+    ...t.botAvatarStyles.map((s, i) => {
+      const end = i === t.botAvatarStyles.length - 1 ? ';' : ',';
+      return [
+        `    ${s.id}(`,
+        `        id = ${strLiteral(s.id)},`,
+        `        nameZh = ${strLiteral(s.nameZh)},`,
+        `        nameEn = ${strLiteral(s.nameEn)},`,
+        `        subtitleZh = ${strLiteral(s.subtitleZh)},`,
+        `        subtitleEn = ${strLiteral(s.subtitleEn)},`,
+        `        accent = ${kotlinColor(s.accent)},`,
+        `        isDefault = ${Boolean(s.default)}`,
+        `    )${end}`,
+      ].join('\n');
+    }),
+    '',
+    '    companion object {',
+    '        val all: List<BotAvatarStyle> get() = entries',
+    '        val defaultStyle: BotAvatarStyle get() = orb',
+    '        fun fromId(id: String?): BotAvatarStyle = entries.firstOrNull { it.id == id } ?: defaultStyle',
+    '    }',
+    '}',
+    '',
+    'object RokBotAvatarStyles {',
+    '    val all: List<BotAvatarStyle> = BotAvatarStyle.entries',
+    '    val defaultStyle: BotAvatarStyle = BotAvatarStyle.orb',
+    '    fun fromId(id: String?): BotAvatarStyle = BotAvatarStyle.fromId(id)',
+    '}',
+    '',
     ...dpObject('RokBotRadius', t.radius),
     ...dpObject('RokBotSize', t.size),
     ...dpObject('RokBotPad', t.pad),
@@ -116,6 +177,19 @@ function buildKotlin() {
     '',
     'object RokBotMotion {',
     ...Object.entries(t.motion).map(([k, v]) => `    const val ${k}Ms: Int = ${v}`),
+    '}',
+    '',
+    '@Immutable',
+    'data class RokBotLogoAnimationSpec(',
+    '    val cycleMs: Int,',
+    '    val curve: String',
+    ')',
+    '',
+    'object RokBotLogoAnimation {',
+    ...Object.entries(t.logoAnimation).map(
+      ([state, spec]) =>
+        `    val ${state} = RokBotLogoAnimationSpec(cycleMs = ${spec.cycleMs}, curve = ${strLiteral(spec.curve)})`,
+    ),
     '}',
     '',
     'val LocalRokBotColors = staticCompositionLocalOf { LightRokBotColors }',
@@ -160,6 +234,56 @@ function buildSwift() {
     '    ]',
     '}',
     '',
+    'public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codable {',
+    ...t.botAvatarStyles.map((s) => `    case ${s.id}`),
+    '',
+    '    public var id: String { rawValue }',
+    '',
+    '    public var nameZh: String {',
+    '        switch self {',
+    ...t.botAvatarStyles.map((s) => `        case .${s.id}: return ${strLiteral(s.nameZh)}`),
+    '        }',
+    '    }',
+    '',
+    '    public var nameEn: String {',
+    '        switch self {',
+    ...t.botAvatarStyles.map((s) => `        case .${s.id}: return ${strLiteral(s.nameEn)}`),
+    '        }',
+    '    }',
+    '',
+    '    public var subtitleZh: String {',
+    '        switch self {',
+    ...t.botAvatarStyles.map((s) => `        case .${s.id}: return ${strLiteral(s.subtitleZh)}`),
+    '        }',
+    '    }',
+    '',
+    '    public var subtitleEn: String {',
+    '        switch self {',
+    ...t.botAvatarStyles.map((s) => `        case .${s.id}: return ${strLiteral(s.subtitleEn)}`),
+    '        }',
+    '    }',
+    '',
+    '    public var accentHex: String {',
+    '        switch self {',
+    ...t.botAvatarStyles.map((s) => `        case .${s.id}: return ${strLiteral(s.accent)}`),
+    '        }',
+    '    }',
+    '',
+    '    public var accent: Color { Color(rokHex: accentHex) }',
+    '    public var isDefault: Bool { self == .orb }',
+    '    public static let defaultStyle: BotAvatarStyle = .orb',
+    '',
+    '    public static func from(id: String?) -> BotAvatarStyle {',
+    '        guard let id else { return .defaultStyle }',
+    '        return BotAvatarStyle(rawValue: id) ?? .defaultStyle',
+    '    }',
+    '}',
+    '',
+    'public enum RokBotAvatarStyles {',
+    '    public static let all: [BotAvatarStyle] = BotAvatarStyle.allCases',
+    '    public static let defaultStyle: BotAvatarStyle = .orb',
+    '}',
+    '',
     ...cgEnum('RokBotRadius', t.radius),
     ...cgEnum('RokBotSize', t.size),
     ...cgEnum('RokBotPad', t.pad),
@@ -173,6 +297,25 @@ function buildSwift() {
     'public enum RokBotMotion {',
     ...Object.entries(t.motion).map(
       ([k, v]) => `    public static let ${k}: Double = ${(v / 1000).toFixed(3)}`,
+    ),
+    '}',
+    '',
+    'public struct RokBotLogoAnimationSpec: Sendable {',
+    '    public let cycleMs: Int',
+    '    public let duration: Double',
+    '    public let curve: String',
+    '',
+    '    public init(cycleMs: Int, curve: String) {',
+    '        self.cycleMs = cycleMs',
+    '        self.duration = Double(cycleMs) / 1000.0',
+    '        self.curve = curve',
+    '    }',
+    '}',
+    '',
+    'public enum RokBotLogoAnimation {',
+    ...Object.entries(t.logoAnimation).map(
+      ([state, spec]) =>
+        `    public static let ${state} = RokBotLogoAnimationSpec(cycleMs: ${spec.cycleMs}, curve: ${strLiteral(spec.curve)})`,
     ),
     '}',
     '',
@@ -211,12 +354,32 @@ if (checkMode) {
     'bg-paper', 'bg-card', 'bg-surface-2', 'bg-header', 'text-primary', 'text-secondary',
     'text-muted', 'border', 'accent', 'accent-text', 'blue-accent', 'user-bubble',
     'user-bubble-text', 'assistant-bubble', 'assistant-bubble-text', 'tool-bubble', 'danger',
-    'success', 'warning', 'ripple', 'press-overlay', 'radius-card', 'radius-input', 'radius-pill',
-    'radius-bubble', 'radius-sheet', 'size-circle-button', 'size-row-min', 'dur-fast', 'dur-base',
+    'success', 'warning', 'ripple', 'press-overlay',
+    'bg-sidebar', 'bg-glass', 'border-subtle', 'bg-code-block', 'bg-code-header',
+    'code-command', 'pending-accent', 'table-header-bg', 'shadow-ambient',
+    'switch-track-on', 'switch-thumb-on', 'switch-track-off', 'switch-thumb-off',
+    'radius-card', 'radius-input', 'radius-pill', 'radius-bubble', 'radius-sheet',
+    'size-circle-button', 'size-row-min', 'dur-fast', 'dur-base',
+    'logo-anim-idle-ms', 'logo-anim-connecting-ms', 'logo-anim-thinking-ms',
+    'logo-anim-success-ms', 'logo-anim-error-ms',
   ]) {
     if (!css.includes(`--rok-${name}:`)) fail(`Missing canonical CSS token --rok-${name}`);
   }
   if (t.avatarPalette.length !== 7) fail('Avatar palette must have 7 colours');
+  if (!Array.isArray(t.botAvatarStyles) || t.botAvatarStyles.length !== CANONICAL_AVATAR_STYLE_IDS.length) {
+    fail(`botAvatarStyles must have ${CANONICAL_AVATAR_STYLE_IDS.length} items`);
+  }
+  const actualStyleIds = t.botAvatarStyles.map((s) => s.id);
+  if (JSON.stringify(actualStyleIds) !== JSON.stringify(CANONICAL_AVATAR_STYLE_IDS)) {
+    fail(`botAvatarStyles canonical order mismatch: ${actualStyleIds.join(', ')}`);
+  }
+  if (!t.botAvatarStyles[0]?.default) fail('orb must be first and default: true in botAvatarStyles');
+  for (const state of CANONICAL_LOGO_ANIMATION_STATES) {
+    const spec = t.logoAnimation?.[state];
+    if (!spec || typeof spec.cycleMs !== 'number' || typeof spec.curve !== 'string') {
+      fail(`Missing or invalid logoAnimation state: ${state}`);
+    }
+  }
   for (const s of t.sounds) {
     const p = path.join(pkgRoot, s.file);
     if (!fs.existsSync(p) || fs.statSync(p).size <= 44) fail(`Missing or empty sound: ${p}`);
@@ -229,11 +392,24 @@ if (checkMode) {
       fail(`Out of date: ${target} (run the build)`);
     }
   }
-  console.log('Design tokens, canonical names and sound assets verified.');
+  const syncedTargets = [
+    [androidTokensPath, outputs['RokBotTokens.kt']],
+    [iosTokensPath, outputs['RokBotTokens.swift']],
+  ];
+  for (const [target, content] of syncedTargets) {
+    if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== content) {
+      fail(`Synced native tokens out of date: ${target} (run the build)`);
+    }
+  }
+  console.log('Design tokens, canonical names, avatar styles, logo animation, synced native files and sound assets verified.');
 } else {
   fs.mkdirSync(distDir, { recursive: true });
   for (const [name, content] of Object.entries(outputs)) {
     fs.writeFileSync(path.join(distDir, name), content, 'utf8');
   }
-  console.log(`Built ${Object.keys(outputs).join(', ')} in ${distDir}`);
+  fs.mkdirSync(path.dirname(androidTokensPath), { recursive: true });
+  fs.writeFileSync(androidTokensPath, outputs['RokBotTokens.kt'], 'utf8');
+  fs.mkdirSync(path.dirname(iosTokensPath), { recursive: true });
+  fs.writeFileSync(iosTokensPath, outputs['RokBotTokens.swift'], 'utf8');
+  console.log(`Built ${Object.keys(outputs).join(', ')} in ${distDir} and synced Android/iOS tokens`);
 }

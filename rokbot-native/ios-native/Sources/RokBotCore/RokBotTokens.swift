@@ -24,6 +24,19 @@ public struct RokBotPalette: Sendable {
     public let warning: Color
     public let ripple: Color
     public let pressOverlay: Color
+    public let bgSidebar: Color
+    public let bgGlass: Color
+    public let borderSubtle: Color
+    public let bgCodeBlock: Color
+    public let bgCodeHeader: Color
+    public let codeCommand: Color
+    public let pendingAccent: Color
+    public let tableHeaderBg: Color
+    public let shadowAmbient: Color
+    public let switchTrackOn: Color
+    public let switchThumbOn: Color
+    public let switchTrackOff: Color
+    public let switchThumbOff: Color
 
     public static let light = RokBotPalette(
         isDark: false,
@@ -47,7 +60,20 @@ public struct RokBotPalette: Sendable {
         success: Color(rokHex: "#16A34A"),
         warning: Color(rokHex: "#D97706"),
         ripple: Color(rokHex: "#1414141F"),
-        pressOverlay: Color(rokHex: "#1414142A")
+        pressOverlay: Color(rokHex: "#1414142A"),
+        bgSidebar: Color(rokHex: "#F5F5F7"),
+        bgGlass: Color(rokHex: "#FFFFFFCC"),
+        borderSubtle: Color(rokHex: "#0000000F"),
+        bgCodeBlock: Color(rokHex: "#F6F7F9"),
+        bgCodeHeader: Color(rokHex: "#ECEEF2"),
+        codeCommand: Color(rokHex: "#0F766E"),
+        pendingAccent: Color(rokHex: "#2563EB"),
+        tableHeaderBg: Color(rokHex: "#F8F9FB"),
+        shadowAmbient: Color(rokHex: "#00000014"),
+        switchTrackOn: Color(rokHex: "#141414"),
+        switchThumbOn: Color(rokHex: "#FFFFFF"),
+        switchTrackOff: Color(rokHex: "#E5E5EA"),
+        switchThumbOff: Color(rokHex: "#FFFFFF")
     )
 
     public static let dark = RokBotPalette(
@@ -72,7 +98,20 @@ public struct RokBotPalette: Sendable {
         success: Color(rokHex: "#4ADE80"),
         warning: Color(rokHex: "#FBBF24"),
         ripple: Color(rokHex: "#F5F5F71F"),
-        pressOverlay: Color(rokHex: "#F5F5F72A")
+        pressOverlay: Color(rokHex: "#F5F5F72A"),
+        bgSidebar: Color(rokHex: "#16161A"),
+        bgGlass: Color(rokHex: "#1E1E24CC"),
+        borderSubtle: Color(rokHex: "#FFFFFF14"),
+        bgCodeBlock: Color(rokHex: "#181A20"),
+        bgCodeHeader: Color(rokHex: "#22252E"),
+        codeCommand: Color(rokHex: "#5EEAD4"),
+        pendingAccent: Color(rokHex: "#60A5FA"),
+        tableHeaderBg: Color(rokHex: "#23252D"),
+        shadowAmbient: Color(rokHex: "#00000055"),
+        switchTrackOn: Color(rokHex: "#F5F5F7"),
+        switchThumbOn: Color(rokHex: "#141414"),
+        switchTrackOff: Color(rokHex: "#2C2C32"),
+        switchThumbOff: Color(rokHex: "#A1A1AA")
     )
 
     public static func forScheme(_ scheme: ColorScheme) -> RokBotPalette {
@@ -90,6 +129,80 @@ public enum RokBotAvatarPalette {
         Color(rokHex: "#0891B2"),
         Color(rokHex: "#4F46E5")
     ]
+}
+
+public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codable {
+    case orb
+    case chassis
+    case antenna
+    case visor
+    case pixel
+
+    public var id: String { rawValue }
+
+    public var nameZh: String {
+        switch self {
+        case .orb: return "流体光球"
+        case .chassis: return "机甲灵偶"
+        case .antenna: return "双天线波波"
+        case .visor: return "赛博护目镜"
+        case .pixel: return "像素精灵"
+        }
+    }
+
+    public var nameEn: String {
+        switch self {
+        case .orb: return "Fluid Orb"
+        case .chassis: return "Mecha Chassis"
+        case .antenna: return "Twin Antenna"
+        case .visor: return "Cyber Visor"
+        case .pixel: return "Pixel Sprite"
+        }
+    }
+
+    public var subtitleZh: String {
+        switch self {
+        case .orb: return "官方灵动流体球 · 呼吸光晕 + 轨道粒子"
+        case .chassis: return "全形状轮廓 + 脉冲信号灯"
+        case .antenna: return "弹性双天线 + 玻璃面罩"
+        case .visor: return "极客切角框 + 扫描灯带"
+        case .pixel: return "点阵 LED 屏 + 节奏灯条"
+        }
+    }
+
+    public var subtitleEn: String {
+        switch self {
+        case .orb: return "Official fluid orb · breathing glow + orbit"
+        case .chassis: return "Organic contour + beacon"
+        case .antenna: return "Spring antennae + visor"
+        case .visor: return "Chamfered visor + scan bar"
+        case .pixel: return "Dot-matrix LED + rhythm"
+        }
+    }
+
+    public var accentHex: String {
+        switch self {
+        case .orb: return "#06B6D4"
+        case .chassis: return "#2563EB"
+        case .antenna: return "#7C3AED"
+        case .visor: return "#F97316"
+        case .pixel: return "#10B981"
+        }
+    }
+
+    public var accent: Color { Color(rokHex: accentHex) }
+    public var isDefault: Bool { self == .orb }
+    public static let defaultStyle: BotAvatarStyle = .orb
+
+    public static func from(id: String?) -> BotAvatarStyle {
+        guard let id else { return .defaultStyle }
+        return BotAvatarStyle(rawValue: id) ?? .defaultStyle
+    }
+}
+
+public enum RokBotAvatarStyles {
+    public static let all: [BotAvatarStyle] = BotAvatarStyle.allCases
+    public static let defaultStyle: BotAvatarStyle = .orb
 }
 
 public enum RokBotRadius {
@@ -156,6 +269,26 @@ public enum RokBotMotion {
     public static let chipStagger: Double = 0.045
     public static let shimmerPeriod: Double = 1.250
     public static let busySpin: Double = 0.700
+}
+
+public struct RokBotLogoAnimationSpec: Sendable {
+    public let cycleMs: Int
+    public let duration: Double
+    public let curve: String
+
+    public init(cycleMs: Int, curve: String) {
+        self.cycleMs = cycleMs
+        self.duration = Double(cycleMs) / 1000.0
+        self.curve = curve
+    }
+}
+
+public enum RokBotLogoAnimation {
+    public static let idle = RokBotLogoAnimationSpec(cycleMs: 3200, curve: "ease-in-out")
+    public static let connecting = RokBotLogoAnimationSpec(cycleMs: 1400, curve: "cubic-bezier(0.4, 0, 0.2, 1)")
+    public static let thinking = RokBotLogoAnimationSpec(cycleMs: 950, curve: "ease-in-out")
+    public static let success = RokBotLogoAnimationSpec(cycleMs: 550, curve: "cubic-bezier(0.22, 1, 0.36, 1)")
+    public static let error = RokBotLogoAnimationSpec(cycleMs: 420, curve: "cubic-bezier(0.36, 0.07, 0.19, 0.97)")
 }
 
 public extension Color {

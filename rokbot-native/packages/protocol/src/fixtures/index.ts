@@ -1,4 +1,30 @@
+import type {
+  AutoApproveAuditEntry,
+  AutoApproveRule,
+  BackupExportBundle,
+  ModelCatalogSyncResult,
+  ModelTestResult,
+  TokenUsageSummary,
+} from '../schemas/admin.js';
 import type { AgentSummary } from '../schemas/agent.js';
+import type {
+  BotToolPermissions,
+  ConnectorAccount,
+  ConnectorCatalogItem,
+  ConnectorHealthResult,
+  ConnectorToolDef,
+  InstalledConnector,
+  RokBotAppPackage,
+} from '../schemas/connectors.js';
+import type {
+  CuaActionRequest,
+  CuaActionResult,
+  CuaDisplayInfo,
+  CuaDriverStatus,
+  CuaPermissionStatus,
+  CuaWindowInfo,
+  RegisteredDesktopComputer,
+} from '../schemas/cua.js';
 import type { HostSseEnvelope } from '../schemas/events.js';
 import type {
   AutomationSummary,
@@ -15,6 +41,12 @@ import type {
   ModelRoutingConfig,
   UsageReportResponse,
 } from '../schemas/model-usage.js';
+import type {
+  AutomationJob,
+  ProactiveBotConfig,
+  SkillRevision,
+  WebhookDeliveryLog,
+} from '../schemas/parity.js';
 import type { TranscriptEntry } from '../schemas/transcript.js';
 
 const BASE_TS = 1765584000000;
@@ -240,6 +272,7 @@ export const GOLDEN_GROUP_CHAT: {
     avatarVersion: 1,
     avatarShape: 'circle',
     avatarColor: 'purple',
+    avatarStyle: 'orb',
     createdAt: BASE_TS - 60_000,
     updatedAt: BASE_TS + 3000,
     createdAtMs: BASE_TS - 60_000,
@@ -741,3 +774,369 @@ export const GOLDEN_SSE_EVENTS: readonly HostSseEnvelope[] = [
     payload: { id: 'agent-old' },
   },
 ];
+
+export const GOLDEN_CONNECTORS: {
+  catalog: ConnectorCatalogItem[];
+  accounts: ConnectorAccount[];
+  installed: InstalledConnector[];
+  tools: ConnectorToolDef[];
+  permissions: BotToolPermissions;
+  health: ConnectorHealthResult;
+  appPackage: RokBotAppPackage;
+} = {
+  catalog: [
+    {
+      id: 'conn-cat-github',
+      slug: 'github',
+      name: 'GitHub',
+      description: 'Repositories, pull requests, and issue triage via MCP.',
+      category: 'dev',
+      transport: 'http',
+      authType: 'oauth',
+      homepageUrl: 'https://github.com',
+      endpointUrl: 'https://mcp.example.com/github',
+      scopes: ['repo', 'read:user'],
+      featured: true,
+      official: true,
+      tags: ['git', 'code-review'],
+    },
+  ],
+  accounts: [
+    {
+      id: 'acct-gh-1',
+      connectorId: 'conn-gh-1',
+      label: 'Engineering Org',
+      email: 'ops@example.com',
+      subject: 'user-42',
+      status: 'active',
+      scopes: ['repo', 'read:user'],
+      expiresAtMs: BASE_TS + 3_600_000,
+      connectedAtMs: BASE_TS - 86_400_000,
+      lastRefreshedAtMs: BASE_TS - 60_000,
+      isDefault: true,
+    },
+  ],
+  installed: [
+    {
+      id: 'conn-gh-1',
+      catalogId: 'conn-cat-github',
+      name: 'GitHub Workspace',
+      kind: 'mcp-http',
+      category: 'dev',
+      enabled: true,
+      url: 'https://mcp.example.com/github',
+      disabledTools: ['delete_repository'],
+      accounts: [
+        {
+          id: 'acct-gh-1',
+          connectorId: 'conn-gh-1',
+          label: 'Engineering Org',
+          status: 'active',
+          scopes: ['repo'],
+          isDefault: true,
+        },
+      ],
+      activeAccountId: 'acct-gh-1',
+      status: 'connected',
+      lastCheckedAtMs: BASE_TS,
+      error: null,
+    },
+  ],
+  tools: [
+    {
+      name: 'list_pull_requests',
+      connectorId: 'conn-gh-1',
+      title: 'List Pull Requests',
+      description: 'Lists open pull requests in a repository.',
+      inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
+      readOnlyHint: true,
+      destructiveHint: false,
+      enabled: true,
+    },
+  ],
+  permissions: {
+    agentId: 'agent-default',
+    defaultLevel: 'ask',
+    tools: {
+      list_pull_requests: 'allow',
+      delete_repository: 'deny',
+    },
+    connectors: {
+      'conn-gh-1': 'allow',
+    },
+    updatedAtMs: BASE_TS,
+  },
+  health: {
+    connectorId: 'conn-gh-1',
+    ok: true,
+    status: 'healthy',
+    latencyMs: 84,
+    toolCount: 12,
+    oauthValid: true,
+    checkedAtMs: BASE_TS,
+    message: 'Connected',
+    error: null,
+  },
+  appPackage: {
+    id: 'app-release-hub',
+    name: 'Release Hub',
+    version: '1.2.0',
+    description: 'Release checklist and PR insights dashboard.',
+    category: 'dev',
+    author: 'RokBot',
+    connectors: ['conn-cat-github'],
+    skills: ['skill-release-notes'],
+    permissions: ['connectors.read', 'agents.read'],
+    hasUi: true,
+    installed: true,
+    enabled: true,
+  },
+};
+
+export const GOLDEN_CUA: {
+  status: CuaDriverStatus;
+  displays: CuaDisplayInfo[];
+  windows: CuaWindowInfo[];
+  permissions: CuaPermissionStatus;
+  actions: CuaActionRequest[];
+  actionResult: CuaActionResult;
+  computers: RegisteredDesktopComputer[];
+} = {
+  status: {
+    available: true,
+    running: true,
+    version: '0.4.0',
+    platform: 'macos',
+    machineId: 'mac-studio-e2e',
+    activeDisplayId: 'disp-1',
+    activeWindowId: 'win-101',
+    capabilities: ['screenshot', 'click', 'type', 'hotkey', 'scroll'],
+    error: null,
+    updatedAtMs: BASE_TS,
+  },
+  displays: [
+    {
+      id: 'disp-1',
+      name: 'Studio Display',
+      width: 2560,
+      height: 1440,
+      scaleFactor: 2,
+      x: 0,
+      y: 0,
+      isPrimary: true,
+    },
+  ],
+  windows: [
+    {
+      id: 'win-101',
+      title: 'RokBot Desktop',
+      appName: 'RokBot',
+      bundleId: 'dev.rokbot.desktop',
+      pid: 4242,
+      displayId: 'disp-1',
+      bounds: { x: 100, y: 80, width: 1280, height: 800 },
+      isFocused: true,
+      isMinimized: false,
+    },
+  ],
+  permissions: {
+    accessibility: 'granted',
+    screenRecording: 'granted',
+    automation: 'granted',
+    platform: 'macos',
+    canPrompt: false,
+  },
+  actions: [
+    { action: 'screenshot', displayId: 'disp-1', format: 'png' },
+    { action: 'click', x: 640, y: 420, button: 'left', clickCount: 1 },
+    { action: 'hotkey', keys: ['cmd', 'k'] },
+  ],
+  actionResult: {
+    ok: true,
+    action: 'screenshot',
+    durationMs: 42,
+    screenshotBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    mimeType: 'image/png',
+    width: 2560,
+    height: 1440,
+    error: null,
+  },
+  computers: [
+    {
+      id: 'comp-mac-1',
+      label: 'Studio Mac',
+      hostname: 'studio.local',
+      platform: 'macos',
+      arch: 'arm64',
+      connected: true,
+      cuaReady: true,
+      displays: [
+        {
+          id: 'disp-1',
+          name: 'Studio Display',
+          width: 2560,
+          height: 1440,
+          scaleFactor: 2,
+          x: 0,
+          y: 0,
+          isPrimary: true,
+        },
+      ],
+      permissions: {
+        accessibility: 'granted',
+        screenRecording: 'granted',
+        platform: 'macos',
+        canPrompt: false,
+      },
+      capabilities: ['cua', 'shell', 'files'],
+      localToolPermission: 'ask',
+      lastSeenAtMs: BASE_TS,
+    },
+  ],
+};
+
+export const GOLDEN_ADMIN_CONSOLE: {
+  tokenUsage: TokenUsageSummary;
+  catalogSync: ModelCatalogSyncResult;
+  modelTest: ModelTestResult;
+  autoApproveRules: AutoApproveRule[];
+  autoApproveAudit: AutoApproveAuditEntry[];
+  backupBundle: BackupExportBundle;
+} = {
+  tokenUsage: {
+    period: '7d',
+    timeZone: 'UTC',
+    requests: 42,
+    inputTokens: 120_000,
+    outputTokens: 28_000,
+    cachedTokens: 64_000,
+    reasoningTokens: 4_500,
+    totalTokens: 148_000,
+    estimatedCostUsd: 0.84,
+    failedRequests: 1,
+    avgLatencyMs: 1180,
+    byModel: [
+      { model: 'claude-sonnet-4-5', requests: 30, totalTokens: 108_000, costUsd: 0.62 },
+      { model: 'gpt-5', requests: 12, totalTokens: 40_000, costUsd: 0.22 },
+    ],
+  },
+  catalogSync: {
+    ok: true,
+    providerId: 'prov-openai',
+    syncedAtMs: BASE_TS,
+    addedCount: 2,
+    updatedCount: 4,
+    totalCount: 12,
+    modelIds: ['gpt-5', 'gpt-5-mini'],
+    error: null,
+  },
+  modelTest: {
+    ok: true,
+    profileId: 'prof-claude',
+    providerId: 'prov-anthropic',
+    model: 'claude-sonnet-4-5',
+    reply: 'OK',
+    latencyMs: 312,
+    ttftMs: 145,
+    error: null,
+    testedAtMs: BASE_TS,
+  },
+  autoApproveRules: [
+    {
+      id: 'rule-read-git',
+      name: 'Allow read-only git status',
+      enabled: true,
+      action: 'allow',
+      instruction: 'Allow git status and git diff commands without prompt',
+      toolNames: ['bash'],
+      priority: 10,
+      createdAtMs: BASE_TS - 3_600_000,
+      updatedAtMs: BASE_TS,
+    },
+  ],
+  autoApproveAudit: [
+    {
+      id: 'audit-1',
+      agentId: 'agent-default',
+      requestId: 'apr-201',
+      ruleId: 'rule-read-git',
+      toolName: 'bash',
+      command: 'git status --short',
+      decision: 'allow',
+      reason: 'Matched rule Allow read-only git status',
+      decidedAtMs: BASE_TS,
+    },
+  ],
+  backupBundle: {
+    version: 1,
+    exportedAt: '2026-12-13T00:00:00.000Z',
+    hostVersion: '0.2.0',
+    agentsCount: 2,
+    includesCredentials: false,
+    sections: {
+      agents: [{ id: 'agent-default', name: 'RokBot Assistant', avatarStyle: 'orb' }],
+      settings: { defaultBotAvatarStyle: 'orb' },
+      connectors: [],
+      skills: [],
+      automations: [],
+    },
+    checksumSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  },
+};
+
+export const GOLDEN_PARITY: {
+  skillRevision: SkillRevision;
+  automationJob: AutomationJob;
+  webhookLog: WebhookDeliveryLog;
+  proactiveConfig: ProactiveBotConfig;
+  connectUri: string;
+} = {
+  skillRevision: {
+    id: 'skrev-1',
+    skillId: 'skill-release-notes',
+    version: 2,
+    content: '# Release Notes\nSummarize merged PRs by scope.',
+    summary: 'Add scope grouping',
+    authorId: 'user-1',
+    createdAtMs: BASE_TS,
+    published: true,
+  },
+  automationJob: {
+    id: 'job-1001',
+    automationId: 'auto-daily-digest',
+    agentId: 'agent-default',
+    trigger: 'cron',
+    status: 'succeeded',
+    startedAtMs: BASE_TS - 4_000,
+    finishedAtMs: BASE_TS,
+    durationMs: 4_000,
+    error: null,
+    outputPreview: '3 PRs merged, CI green.',
+  },
+  webhookLog: {
+    id: 'whlog-1',
+    automationId: 'auto-daily-digest',
+    requestId: 'req-wh-1',
+    statusCode: 202,
+    ok: true,
+    sourceIp: '127.0.0.1',
+    signatureValid: true,
+    receivedAtMs: BASE_TS,
+    latencyMs: 18,
+    error: null,
+  },
+  proactiveConfig: {
+    agentId: 'agent-default',
+    enabled: true,
+    mode: 'digest',
+    cooldownMinutes: 60,
+    quietHoursStart: '23:00',
+    quietHoursEnd: '08:00',
+    timeZone: 'Asia/Shanghai',
+    topics: ['ci-failures', 'release-readiness'],
+    maxDailyMessages: 5,
+    updatedAtMs: BASE_TS,
+  },
+  connectUri:
+    'rokbot-local://connect?url=https%3A%2F%2Fhost.example.com%3A18080&code=PAIR-123&token=tok-abc&auto=1&tab=connectors&theme=dark',
+};

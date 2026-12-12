@@ -33,7 +33,20 @@ data class RokBotColors(
     val success: Color,
     val warning: Color,
     val ripple: Color,
-    val pressOverlay: Color
+    val pressOverlay: Color,
+    val bgSidebar: Color,
+    val bgGlass: Color,
+    val borderSubtle: Color,
+    val bgCodeBlock: Color,
+    val bgCodeHeader: Color,
+    val codeCommand: Color,
+    val pendingAccent: Color,
+    val tableHeaderBg: Color,
+    val shadowAmbient: Color,
+    val switchTrackOn: Color,
+    val switchThumbOn: Color,
+    val switchTrackOff: Color,
+    val switchThumbOff: Color
 )
 
 val LightRokBotColors = RokBotColors(
@@ -58,7 +71,20 @@ val LightRokBotColors = RokBotColors(
     success = Color(0xFF16A34A),
     warning = Color(0xFFD97706),
     ripple = Color(0x1F141414),
-    pressOverlay = Color(0x2A141414)
+    pressOverlay = Color(0x2A141414),
+    bgSidebar = Color(0xFFF5F5F7),
+    bgGlass = Color(0xCCFFFFFF),
+    borderSubtle = Color(0x0F000000),
+    bgCodeBlock = Color(0xFFF6F7F9),
+    bgCodeHeader = Color(0xFFECEEF2),
+    codeCommand = Color(0xFF0F766E),
+    pendingAccent = Color(0xFF2563EB),
+    tableHeaderBg = Color(0xFFF8F9FB),
+    shadowAmbient = Color(0x14000000),
+    switchTrackOn = Color(0xFF141414),
+    switchThumbOn = Color(0xFFFFFFFF),
+    switchTrackOff = Color(0xFFE5E5EA),
+    switchThumbOff = Color(0xFFFFFFFF)
 )
 
 val DarkRokBotColors = RokBotColors(
@@ -83,7 +109,20 @@ val DarkRokBotColors = RokBotColors(
     success = Color(0xFF4ADE80),
     warning = Color(0xFFFBBF24),
     ripple = Color(0x1FF5F5F7),
-    pressOverlay = Color(0x2AF5F5F7)
+    pressOverlay = Color(0x2AF5F5F7),
+    bgSidebar = Color(0xFF16161A),
+    bgGlass = Color(0xCC1E1E24),
+    borderSubtle = Color(0x14FFFFFF),
+    bgCodeBlock = Color(0xFF181A20),
+    bgCodeHeader = Color(0xFF22252E),
+    codeCommand = Color(0xFF5EEAD4),
+    pendingAccent = Color(0xFF60A5FA),
+    tableHeaderBg = Color(0xFF23252D),
+    shadowAmbient = Color(0x55000000),
+    switchTrackOn = Color(0xFFF5F5F7),
+    switchThumbOn = Color(0xFF141414),
+    switchTrackOff = Color(0xFF2C2C32),
+    switchThumbOff = Color(0xFFA1A1AA)
 )
 
 object RokBotAvatarPalette {
@@ -96,6 +135,74 @@ object RokBotAvatarPalette {
         Color(0xFF0891B2),
         Color(0xFF4F46E5)
     )
+}
+
+enum class BotAvatarStyle(
+    val id: String,
+    val nameZh: String,
+    val nameEn: String,
+    val subtitleZh: String,
+    val subtitleEn: String,
+    val accent: Color,
+    val isDefault: Boolean
+) {
+    orb(
+        id = "orb",
+        nameZh = "流体光球",
+        nameEn = "Fluid Orb",
+        subtitleZh = "官方灵动流体球 · 呼吸光晕 + 轨道粒子",
+        subtitleEn = "Official fluid orb · breathing glow + orbit",
+        accent = Color(0xFF06B6D4),
+        isDefault = true
+    ),
+    chassis(
+        id = "chassis",
+        nameZh = "机甲灵偶",
+        nameEn = "Mecha Chassis",
+        subtitleZh = "全形状轮廓 + 脉冲信号灯",
+        subtitleEn = "Organic contour + beacon",
+        accent = Color(0xFF2563EB),
+        isDefault = false
+    ),
+    antenna(
+        id = "antenna",
+        nameZh = "双天线波波",
+        nameEn = "Twin Antenna",
+        subtitleZh = "弹性双天线 + 玻璃面罩",
+        subtitleEn = "Spring antennae + visor",
+        accent = Color(0xFF7C3AED),
+        isDefault = false
+    ),
+    visor(
+        id = "visor",
+        nameZh = "赛博护目镜",
+        nameEn = "Cyber Visor",
+        subtitleZh = "极客切角框 + 扫描灯带",
+        subtitleEn = "Chamfered visor + scan bar",
+        accent = Color(0xFFF97316),
+        isDefault = false
+    ),
+    pixel(
+        id = "pixel",
+        nameZh = "像素精灵",
+        nameEn = "Pixel Sprite",
+        subtitleZh = "点阵 LED 屏 + 节奏灯条",
+        subtitleEn = "Dot-matrix LED + rhythm",
+        accent = Color(0xFF10B981),
+        isDefault = false
+    );
+
+    companion object {
+        val all: List<BotAvatarStyle> get() = entries
+        val defaultStyle: BotAvatarStyle get() = orb
+        fun fromId(id: String?): BotAvatarStyle = entries.firstOrNull { it.id == id } ?: defaultStyle
+    }
+}
+
+object RokBotAvatarStyles {
+    val all: List<BotAvatarStyle> = BotAvatarStyle.entries
+    val defaultStyle: BotAvatarStyle = BotAvatarStyle.orb
+    fun fromId(id: String?): BotAvatarStyle = BotAvatarStyle.fromId(id)
 }
 
 object RokBotRadius {
@@ -162,6 +269,20 @@ object RokBotMotion {
     const val chipStaggerMs: Int = 45
     const val shimmerPeriodMs: Int = 1250
     const val busySpinMs: Int = 700
+}
+
+@Immutable
+data class RokBotLogoAnimationSpec(
+    val cycleMs: Int,
+    val curve: String
+)
+
+object RokBotLogoAnimation {
+    val idle = RokBotLogoAnimationSpec(cycleMs = 3200, curve = "ease-in-out")
+    val connecting = RokBotLogoAnimationSpec(cycleMs = 1400, curve = "cubic-bezier(0.4, 0, 0.2, 1)")
+    val thinking = RokBotLogoAnimationSpec(cycleMs = 950, curve = "ease-in-out")
+    val success = RokBotLogoAnimationSpec(cycleMs = 550, curve = "cubic-bezier(0.22, 1, 0.36, 1)")
+    val error = RokBotLogoAnimationSpec(cycleMs = 420, curve = "cubic-bezier(0.36, 0.07, 0.19, 0.97)")
 }
 
 val LocalRokBotColors = staticCompositionLocalOf { LightRokBotColors }

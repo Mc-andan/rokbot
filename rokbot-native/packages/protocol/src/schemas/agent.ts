@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+export const BOT_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel'] as const;
+const BotAvatarStyleEnum = z.enum(BOT_AVATAR_STYLE_IDS);
+export const BotAvatarStyleSchema = BotAvatarStyleEnum.default('orb');
+export type BotAvatarStyle = z.infer<typeof BotAvatarStyleEnum>;
+
 export const PendingActionKindSchema = z.enum(['question', 'approval']);
 export type PendingActionKind = z.infer<typeof PendingActionKindSchema>;
 
@@ -61,6 +66,7 @@ export const AgentSummarySchema = z.object({
   avatarVersion: z.number().nullable().optional(),
   avatarShape: z.string().optional(),
   avatarColor: z.string().optional(),
+  avatarStyle: BotAvatarStyleEnum.optional(),
   createdAt: z.number().optional(),
   updatedAt: z.number().optional(),
   createdAtMs: z.number(),
@@ -134,6 +140,7 @@ export const HostSettingsSchema = z.object({
   pinnedAgentIds: z.array(z.string()).optional(),
   sidebarSections: z.array(SidebarSectionSchema).optional(),
   hasSeenOnboarding: z.boolean().optional(),
+  defaultBotAvatarStyle: BotAvatarStyleEnum.optional(),
 }).passthrough();
 export type HostSettings = z.infer<typeof HostSettingsSchema>;
 
@@ -143,6 +150,7 @@ export const CreateAgentRequestSchema = z.object({
   description: z.string().optional(),
   avatarShape: z.string().optional(),
   avatarColor: z.string().optional(),
+  avatarStyle: BotAvatarStyleEnum.optional(),
   clientNonce: z.string().optional(),
 });
 export type CreateAgentRequest = z.infer<typeof CreateAgentRequestSchema>;
@@ -168,8 +176,12 @@ export const UpdateAgentRequestSchema = z.object({
       name: z.string().optional(),
       title: z.string().optional(),
       description: z.string().optional(),
+      avatarShape: z.string().optional(),
+      avatarColor: z.string().optional(),
+      avatarStyle: BotAvatarStyleEnum.optional(),
     })
     .optional(),
+  avatarStyle: BotAvatarStyleEnum.optional(),
 });
 export type UpdateAgentRequest = z.infer<typeof UpdateAgentRequestSchema>;
 

@@ -1,0 +1,109 @@
+package dev.rokbot.app
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import dev.rokbot.nativeapp.*
+
+object NativeActivityLauncher {
+    fun launchPairing(context: Context, fromModal: Boolean = true) {
+        val intent = Intent(context, PairingActivity::class.java).apply {
+            putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, fromModal)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchCreateGroup(context: Context) {
+        startSimple(context, CreateGroupActivity::class.java)
+    }
+
+    fun launchModels(context: Context) {
+        startSimple(context, ModelsActivity::class.java)
+    }
+
+    fun launchUsage(context: Context) {
+        startSimple(context, UsageActivity::class.java)
+    }
+
+    fun launchPlugins(context: Context) {
+        startSimple(context, PluginsActivity::class.java)
+    }
+
+    fun launchPluginWorkbench(context: Context) {
+        startSimple(context, PluginWorkbenchActivity::class.java)
+    }
+
+    fun launchComputers(context: Context) {
+        startSimple(context, ComputersActivity::class.java)
+    }
+
+    fun launchComputerViewer(context: Context, agentId: String, agentName: String? = null) {
+        val intent = Intent(context, ComputerViewerActivity::class.java).apply {
+            putExtra("agentId", agentId)
+            if (!agentName.isNullOrBlank()) putExtra("agentName", agentName)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchLibrary(context: Context, agentId: String? = null) {
+        val intent = Intent(context, LibraryActivity::class.java).apply {
+            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchCanvas(context: Context, agentId: String? = null) {
+        val intent = Intent(context, CanvasActivity::class.java).apply {
+            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchBotContext(context: Context, agentId: String, agentName: String? = null) {
+        val intent = Intent(context, BotContextActivity::class.java).apply {
+            putExtra(BotContextActivity.EXTRA_AGENT_ID, agentId)
+            if (!agentName.isNullOrBlank()) putExtra(BotContextActivity.EXTRA_AGENT_NAME, agentName)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchTaskProgress(context: Context, agentId: String? = null) {
+        val intent = Intent(context, TaskProgressActivity::class.java).apply {
+            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchProfile(context: Context) = startSimple(context, ProfileActivity::class.java)
+    fun launchAvatarStyle(context: Context) = startSimple(context, AvatarStyleActivity::class.java)
+    fun launchPushSettings(context: Context) = startSimple(context, PushSettingsActivity::class.java)
+    fun launchSuggestionsSettings(context: Context) = startSimple(context, SuggestionsSettingsActivity::class.java)
+    fun launchProactiveSettings(context: Context) = startSimple(context, ProactiveSettingsActivity::class.java)
+    fun launchMigrate(context: Context) = startSimple(context, MigrateActivity::class.java)
+    fun launchUpdates(context: Context) = startSimple(context, UpdateActivity::class.java)
+    fun launchAbout(context: Context) = startSimple(context, AboutActivity::class.java)
+
+    fun launchSettingsDeepLink(context: Context, url: String): Boolean {
+        return try {
+            val cls = Class.forName("dev.rokbot.nativeapp.SettingsDeepLinkRouter")
+            val m = cls.getDeclaredMethod("tryOpen", Context::class.java, String::class.java)
+            m.isAccessible = true
+            (m.invoke(null, context, url) as? Boolean) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun startSimple(context: Context, cls: Class<*>) {
+        val intent = Intent(context, cls).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}

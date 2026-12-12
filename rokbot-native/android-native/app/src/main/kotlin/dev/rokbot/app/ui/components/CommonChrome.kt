@@ -1,0 +1,479 @@
+package dev.rokbot.app.ui.components
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.ui.theme.AvatarHelpers
+import dev.rokbot.app.ui.theme.LocalReducedMotion
+import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.design.tokens.RokBotMotion
+import dev.rokbot.design.tokens.RokBotPad
+import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.RokBotType
+
+@Composable
+fun CircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = RokBotPalette.textPrimary,
+    size: Dp = RokBotSize.circleButton,
+    badgeCount: Int = 0
+) {
+    val colors = RokBotPalette
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = RokBotSize.minTouchTarget, minHeight = RokBotSize.minTouchTarget)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            shadowElevation = 2.dp,
+            modifier = Modifier.size(size)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(colors.warning),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (badgeCount > 9) "9+" else badgeCount.toString(),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AgentAvatar(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    size: Dp = RokBotSize.listAvatar,
+    showRunningDot: Boolean = false,
+    dimmed: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val alpha = if (dimmed) 0.6f else 1f
+
+    Box(modifier = modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(alpha)
+                .clip(CircleShape)
+        ) {
+            if (agent.isGroup && agent.memberIds.isNotEmpty()) {
+                val members = agent.memberIds.take(4).mapNotNull { id -> allAgents.find { it.id == id } }
+                if (members.size >= 2) {
+                    GroupAvatarMosaic(members = members, gatewayUrl = gatewayUrl)
+                } else {
+                    SingleAvatarCore(
+                        id = agent.id,
+                        name = agent.name,
+                        avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
+                        size = size
+                    )
+                }
+            } else {
+                SingleAvatarCore(
+                    id = agent.id,
+                    name = agent.name,
+                    avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
+                    size = size
+                )
+            }
+        }
+
+        if (showRunningDot) {
+            RunningStatusDot(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun SingleAvatarCore(
+    id: String,
+    name: String,
+    avatarUrl: String?,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = AvatarHelpers.colorFor(id)
+    val initials = AvatarHelpers.initials(name)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(bgColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initials,
+            color = Color.White,
+            fontSize = (size.value * 0.38f).sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupAvatarMosaic(
+    members: List<AgentSummary>,
+    gatewayUrl: String?
+) {
+    val colors = RokBotPalette
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bgSurface2)
+    ) {
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+                val m = members.getOrNull(0)
+                if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+                val m = members.getOrNull(1)
+                if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+            }
+        }
+        if (members.size > 2) {
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+                    val m = members.getOrNull(2)
+                    if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
+                    val m = members.getOrNull(3)
+                    if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RunningStatusDot(modifier: Modifier = Modifier) {
+    val colors = RokBotPalette
+    val reducedMotion = LocalReducedMotion.current
+    val alpha = if (reducedMotion) {
+        1f
+    } else {
+        val transition = rememberInfiniteTransition(label = "running_pulse")
+        val anim by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.45f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "running_alpha"
+        )
+        anim
+    }
+
+    Box(
+        modifier = modifier
+            .size(RokBotSize.statusDot)
+            .clip(CircleShape)
+            .background(colors.bgPaper)
+            .padding(RokBotSize.statusDotRing)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(alpha)
+                .clip(CircleShape)
+                .background(colors.success)
+        )
+    }
+}
+
+fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
+    val raw = agent.avatarUrl ?: agent.avatarDataUrl ?: return null
+    if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:")) {
+        return raw
+    }
+    val base = gatewayUrl?.trimEnd('/') ?: return null
+    val path = if (raw.startsWith("/")) raw else "/$raw"
+    return "$base$path"
+}
+
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = RokBotPalette.textSecondary,
+        fontSize = RokBotType.sectionLabelSize,
+        fontWeight = RokBotType.sectionLabelWeight,
+        modifier = modifier.padding(
+            start = 6.dp,
+            top = RokBotPad.sectionLabelTop,
+            bottom = RokBotPad.sectionLabelBottom
+        )
+    )
+}
+
+@Composable
+fun InsetGroup(
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = RokBotPalette
+    val borderColor = if (highlighted) colors.blueAccent else colors.border
+    val borderWidth = if (highlighted) 1.5.dp else RokBotSize.border
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgCard,
+        border = BorderStroke(borderWidth, borderColor)
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+fun InsetDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = RokBotPad.dividerInset),
+        thickness = RokBotSize.divider,
+        color = RokBotPalette.border
+    )
+}
+
+@Composable
+fun InsetNavRow(
+    title: String,
+    subtitle: String? = null,
+    trailingText: String? = null,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+    titleColor: Color = RokBotPalette.textPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = RokBotSize.rowMin)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(
+                start = RokBotPad.rowLeft,
+                top = RokBotPad.rowTop,
+                end = RokBotPad.rowRight,
+                bottom = RokBotPad.rowBottom
+            )
+            .alpha(if (enabled) 1f else 0.48f),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (titleColor == colors.danger) colors.danger else colors.textPrimary,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(22.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = titleColor,
+                fontSize = RokBotType.navRowSize,
+                fontWeight = RokBotType.navRowWeight,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = trailingText,
+                color = colors.textMuted,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailingIcon != null) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun InsetToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    leadingIcon: ImageVector? = null,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = RokBotSize.rowMin)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(
+                start = RokBotPad.rowLeft,
+                top = RokBotPad.rowTop,
+                end = RokBotPad.rowRight,
+                bottom = RokBotPad.rowBottom
+            )
+            .alpha(if (enabled) 1f else 0.5f),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.textPrimary,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(22.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                color = colors.textPrimary,
+                fontSize = RokBotType.navRowSize,
+                fontWeight = RokBotType.navRowWeight
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = colors.textMuted,
+                    fontSize = 13.sp
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = if (enabled) onCheckedChange else null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.accentText,
+                checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.bgCard,
+                uncheckedTrackColor = colors.bgSurface2,
+                uncheckedBorderColor = colors.border
+            )
+        )
+    }
+}
+
+@Composable
+fun ShimmerBox(modifier: Modifier = Modifier) {
+    val colors = RokBotPalette
+    val reducedMotion = LocalReducedMotion.current
+    val alpha = if (reducedMotion) {
+        0.7f
+    } else {
+        val transition = rememberInfiniteTransition(label = "shimmer")
+        val a by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(RokBotMotion.shimmerPeriodMs / 2),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "shimmer_alpha"
+        )
+        a
+    }
+    Box(
+        modifier = modifier
+            .alpha(alpha)
+            .background(colors.bgSurface2, RoundedCornerShape(RokBotRadius.pill))
+    )
+}

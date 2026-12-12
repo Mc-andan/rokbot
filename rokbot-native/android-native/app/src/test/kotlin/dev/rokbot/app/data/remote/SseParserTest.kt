@@ -1,0 +1,86 @@
+package dev.rokbot.app.data.remote
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class SseParserTest {
+
+    @Test
+    fun parsesCommentsRetryMultilineDataAndIds() {
+        val parser = SseLineParser()
+        assertNull(parser.feedLine("retry: 1500").takeIf { it !is SseParserOutput.Retry })
+
+        val retryOut = parser.feedLine("retry: 2000")
+        assertTrue(retryOut is SseParserOutput.Retry)
+        assertEquals(2000L, (retryOut as SseParserOutput.Retry).retryMs)
+
+        val commentOut = parser.feedLine(": heartbeat")
+        assertTrue(commentOut is SseParserOutput.Comment)
+        assertEquals("heartbeat", (commentOut as SseParserOutput.Comment).text)
+
+        assertNull(parser.feedLine("id: evt-42\r"))
+        assertNull(parser.feedLine("event: message\r"))
+        assertNull(parser.feedLine("data: {\"channel\":\"agent-deleted\","))
+        assertNull(parser.feedLine("data: \"payload\":{\"id\":\"bot-1\"}}"))
+
+        val frameOut = parser.feedLine("") as SseParserOutput.Frame
+        assertEquals("evt-42", frameOut.frame.id)
+        assertEquals("message", frameOut.frame.event)
+        assertEquals("{\"channel\":\"agent-deleted\",\n\"payload\":{\"id\":\"bot-1\"}}", frameOut.frame.data)
+
+        val decoded = HostEventDecoder.decodeEventFrame(frameOut.frame)
+        assertTrue(decoded is HostEvent.AgentDeleted)
+        assertEquals("bot-1", (decoded as HostEvent.AgentDeleted).id)
+    }
+
+    @Test
+    fun decodesTranscriptSnapshotUsingActiveAgentId() {
+        val frame = SseFrame(
+            id = "snap-1",
+            data = """
+                {
+                  "channel": "transcript",
+                  "payload": {
+                    "type": "snapshot",
+                    "activeAgentId": "main",
+                    "entries": [
+                      {"kind": "message", "id": "m1", "seq": 1, "role": "user", "content": "hello", "timestampMs": 1000},
+                      {"kind": "send-message", "id": "m2", "seq": 2, "streaming": false, "message": {"type": "text", "content": "hi!"}, "timestampMs": 2000}
+                    ]
+                  }
+                }
+            """.trimIndent()
+        )
+        val decoded = HostEventDecoder.decodeEventFrame(frame)
+        assertTrue(decoded is HostEvent.TranscriptSnapshot)
+        val snap = decoded as HostEvent.TranscriptSnapshot
+        assertEquals("main", snap.agentId)
+        assertEquals(2, snap.entries.size)
+        assertEquals("hello", snap.entries[0].content)
+    }
+
+    @Test
+    fun decodesDiskPressureAndNotificationFrames() {
+        val nullPressure = HostEventDecoder.decodeEventFrame(
+            SseFrame(data = """{"channel":"box-disk-pressure","payload":null}""")
+        ) as HostEvent.DiskPressureChanged
+        assertNull(nullPressure.pressure)
+
+        val warnPressure = HostEventDecoder.decodeEventFrame(
+            SseFrame(data = """{"channel":"box-disk-pressure","payload":{"level":"warn","freeBytes":1024,"totalBytes":4096}}""")
+        ) as HostEvent.DiskPressureChanged
+        assertEquals("warn", warnPressure.pressure?.level)
+        assertEquals(1024L, warnPressure.pressure?.freeBytes)
+
+        val notif = HostEventDecoder.decodeNotificationFrame(
+            SseFrame(
+                id = "n1",
+                event = "notification",
+                data = """{"id":"n1","type":"reply","agentId":"a1","title":"Bot","body":"Done","createdAt":"2026-12-13T00:00:00Z","deepLink":"rokbot-local://agent/a1"}"""
+            )
+        )
+        assertNotNull(notif)
+        assertEquals("a1", notif?.agentId)
+        assertEquals("rokbot-local://agent/a1", notif?.deepLink)
+    }
+}

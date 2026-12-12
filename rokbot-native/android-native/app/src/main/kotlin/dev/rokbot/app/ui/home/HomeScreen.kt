@@ -1,0 +1,1343 @@
+package dev.rokbot.app.ui.home
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.rokbot.app.NativeActivityLauncher
+import dev.rokbot.app.data.local.DraftEntity
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.NotificationItem
+import dev.rokbot.app.data.model.SearchAgentHit
+import dev.rokbot.app.data.model.SearchMediaHit
+import dev.rokbot.app.data.remote.StreamConnectionState
+import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.data.repo.HomeGroupKey
+import dev.rokbot.app.data.repo.HomeUiState
+import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.theme.LocalIsChinese
+import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.TimeFormatter
+import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotMotion
+import dev.rokbot.design.tokens.RokBotPad
+import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.nativeapp.ConnectionHistory
+import dev.rokbot.nativeapp.Storage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(
+    repository: ChatRepository,
+    gatewayUrl: String?,
+    onOpenChat: (String) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val state by repository.homeState.collectAsState()
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+
+    var showNewSheet by remember { mutableStateOf(false) }
+    var showCreateBotDialog by remember { mutableStateOf(false) }
+    var showSearchSheet by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+    var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+    var contextMenuAgent by remember { mutableStateOf<AgentSummary?>(null) }
+    var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
+    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    val grouped = remember(state.agents, state.hostSettings.pinnedAgentIds) {
+        TranscriptNormalizer.groupAgents(state.agents, state.hostSettings.pinnedAgentIds)
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(snackbarMessage) {
+        snackbarMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            snackbarMessage = null
+        }
+    }
+
+    Scaffold(
+        containerColor = colors.bgPaper,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top bar
+                HomeTopBar(
+                    state = state,
+                    gatewayUrl = gatewayUrl,
+                    onAvatarClick = onOpenSettings,
+                    onAvatarLongClick = { showAccountSwitcherSheet = true },
+                    onBellClick = {
+                        repository.markAllNotificationsRead()
+                        showNotificationsSheet = true
+                    },
+                    onPlusClick = { showNewSheet = true }
+                )
+
+                // Connection / Model / Disk-pressure banners
+                HomeBanners(
+                    state = state,
+                    onRetryConnect = {
+                        repository.eventStream.triggerReconnect()
+                        scope.launch { repository.refreshHomeFromHost() }
+                    },
+                    onOpenModels = { NativeActivityLauncher.launchModels(context) },
+                    onSwitchAccount = { showAccountSwitcherSheet = true }
+                )
+
+                PullToRefreshBox(
+                    isRefreshing = state.isLoading,
+                    onRefresh = { scope.launch { repository.refreshHomeFromHost() } },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    val visibleCount = grouped.pending.size + grouped.running.size + grouped.unread.size + grouped.read.size
+                    if (visibleCount == 0 && !state.isLoading) {
+                        HomeEmptyState(onCreateBot = { showCreateBotDialog = true })
+                    } else {
+                        val bottomInset = innerPadding.calculateBottomPadding() + 88.dp
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = bottomInset)
+                        ) {
+                            val sections = listOf(
+                                Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
+                                Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
+                                Triple(HomeGroupKey.UNREAD, grouped.unread, Pair("未读", "Unread")),
+                                Triple(HomeGroupKey.READ, grouped.read, Pair("已读", "Read"))
+                            )
+
+                            for ((groupKey, itemsList, labels) in sections) {
+                                if (itemsList.isEmpty()) continue
+                                val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+
+                                stickyHeader(key = "hdr_${groupKey.name}") {
+                                    SectionGroupHeader(
+                                        title = if (isZh) labels.first else labels.second,
+                                        count = itemsList.size,
+                                        collapsed = collapsed,
+                                        onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
+                                    )
+                                }
+
+                                if (!collapsed) {
+                                    items(
+                                        items = itemsList,
+                                        key = { "${groupKey.name}:${it.id}" }
+                                    ) { agent ->
+                                        val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                        val draft = state.draftsByAgent[agent.id]
+                                        val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                        HomeAgentRow(
+                                            agent = agent,
+                                            groupKey = groupKey,
+                                            allAgents = state.agents,
+                                            gatewayUrl = gatewayUrl,
+                                            isPinned = isPinned,
+                                            draft = draft,
+                                            outboxCount = outboxCount,
+                                            isOffline = state.isOffline,
+                                            timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                            onClick = { onOpenChat(agent.id) },
+                                            onLongPress = {
+                                                if (state.hapticsEnabled) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                }
+                                                contextMenuAgent = agent
+                                            },
+                                            onToggleRead = {
+                                                scope.launch {
+                                                    val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                    runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                }
+                                            },
+                                            onDelete = { deleteConfirmAgent = agent },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom floating bar (QR/host switcher + Search pill)
+            HomeFloatingBottomBar(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = innerPadding.calculateBottomPadding() + 14.dp
+                    ),
+                onHostSwitchClick = { showAccountSwitcherSheet = true },
+                onSearchClick = { showSearchSheet = true }
+            )
+        }
+    }
+
+    if (showNewSheet) {
+        NewChatChooserModal(
+            onDismiss = { showNewSheet = false },
+            onNewBot = {
+                showNewSheet = false
+                showCreateBotDialog = true
+            },
+            onNewGroup = {
+                showNewSheet = false
+                NativeActivityLauncher.launchCreateGroup(context)
+            }
+        )
+    }
+
+    if (showCreateBotDialog) {
+        CreateBotDialog(
+            onDismiss = { showCreateBotDialog = false },
+            onCreate = { name, title, desc ->
+                scope.launch {
+                    runCatching { repository.createBot(name, title, desc) }
+                        .onSuccess { created ->
+                            showCreateBotDialog = false
+                            onOpenChat(created.id)
+                        }
+                        .onFailure { err ->
+                            snackbarMessage = err.message ?: "Failed to create Bot"
+                        }
+                }
+            }
+        )
+    }
+
+    contextMenuAgent?.let { target ->
+        val isPinned = target.id in state.hostSettings.pinnedAgentIds
+        val isUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD
+        AgentRowActionSheet(
+            agent = target,
+            isPinned = isPinned,
+            isUnread = isUnread,
+            onDismiss = { contextMenuAgent = null },
+            onTogglePin = {
+                contextMenuAgent = null
+                scope.launch { runCatching { repository.togglePinAgent(target.id) } }
+            },
+            onToggleUnread = {
+                contextMenuAgent = null
+                scope.launch { runCatching { repository.setAgentUnread(target.id, !isUnread) } }
+            },
+            onToggleNotify = {
+                contextMenuAgent = null
+                scope.launch { runCatching { repository.setAgentNotify(target.id, !target.notifyOnUpdatesEnabled) } }
+            },
+            onHide = {
+                contextMenuAgent = null
+                scope.launch { runCatching { repository.hideAgent(target.id) } }
+            },
+            onDelete = {
+                contextMenuAgent = null
+                deleteConfirmAgent = target
+            }
+        )
+    }
+
+    deleteConfirmAgent?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmAgent = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("删除 Bot？", "Delete Bot?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr("将删除 ${target.name} 及其本地缓存。", "This will delete ${target.name} and its conversation history."),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toDelete = target
+                    deleteConfirmAgent = null
+                    scope.launch {
+                        runCatching { repository.deleteAgent(toDelete.id) }
+                            .onFailure { snackbarMessage = it.message }
+                    }
+                }) {
+                    Text(tr("删除", "Delete"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmAgent = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textPrimary)
+                }
+            }
+        )
+    }
+
+    if (showSearchSheet) {
+        HomeSearchSheet(
+            repository = repository,
+            gatewayUrl = gatewayUrl,
+            onDismiss = { showSearchSheet = false },
+            onOpenAgent = { agentId ->
+                showSearchSheet = false
+                onOpenChat(agentId)
+            }
+        )
+    }
+
+    if (showNotificationsSheet) {
+        NotificationHistorySheet(
+            notifications = state.notifications,
+            agents = state.agents,
+            onDismiss = { showNotificationsSheet = false },
+            onOpenAgent = { agentId ->
+                showNotificationsSheet = false
+                onOpenChat(agentId)
+            }
+        )
+    }
+
+    if (showAccountSwitcherSheet) {
+        AccountSwitcherSheet(
+            state = state,
+            onDismiss = { showAccountSwitcherSheet = false },
+            onAddNewHost = {
+                showAccountSwitcherSheet = false
+                NativeActivityLauncher.launchPairing(context, fromModal = true)
+            },
+            onSwitched = {
+                showAccountSwitcherSheet = false
+                repository.onPairingStateChanged()
+            }
+        )
+    }
+}
+
+@Composable
+private fun HomeTopBar(
+    state: HomeUiState,
+    gatewayUrl: String?,
+    onAvatarClick: () -> Unit,
+    onAvatarLongClick: () -> Unit,
+    onBellClick: () -> Unit,
+    onPlusClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(RokBotSize.circleButton)
+                .clip(CircleShape)
+                .combinedClickable(
+                    onClick = onAvatarClick,
+                    onLongClick = onAvatarLongClick
+                )
+        ) {
+            val profileUrl = state.profile.avatarDataUrl ?: gatewayUrl?.let { "${it.trimEnd('/')}/local/profile/avatar" }
+            SingleAvatarCore(
+                id = Storage.getDeviceId(LocalContext.current) ?: "user",
+                name = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(LocalContext.current) ?: "Me" },
+                avatarUrl = profileUrl,
+                size = RokBotSize.circleButton
+            )
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        // Subtle connection / host status pill
+        Surface(
+            onClick = onAvatarLongClick,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val dotColor = when (state.connectionState) {
+                    StreamConnectionState.CONNECTED -> colors.success
+                    StreamConnectionState.CONNECTING, StreamConnectionState.RECONNECTING -> colors.warning
+                    else -> colors.textMuted
+                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = state.routeLabel?.uppercase() ?: "RokBot",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        CircleIconButton(
+            icon = Icons.Rounded.NotificationsNone,
+            contentDescription = tr("通知", "Notifications"),
+            tint = if (state.unreadNotificationCount > 0) colors.warning else colors.textPrimary,
+            badgeCount = state.unreadNotificationCount,
+            onClick = onBellClick
+        )
+        Spacer(Modifier.width(6.dp))
+        CircleIconButton(
+            icon = Icons.Rounded.Add,
+            contentDescription = tr("新建", "New"),
+            onClick = onPlusClick
+        )
+    }
+}
+
+@Composable
+private fun HomeBanners(
+    state: HomeUiState,
+    onRetryConnect: () -> Unit,
+    onOpenModels: () -> Unit,
+    onSwitchAccount: () -> Unit
+) {
+    val colors = RokBotPalette
+    AnimatedVisibility(visible = state.isOffline || state.isStaleSnapshot) {
+        Surface(
+            onClick = onRetryConnect,
+            color = colors.bgSurface2,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(RokBotSize.border, colors.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WifiOff,
+                    contentDescription = null,
+                    tint = colors.warning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = tr("未连接到 Host · 点按重试", "Not connected · Tap to retry"),
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = tr("切换", "Switch"),
+                    color = colors.blueAccent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(onClick = onSwitchAccount)
+                )
+            }
+        }
+    }
+
+    AnimatedVisibility(visible = state.needsModel) {
+        Surface(
+            onClick = onOpenModels,
+            color = colors.bgCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(RokBotRadius.card),
+            border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.55f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = colors.warning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = tr("尚未配置模型", "Model not configured"),
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = tr("去配置", "Configure"),
+                    color = colors.blueAccent,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+
+    state.diskPressure?.let { dp ->
+        Surface(
+            color = if (dp.level == "critical") colors.danger.copy(alpha = 0.14f) else colors.warning.copy(alpha = 0.14f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Storage,
+                    contentDescription = null,
+                    tint = if (dp.level == "critical") colors.danger else colors.warning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                val freeMb = dp.freeBytes / (1024 * 1024)
+                Text(
+                    text = tr("云端存储空间偏低（剩余 ${freeMb} MB）", "Box disk space low (${freeMb} MB free)"),
+                    color = colors.textPrimary,
+                    fontSize = 13.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionGroupHeader(
+    title: String,
+    count: Int,
+    collapsed: Boolean,
+    onToggle: () -> Unit
+) {
+    val colors = RokBotPalette
+    val rotation by animateFloatAsState(
+        targetValue = if (collapsed) -90f else 0f,
+        animationSpec = tween(RokBotMotion.durBaseMs),
+        label = "chevron_rot"
+    )
+    Surface(
+        color = colors.bgPaper.copy(alpha = 0.96f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (collapsed) "$title · $count" else title,
+                color = colors.textSecondary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (collapsed) "Collapsed" else "Expanded",
+                tint = colors.textMuted,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(rotation)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeAgentRow(
+    agent: AgentSummary,
+    groupKey: HomeGroupKey,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    isPinned: Boolean,
+    draft: DraftEntity?,
+    outboxCount: Int,
+    isOffline: Boolean,
+    timeZone: String?,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onToggleRead: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val maxSwipePx = 220f
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+    ) {
+        // Revealed swipe-left actions
+        if (dragOffsetPx < -8f) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        dragOffsetPx = 0f
+                        onToggleRead()
+                    },
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.blueAccent)
+                ) {
+                    Text(
+                        text = if (groupKey == HomeGroupKey.UNREAD) tr("已读", "Read") else tr("未读", "Unread"),
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+                }
+                FilledTonalButton(
+                    onClick = {
+                        dragOffsetPx = 0f
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.danger)
+                ) {
+                    Text(tr("删除", "Delete"), color = Color.White, fontSize = 12.sp)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                .fillMaxWidth()
+                .background(colors.bgPaper)
+                .pointerInput(agent.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            dragOffsetPx = if (dragOffsetPx < -100f) -maxSwipePx else 0f
+                        },
+                        onDragCancel = { dragOffsetPx = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-maxSwipePx, 0f)
+                        }
+                    )
+                }
+                .combinedClickable(
+                    onClick = {
+                        if (dragOffsetPx != 0f) dragOffsetPx = 0f else onClick()
+                    },
+                    onLongClick = onLongPress
+                )
+                .defaultMinSize(minHeight = 72.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AgentAvatar(
+                agent = agent,
+                allAgents = allAgents,
+                gatewayUrl = gatewayUrl,
+                size = RokBotSize.listAvatar,
+                showRunningDot = groupKey == HomeGroupKey.RUNNING,
+                dimmed = isOffline
+            )
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(14.dp).padding(end = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = agent.name.ifBlank { agent.id },
+                        color = colors.textPrimary,
+                        fontSize = RokBotType.listTitleSize,
+                        fontWeight = RokBotType.listTitleWeight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = TimeFormatter.formatListTimestamp(agent.sortTimestamp, isZh, timeZone),
+                        color = colors.textMuted,
+                        fontSize = RokBotType.timestampSize
+                    )
+                }
+
+                Spacer(Modifier.height(3.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (draft != null && draft.text.isNotBlank()) {
+                        val draftAnnotated = buildAnnotatedString {
+                            withStyle(SpanStyle(color = colors.danger, fontWeight = FontWeight.Medium)) {
+                                append(if (isZh) "[草稿] " else "[Draft] ")
+                            }
+                            withStyle(SpanStyle(color = colors.textSecondary)) {
+                                append(draft.text.replace('\n', ' '))
+                            }
+                        }
+                        Text(
+                            text = draftAnnotated,
+                            fontSize = RokBotType.listPreviewSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        val preview = buildAgentPreview(agent, groupKey, allAgents, isZh)
+                        Text(
+                            text = preview,
+                            color = if (groupKey == HomeGroupKey.PENDING) colors.warning else colors.textSecondary,
+                            fontSize = RokBotType.listPreviewSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (outboxCount > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = colors.danger,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else if (groupKey == HomeGroupKey.UNREAD) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(colors.blueAccent)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildAgentPreview(
+    agent: AgentSummary,
+    groupKey: HomeGroupKey,
+    allAgents: List<AgentSummary>,
+    isZh: Boolean
+): String {
+    if (groupKey == HomeGroupKey.PENDING) {
+        val kind = agent.pendingAction?.kind
+        return when (kind) {
+            "approval" -> if (isZh) "需要你审批操作" else "Approval required"
+            "question" -> if (isZh) "等待你回答问题" else "Waiting for your answer"
+            else -> if (isZh) "需要你的确认" else "Needs your attention"
+        }
+    }
+    if (groupKey == HomeGroupKey.RUNNING) {
+        val prog = agent.activeProgress?.currentStep ?: agent.activeProgress?.title
+        if (!prog.isNullOrBlank()) return prog
+        val streamingPreview = agent.lastMessagePreview?.trim()
+        if (!streamingPreview.isNullOrBlank()) return "$streamingPreview…"
+        return if (isZh) "正在处理…" else "Working…"
+    }
+
+    val memberPrefix = if (agent.isGroup && !agent.lastMessageAuthorId.isNullOrBlank()) {
+        val memberName = allAgents.find { it.id == agent.lastMessageAuthorId }?.name
+        if (!memberName.isNullOrBlank()) "$memberName: " else ""
+    } else ""
+
+    val le = agent.lastEntry
+    if (le != null) {
+        if (le.kind == "text" && !le.text.isNullOrBlank()) {
+            return memberPrefix + le.text.replace('\n', ' ')
+        }
+        if (le.kind == "attachment") {
+            val count = le.count ?: 1
+            val firstKind = le.kinds.firstOrNull()?.kind ?: "file"
+            val label = when (firstKind) {
+                "image" -> if (isZh) "[图片]" else "[Image]"
+                "video" -> if (isZh) "[视频]" else "[Video]"
+                "audio" -> if (isZh) "[语音]" else "[Audio]"
+                else -> if (isZh) "[文件]" else "[File]"
+            }
+            return memberPrefix + if (count > 1) "$label ×$count" else label
+        }
+    }
+    val raw = agent.lastMessagePreview?.takeIf { it.isNotBlank() }
+        ?: agent.title.takeIf { it.isNotBlank() }
+        ?: agent.description.takeIf { it.isNotBlank() }
+        ?: (if (isZh) "开始对话" else "Start a conversation")
+    return memberPrefix + raw.replace('\n', ' ')
+}
+
+@Composable
+private fun HomeEmptyState(onCreateBot: () -> Unit) {
+    val colors = RokBotPalette
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.bgSurface2,
+            modifier = Modifier.size(72.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.SmartToy,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = tr("还没有 Bot", "No Bots yet"),
+            color = colors.textPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = onCreateBot,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accent,
+                contentColor = colors.accentText
+            ),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+        ) {
+            Text(tr("新建 Bot", "New Bot"), fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun HomeFloatingBottomBar(
+    modifier: Modifier = Modifier,
+    onHostSwitchClick: () -> Unit,
+    onSearchClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircleIconButton(
+            icon = Icons.Rounded.QrCodeScanner,
+            contentDescription = tr("切换或添加 Host", "Switch or add Host"),
+            size = 48.dp,
+            onClick = onHostSwitchClick
+        )
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            onClick = onSearchClick,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            shadowElevation = 3.dp,
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = tr("搜索", "Search"),
+                    color = colors.textMuted,
+                    fontSize = 15.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewChatChooserModal(
+    onDismiss: () -> Unit,
+    onNewBot: () -> Unit,
+    onNewGroup: () -> Unit
+) {
+    val colors = RokBotPalette
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                text = tr("新建", "New"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            )
+            InsetGroup {
+                InsetNavRow(
+                    title = tr("新建 Bot", "New Bot"),
+                    subtitle = tr("创建一个新的专属 AI 助手", "Create a new personal AI assistant"),
+                    leadingIcon = Icons.Rounded.SmartToy,
+                    onClick = onNewBot
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("新建群组", "New Group"),
+                    subtitle = tr("拉多个 Bot 在同一群聊中协作", "Bring several Bots into one group chat"),
+                    leadingIcon = Icons.Rounded.Groups,
+                    onClick = onNewGroup
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun CreateBotDialog(
+    onDismiss: () -> Unit,
+    onCreate: (name: String, title: String?, desc: String?) -> Unit
+) {
+    val colors = RokBotPalette
+    var name by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgCard,
+        title = { Text(tr("新建 Bot", "New Bot"), color = colors.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(tr("名称 *", "Name *")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(tr("角色 / 副标题", "Title / Role")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text(tr("指令 / 描述", "Instructions / Description")) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(name.trim(), title.trim().ifBlank { null }, desc.trim().ifBlank { null }) },
+                enabled = name.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+            ) {
+                Text(tr("创建", "Create"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("取消", "Cancel"), color = colors.textPrimary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AgentRowActionSheet(
+    agent: AgentSummary,
+    isPinned: Boolean,
+    isUnread: Boolean,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleUnread: () -> Unit,
+    onToggleNotify: () -> Unit,
+    onHide: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val colors = RokBotPalette
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                text = agent.name,
+                color = colors.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+            )
+            InsetGroup {
+                InsetNavRow(
+                    title = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
+                    leadingIcon = Icons.Rounded.PushPin,
+                    trailingIcon = null,
+                    onClick = onTogglePin
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = if (isUnread) tr("标为已读", "Mark read") else tr("标为未读", "Mark unread"),
+                    leadingIcon = Icons.Rounded.MarkChatRead,
+                    trailingIcon = null,
+                    onClick = onToggleUnread
+                )
+                InsetDivider()
+                InsetToggleRow(
+                    title = tr("通知", "Notifications"),
+                    checked = agent.notifyOnUpdatesEnabled,
+                    leadingIcon = Icons.Rounded.NotificationsNone,
+                    onCheckedChange = { onToggleNotify() }
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("隐藏", "Hide"),
+                    leadingIcon = Icons.Rounded.VisibilityOff,
+                    trailingIcon = null,
+                    onClick = onHide
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("删除", "Delete"),
+                    leadingIcon = Icons.Rounded.DeleteOutline,
+                    trailingIcon = null,
+                    titleColor = colors.danger,
+                    onClick = onDelete
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun HomeSearchSheet(
+    repository: ChatRepository,
+    gatewayUrl: String?,
+    onDismiss: () -> Unit,
+    onOpenAgent: (String) -> Unit
+) {
+    val colors = RokBotPalette
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) } // 0 = messages, 1 = media
+    var agentHits by remember { mutableStateOf<List<SearchAgentHit>>(emptyList()) }
+    var mediaHits by remember { mutableStateOf<List<SearchMediaHit>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    val state by repository.homeState.collectAsState()
+
+    fun runSearch(q: String) {
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            delay(220)
+            if (q.isBlank() && tab == 0) {
+                agentHits = emptyList()
+                return@launch
+            }
+            isSearching = true
+            runCatching {
+                if (tab == 0) {
+                    agentHits = repository.api.searchAgents(q).items
+                } else {
+                    mediaHits = repository.api.searchMedia(query = q.ifBlank { null }).items
+                }
+            }
+            isSearching = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.85f)
+                .padding(horizontal = 16.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = {
+                    query = it
+                    runSearch(it)
+                },
+                placeholder = { Text(tr("搜索消息或文件…", "Search messages or files…")) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = tab == 0,
+                    onClick = {
+                        tab = 0
+                        runSearch(query)
+                    },
+                    label = { Text(tr("消息", "Messages")) }
+                )
+                FilterChip(
+                    selected = tab == 1,
+                    onClick = {
+                        tab = 1
+                        runSearch(query)
+                    },
+                    label = { Text(tr("媒体与文件", "Media & Files")) }
+                )
+            }
+            if (isSearching) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            }
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                if (tab == 0) {
+                    items(agentHits) { hit ->
+                        val agent = state.agents.find { it.id == hit.agentId }
+                        ListItem(
+                            headlineContent = { Text(agent?.name ?: hit.agentId, color = colors.textPrimary) },
+                            supportingContent = { Text(hit.snippet, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.clickable { onOpenAgent(hit.agentId) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+                } else {
+                    items(mediaHits) { hit ->
+                        val agent = state.agents.find { it.id == hit.agentId }
+                        ListItem(
+                            headlineContent = { Text(hit.fileName, color = colors.textPrimary) },
+                            supportingContent = { Text("${agent?.name ?: hit.agentId} · ${hit.kind}", color = colors.textSecondary) },
+                            modifier = Modifier.clickable { onOpenAgent(hit.agentId) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationHistorySheet(
+    notifications: List<NotificationItem>,
+    agents: List<AgentSummary>,
+    onDismiss: () -> Unit,
+    onOpenAgent: (String) -> Unit
+) {
+    val colors = RokBotPalette
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = tr("通知", "Notifications"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+            if (notifications.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(tr("暂无通知", "No notifications yet"), color = colors.textMuted)
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(notifications, key = { it.id }) { n ->
+                        val agentName = agents.find { it.id == n.agentId }?.name ?: n.title
+                        Surface(
+                            onClick = { if (n.agentId.isNotBlank()) onOpenAgent(n.agentId) },
+                            shape = RoundedCornerShape(RokBotRadius.card),
+                            color = colors.bgCard,
+                            border = BorderStroke(RokBotSize.border, colors.border)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                                Text(agentName.ifBlank { "RokBot" }, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(n.body, color = colors.textSecondary, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun AccountSwitcherSheet(
+    state: HomeUiState,
+    onDismiss: () -> Unit,
+    onAddNewHost: () -> Unit,
+    onSwitched: () -> Unit
+) {
+    val colors = RokBotPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var switchingId by remember { mutableStateOf<String?>(null) }
+    var switchError by remember { mutableStateOf<String?>(null) }
+    val accounts = remember {
+        runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                text = tr("切换或配对 Host", "Switch or pair Host"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+            if (!switchError.isNullOrBlank()) {
+                Text(
+                    text = switchError.orEmpty(),
+                    color = colors.danger,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+            InsetGroup {
+                accounts.forEachIndexed { idx, entry ->
+                    if (idx > 0) InsetDivider()
+                    val active = ConnectionHistory.isCurrent(context, entry)
+                    InsetNavRow(
+                        title = entry.displayName(),
+                        subtitle = entry.accountMetaLine(context).ifBlank { entry.address },
+                        trailingText = when {
+                            switchingId == entry.id -> tr("切换中…", "Switching…")
+                            active -> tr("当前", "Active")
+                            else -> null
+                        },
+                        leadingIcon = Icons.Rounded.Dns,
+                        trailingIcon = if (active) Icons.Rounded.Check else null,
+                        enabled = switchingId == null,
+                        onClick = {
+                            if (active) {
+                                onDismiss()
+                            } else {
+                                switchingId = entry.id
+                                switchError = null
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    val res = runCatching { ConnectionHistory.switchTo(context, entry.id) }
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        switchingId = null
+                                        res.onSuccess { onSwitched() }
+                                            .onFailure { switchError = it.message ?: "Switch failed" }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+                if (accounts.isNotEmpty()) InsetDivider()
+                InsetNavRow(
+                    title = tr("添加新 Host / 重新配对", "Pair new Host"),
+                    subtitle = tr("扫码、输入 6 位配对码或本地 127.0.0.1:18990", "QR, 6-digit code, or http://127.0.0.1:18990"),
+                    leadingIcon = Icons.Rounded.AddLink,
+                    onClick = onAddNewHost
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

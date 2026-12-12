@@ -1,6 +1,7 @@
 export interface RokBotConnectUriParams {
   url: string;
-  code?: string;
+  username?: string;
+  password?: string;
   token?: string;
   auto?: boolean;
   tab?: string;
@@ -68,8 +69,11 @@ export function parseRokBotConnectUri(rawUri: string): RokBotConnectUriParams | 
     url: rawTargetUrl,
   };
 
-  const code = parsed.searchParams.get('code')?.trim();
-  if (code) result.code = code;
+  const username = parsed.searchParams.get('username')?.trim();
+  if (username) result.username = username;
+
+  const password = parsed.searchParams.get('password')?.trim();
+  if (password) result.password = password;
 
   const token = parsed.searchParams.get('token')?.trim();
   if (token) result.token = token;

@@ -56,7 +56,7 @@ describe('HostHttpClient', () => {
       if (req.url.endsWith('/health')) {
         return { status: 200, body: { ok: true, initialized: true } };
       }
-      if (req.url.endsWith('/connect/pair')) {
+      if (req.url.endsWith('/connect/login') || req.url.endsWith('/connect/pair')) {
         return {
           status: 201,
           body: {
@@ -101,10 +101,11 @@ describe('HostHttpClient', () => {
     expect(health.ok).toBe(true);
     expect(requests[0]?.headers.authorization).toBeUndefined();
 
-    const paired = await client.pair({
+    const paired = await client.login({
       deviceName: 'Test Phone',
       platform: 'ios',
-      pairingKey: 'ABCDEF',
+      username: 'admin',
+      password: 'secret-password',
     });
     client.setToken(paired.token);
 

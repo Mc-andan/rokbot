@@ -36,22 +36,20 @@ export const HealthResponseSchema = z.object({
 }).passthrough();
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
-export const ConnectPairRequestSchema = z
-  .object({
-    deviceName: z.string().trim().min(1).max(80),
-    platform: PlatformSchema,
-    clientKind: z.string().min(1).optional(),
-    pairingKey: z.string().trim().min(1).optional(),
-    password: z.string().trim().max(128).min(1).optional(),
-    username: z.string().trim().max(64).min(1).optional(),
-    clientDeviceId: z.string().trim().min(1).optional(),
-    bundleId: z.string().trim().min(1).optional(),
-  })
-  .refine(
-    (v) => Boolean(v.pairingKey) !== Boolean(v.password),
-    'Exactly one of pairingKey or password must be provided',
-  );
-export type ConnectPairRequest = z.infer<typeof ConnectPairRequestSchema>;
+export const ConnectLoginRequestSchema = z.object({
+  deviceName: z.string().trim().min(1).max(80),
+  platform: PlatformSchema,
+  clientKind: z.string().min(1).optional(),
+  username: z.string().trim().max(64).min(1).optional(),
+  password: z.string().trim().min(1).max(128),
+  clientDeviceId: z.string().trim().min(1).optional(),
+  bundleId: z.string().trim().min(1).optional(),
+  appVersion: z.string().trim().min(1).optional(),
+});
+export type ConnectLoginRequest = z.infer<typeof ConnectLoginRequestSchema>;
+
+export const ConnectPairRequestSchema = ConnectLoginRequestSchema;
+export type ConnectPairRequest = ConnectLoginRequest;
 
 export const PairedUserSchema = z.object({
   id: z.string().min(1),
@@ -69,6 +67,8 @@ export const ConnectPairResponseSchema = z.object({
   user: PairedUserSchema.optional(),
 }).passthrough();
 export type ConnectPairResponse = z.infer<typeof ConnectPairResponseSchema>;
+export const ConnectLoginResponseSchema = ConnectPairResponseSchema;
+export type ConnectLoginResponse = ConnectPairResponse;
 
 export const ConnectStatusResponseSchema = z.object({
   deviceId: z.string().min(1),

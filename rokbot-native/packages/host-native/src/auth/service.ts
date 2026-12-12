@@ -210,10 +210,19 @@ export class AuthService {
   }
 
   pair(req: PairRequest, origin: string, remoteIp = '127.0.0.1'): PairResult {
+    return this.login(req, origin, remoteIp);
+  }
+
+  login(req: PairRequest, origin: string, remoteIp = '127.0.0.1'): PairResult {
     this.checkPairRateLimit(remoteIp);
 
     if (!this.isInitialized()) {
       throw new HttpError(401, 'host not initialized');
+    }
+
+    const hasPairingKey = typeof req.pairingKey === 'string' && req.pairingKey.trim().length > 0;
+    if (hasPairingKey) {
+      throw new HttpError(410, 'pairing-code authentication has been removed; sign in with username and password');
     }
 
     const deviceName = typeof req.deviceName === 'string' ? req.deviceName.trim() : '';
@@ -221,49 +230,22 @@ export class AuthService {
       throw new HttpError(400, 'deviceName must be 1..80 characters');
     }
 
-    const hasPairingKey = typeof req.pairingKey === 'string' && req.pairingKey.trim().length > 0;
-    const hasPassword = typeof req.password === 'string' && req.password.length > 0;
-    if (hasPairingKey === hasPassword) {
-      throw new HttpError(400, 'send exactly one of pairingKey or password');
+    const password = typeof req.password === 'string' ? req.password : '';
+    if (!password) {
+      throw new HttpError(400, 'username and password are required');
+    }
+    if (password.length > 128) {
+      throw new HttpError(400, 'password too long');
     }
 
-    let user: UserRow | null = null;
-    let pairingRowId: string | null = null;
+    const usernameTrimmed = typeof req.username === 'string' ? req.username.trim() : '';
+    const user = usernameTrimmed.length > 0
+      ? this.db.getUserByUsername(usernameTrimmed)
+      : this.db.getFirstAdminUser();
 
-    if (hasPairingKey) {
-      const normalized = req.pairingKey!.toUpperCase().replace(/[\s-]+/g, '');
-      if (!PAIRING_CODE_RE.test(normalized)) {
-        this.recordPairFailure(remoteIp);
-        throw new HttpError(401, 'invalid pairingKey');
-      }
-      const codeHash = sha256Hex(normalized);
-      const row = this.db.db
-        .prepare('SELECT * FROM pairing_keys WHERE code_hash = ?')
-        .get(codeHash) as Record<string, unknown> | undefined;
-      if (!row || row.used_at_ms !== null || Number(row.expires_at_ms) <= Date.now()) {
-        this.recordPairFailure(remoteIp);
-        throw new HttpError(401, 'pairingKey expired or invalid');
-      }
-      user = this.db.getUserById(String(row.user_id));
-      pairingRowId = String(row.id);
-    } else {
-      const password = req.password!;
-      if (password.length > 128) {
-        throw new HttpError(400, 'password too long');
-      }
-      if (typeof req.username === 'string' && req.username.trim().length > 0) {
-        user = this.db.getUserByUsername(req.username.trim());
-      } else {
-        user = this.db.getFirstAdminUser();
-      }
-      if (!user || !verifyPassword(password, user.passwordHash)) {
-        this.recordPairFailure(remoteIp);
-        throw new HttpError(401, 'invalid credentials');
-      }
-    }
-
-    if (!user) {
-      throw new HttpError(401, 'user not found');
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      this.recordPairFailure(remoteIp);
+      throw new HttpError(401, 'invalid credentials');
     }
 
     const rawPlatform = typeof req.platform === 'string' ? req.platform.toLowerCase() : 'desktop';
@@ -310,19 +292,7 @@ export class AuthService {
       lastSeenAtMs: now,
     };
 
-    const tx = this.db.db.transaction(() => {
-      if (pairingRowId) {
-        const res = this.db.db
-          .prepare('UPDATE pairing_keys SET used_at_ms = ?, used_by_device_id = ? WHERE id = ? AND used_at_ms IS NULL')
-          .run(now, deviceId, pairingRowId);
-        if (res.changes === 0) {
-          throw new HttpError(401, 'pairingKey already used');
-        }
-      }
-      this.db.upsertDevice(deviceRow);
-    });
-    tx();
-
+    this.db.upsertDevice(deviceRow);
     this.ensureDefaultAgentForUser(user.id);
 
     return {

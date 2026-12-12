@@ -1138,5 +1138,5 @@ export const GOLDEN_PARITY: {
     updatedAtMs: BASE_TS,
   },
   connectUri:
-    'rokbot-local://connect?url=https%3A%2F%2Fhost.example.com%3A18080&code=PAIR-123&token=tok-abc&auto=1&tab=connectors&theme=dark',
+    'rokbot-local://connect?url=https%3A%2F%2Fhost.example.com%3A18080&username=alice&password=secret-pass&token=tok-abc&auto=1&tab=connectors&theme=dark',
 };

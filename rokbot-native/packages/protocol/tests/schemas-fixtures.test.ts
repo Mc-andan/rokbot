@@ -93,17 +93,18 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
       ConnectPairRequestSchema.parse({
         deviceName: 'Pixel',
         platform: 'android',
-        pairingKey: 'ABCDEF',
-        password: 'secret',
+        username: 'alice',
       }),
     ).toThrow();
 
-    expect(() =>
+    expect(
       ConnectPairRequestSchema.parse({
         deviceName: 'Pixel',
         platform: 'android',
-      }),
-    ).toThrow();
+        username: 'alice',
+        password: 'secret',
+      }).username,
+    ).toBe('alice');
   });
 
   it('validates group chat summary and transcript', () => {
@@ -330,7 +331,8 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
   it('parses rokbot-local://connect deep links and rejects invalid URIs', () => {
     expect(parseRokBotConnectUri(GOLDEN_PARITY.connectUri)).toEqual({
       url: 'https://host.example.com:18080',
-      code: 'PAIR-123',
+      username: 'alice',
+      password: 'secret-pass',
       token: 'tok-abc',
       auto: true,
       tab: 'connectors',
@@ -352,7 +354,7 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
 
     // Reject non-connect routes, missing url, or non-http(s) target url
     expect(parseRokBotConnectUri('rokbot-local://agent/main')).toBeNull();
-    expect(parseRokBotConnectUri('rokbot-local://connect?code=123')).toBeNull();
+    expect(parseRokBotConnectUri('rokbot-local://connect?username=alice')).toBeNull();
     expect(parseRokBotConnectUri('rokbot-local://connect?url=javascript:alert(1)')).toBeNull();
     expect(parseRokBotConnectUri('https://host.example.com/connect?url=https://a.com')).toBeNull();
     expect(parseRokBotConnectUri('')).toBeNull();

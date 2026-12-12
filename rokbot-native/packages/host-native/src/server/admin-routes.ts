@@ -130,25 +130,8 @@ export async function handleAdminApi(
   /* ---------------------- Authenticated Admin Routes ---------------------- */
   const auth = deps.auth.authenticateAdminSession(req, true);
 
-  if (sub === '/pairing-keys' && method === 'GET') {
-    sendJson(res, 200, { ok: true, keys: deps.auth.listPairingKeys() });
-    return true;
-  }
-
-  if (sub === '/pairing-keys' && method === 'POST') {
-    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
-    const targetUserId = typeof body.userId === 'string' && body.userId ? body.userId : auth.user.id;
-    const ttlMinutes = typeof body.ttlMinutes === 'number' ? body.ttlMinutes : 5;
-    const created = deps.auth.createPairingKey(targetUserId, auth.user.id, ttlMinutes * 60_000);
-    sendJson(res, 201, { ok: true, ...created });
-    return true;
-  }
-
-  const pkDelMatch = /^\/pairing-keys\/([^/]+)$/.exec(sub);
-  if (pkDelMatch && method === 'DELETE') {
-    deps.auth.revokePairingKey(decodeURIComponent(pkDelMatch[1]!));
-    sendJson(res, 200, { ok: true });
-    return true;
+  if (sub === '/pairing-keys' || /^\/pairing-keys\/[^/]+$/.test(sub)) {
+    throw new HttpError(410, 'pairing-code authentication has been removed; sign in with username and password');
   }
 
   if (sub === '/users' && method === 'GET') {

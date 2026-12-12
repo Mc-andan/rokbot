@@ -284,9 +284,18 @@ export class HostHttpClient {
     return parsed as T;
   }
 
-  // Health & Pairing
+  // Health & Auth Login
   health(options?: RequestOptions): Promise<HealthResponse> {
     return this.request('GET', '/health', { ...options, auth: false, schema: HealthResponseSchema });
+  }
+
+  login(body: ConnectPairRequest, options?: RequestOptions): Promise<ConnectPairResponse> {
+    return this.request('POST', '/connect/login', {
+      ...options,
+      auth: false,
+      body,
+      schema: ConnectPairResponseSchema,
+    });
   }
 
   pair(body: ConnectPairRequest, options?: RequestOptions): Promise<ConnectPairResponse> {

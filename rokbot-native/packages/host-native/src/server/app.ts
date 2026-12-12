@@ -262,11 +262,11 @@ export class HostServer {
         return;
       }
 
-      /* ---------------------- 3. Connect & Pairing ---------------------- */
-      if (pathname === '/connect/pair' && method === 'POST') {
+      /* ---------------------- 3. Connect & Login ---------------------- */
+      if ((pathname === '/connect/login' || pathname === '/connect/pair') && method === 'POST') {
         const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
         const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
-        const result = this.auth.pair(
+        const result = this.auth.login(
           {
             deviceName: String(body.deviceName ?? ''),
             platform: String(body.platform ?? 'desktop'),

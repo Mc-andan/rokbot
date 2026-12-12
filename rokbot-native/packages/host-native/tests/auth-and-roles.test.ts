@@ -46,26 +46,26 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
     const h1 = await fetch(`${server.url}/health`);
     expect(await h1.json()).toEqual({ ok: true, initialized: true });
 
-    // 4. Create 6-digit pairing key (CSRF enforced)
-    const pkNoCsrf = await fetch(`${server.url}/admin/api/pairing-keys`, {
-      method: 'POST',
-      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-      body: '{}',
+    // 4. Pairing-code endpoints and pairingKey auth return 410 Gone
+    const pkGet = await fetch(`${server.url}/admin/api/pairing-keys`, {
+      headers: { Cookie: adminCookie },
     });
-    expect(pkNoCsrf.status).toBe(403);
+    expect(pkGet.status).toBe(410);
 
-    const pkRes = await fetch(`${server.url}/admin/api/pairing-keys`, {
+    const pkPost = await fetch(`${server.url}/admin/api/pairing-keys`, {
       method: 'POST',
       headers: { Cookie: adminCookie, 'Content-Type': 'application/json', 'x-rokbot-csrf': '1' },
       body: '{}',
     });
-    expect(pkRes.status).toBe(201);
-    const pkJson = (await pkRes.json()) as { code: string; expiresAtMs: number };
-    expect(pkJson.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+    expect(pkPost.status).toBe(410);
 
-    // 5. Pair Android (desktop + clientKind: android -> android), formatting dashes/lowercase
-    const formattedCode = `${pkJson.code.slice(0, 3)}-${pkJson.code.slice(3)}`.toLowerCase();
-    const pair1 = await fetch(`${server.url}/connect/pair`, {
+    const pkDel = await fetch(`${server.url}/admin/api/pairing-keys/pk-1`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie, 'x-rokbot-csrf': '1' },
+    });
+    expect(pkDel.status).toBe(410);
+
+    const pairingRejected = await fetch(`${server.url}/connect/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -73,26 +73,41 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
         platform: 'desktop',
         clientKind: 'android',
         clientDeviceId: 'install-1',
-        pairingKey: formattedCode,
+        pairingKey: 'ABCDEF',
       }),
     });
-    expect(pair1.status).toBe(201);
-    const p1 = (await pair1.json()) as { deviceId: string; token: string; user: { role: string } };
-    expect(p1.token).toMatch(/^[A-Za-z0-9_-]{32,256}$/);
-    expect(p1.user.role).toBe('admin');
+    expect(pairingRejected.status).toBe(410);
+    expect(((await pairingRejected.json()) as { error: string }).error).toContain('pairing-code authentication has been removed');
 
-    // One-time code cannot be reused
-    const pairReuse = await fetch(`${server.url}/connect/pair`, {
+    const pairAliasRejected = await fetch(`${server.url}/connect/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         deviceName: 'Other',
         platform: 'ios',
         clientDeviceId: 'install-2',
-        pairingKey: pkJson.code,
+        pairingKey: 'ABCDEF',
       }),
     });
-    expect(pairReuse.status).toBe(401);
+    expect(pairAliasRejected.status).toBe(410);
+
+    // 5. Admin signs in with username + password via POST /connect/login
+    const login1 = await fetch(`${server.url}/connect/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceName: 'Pixel 9',
+        platform: 'desktop',
+        clientKind: 'android',
+        clientDeviceId: 'install-1',
+        username: 'admin',
+        password: 'secret-password',
+      }),
+    });
+    expect(login1.status).toBe(201);
+    const p1 = (await login1.json()) as { deviceId: string; token: string; user: { role: string } };
+    expect(p1.token).toMatch(/^[A-Za-z0-9_-]{32,256}$/);
+    expect(p1.user.role).toBe('admin');
 
     // Check /connect/status shows android
     const st = await fetch(`${server.url}/connect/status`, {
@@ -101,7 +116,7 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
     expect(st.status).toBe(200);
     expect((await st.json() as { platform: string }).platform).toBe('android');
 
-    // Re-pair same install with password rotates token and reuses deviceId
+    // Re-login same install with password via /connect/pair alias rotates token and reuses deviceId
     const pair2 = await fetch(`${server.url}/connect/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -110,6 +125,7 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
         platform: 'desktop',
         clientKind: 'android',
         clientDeviceId: 'install-1',
+        username: 'admin',
         password: 'secret-password',
       }),
     });
@@ -129,8 +145,8 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
     const admin = server.auth.setupFirstRun({ username: 'admin', password: 'admin-password' });
     const member = server.auth.createUser({ username: 'alice', password: 'alice-password', role: 'member' });
 
-    // Web pairing sets HttpOnly SameSite=Strict cookie rokbot_web
-    const webPair = await fetch(`${server.url}/connect/pair`, {
+    // Web login with member username + password sets HttpOnly SameSite=Strict cookie rokbot_web
+    const webPair = await fetch(`${server.url}/connect/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -143,6 +159,24 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
       }),
     });
     expect(webPair.status).toBe(201);
+
+    // Member can also sign in with Bearer token on mobile/desktop
+    const memberBearer = await fetch(`${server.url}/connect/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceName: 'Alice iPhone',
+        platform: 'ios',
+        clientDeviceId: 'alice-ios-1',
+        username: 'alice',
+        password: 'alice-password',
+      }),
+    });
+    expect(memberBearer.status).toBe(201);
+    const memberBearerJson = (await memberBearer.json()) as { token: string; user: { username: string; role: string } };
+    expect(memberBearerJson.token).toBeTruthy();
+    expect(memberBearerJson.user.username).toBe('alice');
+    expect(memberBearerJson.user.role).toBe('member');
     const setCookie = webPair.headers.get('set-cookie')!;
     expect(setCookie).toContain('rokbot_web=');
     expect(setCookie).toContain('HttpOnly');

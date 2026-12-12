@@ -71,7 +71,8 @@ class MainActivity : ComponentActivity() {
             val navController = rememberNavController()
             val deepLink by pendingDeepLink.collectAsState()
             var prefillHost by remember { mutableStateOf<String?>(null) }
-            var prefillCode by remember { mutableStateOf<String?>(null) }
+            var prefillUsername by remember { mutableStateOf<String?>(null) }
+            var prefillPassword by remember { mutableStateOf<String?>(null) }
             var pendingPostPairTab by remember { mutableStateOf<String?>(null) }
 
             LaunchedEffect(homeState.isPaired) {
@@ -91,7 +92,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 repository.authExpiredEvents.collect {
                     if (homeState.isPaired) {
-                        navController.navigate("pairing?host=&code=") {
+                        navController.navigate("pairing?host=&username=&password=") {
                             launchSingleTop = true
                         }
                     }
@@ -104,28 +105,34 @@ class MainActivity : ComponentActivity() {
                 val connectParams = ConnectDeepLink.parse(uri.toString())
                 if (connectParams != null) {
                     connectParams.theme?.let { repository.setAppearance(it) }
-                    if (connectParams.autoPair && !connectParams.url.isNullOrBlank() && !connectParams.code.isNullOrBlank()) {
+                    if (connectParams.autoPair && !connectParams.url.isNullOrBlank() && !connectParams.password.isNullOrBlank()) {
                         pendingPostPairTab = connectParams.tab
                         scope.launch {
                             val res = repository.pairWithHost(
                                 rawHost = connectParams.url,
-                                pairingCode = connectParams.code,
+                                username = connectParams.username.orEmpty(),
+                                password = connectParams.password,
                                 addConnection = Storage.isPaired(context)
                             )
                             res.onFailure { err ->
                                 pendingPostPairTab = null
                                 prefillHost = connectParams.url
-                                prefillCode = connectParams.code
-                                Toast.makeText(context, err.message ?: "Auto-pair failed", Toast.LENGTH_SHORT).show()
+                                prefillUsername = connectParams.username
+                                prefillPassword = connectParams.password
+                                Toast.makeText(context, err.message ?: "Sign in failed", Toast.LENGTH_SHORT).show()
                             }
                         }
+                    } else if (connectParams.url == null && connectParams.tab != null && homeState.isPaired) {
+                        navigateToTab(navController, connectParams.tab)
                     } else {
                         prefillHost = connectParams.url
-                        prefillCode = connectParams.code
-                        if (homeState.isPaired) {
+                        prefillUsername = connectParams.username
+                        prefillPassword = connectParams.password
+                        if (homeState.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
                             val encodedHost = Uri.encode(connectParams.url.orEmpty())
-                            val encodedCode = Uri.encode(connectParams.code.orEmpty())
-                            navController.navigate("pairing?host=$encodedHost&code=$encodedCode")
+                            val encodedUser = Uri.encode(connectParams.username.orEmpty())
+                            val encodedPass = Uri.encode(connectParams.password.orEmpty())
+                            navController.navigate("pairing?host=$encodedHost&username=$encodedUser&password=$encodedPass")
                         }
                     }
                     return@LaunchedEffect
@@ -147,10 +154,12 @@ class MainActivity : ComponentActivity() {
                                 repository = repository,
                                 isModal = false,
                                 initialHost = prefillHost,
-                                initialCode = prefillCode,
+                                initialUsername = prefillUsername,
+                                initialPassword = prefillPassword,
                                 onPairedSuccess = {
                                     prefillHost = null
-                                    prefillCode = null
+                                    prefillUsername = null
+                                    prefillPassword = null
                                     repository.onPairingStateChanged()
                                 },
                                 onOpenAbout = {
@@ -325,7 +334,7 @@ private fun RokBotNavHost(
                     navController.navigate("connectors?agentId=")
                 },
                 onOpenPairing = {
-                    navController.navigate("pairing?host=&code=")
+                    navController.navigate("pairing?host=&username=&password=")
                 }
             )
         }
@@ -393,7 +402,7 @@ private fun RokBotNavHost(
                     navController.navigate("avatar-style?agentId=")
                 },
                 onOpenPairing = {
-                    navController.navigate("pairing?host=&code=")
+                    navController.navigate("pairing?host=&username=&password=")
                 },
                 onSignedOut = onSignedOut
             )
@@ -424,20 +433,23 @@ private fun RokBotNavHost(
         }
 
         composable(
-            route = "pairing?host={host}&code={code}",
+            route = "pairing?host={host}&username={username}&password={password}",
             arguments = listOf(
                 navArgument("host") { type = NavType.StringType; defaultValue = "" },
-                navArgument("code") { type = NavType.StringType; defaultValue = "" }
+                navArgument("username") { type = NavType.StringType; defaultValue = "" },
+                navArgument("password") { type = NavType.StringType; defaultValue = "" }
             )
         ) { entry ->
             val context = LocalContext.current
             val host = Uri.decode(entry.arguments?.getString("host").orEmpty()).takeIf { it.isNotBlank() }
-            val code = Uri.decode(entry.arguments?.getString("code").orEmpty()).takeIf { it.isNotBlank() }
+            val user = Uri.decode(entry.arguments?.getString("username").orEmpty()).takeIf { it.isNotBlank() }
+            val pass = Uri.decode(entry.arguments?.getString("password").orEmpty()).takeIf { it.isNotBlank() }
             PairingScreen(
                 repository = repository,
                 isModal = true,
                 initialHost = host,
-                initialCode = code,
+                initialUsername = user,
+                initialPassword = pass,
                 onPairedSuccess = {
                     navController.popBackStack()
                 },

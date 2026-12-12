@@ -1392,8 +1392,8 @@ private fun AccountSwitcherSheet(
                 }
                 if (accounts.isNotEmpty()) InsetDivider()
                 InsetNavRow(
-                    title = tr("添加新 Host / 重新配对", "Pair new Host"),
-                    subtitle = tr("扫码、输入 6 位配对码或本地 127.0.0.1:18990", "QR, 6-digit code, or http://127.0.0.1:18990"),
+                    title = tr("添加新 Host / 登录其他账号", "Connect New Host"),
+                    subtitle = tr("输入 Host 地址与账号密码，或本地 127.0.0.1:18990", "Host URL & username/password, or http://127.0.0.1:18990"),
                     leadingIcon = Icons.Rounded.AddLink,
                     onClick = onAddNewHost
                 )

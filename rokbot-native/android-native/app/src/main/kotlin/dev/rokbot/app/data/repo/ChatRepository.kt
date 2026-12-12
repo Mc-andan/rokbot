@@ -223,7 +223,6 @@ class ChatRepository(
 
     suspend fun pairWithHost(
         rawHost: String,
-        pairingCode: String = "",
         username: String = "",
         password: String = "",
         useTailcat: Boolean = false,
@@ -231,7 +230,6 @@ class ChatRepository(
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanHost = rawHost.trim()
-            val cleanCode = pairingCode.trim().uppercase()
             val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost)
             if (Storage.isPaired(context)) {
                 ConnectionHistory.recordCurrent(context)
@@ -243,10 +241,9 @@ class ChatRepository(
                 username.trim(),
                 addConnection
             )
-            val res = HostApiClient.pair(
+            val res = HostApiClient.login(
                 context,
                 cleanHost,
-                cleanCode,
                 username.trim(),
                 password,
                 tc,

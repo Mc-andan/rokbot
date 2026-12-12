@@ -345,7 +345,7 @@ fun SettingsHomeScreen(
             SectionLabel(tr("系统", "System"))
             InsetGroup(highlighted = highlightedSection == "connection" || highlightedSection == "updates" || highlightedSection == "about") {
                 InsetNavRow(
-                    title = tr("连接", "Connection"),
+                    title = tr("连接与登录", "Connect & Sign In"),
                     subtitle = listOfNotNull(gatewayUrl, state.routeLabel).joinToString(" · "),
                     leadingIcon = Icons.Rounded.Link,
                     onClick = onOpenPairing

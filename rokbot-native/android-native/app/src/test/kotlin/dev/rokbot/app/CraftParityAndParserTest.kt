@@ -78,15 +78,22 @@ class CraftParityAndParserTest {
     }
 
     @Test
-    fun `connect deep link parses rokbot-local and rokbot URIs accurately`() {
-        val uri = "rokbot-local://connect?url=https%3A%2F%2Fbot.example.com%3A8443&code=ab-cd23&auto=1&tab=connectors&theme=dark"
+    fun `connect deep link parses rokbot-local and rokbot password-login URIs accurately`() {
+        val uri = "rokbot-local://connect?url=https%3A%2F%2Fbot.example.com%3A8443&username=alice&password=secret123&auto=1&tab=connectors&theme=dark"
         val parsed = ConnectDeepLink.parse(uri)
         assertNotNull(parsed)
         assertEquals("https://bot.example.com:8443", parsed!!.url)
-        assertEquals("ABCD23", parsed.code)
+        assertEquals("alice", parsed.username)
+        assertEquals("secret123", parsed.password)
         assertTrue(parsed.autoPair)
         assertEquals("connectors", parsed.tab)
         assertEquals("dark", parsed.theme)
+
+        val tabOnly = ConnectDeepLink.parse("rokbot-local://connect?tab=avatar&theme=light")
+        assertNotNull(tabOnly)
+        assertNull(tabOnly!!.url)
+        assertEquals("avatar", tabOnly.tab)
+        assertEquals("light", tabOnly.theme)
 
         val legacy = ConnectDeepLink.parse("rokbot://connect?url=http%3A%2F%2F127.0.0.1%3A18990")
         assertNotNull(legacy)

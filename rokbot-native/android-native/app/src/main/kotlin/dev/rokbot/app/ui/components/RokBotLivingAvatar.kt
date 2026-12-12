@@ -339,114 +339,87 @@ private fun DrawScope.drawOrbStyle(
         rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Multi-layered 3D fluid glass sphere depth (dark outer rim + luminous fluid core + specular sheen)
-        val deepShell = lerp(pal.bot, Color(0xFF060B1A), 0.78f)
-        val midShell = lerp(pal.mid, Color(0xFF0E234E), 0.45f)
-        val fluidCore = lerp(pal.mid, Color(0xFF22D3EE), 0.58f)
-        val fluidHalo = lerp(pal.top, Color(0xFF38BDF8), 0.52f)
-        val driftX = (cos(t * 1.1) * 4.5f * u).toFloat()
-        val driftY = (sin(t * 0.9) * 4.5f * u).toFloat()
+        // Vibrant saturated Bot sphere matching r2-desktop-electron: rich Bot hue + glossy fluid core + specular sheen
+        val richTop = lerp(pal.top, Color(0xFF38BDF8), 0.16f)
+        val richMid = pal.mid
+        val richBot = lerp(pal.mid, pal.bot, 0.58f)
+        val fluidCore = lerp(pal.top, Color.White, 0.34f)
+        val driftX = (cos(t * 1.1) * 4.0f * u).toFloat()
+        val driftY = (sin(t * 0.9) * 4.0f * u).toFloat()
 
         clipPath(path) {
             drawRect(
-                brush = Brush.radialGradient(
-                    0.0f to midShell,
-                    0.68f to deepShell,
-                    1.0f to Color(0xFF040814),
-                    center = Offset(48f * u, 46f * u),
-                    radius = 58f * u
+                brush = Brush.linearGradient(
+                    colors = listOf(richTop, richMid, richBot),
+                    start = Offset(14f * u, 10f * u),
+                    end = Offset(86f * u, 92f * u)
                 )
             )
-            // Primary luminous cyan-tinted fluid core
+            // Drifting translucent radial fluid highlight inside the vibrant Bot hue
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to fluidCore.copy(alpha = 0.92f),
-                    0.46f to pal.mid.copy(alpha = 0.68f),
-                    0.85f to Color.Transparent,
-                    center = Offset(46f * u + driftX, 53f * u + driftY),
-                    radius = 39f * u
+                    0.0f to fluidCore.copy(alpha = 0.62f),
+                    0.52f to pal.top.copy(alpha = 0.32f),
+                    1.0f to Color.Transparent,
+                    center = Offset(44f * u + driftX, 42f * u + driftY),
+                    radius = 40f * u
                 ),
                 radius = 42f * u,
-                center = Offset(46f * u + driftX, 53f * u + driftY)
+                center = Offset(44f * u + driftX, 42f * u + driftY)
             )
-            // Secondary counter-drifting aurora lobe
+            // Top-left glossy glass specular highlight
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to fluidHalo.copy(alpha = 0.48f),
-                    0.7f to Color.Transparent,
-                    center = Offset(58f * u - driftX, 40f * u - driftY),
-                    radius = 28f * u
-                ),
-                radius = 30f * u,
-                center = Offset(58f * u - driftX, 40f * u - driftY)
-            )
-            // Top-left glass specular highlight
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to Color(0x58FFFFFF),
-                    0.65f to Color.Transparent,
-                    center = Offset(34f * u, 28f * u),
+                    0.0f to Color(0x66FFFFFF),
+                    0.68f to Color.Transparent,
+                    center = Offset(33f * u, 27f * u),
                     radius = 22f * u
                 ),
                 radius = 22f * u,
-                center = Offset(34f * u, 28f * u)
+                center = Offset(33f * u, 27f * u)
             )
-            // Inner orbital ring
+            // Subtle inner orbital ring
             drawCircle(
-                color = Color(0x52E0F2FE),
-                radius = 32f * u,
+                color = Color(0x4CE0F2FE),
+                radius = 33f * u,
                 center = Offset(50f * u, 50f * u),
-                style = Stroke(width = (1.8f * u).coerceAtLeast(1f))
+                style = Stroke(width = (1.6f * u).coerceAtLeast(1f))
             )
-            // Inner glowing meniscus rim
+            // Soft luminous inner rim
             drawPath(
                 path = path,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        lerp(pal.accent, Color(0xFF60A5FA), 0.5f).copy(alpha = 0.85f),
-                        lerp(pal.mid, Color(0xFF1D4ED8), 0.4f).copy(alpha = 0.9f)
-                    ),
-                    start = Offset(10f * u, 10f * u),
-                    end = Offset(90f * u, 90f * u)
-                ),
-                style = Stroke(width = 4.2f * u)
+                color = Color(0x48FFFFFF),
+                style = Stroke(width = 3.0f * u)
             )
         }
 
-        // Crisp outer atmospheric rim highlight
+        // Crisp outer atmospheric rim stroke
         drawPath(
             path = path,
-            color = lerp(pal.mid, Color(0xFF38BDF8), 0.5f).copy(alpha = if (isDark) 0.55f else 0.72f),
-            style = Stroke(width = (1.6f * u).coerceAtLeast(1f))
+            color = if (isDark) Color(0x38FFFFFF) else Color(0x280F172A),
+            style = Stroke(width = (1.5f * u).coerceAtLeast(1f))
         )
 
-        // Subtle luminous eyes inside the fluid core
+        // Crisp -24 deg tilted white pill eyes + natural blink
         val eyeSy = (1f - blink).coerceAtLeast(0.1f)
         val gx = if (isActive) (sin(t * 4.0) * 2.8 * u).toFloat() else 0f
         val gy = if (isActive) -2.0f * u else 0f
-        drawTiltedEye(41f * u + gx, 53f * u + gy, 7.6f * u, 17.5f * u, -24f, eyeSy, Color(0xDDF0F9FF))
-        drawTiltedEye(58.5f * u + gx, 49.5f * u + gy, 7.6f * u, 14.5f * u, -24f, eyeSy, Color(0xDDF0F9FF))
+        drawTiltedEye(40.5f * u + gx, 52f * u + gy, 9.0f * u, 21f * u, -24f, eyeSy, Color.White)
+        drawTiltedEye(59.5f * u + gx, 48f * u + gy, 9.0f * u, 17.5f * u, -24f, eyeSy, Color.White)
 
-        // Inner glass glint dot
-        drawCircle(
-            color = Color(0xCCE0F2FE),
-            radius = 2.8f * u,
-            center = Offset(33f * u, 36.5f * u)
-        )
-
-        // Orbiting satellite sphere riding the orbital ring
+        // Orbiting satellite sphere with luminous halo
         val satA = t * (if (isActive) 2.6 else 1.1) - 1.75
-        val satDist = 32f * u
+        val satDist = 33f * u
         val sxPos = 50f * u + (cos(satA) * satDist).toFloat()
         val syPos = 50f * u + (sin(satA) * satDist).toFloat()
         drawCircle(
-            color = pal.accent.copy(alpha = 0.36f),
-            radius = 7.4f * u,
+            color = Color.White.copy(alpha = 0.34f),
+            radius = 6.8f * u,
             center = Offset(sxPos, syPos)
         )
         drawCircle(
-            color = Color(0xFFF0F9FF),
-            radius = 4.0f * u,
+            color = Color.White,
+            radius = 3.6f * u,
             center = Offset(sxPos, syPos)
         )
     }

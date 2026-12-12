@@ -204,27 +204,18 @@ public class HostApiClient {
         return "android-acct-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
     }
 
-    public static PairResult pair(Context context, String rawAddress, String pairingKey, String password) throws Exception {
-        return pair(context, rawAddress, pairingKey, "", password, TailcatManager.looksLikeTailcatInput(rawAddress), null);
+    public static PairResult login(Context context, String rawAddress, String username, String password) throws Exception {
+        return login(context, rawAddress, username, password, TailcatManager.looksLikeTailcatInput(rawAddress), null);
     }
 
-    public static PairResult pair(Context context, String rawAddress, String pairingKey, String password, boolean isTailcat) throws Exception {
-        return pair(context, rawAddress, pairingKey, "", password, isTailcat, null);
+    public static PairResult login(Context context, String rawAddress, String username, String password, boolean isTailcat) throws Exception {
+        return login(context, rawAddress, username, password, isTailcat, null);
     }
 
-    public static PairResult pair(Context context, String rawAddress, String pairingKey, String username, String password, boolean isTailcat) throws Exception {
-        return pair(context, rawAddress, pairingKey, username, password, isTailcat, null);
-    }
-
-    public static PairResult pair(Context context, String rawAddress, String pairingKey, String username, String password, boolean isTailcat, String explicitClientDeviceId) throws Exception {
-        String trimmedKey = halfWidth(pairingKey).toUpperCase(Locale.US);
+    public static PairResult login(Context context, String rawAddress, String username, String password, boolean isTailcat, String explicitClientDeviceId) throws Exception {
         String trimmedUsername = username != null ? username.trim() : "";
-        boolean byPassword = password != null && !password.isEmpty();
-
-        if (byPassword && !trimmedKey.isEmpty()) {
-            throw new ApiException(400, Localize.t(context,
-                    "请只填写配对码或账号密码其中之一。",
-                    "Provide either a pairing code or account password, not both."));
+        if (password == null || password.isEmpty()) {
+            throw new ApiException(400, Localize.t(context, "请输入账号密码。", "Enter your account username and password."));
         }
         String effectiveCid = (explicitClientDeviceId != null && !explicitClientDeviceId.trim().isEmpty())
                 ? explicitClientDeviceId.trim()
@@ -235,23 +226,16 @@ public class HostApiClient {
         payload.put("clientKind", "android");
         payload.put("clientDeviceId", effectiveCid);
         payload.put("bundleId", context.getPackageName());
-        if (byPassword) {
-            if (trimmedUsername.length() > 64) {
-                throw new ApiException(400, Localize.t(context, "用户名过长。", "Username is too long."));
-            }
-            if (password.length() > 128) {
-                throw new ApiException(400, Localize.t(context, "密码过长。", "Password is too long."));
-            }
-            if (!trimmedUsername.isEmpty()) {
-                payload.put("username", trimmedUsername);
-            }
-            payload.put("password", password);
-        } else {
-            if (trimmedKey.isEmpty()) {
-                throw new ApiException(400, Localize.t(context, "请输入 6 位配对码。", "Enter a 6-character pairing code."));
-            }
-            payload.put("pairingKey", trimmedKey);
+        if (trimmedUsername.length() > 64) {
+            throw new ApiException(400, Localize.t(context, "用户名过长。", "Username is too long."));
         }
+        if (password.length() > 128) {
+            throw new ApiException(400, Localize.t(context, "密码过长。", "Password is too long."));
+        }
+        if (!trimmedUsername.isEmpty()) {
+            payload.put("username", trimmedUsername);
+        }
+        payload.put("password", password);
 
         boolean explicitTailcat = TailcatManager.looksLikeTailcatInput(rawAddress);
         boolean tryTailcat = isTailcat || explicitTailcat;
@@ -271,7 +255,7 @@ public class HostApiClient {
 
         try {
             HttpResult res = rawRequest(
-                    server + "/connect/pair",
+                    server + "/connect/login",
                     "POST",
                     null,
                     payload.toString().getBytes(StandardCharsets.UTF_8),
@@ -279,21 +263,30 @@ public class HostApiClient {
                     15000,
                     35000,
                     false);
+            if (res.code == 404) {
+                res = rawRequest(
+                        server + "/connect/pair",
+                        "POST",
+                        null,
+                        payload.toString().getBytes(StandardCharsets.UTF_8),
+                        "application/json",
+                        15000,
+                        35000,
+                        false);
+            }
             JSONObject json = parseJsonObject(res.body);
             if (res.code < 200 || res.code >= 300) {
                 String msg = json != null ? UiChrome.jsonStr(json, "error") : "";
                 if (msg.isEmpty()) msg = json != null ? UiChrome.jsonStr(json, "message") : "";
                 if (msg.isEmpty()) {
                     if (res.code == 401) {
-                        msg = byPassword
-                                ? (!trimmedUsername.isEmpty()
-                                    ? Localize.t(context, "用户名或密码不正确。", "Username or password is incorrect.")
-                                    : Localize.t(context, "密码不正确。", "Password is incorrect."))
-                                : Localize.t(context, "配对码无效或已过期。", "Pairing code is invalid or expired.");
+                        msg = !trimmedUsername.isEmpty()
+                                ? Localize.t(context, "用户名或密码不正确。", "Username or password is incorrect.")
+                                : Localize.t(context, "密码不正确。", "Password is incorrect.");
                     } else if (res.code == 429) {
                         msg = Localize.t(context, "尝试次数过多，请稍后再试。", "Too many attempts. Try again later.");
                     } else {
-                        msg = Localize.t(context, "配对失败 (HTTP " + res.code + ")", "Pairing failed (HTTP " + res.code + ")");
+                        msg = Localize.t(context, "登录失败 (HTTP " + res.code + ")", "Sign in failed (HTTP " + res.code + ")");
                     }
                 }
                 throw new ApiException(res.code, msg);

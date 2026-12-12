@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +65,8 @@ import java.nio.charset.StandardCharsets
 
 data class ConnectDeepLinkParams(
     val url: String? = null,
-    val code: String? = null,
+    val username: String? = null,
+    val password: String? = null,
     val autoPair: Boolean = false,
     val tab: String? = null,
     val theme: String? = null
@@ -83,14 +85,16 @@ object ConnectDeepLink {
 
         val params = parseQuery(parsed.rawQuery)
         val url = params["url"]?.trim()?.takeIf { it.isNotBlank() }
-        val code = params["code"]?.trim()?.uppercase()?.replace("-", "")?.replace(" ", "")?.takeIf { it.isNotBlank() }
+        val username = params["username"]?.trim()?.takeIf { it.isNotBlank() }
+        val password = params["password"]?.takeIf { it.isNotBlank() }
         val autoVal = params["auto"]?.trim()?.lowercase()
         val autoPair = autoVal == "1" || autoVal == "true" || autoVal == "yes"
         val tab = params["tab"]?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val theme = params["theme"]?.trim()?.lowercase()?.takeIf { it in setOf("light", "dark", "auto") }
         return ConnectDeepLinkParams(
             url = url,
-            code = code,
+            username = username,
+            password = password,
             autoPair = autoPair,
             tab = tab,
             theme = theme
@@ -122,7 +126,8 @@ fun PairingScreen(
     repository: ChatRepository,
     isModal: Boolean = false,
     initialHost: String? = null,
-    initialCode: String? = null,
+    initialUsername: String? = null,
+    initialPassword: String? = null,
     onPairedSuccess: () -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenAbout: () -> Unit = {}
@@ -133,8 +138,8 @@ fun PairingScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var showPairingForm by remember(state.isPaired, initialHost, initialCode) {
-        mutableStateOf(!state.isPaired || !initialHost.isNullOrBlank() || !initialCode.isNullOrBlank())
+    var showPairingForm by remember(state.isPaired, initialHost, initialUsername) {
+        mutableStateOf(!state.isPaired || !initialHost.isNullOrBlank() || !initialUsername.isNullOrBlank())
     }
     var hostInput by remember {
         mutableStateOf(
@@ -143,15 +148,13 @@ fun PairingScreen(
                 ?: Storage.getPreconfiguredHost(context)
         )
     }
-    var otpCode by remember {
-        mutableStateOf(
-            initialCode?.takeIf { it.isNotBlank() }
-                ?: Storage.getPreconfiguredPairingCode(context)
-        )
+    var username by remember(initialUsername) {
+        mutableStateOf(initialUsername?.takeIf { it.isNotBlank() }.orEmpty())
     }
-    var usePasswordMode by remember { mutableStateOf(false) }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var password by remember(initialPassword) {
+        mutableStateOf(initialPassword?.takeIf { it.isNotBlank() }.orEmpty())
+    }
+    var showPassword by remember { mutableStateOf(false) }
     var useTailcat by remember { mutableStateOf(TailcatManager.looksLikeTailcatInput(hostInput) || Storage.isTailcatEnabled(context)) }
     var showDevOptions by remember { mutableStateOf(false) }
     var isPairing by remember { mutableStateOf(false) }
@@ -214,10 +217,8 @@ fun PairingScreen(
         val parsed = ConnectDeepLink.parse(raw)
         if (parsed != null) {
             parsed.url?.let { hostInput = it }
-            parsed.code?.let {
-                otpCode = it.take(6)
-                usePasswordMode = false
-            }
+            parsed.username?.let { username = it }
+            parsed.password?.let { password = it }
             parsed.theme?.let { repository.setAppearance(it) }
             Toast.makeText(context, if (isZh) "已解析连接链接" else "Parsed RokBot link", Toast.LENGTH_SHORT).show()
         } else {
@@ -228,19 +229,20 @@ fun PairingScreen(
         }
     }
 
-    fun submitPair() {
+    fun submitLogin() {
         val cleanHost = hostInput.trim()
+        val cleanUser = username.trim()
         if (cleanHost.isBlank()) {
             errorMessage = if (isZh) "请输入 Host 地址" else "Please enter a Host address"
             logoState = RokBotLogoState.ERROR
             return
         }
-        if (!usePasswordMode && otpCode.trim().length < 6) {
-            errorMessage = if (isZh) "请输入完整 6 位配对码" else "Enter the 6-character pairing code"
+        if (cleanUser.isBlank()) {
+            errorMessage = if (isZh) "请输入账号用户名" else "Please enter your username"
             logoState = RokBotLogoState.ERROR
             return
         }
-        if (usePasswordMode && password.isEmpty()) {
+        if (password.isEmpty()) {
             errorMessage = if (isZh) "请输入密码" else "Please enter your password"
             logoState = RokBotLogoState.ERROR
             return
@@ -252,16 +254,15 @@ fun PairingScreen(
         scope.launch {
             val res = repository.pairWithHost(
                 rawHost = cleanHost,
-                pairingCode = if (usePasswordMode) "" else otpCode,
-                username = if (usePasswordMode) username else "",
-                password = if (usePasswordMode) password else "",
+                username = cleanUser,
+                password = password,
                 useTailcat = useTailcat,
                 addConnection = state.isPaired
             )
             res.onSuccess { needsModel ->
                 logoState = RokBotLogoState.SUCCESS
                 isPairing = false
-                Toast.makeText(context, if (isZh) "配对成功" else "Connected!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, if (isZh) "登录成功" else "Signed in!", Toast.LENGTH_SHORT).show()
                 delay(350L)
                 if (needsModel) {
                     NativeActivityLauncher.launchModels(context)
@@ -270,7 +271,7 @@ fun PairingScreen(
             }.onFailure { err ->
                 isPairing = false
                 logoState = RokBotLogoState.ERROR
-                errorMessage = err.message ?: (if (isZh) "配对失败" else "Pairing failed")
+                errorMessage = err.message ?: (if (isZh) "登录失败" else "Sign in failed")
             }
         }
     }
@@ -384,7 +385,7 @@ fun PairingScreen(
                                 text = if (state.isPaired) {
                                     tr("添加或更换 Host", "Connect Another Host")
                                 } else {
-                                    tr("连接你的 RokBot", "Connect Your RokBot")
+                                    tr("连接与登录", "Connect & Sign In")
                                 },
                                 color = colors.textPrimary,
                                 fontSize = 23.sp,
@@ -393,8 +394,8 @@ fun PairingScreen(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = tr(
-                                    "输入 Host 地址与 6 位配对码，或点击局域网发现的设备。",
-                                    "Enter your Host URL and 6-digit pairing code, or tap a discovered Host."
+                                    "输入 Host 地址与账号密码登录（支持管理员与成员账号）。",
+                                    "Sign in with your Host URL, username, and password (admin or member)."
                                 ),
                                 color = colors.textSecondary,
                                 fontSize = 13.sp,
@@ -548,62 +549,60 @@ fun PairingScreen(
 
                             Spacer(Modifier.height(16.dp))
 
-                            if (!usePasswordMode) {
-                                Text(
-                                    text = tr("6 位配对码", "6-character Pairing Code"),
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.align(Alignment.Start)
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                SixCellOtpInput(
-                                    code = otpCode,
-                                    onCodeChange = { next ->
-                                        otpCode = next
-                                        errorMessage = null
-                                        if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
-                                    },
-                                    onDone = { submitPair() }
-                                )
-                            } else {
-                                OutlinedTextField(
-                                    value = username,
-                                    onValueChange = { username = it },
-                                    label = { Text(tr("用户名（管理员可留空）", "Username (optional for admin)")) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(RokBotRadius.input),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = password,
-                                    onValueChange = { password = it },
-                                    label = { Text(tr("密码", "Password")) },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                    keyboardActions = KeyboardActions(onDone = { submitPair() }),
-                                    shape = RoundedCornerShape(RokBotRadius.input),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-                            TextButton(onClick = { usePasswordMode = !usePasswordMode }) {
-                                Text(
-                                    text = if (usePasswordMode) {
-                                        tr("改用 6 位设备配对码", "Use 6-character pairing code instead")
-                                    } else {
-                                        tr("改用账号密码登录", "Sign in with password instead")
-                                    },
-                                    color = colors.blueAccent,
-                                    fontSize = 13.sp
-                                )
-                            }
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = {
+                                    username = it
+                                    errorMessage = null
+                                    if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
+                                },
+                                label = { Text(tr("账号", "Username")) },
+                                placeholder = { Text(tr("管理员或成员用户名", "Admin or member username")) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textMuted)
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Next
+                                ),
+                                shape = RoundedCornerShape(RokBotRadius.input),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = {
+                                    password = it
+                                    errorMessage = null
+                                    if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
+                                },
+                                label = { Text(tr("密码", "Password")) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.textMuted)
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = tr("显示密码", "Toggle password visibility"),
+                                            tint = colors.textMuted
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                                shape = RoundedCornerShape(RokBotRadius.input),
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
                             if (!errorMessage.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
                                 Text(
                                     text = errorMessage.orEmpty(),
                                     color = colors.danger,
@@ -612,9 +611,9 @@ fun PairingScreen(
                                 )
                             }
 
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(14.dp))
                             Button(
-                                onClick = { submitPair() },
+                                onClick = { submitLogin() },
                                 enabled = !isPairing,
                                 shape = RoundedCornerShape(RokBotRadius.pill),
                                 colors = ButtonDefaults.buttonColors(
@@ -634,7 +633,7 @@ fun PairingScreen(
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(
-                                    text = if (isPairing) tr("正在连接…", "Connecting…") else tr("连接配对", "Connect"),
+                                    text = if (isPairing) tr("正在登录…", "Signing in…") else tr("登录", "Sign In"),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
                                 )
@@ -680,8 +679,8 @@ fun PairingScreen(
                                 }
                                 Text(
                                     text = tr(
-                                        "支持 Deep Link：rokbot-local://connect?url=...&code=...&auto=1",
-                                        "Deep link supported: rokbot-local://connect?url=...&code=...&auto=1"
+                                        "支持 Deep Link：rokbot-local://connect?url=...&username=...&password=...&auto=1",
+                                        "Deep link supported: rokbot-local://connect?url=...&username=...&password=...&auto=1"
                                     ),
                                     color = colors.textMuted,
                                     fontSize = 11.sp,
@@ -741,8 +740,8 @@ fun PairingScreen(
         AlertDialog(
             onDismissRequest = { showUnpairConfirm = false },
             containerColor = colors.bgCard,
-            title = { Text(tr("断开并解除配对？", "Disconnect & unpair?"), color = colors.textPrimary) },
-            text = { Text(tr("将清除本地设备凭证，之后需重新配对。", "Local credentials will be cleared."), color = colors.textSecondary) },
+            title = { Text(tr("退出当前设备会话？", "Disconnect this device?"), color = colors.textPrimary) },
+            text = { Text(tr("将清除本地设备凭证，之后需重新登录。", "Local credentials will be cleared."), color = colors.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     showUnpairConfirm = false
@@ -750,81 +749,12 @@ fun PairingScreen(
                         repository.unpairCurrentHost()
                         showPairingForm = true
                     }
-                }) { Text(tr("解除配对", "Unpair"), color = colors.danger) }
+                }) { Text(tr("退出连接", "Disconnect"), color = colors.danger) }
             },
             dismissButton = {
                 TextButton(onClick = { showUnpairConfirm = false }) { Text(tr("取消", "Cancel")) }
             }
         )
-    }
-}
-
-@Composable
-private fun SixCellOtpInput(
-    code: String,
-    onCodeChange: (String) -> Unit,
-    onDone: () -> Unit
-) {
-    val colors = RokBotPalette
-    val focusRequester = remember { FocusRequester() }
-    val normalized = code.uppercase().filter { it.isLetterOrDigit() }.take(6)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { focusRequester.requestFocus() }
-    ) {
-        // Hidden input capturing keyboard
-        BasicTextField(
-            value = normalized,
-            onValueChange = { raw ->
-                val clean = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
-                onCodeChange(clean)
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Characters,
-                keyboardType = KeyboardType.Ascii,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(onDone = { onDone() }),
-            modifier = Modifier
-                .size(1.dp)
-                .alpha(0f)
-                .focusRequester(focusRequester)
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            for (i in 0 until 6) {
-                val ch = normalized.getOrNull(i)?.toString().orEmpty()
-                val isFocusedCell = i == normalized.length.coerceAtMost(5)
-                Surface(
-                    onClick = { focusRequester.requestFocus() },
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.bgSurface2,
-                    border = BorderStroke(
-                        width = if (isFocusedCell) 1.6.dp else RokBotSize.border,
-                        color = if (isFocusedCell) colors.blueAccent else colors.border
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = ch,
-                            color = colors.textPrimary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -882,7 +812,7 @@ private fun ConnectedDiagnosticsCard(
         )
         InsetDivider()
         InsetNavRow(
-            title = tr("断开并解除配对", "Disconnect & Unpair"),
+            title = tr("断开当前连接", "Disconnect"),
             leadingIcon = Icons.Rounded.LinkOff,
             titleColor = colors.danger,
             trailingIcon = null,

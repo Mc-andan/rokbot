@@ -96,6 +96,17 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(ADMIN_HTML).toContain('cua-driver');
     expect(ADMIN_HTML).toContain('/connectors');
     expect(ADMIN_HTML).toContain('rokbot-local://connect');
+    expect(ADMIN_HTML).toContain('设备与会话');
+    expect(ADMIN_HTML).toContain('管理成员账号');
+    expect(ADMIN_HTML).toContain('客户端连接地址');
+    expect(ADMIN_HTML).toContain('客户端请使用管理员或成员账号密码登录');
+    expect(ADMIN_HTML).toContain('撤销会话');
+    expect(ADMIN_HTML).not.toContain('/pairing-keys');
+    expect(ADMIN_HTML).not.toContain('genPairingBtn');
+    expect(ADMIN_HTML).not.toContain('ovGenCodeBtn');
+    expect(ADMIN_HTML).not.toContain('生成 6 位配对码');
+    expect(ADMIN_HTML).not.toContain('当前配对密钥');
+    expect(ADMIN_HTML).not.toContain('pairCountdown');
     expect(ADMIN_HTML).toContain('/auto-approve');
     expect(ADMIN_HTML).toContain('/backup/export');
     expect(ADMIN_HTML).toContain('/backup/import');
@@ -132,7 +143,7 @@ describe('Admin UI (/admin/) cleanroom console', () => {
       expect(rendered).toContain(`data-avatar-style="${st}"`);
     }
 
-    const qr = svgApi.qrSvg('rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&code=123456', 156);
+    const qr = svgApi.qrSvg('rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990', 156);
     expect(qr).toContain('<svg');
     expect(qr).toContain('aria-label="QR Code"');
     expect((qr.match(/<rect /g) ?? []).length).toBeGreaterThan(50);

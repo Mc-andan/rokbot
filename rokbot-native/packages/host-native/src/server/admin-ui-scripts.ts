@@ -94,17 +94,13 @@ export const ADMIN_SCRIPTS = `
     connectorCategory: 'all',
     connectorSearch: '',
     computers: [],
-    pairingKeys: [],
     devices: [],
-    latestCode: null,
-    latestCodeExpiresAtMs: 0,
     autoApprove: { enabled: false, rules: [], audit: [] },
     users: [],
     diagnostics: null,
     boxes: [],
     webhooks: [],
-    sidebarOpen: false,
-    countdownTimer: null
+    sidebarOpen: false
   };
 
   function t(zh, en) {
@@ -389,13 +385,11 @@ export const ADMIN_SCRIPTS = `
 
   async function loadDevices() {
     var res = await Promise.all([
-      api('/pairing-keys'),
       api('/devices'),
       api('/users').catch(function () { return { users: [] }; })
     ]);
-    state.pairingKeys = res[0].keys || [];
-    state.devices = res[1].devices || [];
-    state.users = res[2].users || [];
+    state.devices = res[0].devices || [];
+    state.users = res[1].users || [];
   }
 
   async function loadAudit() {
@@ -468,7 +462,7 @@ export const ADMIN_SCRIPTS = `
       '<div class="auth-brand">' +
       RokBotSvg.livingLogo(68, 'login-logo', true) +
       '<h1>' + (isSetup ? t('初始化 RokBot Host', 'Set up RokBot Host') : t('RokBot Host 管理台', 'RokBot Host Admin')) + '</h1>' +
-      '<p>' + (isSetup ? t('创建首个管理员账号以启用远程控制与设备配对', 'Create the first administrator account to manage bots & devices') : t('登录主机控制台管理模型、连接器与安全策略', 'Sign in to manage models, connectors & security')) + '</p>' +
+      '<p>' + (isSetup ? t('创建首个管理员账号以启用远程控制与客户端登录', 'Create the first administrator account to manage bots & client sign-in') : t('登录主机控制台管理模型、连接器与安全策略', 'Sign in to manage models, connectors & security')) + '</p>' +
       '</div>' +
       '<form id="authForm">' +
       '<div class="field-group">' +
@@ -552,7 +546,7 @@ export const ADMIN_SCRIPTS = `
       {
         label: t('安全与设备', 'Security & Devices'),
         items: [
-          { id: 'devices', icon: 'devices', label: t('设备与配对', 'Devices & Pairing') },
+          { id: 'devices', icon: 'devices', label: t('设备与会话', 'Devices & Sessions') },
           { id: 'audit', icon: 'audit', label: t('自动审批与审计', 'Auto-Approve & Audit') }
         ]
       },
@@ -742,10 +736,9 @@ export const ADMIN_SCRIPTS = `
       '<p class="hero-sub">' + t('今天 ', 'Today ') + fmtTokens(kToday.totalTokens) + ' Token, ' + (kToday.requests || 0) + t(' 次请求', ' requests') + '</p>' +
       (botChipsHtml ? '<div class="bot-strip">' + botChipsHtml + '</div>' : '') +
       '<div class="row">' +
-      '<button type="button" class="btn btn-pill" id="ovGenCodeBtn">' + t('生成 6 位配对码', 'Generate 6-Digit Code') + '</button>' +
+      '<button type="button" class="btn btn-pill" id="ovGoUsersBtn">' + t('管理成员账号', 'Manage Users') + '</button>' +
       '<a href="/web/" class="btn btn-secondary btn-pill">' + t('打开工作区 (/web/) →', 'Open Workspace (/web/) →') + '</a>' +
       '</div>' +
-      '<div id="ovQuickCode" class="hidden" style="margin-top:12px"></div>' +
       '</div>' +
       '<div style="flex-shrink:0">' + RokBotSvg.livingLogo(156, 'hero-logo', false) + '</div>' +
       '</div>' +
@@ -806,13 +799,13 @@ export const ADMIN_SCRIPTS = `
       '<div class="card">' +
       '<div class="row" style="margin-bottom:8px">' +
       RokBotSvg.icon('devices', 16) +
-      '<strong>' + t('已配对设备与安全', 'Paired Devices & Security') + '</strong>' +
+      '<strong>' + t('已登录设备与会话', 'Devices & Active Sessions') + '</strong>' +
       '<span class="spacer"></span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="ovGoDevices">' + t('管理设备', 'Manage') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="ovGoDevices">' + t('管理会话', 'Manage') + '</button>' +
       '</div>' +
       '<div style="font-size:28px;font-weight:700;margin:6px 0">' + activeDevicesCount + '</div>' +
       '<div style="font-size:13px;color:var(--text-secondary)">' +
-      t('活跃会话设备数 · 共 ', 'Active paired devices · ') + agents.length + t(' 个 Bot/群组', ' Bots & Groups') +
+      t('活跃会话设备数 · 共 ', 'Active device sessions · ') + agents.length + t(' 个 Bot/群组', ' Bots & Groups') +
       '</div>' +
       '</div>' +
       '</div>' +
@@ -1233,72 +1226,46 @@ export const ADMIN_SCRIPTS = `
     );
   }
 
-  /* ========================== 5. DEVICES & PAIRING PAGE ========================== */
+  /* ========================== 5. DEVICES & SESSIONS PAGE ========================== */
   function renderDevicesPage() {
-    var code = state.latestCode;
-    var remainingSec = code ? Math.max(0, Math.floor((state.latestCodeExpiresAtMs - Date.now()) / 1000)) : 0;
-    var mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
-    var ss = String(remainingSec % 60).padStart(2, '0');
-    var deepLink = code
-      ? ('rokbot-local://connect?url=' + encodeURIComponent(window.location.origin) + '&code=' + encodeURIComponent(code))
-      : '';
-
-    var userOpts = (state.users || []).map(function (u) {
-      return '<option value="' + esc(u.id) + '">' + esc(u.displayName || u.username) + ' (' + esc(u.role) + ')</option>';
-    }).join('');
-
-    var keyRows = (state.pairingKeys || []).map(function (k) {
-      var status = k.usedAtMs
-        ? '<span class="badge">' + t('已使用', 'Used') + '</span>'
-        : (k.expiresAtMs < Date.now()
-            ? '<span class="badge badge-danger">' + t('已过期', 'Expired') + '</span>'
-            : '<span class="badge badge-success">' + t('有效', 'Active') + '</span>');
-      return '<tr><td class="mono">' + esc(k.id.slice(0, 8)) + '</td><td>' + status + '</td><td>' + esc(fmtTime(k.expiresAtMs)) + '</td><td>' + (!k.usedAtMs ? '<button type="button" class="btn btn-danger btn-sm" data-del-pk="' + esc(k.id) + '">' + t('吊销', 'Revoke') + '</button>' : '') + '</td></tr>';
-    }).join('');
+    var hostOrigin = window.location.origin;
+    var deepLink = 'rokbot-local://connect?url=' + encodeURIComponent(hostOrigin);
 
     var devRows = (state.devices || []).map(function (d) {
       var active = !d.revokedAtMs;
-      return '<tr><td><strong>' + esc(d.deviceName) + '</strong></td><td><span class="badge">' + esc(d.platform) + '</span></td><td>' + esc(d.clientKind) + '</td><td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td><td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td><td>' + (active ? '<button type="button" class="btn btn-danger btn-sm" data-revoke-dev="' + esc(d.id) + '">' + t('吊销', 'Revoke') + '</button>' : '') + '</td></tr>';
+      return '<tr><td><strong>' + esc(d.deviceName) + '</strong></td><td><span class="badge">' + esc(d.platform) + '</span></td><td>' + esc(d.clientKind) + '</td><td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td><td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td><td>' + (active ? '<button type="button" class="btn btn-danger btn-sm" data-revoke-dev="' + esc(d.id) + '">' + t('撤销会话', 'Revoke Session') + '</button>' : '') + '</td></tr>';
     }).join('');
 
     return (
       '<section data-page="devices">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('设备与配对', 'Devices & Pairing') + '</h1><p class="page-sub">' + t('生成 5 分钟一次性 6 位配对码与扫码深度链接，管理已绑定终端', 'Generate 5-min one-time 6-digit pairing codes, QR links & manage paired devices') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('设备与会话', 'Devices & Sessions') + '</h1><p class="page-sub">' + t('查看客户端连接地址，并管理所有已登录设备与活跃会话', 'Share client host address and manage logged-in devices & active sessions') + '</p></div>' +
       '</div>' +
 
       '<div class="card" style="margin-bottom:16px">' +
-      '<div class="row" style="justify-content:space-between;align-items:flex-start">' +
-      '<div style="flex:1;min-width:260px">' +
-      '<h2 style="margin:0 0 8px;font-size:16px">' + t('生成 6 位配对码', 'Generate 6-Digit Pairing Code') + '</h2>' +
-      '<p style="margin:0 0 14px;font-size:13px;color:var(--text-secondary)">' + t('适用于 iOS / Android / 桌面端 / Web 端快速安全绑定。有效期 5 分钟，使用一次后自动失效。', 'For fast pairing across iOS, Android, Desktop and Web clients. Valid for 5 minutes.') + '</p>' +
-      '<div class="row" style="margin-bottom:14px">' +
-      (userOpts ? '<select class="select" id="pairUserId" style="width:200px">' + userOpts + '</select>' : '') +
-      '<button type="button" class="btn" id="genPairingBtn">' + t('生成 6 位配对码', 'Generate 6-Digit Code') + '</button>' +
+      '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">' +
+      '<h2 style="margin:0;font-size:16px">' + t('客户端连接地址', 'Client Host Address') + '</h2>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="devGoUsersBtn">' + t('管理成员账号', 'Manage Users') + '</button>' +
       '</div>' +
-      (code
-        ? '<div class="row" style="margin-bottom:12px">' +
-          '<div class="otp-display"><span>' + esc(code) + '</span></div>' +
-          '<div>' +
-          '<div class="badge badge-info" id="pairCountdown">' + t('剩余 ', 'Expires in ') + mm + ':' + ss + '</div>' +
-          '<div style="margin-top:6px"><button type="button" class="btn btn-secondary btn-sm" id="copyCodeBtn">' + t('复制配对码', 'Copy Code') + '</button></div>' +
-          '</div>' +
-          '</div>' +
-          '<div class="row" style="gap:8px">' +
-          '<input class="input mono" style="flex:1;font-size:12px" readonly value="' + esc(deepLink) + '" id="pairDeepLinkInput" />' +
-          '<button type="button" class="btn btn-secondary btn-sm" id="copyDeepLinkBtn">' + t('复制链接', 'Copy Link') + '</button>' +
-          '</div>'
-        : '') +
+      '<p style="margin:0 0 14px;font-size:13px;color:var(--text-secondary)">' + t('客户端请使用管理员或成员账号密码登录', 'Clients should sign in with an admin or member username and password.') + '</p>' +
+      '<div class="field-group">' +
+      '<label class="field-label">' + t('Host 服务地址', 'Host URL') + '</label>' +
+      '<div class="row" style="gap:8px">' +
+      '<input class="input mono" style="flex:1;font-size:12.5px" readonly value="' + esc(hostOrigin) + '" id="clientHostUrlInput" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="copyHostUrlBtn">' + t('复制地址', 'Copy URL') + '</button>' +
       '</div>' +
-      (code ? '<div class="qr-box" id="pairQrBox">' + RokBotSvg.qrSvg(deepLink, 156) + '</div>' : '') +
+      '</div>' +
+      '<div class="field-group" style="margin-bottom:0">' +
+      '<label class="field-label">' + t('客户端唤起链接', 'Client Deep Link') + '</label>' +
+      '<div class="row" style="gap:8px">' +
+      '<input class="input mono" style="flex:1;font-size:12.5px" readonly value="' + esc(deepLink) + '" id="clientDeepLinkInput" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="copyDeepLinkBtn">' + t('复制链接', 'Copy Link') + '</button>' +
+      '</div>' +
       '</div>' +
       '</div>' +
 
-      '<div class="section-head"><span class="section-title">' + t('当前配对密钥', 'Active Pairing Keys') + '</span></div>' +
-      '<div class="card-flush table-wrap" style="margin-bottom:16px"><table><thead><tr><th>ID</th><th>' + t('状态', 'Status') + '</th><th>' + t('过期时间', 'Expires') + '</th><th></th></tr></thead><tbody>' + (keyRows || '<tr><td colspan="4" style="color:var(--text-muted)">' + t('暂无配对密钥', 'No pairing keys') + '</td></tr>') + '</tbody></table></div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('已配对设备', 'Paired Devices') + '</span></div>' +
-      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无已配对设备', 'No paired devices') + '</td></tr>') + '</tbody></table></div>' +
+      '<div class="section-head"><span class="section-title">' + t('已登录设备与会话', 'Logged-in Devices & Sessions') + '</span></div>' +
+      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无已登录设备', 'No logged-in devices') + '</td></tr>') + '</tbody></table></div>' +
       '</section>'
     );
   }
@@ -1476,11 +1443,6 @@ export const ADMIN_SCRIPTS = `
 
   /* ========================== PAGE EVENT BINDINGS ========================== */
   function bindPageEvents() {
-    if (state.countdownTimer) {
-      clearInterval(state.countdownTimer);
-      state.countdownTimer = null;
-    }
-
     if (state.page === 'overview') {
       var rBtns = document.querySelectorAll('[data-ov-range]');
       for (var i = 0; i < rBtns.length; i++) {
@@ -1496,23 +1458,17 @@ export const ADMIN_SCRIPTS = `
           render();
         };
       }
-      var ovGen = document.getElementById('ovGenCodeBtn');
-      if (ovGen) ovGen.onclick = async function () {
-        try {
-          var r = await api('/pairing-keys', { method: 'POST', body: '{}' });
-          state.latestCode = r.code;
-          state.latestCodeExpiresAtMs = r.expiresAtMs || (Date.now() + 300000);
-          var box = document.getElementById('ovQuickCode');
-          if (box) {
-            box.classList.remove('hidden');
-            box.innerHTML = '<div class="otp-display" style="font-size:22px;padding:8px 16px">' + esc(r.code) + '</div>';
-          }
-          toast(t('配对码已生成: ', 'Pairing code: ') + r.code, 'success');
-        } catch (e) { toast(e.message, 'danger'); }
+      var goUsers = document.getElementById('ovGoUsersBtn');
+      if (goUsers) goUsers.onclick = function () {
+        state.page = 'users';
+        try { localStorage.setItem(NAV_KEY, 'users'); } catch (e) {}
+        render();
+        loadPageData('users');
       };
       var goDev = document.getElementById('ovGoDevices');
       if (goDev) goDev.onclick = function () {
         state.page = 'devices';
+        try { localStorage.setItem(NAV_KEY, 'devices'); } catch (e) {}
         render();
         loadPageData('devices');
       };
@@ -2075,53 +2031,31 @@ export const ADMIN_SCRIPTS = `
   }
 
   function bindDevicesEvents() {
-    if (state.latestCode && state.latestCodeExpiresAtMs > Date.now()) {
-      state.countdownTimer = setInterval(function () {
-        var el = document.getElementById('pairCountdown');
-        if (!el) return;
-        var sec = Math.max(0, Math.floor((state.latestCodeExpiresAtMs - Date.now()) / 1000));
-        var mm = String(Math.floor(sec / 60)).padStart(2, '0');
-        var ss = String(sec % 60).padStart(2, '0');
-        el.textContent = t('剩余 ', 'Expires in ') + mm + ':' + ss;
-        if (sec <= 0) clearInterval(state.countdownTimer);
-      }, 1000);
-    }
-
-    var genBtn = document.getElementById('genPairingBtn');
-    if (genBtn) genBtn.onclick = async function () {
-      var uEl = document.getElementById('pairUserId');
-      var body = uEl && uEl.value ? JSON.stringify({ userId: uEl.value }) : '{}';
-      try {
-        var r = await api('/pairing-keys', { method: 'POST', body: body });
-        state.latestCode = r.code;
-        state.latestCodeExpiresAtMs = r.expiresAtMs || (Date.now() + 300000);
-        await loadDevices();
-        render();
-      } catch (e) { toast(e.message, 'danger'); }
-    };
-
-    var cpCode = document.getElementById('copyCodeBtn');
-    if (cpCode) cpCode.onclick = function () { copyText(state.latestCode || ''); };
-
-    var cpLink = document.getElementById('copyDeepLinkBtn');
-    if (cpLink) cpLink.onclick = function () {
-      var inp = document.getElementById('pairDeepLinkInput');
+    var cpHost = document.getElementById('copyHostUrlBtn');
+    if (cpHost) cpHost.onclick = function () {
+      var inp = document.getElementById('clientHostUrlInput');
       if (inp) copyText(inp.value);
     };
 
-    var delPks = document.querySelectorAll('[data-del-pk]');
-    for (var i = 0; i < delPks.length; i++) {
-      delPks[i].onclick = async function () {
-        await api('/pairing-keys/' + encodeURIComponent(this.getAttribute('data-del-pk')), { method: 'DELETE' });
-        await loadDevices();
-        render();
-      };
-    }
+    var cpLink = document.getElementById('copyDeepLinkBtn');
+    if (cpLink) cpLink.onclick = function () {
+      var inp = document.getElementById('clientDeepLinkInput');
+      if (inp) copyText(inp.value);
+    };
+
+    var goUsers = document.getElementById('devGoUsersBtn');
+    if (goUsers) goUsers.onclick = function () {
+      state.page = 'users';
+      try { localStorage.setItem(NAV_KEY, 'users'); } catch (e) {}
+      render();
+      loadPageData('users');
+    };
 
     var revDevs = document.querySelectorAll('[data-revoke-dev]');
     for (var j = 0; j < revDevs.length; j++) {
       revDevs[j].onclick = async function () {
         await api('/devices/' + encodeURIComponent(this.getAttribute('data-revoke-dev')) + '/revoke', { method: 'POST' });
+        toast(t('会话已撤销', 'Session revoked'), 'success');
         await loadDevices();
         render();
       };

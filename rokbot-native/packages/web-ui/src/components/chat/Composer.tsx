@@ -344,7 +344,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           className="mb-2 flex items-center gap-2 h-8"
         >
           <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
-          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar">
             {suggestionsLoading && suggestions.length === 0 ? (
               [1, 2, 3].map((k) => (
                 <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />

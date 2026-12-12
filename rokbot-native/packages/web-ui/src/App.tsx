@@ -20,6 +20,7 @@ export const App: React.FC = () => {
   const openConnectors = useUiStore((s) => s.openConnectors);
   const openSettings = useUiStore((s) => s.openSettings);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
+  const setPendingConnectLink = useUiStore((s) => s.setPendingConnectLink);
 
   useEffect(() => {
     void initSession().then((acc) => {
@@ -49,14 +50,16 @@ export const App: React.FC = () => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
 
-    const unsubDeep = bridge.navigation.onDeepLink((link) => {
+    const handleDeepLink = (link: Parameters<Parameters<typeof bridge.navigation.onDeepLink>[0]>[0]) => {
       if (link.kind === 'connect') {
         if (link.theme) setAppearance(link.theme);
+        setPendingConnectLink(link);
         if (link.auto && link.code) {
           void useSessionStore
             .getState()
             .pair({ gatewayUrl: link.url, pairingKey: link.code })
             .then(async () => {
+              setPendingConnectLink(null);
               await Promise.all([
                 useSessionStore.getState().refreshHostContext(),
                 useRosterStore.getState().loadAgents(),
@@ -70,7 +73,16 @@ export const App: React.FC = () => {
         } else {
           setRoute('login');
         }
+      } else if (link.kind === 'agent') {
+        useRosterStore.getState().selectAgent(link.agentId);
+      } else if (link.kind === 'settings') {
+        openSettings('account');
       }
+    };
+
+    const unsubDeep = bridge.navigation.onDeepLink(handleDeepLink);
+    void bridge.navigation.consumePendingDeepLink?.().then((pending) => {
+      if (pending) handleDeepLink(pending);
     });
 
     let unsubCua: (() => void) | undefined;
@@ -83,7 +95,7 @@ export const App: React.FC = () => {
       unsubDeep();
       unsubCua?.();
     };
-  }, [openConnectors, openSettings, setAppearance, setCuaStatus, setRoute]);
+  }, [openConnectors, openSettings, setAppearance, setCuaStatus, setPendingConnectLink, setRoute]);
 
   useEffect(() => {
     const syncFromUrl = () => {

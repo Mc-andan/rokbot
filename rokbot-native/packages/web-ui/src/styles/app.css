@@ -306,11 +306,13 @@ body,
   animation: rok-anchor-pulse 1.2s ease-out;
 }
 
-/* Hide scrollbars cleanly where horizontal tab bars scroll */
-.rok-no-scrollbar {
+/* Hide scrollbars cleanly where horizontal tab bars or suggestion chips scroll */
+.rok-no-scrollbar,
+.no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-.rok-no-scrollbar::-webkit-scrollbar {
+.rok-no-scrollbar::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
   display: none;
 }

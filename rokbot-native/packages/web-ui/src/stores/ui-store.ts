@@ -64,6 +64,14 @@ interface UiState {
   connectorsOpen: boolean;
   connectorsTab: ConnectorsTab;
   cuaStatus: CuaDriverSnapshot | null;
+  pendingConnectLink: {
+    url: string;
+    code?: string;
+    token?: string;
+    auto?: boolean;
+    tab?: string;
+    theme?: 'light' | 'dark';
+  } | null;
   newBotOpen: boolean;
   newGroupOpen: boolean;
   searchOpen: boolean;
@@ -84,6 +92,7 @@ interface UiState {
   openConnectors: (tab?: ConnectorsTab) => void;
   closeConnectors: () => void;
   setCuaStatus: (status: CuaDriverSnapshot | null) => void;
+  setPendingConnectLink: (link: UiState['pendingConnectLink']) => void;
   setNewBotOpen: (open: boolean) => void;
   setNewGroupOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
@@ -107,6 +116,7 @@ export const useUiStore = create<UiState>((set) => ({
   connectorsOpen: false,
   connectorsTab: 'catalog',
   cuaStatus: null,
+  pendingConnectLink: null,
   newBotOpen: false,
   newGroupOpen: false,
   searchOpen: false,
@@ -127,6 +137,7 @@ export const useUiStore = create<UiState>((set) => ({
   openConnectors: (tab = 'catalog') => set({ connectorsOpen: true, connectorsTab: tab }),
   closeConnectors: () => set({ connectorsOpen: false }),
   setCuaStatus: (cuaStatus) => set({ cuaStatus }),
+  setPendingConnectLink: (pendingConnectLink) => set({ pendingConnectLink }),
   setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
   setNewGroupOpen: (newGroupOpen) => set({ newGroupOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),

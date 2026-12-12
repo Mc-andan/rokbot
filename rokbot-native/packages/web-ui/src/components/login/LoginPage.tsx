@@ -41,6 +41,8 @@ export const LoginPage: React.FC = () => {
   const switchAccount = useSessionStore((s) => s.switchAccount);
   const removeAccount = useSessionStore((s) => s.removeAccount);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
+  const pendingConnectLink = useUiStore((s) => s.pendingConnectLink);
+  const setPendingConnectLink = useUiStore((s) => s.setPendingConnectLink);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
@@ -88,6 +90,23 @@ export const LoginPage: React.FC = () => {
     },
     [lang, pair, refreshHostContext],
   );
+
+  // Apply pending desktop deep-link stored by App.tsx on cold start
+  useEffect(() => {
+    if (!pendingConnectLink) return;
+    if (pendingConnectLink.theme) setAppearance(pendingConnectLink.theme);
+    setHostUrl(pendingConnectLink.url);
+    if (pendingConnectLink.code) {
+      const clean = normalizePairingCode(pendingConnectLink.code).slice(0, 6);
+      setAuthMode('code');
+      setPairingCode(clean);
+      if (pendingConnectLink.auto && !autoPairedRef.current) {
+        autoPairedRef.current = true;
+        void runPairWithCode(pendingConnectLink.url, clean);
+      }
+    }
+    setPendingConnectLink(null);
+  }, [pendingConnectLink, runPairWithCode, setAppearance, setPendingConnectLink]);
 
   // Parse `?connect=` or `?url=...&code=...` on mount + handle desktop deep-link
   useEffect(() => {

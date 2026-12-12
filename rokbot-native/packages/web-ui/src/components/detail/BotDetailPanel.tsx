@@ -288,8 +288,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         )}
       </div>
 
-      {/* Horizontal segmented tabs — scroll cleanly with ZERO clipping */}
-      <div className="px-3 py-2 border-b border-[var(--rok-border-subtle)] flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar shrink-0">
+      {/* Horizontal segmented tabs — cleanly wrapped so ZERO tab icons clip at 340px */}
+      <div className="px-3 py-2 border-b border-[var(--rok-border-subtle)] flex flex-wrap items-center gap-1.5 shrink-0">
         {tabs.map((t) => {
           const active = normalizedTab === t.id;
           return (
@@ -298,7 +298,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               type="button"
               data-testid={`detail-tab-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`h-7 px-2.5 rounded-full text-[12px] font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition ${
+              className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition ${
                 active
                   ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                   : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
@@ -374,7 +374,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     {bi('流体光球 · 官方默认', 'Fluid Orb Default', lang)}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {BOT_AVATAR_STYLES.map((st) => {
                     const selected = currentAvatarStyle === st.id;
                     return (
@@ -384,10 +384,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         data-testid={`avatar-style-${st.id}`}
                         onClick={() => void handleStyleChange(st.id)}
                         title={lang === 'zh' ? `${st.nameZh} · ${st.subtitleZh}` : `${st.nameEn} · ${st.subtitleEn}`}
-                        className={`p-1.5 rounded-[12px] flex flex-col items-center gap-1 transition cursor-pointer border ${
+                        className={`px-1.5 py-2 rounded-[12px] flex flex-col items-center gap-1 transition cursor-pointer border ${
                           selected
-                            ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8'
-                            : 'border-transparent hover:bg-[var(--rok-bg-surface-2)]'
+                            ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/10'
+                            : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 hover:bg-[var(--rok-bg-surface-2)]'
                         }`}
                       >
                         <RokBotLivingAvatar
@@ -395,9 +395,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           name={agent.name}
                           avatarStyle={st.id}
                           avatarColor={st.accent}
-                          size={32}
+                          size={34}
                         />
-                        <span className="text-[10px] font-medium truncate w-full text-center">
+                        <span className="text-[11px] font-semibold whitespace-nowrap text-center leading-tight">
                           {lang === 'zh' ? st.nameZh : st.nameEn}
                         </span>
                       </button>

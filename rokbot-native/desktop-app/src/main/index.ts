@@ -316,6 +316,12 @@ async function main(): Promise<void> {
   );
 
   // Wire IPC handlers before creating the window.
+  ipcMain.handle(IPC.NAV_CONSUME_DEEP_LINK, () => {
+    const link = pendingDeepLink;
+    pendingDeepLink = null;
+    return link;
+  });
+
   ipcMain.handle(IPC.APP_INFO, () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -629,10 +635,6 @@ async function main(): Promise<void> {
   mainWindow.once('ready-to-show', () => {
     if (!isHeadlessSmoke) {
       mainWindow?.show();
-    }
-    if (pendingDeepLink && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, pendingDeepLink);
-      pendingDeepLink = null;
     }
     if (isHeadlessSmoke) {
       // Allow preload + window load to verify cleanly, then exit 0.

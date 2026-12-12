@@ -191,46 +191,69 @@ const LivingStyleSvg: React.FC<{
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
       <defs>
-        <radialGradient id={`${uid}-orb-bg`} cx="35%" cy="28%" r="72%">
-          <stop offset="0%" stopColor={altColor} />
-          <stop offset="55%" stopColor={baseColor} />
-          <stop offset="100%" stopColor="#0F172A" stopOpacity="0.85" />
+        <radialGradient id={`${uid}-orb-halo`} cx="50%" cy="50%" r="50%">
+          <stop offset="65%" stopColor={altColor} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={altColor} stopOpacity="0" />
         </radialGradient>
-        <radialGradient id={`${uid}-orb-sheen`} cx="32%" cy="24%" r="48%">
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.52" />
+        <radialGradient id={`${uid}-orb-bg`} cx="36%" cy="28%" r="74%">
+          <stop offset="0%" stopColor="#E0F2FE" />
+          <stop offset="28%" stopColor={altColor} />
+          <stop offset="72%" stopColor={baseColor} />
+          <stop offset="100%" stopColor="#0B1220" />
+        </radialGradient>
+        <radialGradient id={`${uid}-orb-core`} cx="60%" cy="65%" r="55%">
+          <stop offset="0%" stopColor="#22D3EE" stopOpacity="0.58" />
+          <stop offset="100%" stopColor={baseColor} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}-orb-sheen`} cx="30%" cy="22%" r="44%">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.68" />
+          <stop offset="65%" stopColor="#FFFFFF" stopOpacity="0.14" />
           <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
         </radialGradient>
       </defs>
 
-      {/* Breathing organic sphere */}
-      <circle
-        cx="32"
-        cy="32"
-        r="27"
-        fill={`url(#${uid}-orb-bg)`}
-        className={thinking ? 'rok-living-breathe' : undefined}
-      />
-      <circle cx="32" cy="32" r="27" fill={`url(#${uid}-orb-sheen)`} />
+      {/* Soft outer atmospheric halo */}
+      <circle cx="32" cy="32" r="31" fill={`url(#${uid}-orb-halo)`} />
 
-      {/* Subtle orbital ring + particle */}
+      {/* Breathing organic sphere */}
+      <g className={thinking ? 'rok-living-breathe' : undefined}>
+        <circle
+          cx="32"
+          cy="32"
+          r="26.5"
+          fill={`url(#${uid}-orb-bg)`}
+          stroke="rgba(255,255,255,0.22)"
+          strokeWidth="1"
+        />
+        <circle cx="32" cy="32" r="26" fill={`url(#${uid}-orb-core)`} />
+        <ellipse cx="24" cy="19" rx="12" ry="7.5" transform="rotate(-18 24 19)" fill={`url(#${uid}-orb-sheen)`} />
+        <path
+          d="M14 39C18 48 27 53 38 51"
+          stroke="rgba(255,255,255,0.24)"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </g>
+
+      {/* Subtle orbital ring + glowing satellite particle */}
       <g className={thinking ? 'rok-living-orbit-fast' : 'rok-living-orbit'}>
         <circle
           cx="32"
           cy="32"
           r="29.5"
           stroke="#FFFFFF"
-          strokeOpacity="0.22"
-          strokeWidth="1"
-          strokeDasharray="16 170"
+          strokeOpacity="0.28"
+          strokeWidth="1.1"
+          strokeDasharray="18 168"
           strokeLinecap="round"
         />
-        <circle cx="57" cy="16" r="2.4" fill="#FFFFFF" fillOpacity="0.9" />
+        <circle cx="56.5" cy="15.5" r="2.7" fill="#FFFFFF" fillOpacity="0.95" />
       </g>
 
       {/* Signature RokBot tilted pill eyes */}
       <g transform="rotate(-10 32 32)">
-        <rect x="22" y="24.5" width="5.8" height="13.5" rx="2.9" fill="#FFFFFF" />
-        <rect x="35.6" y="24.5" width="5.8" height="13.5" rx="2.9" fill="#FFFFFF" />
+        <rect x="21.5" y="24.2" width="6" height="13.8" rx="3" fill="#FFFFFF" />
+        <rect x="35.5" y="24.2" width="6" height="13.8" rx="3" fill="#FFFFFF" />
       </g>
     </svg>
   );

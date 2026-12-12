@@ -174,6 +174,7 @@ const bridge: RokBotDesktopBridge = {
 
   navigation: {
     onDeepLink: (cb) => addListener(deepLinkListeners, cb),
+    consumePendingDeepLink: () => ipcRenderer.invoke(IPC.NAV_CONSUME_DEEP_LINK),
     onMenuCommand: (cb) => addListener(menuListeners, cb),
   },
 

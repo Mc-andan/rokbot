@@ -415,6 +415,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('connectors-modal')).toBeInTheDocument();
     expect(screen.getByTestId('connectors-cua-card')).toBeInTheDocument();
     expect(screen.getByTestId('cua-driver-switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('cua-browser-runtime-badge')).toBeInTheDocument();
     expect(screen.getByTestId('connector-card-mcp-filesystem')).toBeInTheDocument();
     expect(screen.getByTestId('connector-cat-office')).toBeInTheDocument();
 

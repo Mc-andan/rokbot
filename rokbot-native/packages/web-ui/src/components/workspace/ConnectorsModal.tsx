@@ -544,36 +544,50 @@ export const ConnectorsModal: React.FC = () => {
               {/* Permission badges + Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                  <button
-                    type="button"
-                    onClick={() => void bridge?.cua?.openPermissionSettings('screenRecording')}
-                    className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
-                      cuaStatus?.permissions.screenRecording === 'granted'
-                        ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
-                        : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>
-                      {bi('屏幕录制', 'Screen Recording', lang)}:{' '}
-                      {cuaStatus?.permissions.screenRecording ?? 'granted'}
+                  {bridge?.cua ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void bridge.cua!.openPermissionSettings('screenRecording')}
+                        className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                          cuaStatus?.permissions.screenRecording === 'granted'
+                            ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                            : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>
+                          {bi('屏幕录制', 'Screen Recording', lang)}:{' '}
+                          {cuaStatus?.permissions.screenRecording ?? 'not-determined'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void bridge.cua!.openPermissionSettings('accessibility')}
+                        className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                          cuaStatus?.permissions.accessibility === 'granted'
+                            ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                            : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                        }`}
+                      >
+                        <Shield className="w-3.5 h-3.5" />
+                        <span>
+                          {bi('辅助功能', 'Accessibility', lang)}:{' '}
+                          {cuaStatus?.permissions.accessibility ?? 'not-determined'}
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <span
+                      data-testid="cua-browser-runtime-badge"
+                      className="px-2.5 py-1 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] flex items-center gap-1.5"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>
+                        {bi('桌面客户端运行时检测 · 支持 Relay 调度', 'Detected in Desktop runtime · Relay supported', lang)}
+                      </span>
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void bridge?.cua?.openPermissionSettings('accessibility')}
-                    className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
-                      cuaStatus?.permissions.accessibility === 'granted'
-                        ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
-                        : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
-                    }`}
-                  >
-                    <Shield className="w-3.5 h-3.5" />
-                    <span>
-                      {bi('辅助功能', 'Accessibility', lang)}:{' '}
-                      {cuaStatus?.permissions.accessibility ?? 'granted'}
-                    </span>
-                  </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

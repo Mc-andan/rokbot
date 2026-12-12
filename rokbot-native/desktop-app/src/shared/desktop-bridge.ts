@@ -250,6 +250,7 @@ export interface RokBotDesktopBridge {
 
   navigation: {
     onDeepLink(cb: (l: DesktopDeepLink) => void): Unsub;
+    consumePendingDeepLink?(): Promise<DesktopDeepLink | null>;
     onMenuCommand(cb: (c: DesktopMenuCommand) => void): Unsub;
   };
 

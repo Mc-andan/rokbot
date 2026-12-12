@@ -35,6 +35,7 @@ export const IPC = {
   WINDOW_FOCUS_CHANGED: 'rokbot:window:focus-changed',
 
   NAV_DEEP_LINK: 'rokbot:nav:deep-link',
+  NAV_CONSUME_DEEP_LINK: 'rokbot:nav:consume-deep-link',
   NAV_MENU_COMMAND: 'rokbot:nav:menu-command',
 
   FILES_SAVE: 'rokbot:files:save',

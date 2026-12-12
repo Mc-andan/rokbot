@@ -1,0 +1,267 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentSummary, ModelRoutingConfig, UsageReportResponse } from '@rokbot/protocol';
+import { GOLDEN_MODEL_ROUTING, GOLDEN_USAGE_REPORT } from '@rokbot/protocol/fixtures';
+import { Composer } from '@/components/chat/Composer';
+import { TranscriptEntryCard } from '@/components/chat/TranscriptEntryCard';
+import { LoginPage } from '@/components/login/LoginPage';
+import { SettingsModal } from '@/components/settings/SettingsModal';
+import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
+import { Sidebar } from '@/components/workspace/Sidebar';
+import { useChatStore } from '@/stores/chat-store';
+import { useRosterStore } from '@/stores/roster-store';
+import { useSessionStore } from '@/stores/session-store';
+import { useUiStore } from '@/stores/ui-store';
+import { api } from '@/transport';
+
+function makeAgent(id: string, name: string, patch: Partial<AgentSummary> = {}): AgentSummary {
+  return {
+    id,
+    name,
+    title: 'Assistant',
+    description: '',
+    role: 'assistant',
+    createdAtMs: 1000,
+    updatedAtMs: 1000,
+    isActive: false,
+    isRunning: false,
+    isComposingMessage: false,
+    lastEntry: { kind: 'text', text: 'Latest reply' },
+    lastMessageId: null,
+    lastMessagePreview: 'Latest reply',
+    lastMessagePreviewSource: null,
+    lastMessageAuthorId: null,
+    newestEntryId: null,
+    hasUnread: false,
+    unreadCount: 0,
+    lastViewedAt: 0,
+    lastActivityAt: 1000,
+    awaitingUserResponse: null,
+    notificationsEnabled: false,
+    notifyOnUpdatesEnabled: true,
+    isHiddenFromSidebar: false,
+    origin: 'user',
+    isGroup: false,
+    memberIds: [],
+    ...patch,
+  };
+}
+
+describe('UI components', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useSessionStore.setState({
+      initialized: true,
+      authenticated: false,
+      accounts: [],
+      lang: 'zh',
+      appearance: 'light',
+      hostSettings: { pinnedAgentIds: [], sidebarSections: [], notifications: { isEnabled: false } },
+    });
+  });
+
+  it('renders LoginPage with theme toggle, mode toggle, and pairing code normalization', async () => {
+    const pairSpy = vi.fn().mockResolvedValue({
+      id: 'h1',
+      gatewayUrl: 'http://127.0.0.1:18081',
+      deviceId: 'd1',
+      label: 'Host',
+      pairedAt: 1,
+    });
+    useSessionStore.setState({ pair: pairSpy });
+
+    render(<LoginPage />);
+    expect(screen.getByTestId('login-page')).toBeInTheDocument();
+
+    const codeInput = screen.getByTestId('login-code-input');
+    await userEvent.type(codeInput, 'hn-jd 3d');
+    expect((codeInput as HTMLInputElement).value).toBe('HNJD3D');
+
+    await userEvent.click(screen.getByTestId('login-mode-password'));
+    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
+    expect(screen.getByTestId('login-username-input')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('login-theme-btn'));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  });
+
+  it('renders Sidebar 4 collapsible groups and enforces max 6 bots in NewGroupDialog', async () => {
+    const bots = Array.from({ length: 7 }, (_, i) =>
+      makeAgent(`bot-${i + 1}`, `Bot ${i + 1}`, {
+        pendingAction: i === 0 ? { kind: 'approval', since: 1, entryId: 'e1' } : undefined,
+        isRunning: i === 1,
+        hasUnread: i === 2,
+      }),
+    );
+
+    useRosterStore.setState({
+      agents: bots,
+      selectedAgentId: 'bot-1',
+      collapsedSections: { pending: false, running: false, unread: false, read: false, custom: {} },
+      draftPreviews: { 'bot-4': 'unsent note' },
+    });
+    useUiStore.setState({ newGroupOpen: true });
+
+    render(
+      <>
+        <Sidebar />
+        <NewGroupDialog />
+      </>,
+    );
+
+    expect(screen.getByTestId('sidebar-group-pending')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-group-running')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-group-unread')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-group-read')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-unread-dot-bot-3')).toBeInTheDocument();
+
+    // Collapse read section -> shows count badge
+    await userEvent.click(screen.getByTestId('sidebar-group-toggle-read'));
+    expect(screen.getByTestId('sidebar-group-toggle-read')).toHaveTextContent('已读 · 4');
+
+    // Try selecting 7 bots in NewGroupDialog -> capped at 6/6
+    for (let i = 1; i <= 7; i += 1) {
+      await userEvent.click(screen.getByTestId(`new-group-member-bot-${i}`));
+    }
+    expect(screen.getByTestId('new-group-count')).toHaveTextContent('6/6');
+  });
+
+  it('renders approval card with countdown + actions and handles resolveApproval', async () => {
+    const resolveSpy = vi.spyOn(useChatStore.getState(), 'resolveApproval').mockResolvedValue();
+
+    render(
+      <TranscriptEntryCard
+        agentId="bot-1"
+        allEntries={[]}
+        allImages={[]}
+        showAuthorHeader={false}
+        onOpenToolDrawer={() => {}}
+        item={{
+          kind: 'entry',
+          entry: {
+            id: 'apr-1',
+            kind: 'approval',
+            requestId: 'req-1',
+            approvalType: 'auto-review-approval',
+            status: 'pending',
+            title: 'Your Desktop',
+            subtitle: 'Use your desktop',
+            command: 'git push origin main',
+            expiresAtMs: Date.now() + 125_000,
+            timestampMs: Date.now(),
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('approval-card-apr-1')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-countdown-apr-1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('approval-allow-apr-1'));
+    expect(resolveSpy).toHaveBeenCalledWith('bot-1', 'apr-1', 'auto-review-approval', 'allow-once');
+    resolveSpy.mockRestore();
+  });
+
+  it('renders Composer with suggestions, send<->stop switch, and @ / menus', async () => {
+    const sugSpy = vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      quickPhrases: [{ id: 'q1', text: '总结一下' }],
+      aiSuggestions: ['下一步怎么做？'],
+      frequentSuggestions: [],
+      completionCandidates: [],
+      learningEnabled: false,
+      localCompletionEnabled: false,
+      suggestions: ['总结一下'],
+      items: [],
+      source: 'model',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-1',
+      requestId: 'req-1',
+      historyId: 'hist-1',
+    });
+    const plugSpy = vi.spyOn(api, 'listPlugins').mockResolvedValue({
+      ok: true,
+      machines: [
+        {
+          machineId: 'm1',
+          hostname: 'local',
+          platform: 'darwin',
+          connected: true,
+          plugins: [{ id: 'github', name: 'GitHub', description: 'PRs', version: '1.0', enabled: true, running: true, hasUi: false }],
+        },
+      ],
+    });
+    const compSpy = vi.spyOn(api, 'getInlineCompletion').mockResolvedValue({
+      enabled: false,
+      text: '',
+      completion: '',
+      source: 'disabled',
+      cached: false,
+    });
+
+    const bot = makeAgent('bot-1', 'Coder', { isRunning: true });
+    useRosterStore.setState({ agents: [bot, makeAgent('bot-2', 'Reviewer')] });
+
+    render(<Composer agent={bot} />);
+
+    // Running + empty -> Stop button visible
+    expect(screen.getByTestId('composer-stop-btn')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('总结一下')).toBeInTheDocument());
+
+    // Typing `@` shows mention menu
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '@Rev' } });
+    expect(screen.getByTestId('composer-mention-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('composer-send-btn')).toBeInTheDocument();
+
+    // Typing `/` shows plugin slash menu
+    fireEvent.change(input, { target: { value: '/git' } });
+    expect(screen.getByTestId('composer-slash-menu')).toBeInTheDocument();
+
+    sugSpy.mockRestore();
+    plugSpy.mockRestore();
+    compSpy.mockRestore();
+  });
+
+  it('renders SettingsModal with 6 scenario routes, usage SVG chart, and 5 sounds preview', async () => {
+    const modelCfg: ModelRoutingConfig = {
+      ...(GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig),
+    };
+    const modelSpy = vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: modelCfg,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    const usageSpy = vi
+      .spyOn(api, 'getUsageReport')
+      .mockResolvedValue(GOLDEN_USAGE_REPORT as UsageReportResponse);
+
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
+
+    render(<SettingsModal />);
+    await waitFor(() => expect(screen.getByTestId('models-scenario-routes')).toBeInTheDocument());
+    expect(screen.getByTestId('scenario-route-suggestions')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-compaction')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-memory')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-autoReview')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-subagent')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-automation')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('settings-nav-usage'));
+    await waitFor(() => expect(screen.getByTestId('usage-svg-chart')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByTestId('settings-nav-appearance'));
+    expect(screen.getByTestId('settings-sounds-list')).toBeInTheDocument();
+    expect(screen.getByTestId('sound-preview-ping-1-open-blip')).toBeInTheDocument();
+    expect(screen.getByTestId('sound-preview-ping-5-chime-b')).toBeInTheDocument();
+
+    modelSpy.mockRestore();
+    usageSpy.mockRestore();
+  });
+});

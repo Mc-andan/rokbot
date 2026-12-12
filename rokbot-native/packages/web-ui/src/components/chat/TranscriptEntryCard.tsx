@@ -1,0 +1,1174 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  KeyRound,
+  Loader2,
+  Monitor,
+  MoreHorizontal,
+  Reply,
+  ShieldAlert,
+  Sparkles,
+  SquareCheck,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+  Volume2,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import {
+  isEntryDeletable,
+  type ApprovalTranscriptEntry,
+  type FormTranscriptEntry,
+  type HandoffTranscriptEntry,
+  type SubagentTranscriptEntry,
+  type TolerantTranscriptEntry,
+  type ToolCallTranscriptEntry,
+  type ToolResultTranscriptEntry,
+} from '@rokbot/protocol';
+import { bi, formatExactClock } from '@/lib/i18n';
+import { useChatStore } from '@/stores/chat-store';
+import { useSessionStore } from '@/stores/session-store';
+import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
+import { api } from '@/transport';
+import { Avatar } from '@/components/common/Avatar';
+import { MarkdownContent } from './MarkdownContent';
+
+export interface ToolGroupItem {
+  kind: 'tool-group';
+  id: string;
+  timestampMs: number;
+  calls: Array<{ call: ToolCallTranscriptEntry; result?: ToolResultTranscriptEntry }>;
+}
+
+export type RenderRowItem =
+  | { kind: 'entry'; entry: TolerantTranscriptEntry }
+  | ToolGroupItem;
+
+interface EntryCardProps {
+  agentId: string;
+  item: RenderRowItem;
+  allEntries: TolerantTranscriptEntry[];
+  allImages: LightboxImageItem[];
+  showAuthorHeader: boolean;
+  onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
+  onJumpToEntry?: (entryId: string) => void;
+}
+
+const AttachmentImage: React.FC<{
+  path?: string;
+  src?: string;
+  name: string;
+  onClick: (resolvedSrc: string) => void;
+}> = ({ path, src, name, onClick }) => {
+  const [dataUrl, setDataUrl] = useState<string>(src ?? '');
+
+  useEffect(() => {
+    if (dataUrl || !path) return;
+    let cancelled = false;
+    void api
+      .readAttachmentImage(path)
+      .then((res) => {
+        if (!cancelled && res?.dataUrl) setDataUrl(res.dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setDataUrl(api.transport.assetUrl(path));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [path, dataUrl]);
+
+  if (!dataUrl) {
+    return (
+      <div className="w-40 h-32 rounded-[12px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
+        {name}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onClick(dataUrl)}
+      className="block rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in focus:outline-none"
+    >
+      <img src={dataUrl} alt={name} className="max-h-60 max-w-full object-cover block" />
+    </button>
+  );
+};
+
+const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }> = ({
+  agentId,
+  entry,
+}) => {
+  const lang = useSessionStore((s) => s.lang);
+  const resolveApproval = useChatStore((s) => s.resolveApproval);
+  const submitSecret = useChatStore((s) => s.submitSecret);
+  const pushToast = useUiStore((s) => s.pushToast);
+  const [now, setNow] = useState(() => Date.now());
+  const [busy, setBusy] = useState(false);
+  const [secretVal, setSecretVal] = useState('');
+
+  useEffect(() => {
+    if (entry.status !== 'pending' || !entry.expiresAtMs) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [entry.status, entry.expiresAtMs]);
+
+  const remainingSec =
+    entry.expiresAtMs && entry.status === 'pending'
+      ? Math.max(0, Math.ceil((entry.expiresAtMs - now) / 1000))
+      : null;
+
+  const isExpired = entry.status === 'expired' || (remainingSec !== null && remainingSec <= 0);
+
+  if (entry.status !== 'pending' || isExpired) {
+    const label =
+      entry.status === 'approved'
+        ? bi('已允许', 'Allowed', lang)
+        : entry.status === 'always-allowed'
+          ? bi('始终允许', 'Always allowed', lang)
+          : entry.status === 'denied'
+            ? bi('已拒绝', 'Denied', lang)
+            : bi('已过期', 'Expired', lang);
+    return (
+      <div
+        data-testid={`approval-card-${entry.id}`}
+        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)]"
+      >
+        <ShieldAlert className="w-4 h-4 text-[var(--rok-text-muted)]" />
+        <span className="font-medium">{entry.title || entry.approvalType}</span>
+        <span>·</span>
+        <span className="font-semibold">{label}</span>
+      </div>
+    );
+  }
+
+  const formatCountdown = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const handleDecision = async (decision: 'deny' | 'allow-once' | 'always') => {
+    setBusy(true);
+    try {
+      await resolveApproval(agentId, entry.id, entry.approvalType, decision);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!secretVal) return;
+    setBusy(true);
+    try {
+      await submitSecret(agentId, entry.id, secretVal);
+      setSecretVal('');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const categoryLabel =
+    entry.approvalType === 'local-tool-permission'
+      ? bi('本地工具', 'Local Tool', lang)
+      : entry.approvalType === 'connector-grant'
+        ? bi('连接器授权', 'Connector', lang)
+        : entry.approvalType === 'credential-request'
+          ? bi('凭据请求', 'Credential', lang)
+          : bi('电脑 / 安全审批', 'Computer', lang);
+
+  return (
+    <div
+      data-testid={`approval-card-${entry.id}`}
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-primary)]">
+          <span className="w-6 h-6 rounded-[7px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center">
+            {entry.approvalType === 'credential-request' ? (
+              <KeyRound className="w-3.5 h-3.5" />
+            ) : (
+              <Monitor className="w-3.5 h-3.5" />
+            )}
+          </span>
+          <span>{categoryLabel}</span>
+        </div>
+        {remainingSec !== null && (
+          <span
+            data-testid={`approval-countdown-${entry.id}`}
+            className="text-[12px] font-mono text-[var(--rok-warning)] flex items-center gap-1"
+          >
+            <Clock className="w-3 h-3" />
+            {formatCountdown(remainingSec)}
+          </span>
+        )}
+      </div>
+
+      <div>
+        <div className="text-[17px] font-bold text-[var(--rok-text-primary)]">
+          {entry.title || bi('需要你的确认', 'Approval required', lang)}
+        </div>
+        {(entry.subtitle || entry.reason) && (
+          <p className="text-[13.5px] text-[var(--rok-text-secondary)] mt-0.5">
+            {entry.subtitle || entry.reason}
+          </p>
+        )}
+      </div>
+
+      {(entry.detail || entry.command) && (
+        <pre className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono text-[var(--rok-success)] overflow-x-auto whitespace-pre-wrap break-all m-0">
+          {entry.detail || entry.command}
+        </pre>
+      )}
+
+      {entry.approvalType === 'credential-request' ? (
+        <form onSubmit={handleSecret} className="flex gap-2">
+          <input
+            type="password"
+            value={secretVal}
+            onChange={(e) => setSecretVal(e.target.value)}
+            placeholder={bi('输入凭据或密钥…', 'Enter secret…', lang)}
+            className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
+          />
+          <button
+            type="submit"
+            disabled={busy || !secretVal}
+            className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer"
+          >
+            {bi('提交', 'Submit', lang)}
+          </button>
+        </form>
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            data-testid={`approval-deny-${entry.id}`}
+            disabled={busy}
+            onClick={() => void handleDecision('deny')}
+            className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium hover:opacity-85 cursor-pointer"
+          >
+            {bi('拒绝', 'Deny', lang)}
+          </button>
+          <button
+            type="button"
+            data-testid={`approval-always-${entry.id}`}
+            disabled={busy}
+            onClick={() => void handleDecision('always')}
+            className="h-9 px-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13px] font-medium hover:opacity-85 cursor-pointer"
+          >
+            {bi('始终允许', 'Always allow', lang)}
+          </button>
+          <button
+            type="button"
+            data-testid={`approval-allow-${entry.id}`}
+            disabled={busy}
+            onClick={() => void handleDecision('allow-once')}
+            className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold hover:opacity-90 cursor-pointer"
+          >
+            {bi('允许一次', 'Allow once', lang)}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ agentId, entry }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const respondToWidget = useChatStore((s) => s.respondToWidget);
+  const dismissWidget = useChatStore((s) => s.dismissWidget);
+  const submitUserForm = useChatStore((s) => s.submitUserForm);
+  const dismissUserForm = useChatStore((s) => s.dismissUserForm);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    const init: Record<string, unknown> = {};
+    for (const f of entry.fields ?? []) {
+      if (f.defaultValue !== undefined) init[f.id] = f.defaultValue;
+    }
+    return init;
+  });
+  const [busy, setBusy] = useState(false);
+
+  if (entry.resolved) {
+    return (
+      <div
+        data-testid={`form-card-${entry.id}`}
+        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)]"
+      >
+        <CheckCircle2 className="w-4 h-4 text-[var(--rok-success)]" />
+        <span>{entry.title || entry.prompt || bi('已回答', 'Answered', lang)}</span>
+      </div>
+    );
+  }
+
+  const options = Array.isArray(entry.options) ? entry.options : [];
+
+  const handleWidgetOption = async (opt: unknown) => {
+    setBusy(true);
+    try {
+      const val =
+        opt && typeof opt === 'object' && 'value' in opt
+          ? (opt as { value: unknown }).value
+          : opt;
+      await respondToWidget(agentId, entry.id, val);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Submit failed', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await submitUserForm(agentId, entry.id, values);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Submit failed', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`form-card-${entry.id}`}
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
+    >
+      {entry.title && <div className="text-[16px] font-bold">{entry.title}</div>}
+      {entry.prompt && <div className="text-[14.5px] font-medium">{entry.prompt}</div>}
+      {entry.description && (
+        <p className="text-[13px] text-[var(--rok-text-secondary)]">{entry.description}</p>
+      )}
+
+      {options.length > 0 && (entry.fields?.length ?? 0) === 0 && (
+        <div className="space-y-2">
+          {options.map((opt, idx) => {
+            const label =
+              typeof opt === 'string'
+                ? opt
+                : ((opt as { label?: string; text?: string })?.label ??
+                  (opt as { text?: string })?.text ??
+                  JSON.stringify(opt));
+            return (
+              <button
+                key={idx}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleWidgetOption(opt)}
+                className="w-full py-2.5 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[14px] font-medium text-left transition cursor-pointer"
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {(entry.fields?.length ?? 0) > 0 && (
+        <form onSubmit={handleFormSubmit} className="space-y-3">
+          {entry.fields.map((field) => (
+            <div key={field.id}>
+              <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1">
+                {field.label}
+                {field.required ? ' *' : ''}
+              </label>
+              {field.type === 'textarea' ? (
+                <textarea
+                  rows={3}
+                  required={field.required}
+                  placeholder={field.placeholder}
+                  value={String(values[field.id] ?? '')}
+                  onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
+                  className="w-full p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
+                />
+              ) : field.type === 'select' ? (
+                <select
+                  required={field.required}
+                  value={String(values[field.id] ?? '')}
+                  onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
+                >
+                  <option value="">{bi('请选择', 'Select…', lang)}</option>
+                  {(field.options ?? []).map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : field.type === 'boolean' ? (
+                <label className="flex items-center gap-2 text-[14px]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(values[field.id])}
+                    onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.checked }))}
+                  />
+                  <span>{field.placeholder || bi('启用', 'Yes', lang)}</span>
+                </label>
+              ) : (
+                <input
+                  type={
+                    field.type === 'secret'
+                      ? 'password'
+                      : field.type === 'number'
+                        ? 'number'
+                        : 'text'
+                  }
+                  required={field.required}
+                  placeholder={field.placeholder}
+                  value={String(values[field.id] ?? '')}
+                  onChange={(e) =>
+                    setValues((v) => ({
+                      ...v,
+                      [field.id]: field.type === 'number' ? Number(e.target.value) : e.target.value,
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
+                />
+              )}
+            </div>
+          ))}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void dismissUserForm(agentId, entry.id)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium"
+            >
+              {bi('忽略', 'Dismiss', lang)}
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold cursor-pointer"
+            >
+              {bi('提交', 'Submit', lang)}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {options.length > 0 && (entry.fields?.length ?? 0) === 0 && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void dismissWidget(agentId, entry.id)}
+            className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]"
+          >
+            {bi('忽略此问题', 'Dismiss', lang)}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
+  agentId,
+  item,
+  allEntries,
+  allImages,
+  showAuthorHeader,
+  onOpenToolDrawer,
+  onJumpToEntry,
+}) => {
+  const lang = useSessionStore((s) => s.lang);
+  const hostSettings = useSessionStore((s) => s.hostSettings);
+  const multiSelectMode = useChatStore((s) => s.multiSelectMode);
+  const selectedEntryIds = useChatStore((s) => s.selectedEntryIds);
+  const toggleSelectEntry = useChatStore((s) => s.toggleSelectEntry);
+  const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
+  const setQuote = useChatStore((s) => s.setQuote);
+  const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
+  const openLightbox = useUiStore((s) => s.openLightbox);
+  const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
+  const setMobileView = useUiStore((s) => s.setMobileView);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [subagentOpen, setSubagentOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+
+  const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
+
+  if (item.kind === 'tool-group') {
+    const runningCount = item.calls.filter(
+      (c) => !c.result && (c.call.status === 'running' || c.call.status === 'pending' || !c.call.status),
+    ).length;
+    const errorCount = item.calls.filter(
+      (c) => c.result?.isError || c.call.status === 'error' || c.call.status === 'failed',
+    ).length;
+
+    return (
+      <div
+        data-testid={`tool-group-${item.id}`}
+        className={`my-1.5 ${multiSelectMode ? 'opacity-50' : ''}`}
+      >
+        <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setToolsExpanded((v) => !v)}
+            className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
+          >
+            {runningCount > 0 ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+            ) : errorCount > 0 ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-[var(--rok-danger)]" />
+            ) : (
+              <Wrench className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
+            )}
+            <span>
+              {item.calls.length === 1
+                ? item.calls[0]!.call.name ?? item.calls[0]!.call.toolName ?? 'Tool'
+                : bi(`${item.calls.length} 次工具调用`, `${item.calls.length} tool calls`, lang)}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${
+                toolsExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {toolsExpanded && (
+            <div className="border-t border-[var(--rok-border)] divide-y divide-[var(--rok-border)]">
+              {item.calls.map(({ call, result }) => {
+                const name = call.name ?? call.toolName ?? call.title ?? 'tool';
+                const hasErr = result?.isError || call.status === 'error';
+                const isRun = !result && (call.status === 'running' || call.status === 'pending');
+                return (
+                  <button
+                    key={call.id}
+                    type="button"
+                    data-testid={`tool-row-${call.id}`}
+                    onClick={() => onOpenToolDrawer(call, result)}
+                    className="w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
+                  >
+                    <span className="font-mono truncate">{name}</span>
+                    <span className="flex items-center gap-1 shrink-0 text-[11px] text-[var(--rok-text-muted)]">
+                      {isRun ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : hasErr ? (
+                        <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
+                      ) : (
+                        <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)]" />
+                      )}
+                      <ChevronRight className="w-3 h-3" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const entry = item.entry;
+
+  if (entry.kind === 'reasoning') {
+    const r = entry as { content?: string; text?: string; isStreaming?: boolean; durationMs?: number };
+    const text = r.content ?? r.text ?? '';
+    const secs = r.durationMs ? Math.max(1, Math.round(r.durationMs / 1000)) : null;
+    return (
+      <div
+        data-testid={`reasoning-card-${entry.id}`}
+        className={`my-1.5 ${multiSelectMode ? 'opacity-50' : ''}`}
+      >
+        <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setThinkingOpen((o) => !o)}
+            className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium text-[var(--rok-text-secondary)] cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>
+              {r.isStreaming
+                ? bi('思考中…', 'Thinking…', lang)
+                : secs
+                  ? bi(`已思考 ${secs}s`, `Thought for ${secs}s`, lang)
+                  : bi('思考过程', 'Thinking', lang)}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {thinkingOpen && (
+            <div className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)] whitespace-pre-wrap">
+              {text}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (entry.kind === 'approval') {
+    return <ApprovalCard agentId={agentId} entry={entry as ApprovalTranscriptEntry} />;
+  }
+
+  if (entry.kind === 'form') {
+    return <FormCard agentId={agentId} entry={entry as FormTranscriptEntry} />;
+  }
+
+  if (entry.kind === 'handoff') {
+    const h = entry as HandoffTranscriptEntry;
+    return (
+      <div
+        data-testid={`handoff-card-${entry.id}`}
+        className="my-2 p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-3"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Monitor className="w-5 h-5 text-[var(--rok-blue-accent)] shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold">
+              {bi('请求接管电脑', 'Computer takeover requested', lang)}
+            </div>
+            <div className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
+              {h.reason}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setRightPanelTab('computer');
+            setMobileView('detail');
+          }}
+          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold shrink-0 cursor-pointer"
+        >
+          {bi('接管电脑', 'Take over', lang)}
+        </button>
+      </div>
+    );
+  }
+
+  if (entry.kind === 'subagent') {
+    const sub = entry as SubagentTranscriptEntry;
+    return (
+      <div data-testid={`subagent-card-${entry.id}`} className="my-1.5">
+        <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setSubagentOpen((o) => !o)}
+            className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <span>{sub.name || sub.title}</span>
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)]">
+              {sub.status}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${subagentOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {subagentOpen && sub.summary && (
+            <div className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)]">
+              {sub.summary}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (entry.kind === 'context-compaction') {
+    return (
+      <div
+        data-testid={`compaction-divider-${entry.id}`}
+        className="my-4 flex items-center gap-3 text-[12px] text-[var(--rok-text-muted)]"
+      >
+        <div className="flex-1 h-px bg-[var(--rok-border)]" />
+        <span>{bi('上下文已压缩', 'Context compacted', lang)}</span>
+        <div className="flex-1 h-px bg-[var(--rok-border)]" />
+      </div>
+    );
+  }
+
+  if (entry.kind === 'turn-ended') {
+    const te = entry as { error?: string; status?: string };
+    if (te.status !== 'error') return null;
+    return (
+      <div className="my-1.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px]">
+        <AlertTriangle className="w-3.5 h-3.5" />
+        <span>{te.error || bi('生成出错', 'Turn failed', lang)}</span>
+      </div>
+    );
+  }
+
+  // Message, send-message, agent-message, user-attachment
+  const deletable = isEntryDeletable(entry);
+  const selected = entry.id ? selectedEntryIds.includes(entry.id) : false;
+  const isUser =
+    entry.kind === 'user-attachment' ||
+    (entry.kind === 'message' && (entry as { role?: string }).role === 'user');
+
+  // Extract text content and attachments
+  let textContent = '';
+  let isStreaming = false;
+  const attachments: Array<{
+    kind: string;
+    path?: string;
+    url?: string;
+    name: string;
+    mimeType?: string;
+  }> = [];
+
+  if (entry.kind === 'user-attachment') {
+    const ua = entry as { file_path: string; file_name: string; mimeType?: string; mime_type?: string; type?: string };
+    const mime = ua.mimeType ?? ua.mime_type ?? '';
+    const isImg = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(ua.file_name);
+    const isAudio = mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|webm)$/i.test(ua.file_name);
+    const isVideo = mime.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(ua.file_name);
+    attachments.push({
+      kind: isImg ? 'image' : isAudio ? 'audio' : isVideo ? 'video' : 'file',
+      path: ua.file_path,
+      name: ua.file_name,
+      mimeType: mime,
+    });
+  } else if (entry.kind === 'send-message') {
+    const sm = entry as {
+      streaming?: boolean;
+      message?: {
+        type?: string;
+        content?: string;
+        text?: string;
+        caption?: string;
+        attachments?: Array<Record<string, unknown>>;
+      };
+    };
+    isStreaming = Boolean(sm.streaming);
+    textContent = sm.message?.content ?? sm.message?.text ?? sm.message?.caption ?? '';
+    if (Array.isArray(sm.message?.attachments)) {
+      for (const att of sm.message.attachments) {
+        const path = typeof att.path === 'string' ? att.path : undefined;
+        const url = typeof att.url === 'string' ? att.url : undefined;
+        const name =
+          (typeof att.fileName === 'string' ? att.fileName : undefined) ??
+          (typeof att.name === 'string' ? att.name : 'file');
+        const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
+        const k =
+          typeof att.kind === 'string'
+            ? att.kind
+            : mime.startsWith('image/')
+              ? 'image'
+              : mime.startsWith('audio/')
+                ? 'audio'
+                : mime.startsWith('video/')
+                  ? 'video'
+                  : 'file';
+        attachments.push({ kind: k, path, url, name, mimeType: mime });
+      }
+    }
+  } else {
+    const msg = entry as {
+      content?: string;
+      isStreaming?: boolean;
+      attachments?: Array<Record<string, unknown>>;
+      images?: Array<Record<string, unknown>>;
+    };
+    isStreaming = Boolean(msg.isStreaming);
+    textContent = msg.content ?? '';
+    for (const arr of [msg.attachments, msg.images]) {
+      if (!Array.isArray(arr)) continue;
+      for (const att of arr) {
+        const path = typeof att.path === 'string' ? att.path : undefined;
+        const url = typeof att.url === 'string' ? att.url : undefined;
+        const name =
+          (typeof att.fileName === 'string' ? att.fileName : undefined) ??
+          (typeof att.name === 'string' ? att.name : 'attachment');
+        const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
+        const k = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(name) ? 'image' : 'file';
+        attachments.push({ kind: k, path, url, name, mimeType: mime });
+      }
+    }
+  }
+
+  const replyToId = (entry as { replyTo?: string }).replyTo;
+  const quotedTarget = replyToId ? allEntries.find((e) => e.id === replyToId) : undefined;
+  const quotedExcerpt = quotedTarget
+    ? ((quotedTarget as { content?: string }).content ??
+      (quotedTarget as { message?: { content?: string } }).message?.content ??
+      '')
+    : '';
+
+  const author = (entry as { author?: { id: string; name: string } }).author;
+  const senderLabel = author?.name || (entry as { senderName?: string }).senderName;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(textContent);
+      pushToast(bi('已复制', 'Copied', lang), 'success');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleQuote = () => {
+    if (!entry.id) return;
+    setQuote(agentId, {
+      entryId: entry.id,
+      excerpt: textContent.slice(0, 140) || attachments[0]?.name || '[Message]',
+      authorName: senderLabel,
+    });
+  };
+
+  const handleReadAloud = async () => {
+    if (!textContent.trim() || speaking) return;
+    setSpeaking(true);
+    try {
+      const res = await api.synthesizeSpeech(textContent, agentId);
+      const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audio}`);
+      await audio.play();
+    } catch {
+      pushToast(bi('语音合成不可用', 'TTS unavailable', lang), 'warning');
+    } finally {
+      setSpeaking(false);
+    }
+  };
+
+  const handleDownloadFile = async (att: { path?: string; url?: string; name: string; mimeType?: string }) => {
+    try {
+      if (att.path) {
+        const chunk = await api.readAttachmentChunk(agentId, att.path, 0, 4 * 1024 * 1024);
+        const bin = atob(chunk.bytesBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        await api.transport.saveFile(att.name, bytes, chunk.mime || att.mimeType);
+      } else if (att.url) {
+        window.open(api.transport.assetUrl(att.url), '_blank', 'noopener');
+      }
+    } catch {
+      pushToast(bi('下载失败', 'Download failed', lang), 'danger');
+    }
+  };
+
+  const imageAtts = attachments.filter((a) => a.kind === 'image');
+  const otherAtts = attachments.filter((a) => a.kind !== 'image');
+
+  return (
+    <div
+      data-testid={`transcript-entry-${entry.id}`}
+      onClick={() => {
+        if (multiSelectMode && deletable && entry.id) {
+          toggleSelectEntry(entry.id);
+        }
+      }}
+      onContextMenu={(e) => {
+        if (multiSelectMode) return;
+        e.preventDefault();
+        setContextMenu({ x: e.clientX, y: e.clientY });
+      }}
+      className={`group flex items-end gap-2 my-1.5 ${
+        isUser ? 'justify-end' : 'justify-start'
+      } ${multiSelectMode && !deletable ? 'opacity-45' : ''}`}
+    >
+      {multiSelectMode && (
+        <button
+          type="button"
+          disabled={!deletable}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (deletable && entry.id) toggleSelectEntry(entry.id);
+          }}
+          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mb-2 ${
+            selected
+              ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+              : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
+          }`}
+        >
+          {selected && <Check className="w-3 h-3" />}
+        </button>
+      )}
+
+      <div className={`flex flex-col ${isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'}`}>
+        {!isUser && showAuthorHeader && senderLabel && (
+          <div className="flex items-center gap-1.5 mb-1 px-1">
+            <Avatar id={author?.id ?? senderLabel} name={senderLabel} size={18} />
+            <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+              {senderLabel}
+            </span>
+          </div>
+        )}
+
+        <div className="relative flex items-center gap-1.5">
+          {/* Desktop hover toolbar (left of user bubble) */}
+          {isUser && !multiSelectMode && (
+            <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+              <span className="text-[11px] text-[var(--rok-text-muted)] mr-1">
+                {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
+              </span>
+              {deletable && (
+                <button
+                  type="button"
+                  onClick={handleQuote}
+                  aria-label="Quote"
+                  className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setContextMenu({ x: 200, y: 200 })}
+                aria-label="More"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div
+            className={`rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
+              isUser
+                ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
+                : 'bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]'
+            }`}
+          >
+            {quotedTarget && (
+              <button
+                type="button"
+                onClick={() => replyToId && onJumpToEntry?.(replyToId)}
+                className="w-full text-left mb-2 pl-2.5 border-l-2 border-[var(--rok-blue-accent)] text-[12px] opacity-80 line-clamp-2 cursor-pointer"
+              >
+                {quotedExcerpt || '[Message]'}
+              </button>
+            )}
+
+            {imageAtts.length > 0 && (
+              <div
+                className={`grid gap-1.5 ${
+                  imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                } ${textContent ? 'mb-2' : ''}`}
+              >
+                {imageAtts.map((img, i) => (
+                  <AttachmentImage
+                    key={`${img.path ?? img.url ?? img.name}-${i}`}
+                    path={img.path}
+                    src={img.url ? api.transport.assetUrl(img.url) : undefined}
+                    name={img.name}
+                    onClick={(resolvedSrc) => {
+                      const idx = allImages.findIndex(
+                        (x) => (img.path && x.path === img.path) || x.name === img.name,
+                      );
+                      openLightbox(
+                        allImages.length > 0
+                          ? allImages
+                          : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }],
+                        Math.max(0, idx),
+                      );
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+
+            {otherAtts.map((att, idx) => {
+              const url = att.url ? api.transport.assetUrl(att.url) : '';
+              if (att.kind === 'audio' && url) {
+                return (
+                  <audio key={idx} controls src={url} className="max-w-full my-1" />
+                );
+              }
+              if (att.kind === 'video' && url) {
+                return (
+                  <video key={idx} controls src={url} className="max-w-full max-h-64 rounded-lg my-1" />
+                );
+              }
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => void handleDownloadFile(att)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-[10px] bg-black/10 dark:bg-white/10 text-[13px] hover:opacity-85 my-1 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span className="truncate max-w-[200px]">{att.name}</span>
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              );
+            })}
+
+            {textContent &&
+              (isUser ? (
+                <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
+                  {textContent}
+                </div>
+              ) : (
+                <MarkdownContent content={textContent} streaming={isStreaming} />
+              ))}
+          </div>
+
+          {/* Desktop hover toolbar (right of assistant bubble) */}
+          {!isUser && !multiSelectMode && (
+            <div className="hidden sm:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+              {deletable && (
+                <button
+                  type="button"
+                  onClick={handleQuote}
+                  aria-label="Quote"
+                  className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                aria-label="Copy"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setContextMenu({ x: rect.left, y: rect.bottom + 4 });
+                }}
+                aria-label="More"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] text-[var(--rok-text-muted)] ml-1">
+                {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Action popover */}
+      {contextMenu && (
+        <div
+          className="fixed inset-0 z-50"
+          onClick={() => setContextMenu(null)}
+        >
+          <div
+            style={{
+              left: Math.min(contextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 400) - 200),
+              top: Math.min(contextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 600) - 240),
+            }}
+            className="fixed w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 text-[13.5px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {!isUser && entry.id && (
+              <div className="px-3 py-1.5 flex items-center gap-2 border-b border-[var(--rok-border)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.voteFeedback(agentId, entry.id!, 'up');
+                    setContextMenu(null);
+                  }}
+                  className="flex-1 h-7 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center hover:opacity-80"
+                >
+                  <ThumbsUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.voteFeedback(agentId, entry.id!, 'down');
+                    setContextMenu(null);
+                  }}
+                  className="flex-1 h-7 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center hover:opacity-80"
+                >
+                  <ThumbsDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopy();
+                setContextMenu(null);
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+            >
+              <Copy className="w-4 h-4" />
+              <span>{bi('复制', 'Copy', lang)}</span>
+            </button>
+
+            {deletable && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleQuote();
+                  setContextMenu(null);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+              >
+                <Reply className="w-4 h-4" />
+                <span>{bi('引用', 'Quote', lang)}</span>
+              </button>
+            )}
+
+            {!isUser && textContent && (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleReadAloud();
+                  setContextMenu(null);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+              >
+                <Volume2 className="w-4 h-4" />
+                <span>{bi('朗读', 'Read aloud', lang)}</span>
+              </button>
+            )}
+
+            {deletable && entry.id && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    enterMultiSelect(entry.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                >
+                  <SquareCheck className="w-4 h-4" />
+                  <span>{bi('多选', 'Select', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void deleteSingleEntry(agentId, entry.id!);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{bi('删除', 'Delete', lang)}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,197 @@
+import { HostSseEnvelopeSchema, NotificationItemSchema, type HostSseEnvelope, type NotificationItem } from '@rokbot/protocol';
+import type { HostConnectionState, HostRpcError, RokBotDesktopBridge, Unsub } from './desktop-bridge';
+import {
+  extractApiError,
+  fromDesktopAccount,
+  normalizePairingCode,
+  TransportError,
+  type PairParams,
+  type RokBotTransport,
+  type TransportAccount,
+  type TransportRequestOptions,
+  type TransportResponse,
+} from './transport';
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export class DesktopTransport implements RokBotTransport {
+  readonly mode = 'desktop' as const;
+  private adminPassword: string | undefined;
+  private _lastEventId: string | undefined;
+  private _routeType: 'direct' | 'relay' | null = null;
+
+  constructor(private readonly bridge: RokBotDesktopBridge) {}
+
+  get lastEventId(): string | undefined {
+    return this._lastEventId;
+  }
+
+  get routeType(): 'direct' | 'relay' | null {
+    return this._routeType;
+  }
+
+  setAdminPassword(password: string | undefined): void {
+    this.adminPassword = password;
+  }
+
+  async init(): Promise<TransportAccount | null> {
+    const active = await this.bridge.accounts.active();
+    return active ? fromDesktopAccount(active) : null;
+  }
+
+  async listAccounts(): Promise<TransportAccount[]> {
+    const list = await this.bridge.accounts.list();
+    return list.map(fromDesktopAccount);
+  }
+
+  async getActiveAccount(): Promise<TransportAccount | null> {
+    const active = await this.bridge.accounts.active();
+    return active ? fromDesktopAccount(active) : null;
+  }
+
+  async pair(params: PairParams): Promise<TransportAccount> {
+    try {
+      const account = await this.bridge.accounts.pair({
+        gatewayUrl: params.gatewayUrl.replace(/\/+$/, ''),
+        ...(params.pairingKey ? { pairingKey: normalizePairingCode(params.pairingKey) } : {}),
+        ...(params.password !== undefined ? { password: params.password } : {}),
+        ...(params.username ? { username: params.username } : {}),
+        ...(params.deviceName ? { deviceName: params.deviceName } : {}),
+      });
+      return fromDesktopAccount(account);
+    } catch (err) {
+      const rpcErr = err as HostRpcError;
+      throw new TransportError(
+        rpcErr?.message ?? (err instanceof Error ? err.message : 'Pairing failed'),
+        rpcErr?.status ?? 500,
+        { body: rpcErr?.body },
+      );
+    }
+  }
+
+  async switchAccount(id: string): Promise<TransportAccount> {
+    const account = await this.bridge.accounts.switchTo(id);
+    return fromDesktopAccount(account);
+  }
+
+  async removeAccount(id: string): Promise<void> {
+    await this.bridge.accounts.remove(id);
+  }
+
+  async request<T = unknown>(opts: TransportRequestOptions): Promise<TransportResponse<T>> {
+    const headers: Record<string, string> = {
+      ...(opts.headers ?? {}),
+    };
+    if (this.adminPassword) {
+      headers['x-rokbot-admin-password'] = this.adminPassword;
+    }
+
+    const res = await this.bridge.host.request({
+      method: opts.method,
+      path: opts.path,
+      body: opts.body,
+      headers,
+      timeoutMs: opts.timeoutMs,
+      responseType: opts.responseType ?? 'auto',
+    });
+
+    const lowerHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(res.headers ?? {})) {
+      lowerHeaders[k.toLowerCase()] = v;
+    }
+    const routeHeader = lowerHeaders['x-rokbot-route'];
+    if (routeHeader === 'direct' || routeHeader === 'relay') {
+      this._routeType = routeHeader;
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      const err = extractApiError(res.body, res.status);
+      throw new TransportError(err.message, res.status, { code: err.code, body: res.body });
+    }
+
+    return {
+      status: res.status,
+      headers: lowerHeaders,
+      data: res.body as T,
+    };
+  }
+
+  async rpc<T = unknown>(method: string, args: unknown = {}): Promise<T> {
+    try {
+      return await this.bridge.host.rpc<T>(method, args ?? {});
+    } catch (err) {
+      const rpcErr = err as HostRpcError;
+      throw new TransportError(
+        rpcErr?.message ?? (err instanceof Error ? err.message : 'RPC failed'),
+        rpcErr?.status ?? 500,
+        { body: rpcErr?.body },
+      );
+    }
+  }
+
+  subscribeEvents(
+    handlers: {
+      onEvent: (env: HostSseEnvelope, id?: string) => void;
+      onNotification?: (n: NotificationItem, id?: string) => void;
+      onConnection?: (s: HostConnectionState) => void;
+    },
+    opts?: { channels?: string[] },
+  ): Unsub {
+    const unsubEvents = this.bridge.host.events(
+      'events',
+      (e) => {
+        if (e.id) this._lastEventId = e.id;
+        if (e.channel) {
+          const parsed = HostSseEnvelopeSchema.safeParse({
+            channel: e.channel,
+            payload: e.payload,
+          });
+          if (parsed.success) {
+            handlers.onEvent(parsed.data, e.id);
+          }
+        }
+      },
+      opts?.channels ? { channels: opts.channels } : undefined,
+    );
+
+    const unsubNotif = this.bridge.host.events('notifications', (e) => {
+      if (!handlers.onNotification) return;
+      const parsed = NotificationItemSchema.safeParse(e.payload);
+      if (parsed.success) {
+        handlers.onNotification(parsed.data, e.id);
+      }
+    });
+
+    const unsubConn = this.bridge.host.onConnection((s) => {
+      handlers.onConnection?.(s);
+    });
+
+    return () => {
+      unsubEvents();
+      unsubNotif();
+      unsubConn();
+    };
+  }
+
+  assetUrl(path: string): string {
+    if (!path) return '';
+    if (/^(https?:|data:|blob:|rokbot-)/i.test(path)) return path;
+    return this.bridge.host.assetUrl(path);
+  }
+
+  async saveFile(defaultName: string, data: Uint8Array): Promise<string | null> {
+    const ext = defaultName.includes('.') ? defaultName.split('.').pop()! : '';
+    return this.bridge.files.save({
+      defaultName,
+      dataBase64: uint8ToBase64(data),
+      ...(ext ? { filters: [{ name: ext.toUpperCase(), extensions: [ext] }] } : {}),
+    });
+  }
+}

@@ -1,0 +1,291 @@
+import { create } from 'zustand';
+import type { AgentSummary } from '@rokbot/protocol';
+import type { SectionCollapseState } from '@/storage/local-cache';
+import { api } from '@/transport';
+import { useSessionStore } from './session-store';
+import { useUiStore } from './ui-store';
+
+export type RosterGroupKey = 'pending' | 'running' | 'unread' | 'read';
+
+/**
+ * Classifies an agent into one of the 4 sidebar groups per UX_SPEC §3.2 (first match wins):
+ * 1. pending: pendingAction != null OR awaitingUserResponse != null
+ * 2. running: isRunning || isComposingMessage
+ * 3. unread: hasUnread || unreadCount > 0 || (lastMessageAt > lastViewedAt && lastMessageAuthorId !== 'user')
+ * 4. read: everything else
+ */
+export function classifyAgentGroup(agent: AgentSummary): RosterGroupKey {
+  if (agent.pendingAction != null || agent.awaitingUserResponse != null) {
+    return 'pending';
+  }
+  if (agent.isRunning || agent.isComposingMessage) {
+    return 'running';
+  }
+  const lastMsgAt = agent.lastMessageAt ?? 0;
+  const lastViewed = agent.lastViewedAt ?? 0;
+  const botSpokeNewer =
+    lastMsgAt > lastViewed &&
+    agent.lastMessageAuthorId !== 'user' &&
+    agent.lastMessagePreviewSource !== 'user';
+  if (agent.hasUnread || (agent.unreadCount ?? 0) > 0 || botSpokeNewer) {
+    return 'unread';
+  }
+  return 'read';
+}
+
+export function sortAgentsWithinGroup(
+  items: AgentSummary[],
+  pinnedIds: readonly string[],
+): AgentSummary[] {
+  const pinOrder = new Map<string, number>();
+  pinnedIds.forEach((id, idx) => pinOrder.set(id, idx));
+
+  return [...items].sort((a, b) => {
+    const aPin = pinOrder.get(a.id);
+    const bPin = pinOrder.get(b.id);
+    if (aPin !== undefined && bPin !== undefined) return aPin - bPin;
+    if (aPin !== undefined) return -1;
+    if (bPin !== undefined) return 1;
+
+    const aTs = a.lastMessageAt ?? a.lastActivityAt ?? a.updatedAtMs ?? a.updatedAt ?? 0;
+    const bTs = b.lastMessageAt ?? b.lastActivityAt ?? b.updatedAtMs ?? b.updatedAt ?? 0;
+    if (bTs !== aTs) return bTs - aTs;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function groupAgentsForSidebar(
+  agents: readonly AgentSummary[],
+  pinnedIds: readonly string[],
+  filterQuery = '',
+): Record<RosterGroupKey, AgentSummary[]> {
+  const q = filterQuery.trim().toLowerCase();
+  const visible = agents.filter((a) => {
+    if (a.isHiddenFromSidebar) return false;
+    if (!q) return true;
+    return (
+      a.name.toLowerCase().includes(q) ||
+      (a.title ?? '').toLowerCase().includes(q) ||
+      (a.lastMessagePreview ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  const buckets: Record<RosterGroupKey, AgentSummary[]> = {
+    pending: [],
+    running: [],
+    unread: [],
+    read: [],
+  };
+
+  for (const agent of visible) {
+    buckets[classifyAgentGroup(agent)].push(agent);
+  }
+
+  return {
+    pending: sortAgentsWithinGroup(buckets.pending, pinnedIds),
+    running: sortAgentsWithinGroup(buckets.running, pinnedIds),
+    unread: sortAgentsWithinGroup(buckets.unread, pinnedIds),
+    read: sortAgentsWithinGroup(buckets.read, pinnedIds),
+  };
+}
+
+interface RosterState {
+  agents: AgentSummary[];
+  selectedAgentId: string | null;
+  collapsedSections: SectionCollapseState;
+  draftPreviews: Record<string, string>;
+  loading: boolean;
+  offline: boolean;
+  snapshotStale: boolean;
+  sidebarFilter: string;
+
+  hydrateFromCache: () => void;
+  loadAgents: () => Promise<void>;
+  replaceAgents: (agents: AgentSummary[]) => void;
+  upsertAgent: (agent: AgentSummary) => void;
+  removeAgent: (id: string) => void;
+  selectAgent: (id: string | null) => void;
+  toggleSection: (key: RosterGroupKey) => void;
+  setSidebarFilter: (q: string) => void;
+  refreshDraftPreviews: () => void;
+  togglePin: (agentId: string) => Promise<void>;
+  createBot: (body: { name: string; title?: string; description?: string }) => Promise<AgentSummary>;
+  createGroup: (body: { name?: string; memberAgentIds: string[] }) => Promise<AgentSummary>;
+  deleteAgents: (ids: string[]) => Promise<void>;
+}
+
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleSnapshotWrite(agents: AgentSummary[]): void {
+  if (snapshotTimer) clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => {
+    const session = useSessionStore.getState();
+    session.cache?.writeHomeSnapshot({
+      agents,
+      hostSettings: {
+        pinnedAgentIds: session.hostSettings.pinnedAgentIds ?? [],
+        sidebarSections: session.hostSettings.sidebarSections ?? [],
+      },
+      profile: {
+        displayName: session.profile.displayName,
+        avatarUrl: session.profile.avatarDataUrl ?? null,
+      },
+    });
+  }, 1000);
+}
+
+export const useRosterStore = create<RosterState>((set, get) => ({
+  agents: [],
+  selectedAgentId: null,
+  collapsedSections: {
+    pending: false,
+    running: false,
+    unread: false,
+    read: false,
+    custom: {},
+  },
+  draftPreviews: {},
+  loading: false,
+  offline: false,
+  snapshotStale: false,
+  sidebarFilter: '',
+
+  hydrateFromCache: () => {
+    const cache = useSessionStore.getState().cache;
+    if (!cache) return;
+    const snapRes = cache.readHomeSnapshot();
+    const agents = snapRes?.snapshot.agents ?? [];
+    const readCount = agents.filter((a) => classifyAgentGroup(a) === 'read').length;
+    set({
+      agents,
+      snapshotStale: snapRes?.isStale7d ?? false,
+      collapsedSections: cache.readSections(readCount),
+      draftPreviews: cache.listDraftPreviews(),
+    });
+  },
+
+  loadAgents: async () => {
+    set({ loading: true });
+    try {
+      const agents = await api.listAgents();
+      const cache = useSessionStore.getState().cache;
+      const readCount = agents.filter((a) => classifyAgentGroup(a) === 'read').length;
+      const collapsedSections = cache
+        ? cache.readSections(readCount)
+        : get().collapsedSections;
+
+      set((s) => ({
+        agents,
+        loading: false,
+        offline: false,
+        snapshotStale: false,
+        collapsedSections,
+        draftPreviews: cache ? cache.listDraftPreviews() : s.draftPreviews,
+        selectedAgentId:
+          s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
+            ? s.selectedAgentId
+            : agents.find((a) => a.isActive)?.id ?? agents[0]?.id ?? null,
+      }));
+      scheduleSnapshotWrite(agents);
+    } catch {
+      set({ loading: false, offline: true });
+    }
+  },
+
+  replaceAgents: (agents) => {
+    set((s) => ({
+      agents,
+      offline: false,
+      selectedAgentId:
+        s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
+          ? s.selectedAgentId
+          : agents[0]?.id ?? null,
+    }));
+    scheduleSnapshotWrite(agents);
+  },
+
+  upsertAgent: (agent) => {
+    set((s) => {
+      const idx = s.agents.findIndex((a) => a.id === agent.id);
+      const next = idx === -1 ? [agent, ...s.agents] : s.agents.map((a) => (a.id === agent.id ? agent : a));
+      scheduleSnapshotWrite(next);
+      return { agents: next, offline: false };
+    });
+  },
+
+  removeAgent: (id) => {
+    const cache = useSessionStore.getState().cache;
+    cache?.purgeAgent(id);
+    set((s) => {
+      const next = s.agents.filter((a) => a.id !== id);
+      const { [id]: _, ...restDrafts } = s.draftPreviews;
+      scheduleSnapshotWrite(next);
+      return {
+        agents: next,
+        draftPreviews: restDrafts,
+        selectedAgentId: s.selectedAgentId === id ? next[0]?.id ?? null : s.selectedAgentId,
+      };
+    });
+  },
+
+  selectAgent: (id) => {
+    set({ selectedAgentId: id });
+    if (id) {
+      useUiStore.getState().setMobileView('chat');
+    } else {
+      useUiStore.getState().setMobileView('list');
+    }
+  },
+
+  toggleSection: (key) => {
+    set((s) => {
+      const next: SectionCollapseState = {
+        ...s.collapsedSections,
+        [key]: !s.collapsedSections[key],
+      };
+      useSessionStore.getState().cache?.writeSections(next);
+      return { collapsedSections: next };
+    });
+  },
+
+  setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
+
+  refreshDraftPreviews: () => {
+    const cache = useSessionStore.getState().cache;
+    if (cache) {
+      set({ draftPreviews: cache.listDraftPreviews() });
+    }
+  },
+
+  togglePin: async (agentId) => {
+    const session = useSessionStore.getState();
+    const current = session.hostSettings.pinnedAgentIds ?? [];
+    const exists = current.includes(agentId);
+    const nextPinned = exists ? current.filter((id) => id !== agentId) : [agentId, ...current];
+    await session.updateHostSettings({ pinnedAgentIds: nextPinned });
+  },
+
+  createBot: async (body) => {
+    const res = await api.createAgent(body);
+    get().upsertAgent(res.agent);
+    get().selectAgent(res.agent.id);
+    return res.agent;
+  },
+
+  createGroup: async (body) => {
+    if (body.memberAgentIds.length === 0 || body.memberAgentIds.length > 6) {
+      throw new Error('Group requires 1 to 6 bots');
+    }
+    const res = await api.createGroup(body);
+    get().upsertAgent(res.agent);
+    get().selectAgent(res.agent.id);
+    return res.agent;
+  },
+
+  deleteAgents: async (ids) => {
+    await api.deleteAgents(ids);
+    for (const id of ids) {
+      get().removeAgent(id);
+    }
+  },
+}));

@@ -1,0 +1,136 @@
+import { create } from 'zustand';
+import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+
+export type AppRoute = 'login' | 'workspace';
+export type MobileView = 'list' | 'chat' | 'detail';
+export type RightPanelTab = 'detail' | 'computer' | 'canvas' | 'library' | 'context';
+
+export type SettingsAnchor =
+  | 'account'
+  | 'models'
+  | 'usage'
+  | 'appearance'
+  | 'autoreview'
+  | 'connectors'
+  | 'suggestions'
+  | 'proactive'
+  | 'computers'
+  | 'migrate'
+  | 'diagnostics'
+  | 'updates'
+  | 'about';
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: 'info' | 'success' | 'warning' | 'danger';
+}
+
+export interface LightboxImageItem {
+  id: string;
+  src: string;
+  name: string;
+  path?: string;
+}
+
+export interface LightboxState {
+  images: LightboxImageItem[];
+  index: number;
+}
+
+interface UiState {
+  route: AppRoute;
+  mobileView: MobileView;
+  rightPanelOpen: boolean;
+  rightPanelTab: RightPanelTab;
+  sidebarWidth: number;
+  settingsOpen: boolean;
+  settingsSection: SettingsAnchor;
+  newBotOpen: boolean;
+  newGroupOpen: boolean;
+  searchOpen: boolean;
+  notificationsOpen: boolean;
+  voiceCallAgentId: string | null;
+  lightbox: LightboxState | null;
+  toolDrawerEntry: TolerantTranscriptEntry | null;
+  toasts: ToastItem[];
+
+  setRoute: (route: AppRoute) => void;
+  setMobileView: (view: MobileView) => void;
+  setRightPanelOpen: (open: boolean) => void;
+  toggleRightPanel: () => void;
+  setRightPanelTab: (tab: RightPanelTab) => void;
+  setSidebarWidth: (width: number) => void;
+  openSettings: (section?: SettingsAnchor) => void;
+  closeSettings: () => void;
+  setNewBotOpen: (open: boolean) => void;
+  setNewGroupOpen: (open: boolean) => void;
+  setSearchOpen: (open: boolean) => void;
+  setNotificationsOpen: (open: boolean) => void;
+  setVoiceCallAgentId: (agentId: string | null) => void;
+  openLightbox: (images: LightboxImageItem[], index?: number) => void;
+  closeLightbox: () => void;
+  setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
+  pushToast: (message: string, tone?: ToastItem['tone']) => void;
+  dismissToast: (id: string) => void;
+}
+
+export const useUiStore = create<UiState>((set) => ({
+  route: 'login',
+  mobileView: 'list',
+  rightPanelOpen: true,
+  rightPanelTab: 'detail',
+  sidebarWidth: 320,
+  settingsOpen: false,
+  settingsSection: 'account',
+  newBotOpen: false,
+  newGroupOpen: false,
+  searchOpen: false,
+  notificationsOpen: false,
+  voiceCallAgentId: null,
+  lightbox: null,
+  toolDrawerEntry: null,
+  toasts: [],
+
+  setRoute: (route) => set({ route }),
+  setMobileView: (mobileView) => set({ mobileView }),
+  setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
+  toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
+  setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
+  setSidebarWidth: (width) => set({ sidebarWidth: Math.min(360, Math.max(280, width)) }),
+  openSettings: (section = 'account') => set({ settingsOpen: true, settingsSection: section }),
+  closeSettings: () => set({ settingsOpen: false }),
+  setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
+  setNewGroupOpen: (newGroupOpen) => set({ newGroupOpen }),
+  setSearchOpen: (searchOpen) => set({ searchOpen }),
+  setNotificationsOpen: (notificationsOpen) => set({ notificationsOpen }),
+  setVoiceCallAgentId: (voiceCallAgentId) => set({ voiceCallAgentId }),
+  openLightbox: (images, index = 0) => set({ lightbox: { images, index } }),
+  closeLightbox: () => set({ lightbox: null }),
+  setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),
+  pushToast: (message, tone = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-4), { id, message, tone }] }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3500);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+}));
+
+export function navigateUrlForRoute(route: AppRoute): void {
+  if (typeof window === 'undefined') return;
+  const pathname = window.location.pathname;
+  const isBrowserWeb = pathname.startsWith('/web');
+  if (isBrowserWeb) {
+    const target = route === 'login' ? '/web/login' : '/web/';
+    if (pathname !== target) {
+      window.history.pushState(null, '', target);
+    }
+  } else {
+    const targetHash = route === 'login' ? '#/login' : '#/';
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }
+}

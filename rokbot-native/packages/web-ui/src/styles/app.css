@@ -1,0 +1,225 @@
+@import "@rokbot/design-tokens/tokens.css";
+@import "katex/dist/katex.min.css";
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background-color: var(--rok-bg-paper);
+  color: var(--rok-text-primary);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--rok-bg-paper);
+  color: var(--rok-text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--rok-border);
+}
+
+/* Shimmer placeholder animation (UX_SPEC §1.4) */
+@keyframes rok-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.rok-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--rok-bg-surface-2) 25%,
+    var(--rok-bg-card) 50%,
+    var(--rok-bg-surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: rok-shimmer var(--rok-shimmer-period) infinite linear;
+}
+
+@keyframes rok-pulse-dot {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.72;
+  }
+}
+
+.rok-running-pulse {
+  animation: rok-pulse-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes rok-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rok-chip-in {
+  animation: rok-chip-in var(--rok-chip-fade-in) ease-out both;
+}
+
+/* Markdown & Code blocks */
+.rok-prose {
+  font-size: 15px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.rok-prose > :first-child {
+  margin-top: 0;
+}
+
+.rok-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.rok-prose p {
+  margin: 0.45em 0;
+}
+
+.rok-prose h1,
+.rok-prose h2,
+.rok-prose h3,
+.rok-prose h4 {
+  font-weight: 700;
+  margin: 0.8em 0 0.35em;
+  line-height: 1.3;
+}
+
+.rok-prose h1 { font-size: 1.25em; }
+.rok-prose h2 { font-size: 1.12em; }
+.rok-prose h3 { font-size: 1.04em; }
+
+.rok-prose ul,
+.rok-prose ol {
+  margin: 0.45em 0;
+  padding-left: 1.4em;
+}
+
+.rok-prose ul { list-style-type: disc; }
+.rok-prose ol { list-style-type: decimal; }
+
+.rok-prose blockquote {
+  margin: 0.5em 0;
+  padding: 0.25em 0.75em;
+  border-left: 3px solid var(--rok-blue-accent);
+  color: var(--rok-text-secondary);
+}
+
+.rok-prose a {
+  color: var(--rok-blue-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rok-prose code:not(pre code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  background-color: var(--rok-bg-surface-2);
+  padding: 0.12em 0.35em;
+  border-radius: 6px;
+}
+
+.rok-table-wrap {
+  overflow-x: auto;
+  margin: 0.6em 0;
+  border: 1px solid var(--rok-border);
+  border-radius: 10px;
+}
+
+.rok-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.rok-table-wrap th,
+.rok-table-wrap td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--rok-border);
+  border-right: 1px solid var(--rok-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rok-table-wrap th:last-child,
+.rok-table-wrap td:last-child {
+  border-right: none;
+}
+
+.rok-table-wrap tr:last-child td {
+  border-bottom: none;
+}
+
+.rok-table-wrap th {
+  background-color: var(--rok-bg-surface-2);
+  font-weight: 600;
+}
+
+/* Circle button touch target & press feedback (UX_SPEC §1.3, §10) */
+.rok-circle-btn {
+  width: var(--rok-size-circle-button);
+  height: var(--rok-size-circle-button);
+  border-radius: 9999px;
+  background-color: var(--rok-bg-card);
+  border: 1px solid var(--rok-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  transition: background-color var(--rok-dur-fast) ease, transform var(--rok-dur-fast) ease;
+}
+
+.rok-circle-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.rok-circle-btn:hover {
+  background-color: var(--rok-bg-surface-2);
+}
+
+.rok-circle-btn:active {
+  transform: scale(0.95);
+}
+
+/* Deep-link anchor highlight (UX_SPEC §6) */
+@keyframes rok-anchor-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  30% { box-shadow: 0 0 0 3px var(--rok-blue-accent); }
+}
+
+.rok-anchor-highlight {
+  animation: rok-anchor-pulse 1.2s ease-out;
+}

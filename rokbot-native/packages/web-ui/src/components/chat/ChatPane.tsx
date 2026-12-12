@@ -1,0 +1,438 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  ChevronLeft,
+  FolderDown,
+  Layers,
+  Monitor,
+  MoreHorizontal,
+  RotateCcw,
+  Search,
+  SquareCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
+import { bi } from '@/lib/i18n';
+import { useChatStore } from '@/stores/chat-store';
+import { useRosterStore } from '@/stores/roster-store';
+import { useSessionStore } from '@/stores/session-store';
+import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
+import { api } from '@/transport';
+import { Avatar } from '@/components/common/Avatar';
+import { Composer } from './Composer';
+import { downloadImagesAsZip } from './LightboxModal';
+import { ToolDetailDrawer } from './ToolDetailDrawer';
+import { TranscriptList } from './TranscriptList';
+
+const EMPTY_ENTRIES: never[] = [];
+
+export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const agents = useRosterStore((s) => s.agents);
+  const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+  const loadAgents = useRosterStore((s) => s.loadAgents);
+
+  const openChat = useChatStore((s) => s.openChat);
+  const startFresh = useChatStore((s) => s.startFresh);
+  const entries = useChatStore((s) =>
+    selectedAgentId ? (s.entriesByAgent[selectedAgentId] ?? EMPTY_ENTRIES) : EMPTY_ENTRIES,
+  );
+  const multiSelectMode = useChatStore((s) => s.multiSelectMode);
+  const selectedEntryIds = useChatStore((s) => s.selectedEntryIds);
+  const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
+  const exitMultiSelect = useChatStore((s) => s.exitMultiSelect);
+  const selectAllDeletable = useChatStore((s) => s.selectAllDeletable);
+  const deleteSelected = useChatStore((s) => s.deleteSelected);
+
+  const setMobileView = useUiStore((s) => s.setMobileView);
+  const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
+  const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
+  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
+  const [drawerTool, setDrawerTool] = useState<{
+    call: ToolCallTranscriptEntry;
+    result?: ToolResultTranscriptEntry;
+  } | null>(null);
+
+  const agent = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) ?? null,
+    [agents, selectedAgentId],
+  );
+
+  useEffect(() => {
+    if (selectedAgentId) {
+      void openChat(selectedAgentId);
+    }
+  }, [selectedAgentId, openChat]);
+
+  const chatImages = useMemo(() => {
+    const imgs: LightboxImageItem[] = [];
+    for (const e of entries) {
+      if (e.kind === 'user-attachment') {
+        const ua = e as { id: string; file_path: string; file_name: string; mimeType?: string };
+        if (ua.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(ua.file_name)) {
+          imgs.push({
+            id: ua.id,
+            name: ua.file_name,
+            path: ua.file_path,
+            src: api.transport.assetUrl(ua.file_path),
+          });
+        }
+      } else if (e.kind === 'send-message') {
+        const sm = e as { id: string; message?: { attachments?: Array<Record<string, unknown>> } };
+        for (const att of sm.message?.attachments ?? []) {
+          const p = typeof att.path === 'string' ? att.path : undefined;
+          const u = typeof att.url === 'string' ? att.url : undefined;
+          const name = (typeof att.fileName === 'string' ? att.fileName : undefined) ?? 'image.png';
+          if (att.kind === 'image') {
+            imgs.push({
+              id: `${sm.id}-${name}`,
+              name,
+              path: p,
+              src: u ? api.transport.assetUrl(u) : p ? api.transport.assetUrl(p) : '',
+            });
+          }
+        }
+      }
+    }
+    return imgs;
+  }, [entries]);
+
+  if (!agent) {
+    return (
+      <div
+        data-testid="chat-empty-pane"
+        className="flex-1 flex flex-col items-center justify-center text-center p-8 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]"
+      >
+        <p className="text-[16px] font-medium">
+          {bi('从左侧选择一个 Bot 开始对话', 'Select a Bot from the sidebar to start chatting', lang)}
+        </p>
+      </div>
+    );
+  }
+
+  const isRunning = agent.isRunning || agent.isComposingMessage;
+  const members = agent.isGroup
+    ? agents.filter((a) => (agent.memberIds ?? []).includes(a.id))
+    : [];
+
+  return (
+    <section
+      data-testid="chat-pane"
+      className="flex-1 min-w-0 h-full flex flex-col bg-[var(--rok-bg-paper)] relative"
+    >
+      {/* Top header */}
+      {multiSelectMode ? (
+        <div
+          data-testid="chat-multiselect-bar"
+          className="h-14 px-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={exitMultiSelect}
+              aria-label={bi('退出多选', 'Cancel selection', lang)}
+              className="rok-circle-btn !w-9 !h-9"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <span className="text-[15px] font-semibold">
+              {bi(`已选 ${selectedEntryIds.length} 条`, `${selectedEntryIds.length} selected`, lang)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="multiselect-select-all-btn"
+              onClick={() => selectAllDeletable(agent.id)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium cursor-pointer"
+            >
+              {bi('全选', 'Select all', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="multiselect-delete-btn"
+              disabled={selectedEntryIds.length === 0}
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-danger)] text-white text-[13px] font-semibold flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bi('删除', 'Delete', lang)}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <header className="h-14 px-3.5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2 relative">
+          <div className="flex items-center gap-2 min-w-0">
+            {isCompact && (
+              <button
+                type="button"
+                data-testid="chat-back-btn"
+                onClick={() => setMobileView('list')}
+                aria-label={bi('返回', 'Back', lang)}
+                className="rok-circle-btn !w-9 !h-9 shrink-0"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="chat-agent-pill"
+              onClick={() => {
+                if (isCompact) {
+                  setMobileView('detail');
+                } else {
+                  toggleRightPanel();
+                }
+              }}
+              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+            >
+              <Avatar
+                id={agent.id}
+                name={agent.name}
+                avatarUrl={agent.avatarUrl}
+                avatarDataUrl={agent.avatarDataUrl}
+                isGroup={agent.isGroup}
+                memberAgents={members}
+                showRunningDot={isRunning}
+                size={28}
+              />
+              <span className="text-[15px] font-semibold truncate">{agent.name}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {chatImages.length >= 2 && (
+              <button
+                type="button"
+                data-testid="chat-batch-zip-btn"
+                onClick={() => {
+                  void downloadImagesAsZip(chatImages, `${agent.name}-images.zip`)
+                    .then(() => pushToast(bi('已导出图片 ZIP', 'Images exported as ZIP', lang), 'success'))
+                    .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
+                }}
+                title={bi('批量打包下载图片', 'Download all images as ZIP', lang)}
+                className="rok-circle-btn !w-9 !h-9"
+              >
+                <FolderDown className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="chat-more-btn"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-label={bi('更多操作', 'More', lang)}
+              className="rok-circle-btn !w-9 !h-9"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {menuOpen && (
+              <div
+                className="absolute right-0 top-12 w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+                onMouseLeave={() => setMenuOpen(false)}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setSearchOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                >
+                  <Search className="w-4 h-4" />
+                  <span>{bi('搜索对话', 'Search in chat', lang)}</span>
+                </button>
+                {!agent.isGroup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setRightPanelTab('computer');
+                      if (isCompact) setMobileView('detail');
+                    }}
+                    className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                  >
+                    <Monitor className="w-4 h-4" />
+                    <span>{bi('电脑', 'Computer', lang)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setRightPanelTab('context');
+                    if (isCompact) setMobileView('detail');
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                >
+                  <Layers className="w-4 h-4" />
+                  <span>{bi('上下文', 'Context', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    enterMultiSelect();
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                >
+                  <SquareCheck className="w-4 h-4" />
+                  <span>{bi('删除消息', 'Delete messages', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void api
+                      .setAgentNotifyOnUpdates(agent.id, !agent.notifyOnUpdatesEnabled)
+                      .then(() => loadAgents());
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                >
+                  <Bell className="w-4 h-4" />
+                  <span>
+                    {agent.notifyOnUpdatesEnabled
+                      ? bi('关闭通知', 'Mute notifications', lang)
+                      : bi('开启通知', 'Enable notifications', lang)}
+                  </span>
+                </button>
+                <div className="my-1 border-t border-[var(--rok-border)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmFreshOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{bi('新对话', 'Start fresh', lang)}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 2dp running indicator */}
+          {isRunning && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--rok-blue-accent)]/20 overflow-hidden">
+              <div className="h-full w-1/3 bg-[var(--rok-blue-accent)] animate-[rok-shimmer_1.2s_infinite_linear]" />
+            </div>
+          )}
+        </header>
+      )}
+
+      {/* Transcript */}
+      <TranscriptList
+        agentId={agent.id}
+        isGroup={agent.isGroup}
+        onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
+      />
+
+      {/* Composer */}
+      <Composer agent={agent} />
+
+      {/* Tool detail drawer */}
+      <ToolDetailDrawer
+        toolCall={drawerTool?.call ?? null}
+        toolResult={drawerTool?.result}
+        onClose={() => setDrawerTool(null)}
+      />
+
+      {/* Delete selected confirmation */}
+      {confirmDeleteOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setConfirmDeleteOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[17px] font-semibold">
+              {bi(
+                `删除 ${selectedEntryIds.length} 条消息？`,
+                `Delete ${selectedEntryIds.length} messages?`,
+                lang,
+              )}
+            </h3>
+            <p className="text-[14px] text-[var(--rok-text-secondary)]">
+              {bi(
+                '仅从本会话记录中移除，Bot 的记忆不受影响。',
+                'They are removed from this conversation history only.',
+                lang,
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
+              >
+                {bi('取消', 'Cancel', lang)}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-messages-btn"
+                onClick={() => {
+                  setConfirmDeleteOpen(false);
+                  void deleteSelected(agent.id);
+                }}
+                className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-[14px] font-semibold cursor-pointer"
+              >
+                {bi('删除', 'Delete', lang)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Start fresh confirmation */}
+      {confirmFreshOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setConfirmFreshOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[17px] font-semibold">
+              {bi('开始全新对话？', 'Start fresh conversation?', lang)}
+            </h3>
+            <p className="text-[14px] text-[var(--rok-text-secondary)]">
+              {bi('将清空当前上下文并开启新的对话线程。', 'This clears the current context and begins a new thread.', lang)}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmFreshOpen(false)}
+                className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
+              >
+                {bi('取消', 'Cancel', lang)}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmFreshOpen(false);
+                  void startFresh(agent.id);
+                }}
+                className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-[14px] font-semibold cursor-pointer"
+              >
+                {bi('确认', 'Start fresh', lang)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

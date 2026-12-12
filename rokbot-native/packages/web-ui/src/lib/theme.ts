@@ -1,0 +1,68 @@
+import { getDesktopBridge } from '@/transport/desktop-bridge';
+
+export type AppearanceMode = 'light' | 'dark' | 'auto';
+export type LocaleMode = 'zh' | 'en' | 'auto';
+
+const APPEARANCE_KEY = 'rb:global:appearance';
+const LOCALE_KEY = 'rb:global:locale';
+
+export function readStoredAppearance(): AppearanceMode {
+  try {
+    const v = localStorage.getItem(APPEARANCE_KEY);
+    if (v === 'light' || v === 'dark' || v === 'auto') return v;
+  } catch {
+    // ignore
+  }
+  return 'auto';
+}
+
+export function applyAppearance(mode: AppearanceMode): void {
+  try {
+    localStorage.setItem(APPEARANCE_KEY, mode);
+  } catch {
+    // ignore
+  }
+  if (typeof document !== 'undefined') {
+    if (mode === 'auto') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.setAttribute('data-theme', mode);
+    }
+  }
+  const bridge = getDesktopBridge();
+  bridge?.window.setThemeSource?.(mode === 'auto' ? 'system' : mode);
+}
+
+export function resolveEffectiveTheme(mode: AppearanceMode): 'light' | 'dark' {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'light';
+}
+
+export function readStoredLocale(): LocaleMode {
+  try {
+    const v = localStorage.getItem(LOCALE_KEY);
+    if (v === 'zh' || v === 'en' || v === 'auto') return v;
+  } catch {
+    // ignore
+  }
+  return 'zh';
+}
+
+export function saveLocale(mode: LocaleMode): void {
+  try {
+    localStorage.setItem(LOCALE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveLanguage(mode: LocaleMode): 'zh' | 'en' {
+  if (mode === 'zh' || mode === 'en') return mode;
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  }
+  return 'zh';
+}

@@ -2,12 +2,13 @@ export const BOT_AVATAR_STYLE_ORDER = ['orb', 'chassis', 'antenna', 'visor', 'pi
 export type BotAvatarStyleId = (typeof BOT_AVATAR_STYLE_ORDER)[number];
 
 export function renderLivingLogoSvg(size = 44, uid = 'logo', withTile = false): string {
+  const vb = withTile ? '0 0 1024 1024' : '-80 -80 1184 1184';
   const tileMarkup = withTile
     ? `<rect width="1024" height="1024" rx="308" fill="url(#${uid}-tile)"/>` +
       `<rect x="12" y="12" width="1000" height="1000" rx="296" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="8"/>`
     : '';
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="${size}" height="${size}" class="rok-living-logo" aria-hidden="true">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" width="${size}" height="${size}" class="rok-living-logo" aria-hidden="true">` +
     `<defs>` +
     `<linearGradient id="${uid}-tile" x1="287" y1="-104" x2="736" y2="1128" gradientUnits="userSpaceOnUse">` +
     `<stop offset="0%" stop-color="#f4fbfe"/><stop offset="100%" stop-color="#c9eef7"/>` +
@@ -16,11 +17,11 @@ export function renderLivingLogoSvg(size = 44, uid = 'logo', withTile = false): 
     `<stop offset="0%" stop-color="#272d3b"/><stop offset="100%" stop-color="#111319"/>` +
     `</linearGradient>` +
     `<radialGradient id="${uid}-glow" cx="50%" cy="50%" r="50%">` +
-    `<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>` +
+    `<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.24"/><stop offset="68%" stop-color="#38bdf8" stop-opacity="0.06"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>` +
     `</radialGradient>` +
     `</defs>` +
     tileMarkup +
-    `<circle cx="512" cy="512" r="480" fill="url(#${uid}-glow)" class="rok-logo-breathe"/>` +
+    `<circle cx="512" cy="512" r="460" fill="url(#${uid}-glow)" class="rok-logo-breathe"/>` +
     `<g class="rok-logo-orbit">` +
     `<circle cx="512" cy="512" r="466" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="10" stroke-dasharray="110 70 40 70"/>` +
     `<circle cx="842" cy="182" r="22" fill="#38bdf8" opacity="0.78"/>` +
@@ -54,12 +55,13 @@ export const ADMIN_SVG_JS = `
   function livingLogo(size, uid, withTile) {
     size = size || 44;
     uid = uid || nextUid('logo');
+    var vb = withTile ? '0 0 1024 1024' : '-80 -80 1184 1184';
     var tile = withTile
       ? '<rect width="1024" height="1024" rx="308" fill="url(#' + uid + '-tile)"/>' +
         '<rect x="12" y="12" width="1000" height="1000" rx="296" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="8"/>'
       : '';
     return (
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="' + size + '" height="' + size + '" class="rok-living-logo" aria-hidden="true">' +
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + vb + '" width="' + size + '" height="' + size + '" class="rok-living-logo" aria-hidden="true">' +
       '<defs>' +
       '<linearGradient id="' + uid + '-tile" x1="287" y1="-104" x2="736" y2="1128" gradientUnits="userSpaceOnUse">' +
       '<stop offset="0%" stop-color="#f4fbfe"/><stop offset="100%" stop-color="#c9eef7"/>' +
@@ -68,11 +70,11 @@ export const ADMIN_SVG_JS = `
       '<stop offset="0%" stop-color="#272d3b"/><stop offset="100%" stop-color="#111319"/>' +
       '</linearGradient>' +
       '<radialGradient id="' + uid + '-glow" cx="50%" cy="50%" r="50%">' +
-      '<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>' +
+      '<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.24"/><stop offset="68%" stop-color="#38bdf8" stop-opacity="0.06"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>' +
       '</radialGradient>' +
       '</defs>' +
       tile +
-      '<circle cx="512" cy="512" r="480" fill="url(#' + uid + '-glow)" class="rok-logo-breathe"/>' +
+      '<circle cx="512" cy="512" r="460" fill="url(#' + uid + '-glow)" class="rok-logo-breathe"/>' +
       '<g class="rok-logo-orbit">' +
       '<circle cx="512" cy="512" r="466" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="10" stroke-dasharray="110 70 40 70"/>' +
       '<circle cx="842" cy="182" r="22" fill="#38bdf8" opacity="0.82"/>' +
@@ -97,29 +99,59 @@ export const ADMIN_SVG_JS = `
     pixel: '#10B981'
   };
 
+  var NAMED_COLORS = {
+    blue: '#06B6D4',
+    teal: '#14B8A6',
+    cyan: '#06B6D4',
+    purple: '#7C3AED',
+    violet: '#7C3AED',
+    orange: '#F97316',
+    amber: '#F59E0B',
+    green: '#10B981',
+    emerald: '#10B981',
+    pink: '#EC4899',
+    indigo: '#4F46E5',
+    red: '#EF4444'
+  };
+
+  function resolveAccent(style, raw) {
+    if (!raw) return STYLE_ACCENTS[style];
+    var low = String(raw).trim().toLowerCase();
+    if (NAMED_COLORS[low]) return NAMED_COLORS[low];
+    if (low.charAt(0) === '#') return raw;
+    return STYLE_ACCENTS[style];
+  }
+
   function botAvatar(style, accent, size) {
     style = style || 'orb';
     if (!STYLE_ACCENTS[style]) style = 'orb';
-    accent = accent || STYLE_ACCENTS[style];
+    accent = resolveAccent(style, accent);
     size = size || 54;
     var uid = nextUid('av');
 
     if (style === 'orb') {
       return (
-        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="orb" aria-hidden="true">' +
+        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="orb" class="rok-living-logo" aria-hidden="true">' +
         '<defs>' +
-        '<radialGradient id="' + uid + '-sphere" cx="34%" cy="28%" r="72%">' +
-        '<stop offset="0%" stop-color="#99F6E4"/>' +
-        '<stop offset="48%" stop-color="' + accent + '"/>' +
-        '<stop offset="100%" stop-color="#0F766E"/>' +
+        '<radialGradient id="' + uid + '-sphere" cx="35%" cy="28%" r="74%">' +
+        '<stop offset="0%" stop-color="#CCFBF1"/>' +
+        '<stop offset="28%" stop-color="#22D3EE"/>' +
+        '<stop offset="68%" stop-color="' + accent + '"/>' +
+        '<stop offset="100%" stop-color="#0B3B49"/>' +
+        '</radialGradient>' +
+        '<radialGradient id="' + uid + '-core" cx="52%" cy="56%" r="48%">' +
+        '<stop offset="0%" stop-color="#A5F3FC" stop-opacity="0.55"/>' +
+        '<stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>' +
         '</radialGradient>' +
         '</defs>' +
-        '<circle cx="60" cy="60" r="54" fill="none" stroke="' + accent + '" stroke-opacity="0.28" stroke-width="2" class="rok-logo-breathe"/>' +
-        '<circle cx="60" cy="60" r="46" fill="url(#' + uid + '-sphere)"/>' +
-        '<ellipse cx="44" cy="36" rx="16" ry="9" transform="rotate(-25 44 36)" fill="#ffffff" fill-opacity="0.34"/>' +
+        '<circle cx="60" cy="60" r="54" fill="none" stroke="' + accent + '" stroke-opacity="0.26" stroke-width="2" stroke-dasharray="18 10" class="rok-logo-breathe"/>' +
+        '<circle cx="60" cy="60" r="46" fill="url(#' + uid + '-sphere)" stroke="#083344" stroke-opacity="0.22" stroke-width="1.5"/>' +
+        '<circle cx="60" cy="60" r="42" fill="url(#' + uid + '-core)"/>' +
+        '<ellipse cx="44" cy="34" rx="17" ry="8.5" transform="rotate(-24 44 34)" fill="#FFFFFF" fill-opacity="0.46"/>' +
+        '<path d="M 32 82 A 36 36 0 0 0 88 82" fill="none" stroke="#67E8F9" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>' +
         '<rect x="40" y="49" width="11" height="23" rx="5.5" transform="rotate(-22 45 60)" fill="#0F172A"/>' +
         '<rect x="65" y="45" width="11" height="19" rx="5.5" transform="rotate(-22 70 54)" fill="#0F172A"/>' +
-        '<circle cx="98" cy="28" r="5.5" fill="#38BDF8" class="rok-beacon"/>' +
+        '<circle cx="97" cy="26" r="5.5" fill="#38BDF8" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.2" class="rok-beacon"/>' +
         '</svg>'
       );
     }

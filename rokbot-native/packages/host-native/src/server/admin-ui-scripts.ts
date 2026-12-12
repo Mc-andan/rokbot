@@ -675,22 +675,36 @@ export const ADMIN_SCRIPTS = `
   }
 
   /* ========================== 1. OVERVIEW PAGE ========================== */
+  function normKpi(raw) {
+    raw = raw || {};
+    return {
+      totalTokens: Number(raw.totalTokens != null ? raw.totalTokens : (raw.total || 0)),
+      inputTokens: Number(raw.inputTokens != null ? raw.inputTokens : (raw.input || 0)),
+      outputTokens: Number(raw.outputTokens != null ? raw.outputTokens : (raw.output || 0)),
+      cachedTokens: Number(raw.cachedTokens != null ? raw.cachedTokens : (raw.cached || 0)),
+      requests: Number(raw.requests || 0),
+      cacheHitRate: raw.cacheHitRate
+    };
+  }
+
   function renderOverviewPage() {
     var ov = state.overview || {};
-    var agents = ov.agents || [];
+    var tu = ov.tokenUsage || {};
+    var agents = ov.agents || ov.bots || [];
     var runningAgents = agents.filter(function (a) { return a.isRunning; });
     var showAgents = runningAgents.length > 0 ? runningAgents : agents.slice(0, 6);
+    var activeBotsCount = ov.activeBotsCount != null ? Number(ov.activeBotsCount) : runningAgents.length;
     var kpis = ov.kpis || {};
-    var kToday = kpis.today || ov.today || { totalTokens: 0, requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
-    var k7d = kpis.days7 || kpis['7d'] || { totalTokens: 0, requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
-    var k30d = kpis.days30 || kpis['30d'] || { totalTokens: 0, requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+    var kToday = normKpi(tu.today || kpis.today || ov.today);
+    var k7d = normKpi(tu.d7 || tu.days7 || kpis.days7 || kpis['7d']);
+    var k30d = normKpi(tu.d30 || tu.days30 || kpis.days30 || kpis['30d']);
     var activeRangeKpi = state.overviewRange === '30d' ? k30d : (state.overviewRange === '7d' ? k7d : kToday);
     var cacheRate = activeRangeKpi.inputTokens > 0
       ? Math.round(((activeRangeKpi.cachedTokens || 0) / activeRangeKpi.inputTokens) * 100)
       : (activeRangeKpi.cacheHitRate != null ? Math.round(activeRangeKpi.cacheHitRate * 100) : 0);
 
-    var headline = runningAgents.length > 0
-      ? t(runningAgents.length + ' 个 Bot<br>正在工作', runningAgents.length + ' Bot(s)<br>Running')
+    var headline = activeBotsCount > 0
+      ? t(activeBotsCount + ' 个 Bot<br>正在工作', activeBotsCount + ' Bot(s)<br>Running')
       : t('一切就绪', 'All Systems<br>Ready');
 
     var botChipsHtml = showAgents.map(function (a) {
@@ -713,8 +727,12 @@ export const ADMIN_SCRIPTS = `
     }).join('');
 
     var devicesList = ov.devices || [];
-    var activeDevicesCount = devicesList.filter(function (d) { return !d.revokedAtMs; }).length || (ov.diagnostics && ov.diagnostics.activeDevices) || 0;
+    var activeDevicesCount = ov.devicesCount != null
+      ? Number(ov.devicesCount)
+      : (devicesList.filter(function (d) { return !d.revokedAtMs; }).length || (ov.diagnostics && ov.diagnostics.activeDevices) || 0);
     var computers = ov.computers || ov.boxes || [];
+    var connectedDesktopsCount = ov.connectedDesktopsCount != null ? Number(ov.connectedDesktopsCount) : computers.length;
+    var byModel = ov.byModel || tu.byModel || ov.modelShares || [];
 
     return (
       '<section data-page="overview">' +
@@ -767,7 +785,7 @@ export const ADMIN_SCRIPTS = `
 
       '<div class="card" style="margin-bottom:14px">' +
       '<div style="font-size:13.5px;font-weight:600;margin-bottom:10px">' + t('模型占比', 'Model Share Breakdown') + '</div>' +
-      renderModelShareBars(ov.byModel || ov.modelShares || []) +
+      renderModelShareBars(byModel) +
       '</div>' +
 
       '<div class="grid-2">' +
@@ -779,7 +797,7 @@ export const ADMIN_SCRIPTS = `
       '<span class="badge badge-success">' + t('cua-driver 已就绪', 'cua-driver Ready') + '</span>' +
       '</div>' +
       '<div style="font-size:13px;color:var(--text-secondary)">' +
-      t('已连接桌面节点: ', 'Connected nodes: ') + '<strong>' + computers.length + '</strong>' +
+      t('已连接桌面节点: ', 'Connected nodes: ') + '<strong>' + connectedDesktopsCount + '</strong>' +
       ' &middot; ' + t('Bot 灵动样式 (官方默认 orb #1)', 'Bot Living Styles (orb #1 default)') +
       '</div>' +
       '<div class="bot-strip" style="margin-top:12px;margin-bottom:0">' + styleShowcaseHtml + '</div>' +
@@ -804,10 +822,12 @@ export const ADMIN_SCRIPTS = `
 
   function renderStackedBarChart(ov) {
     var palette = ['#2563EB', '#EA580C', '#06B6D4', '#7C3AED', '#10B981'];
+    var tu = ov.tokenUsage || {};
     var buckets = state.chartGranularity === 'day'
-      ? (ov.daily || ov.dailyBuckets || [])
-      : (ov.hourly || ov.hourlyBuckets || ov.buckets || []);
-    if (!buckets || buckets.length === 0) {
+      ? (tu.dailyBuckets || ov.daily || ov.dailyBuckets || [])
+      : (tu.hourlyBuckets || ov.hourly || ov.hourlyBuckets || ov.buckets || []);
+    var hasAny = buckets && buckets.some(function (b) { return Number(b.total || b.totalTokens || 0) > 0; });
+    if (!buckets || buckets.length === 0 || !hasAny) {
       return '<div style="padding:30px 12px;text-align:center;color:var(--text-muted);font-size:13px">' + t('暂无用量桶数据，发送对话后将自动汇总展示', 'No token usage buckets yet. Start a chat to populate analytics.') + '</div>';
     }
     var maxTotal = 10;

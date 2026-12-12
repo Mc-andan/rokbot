@@ -183,17 +183,24 @@ button, input, select, textarea {
   50% { transform: translateX(6px); opacity: 1; }
 }
 
+.rok-living-logo {
+  overflow: visible;
+}
+
 .rok-logo-breathe {
+  transform-box: fill-box;
   transform-origin: center;
   animation: rok-breathe 3.2s ease-in-out infinite;
 }
 
 .rok-logo-orbit {
-  transform-origin: 512px 512px;
+  transform-box: fill-box;
+  transform-origin: center;
   animation: rok-orbit-spin 12s linear infinite;
 }
 
 .rok-beacon {
+  transform-box: fill-box;
   transform-origin: center;
   animation: rok-beacon-pulse 2.2s ease-in-out infinite;
 }
@@ -521,9 +528,9 @@ button, input, select, textarea {
 
 .page-container {
   width: 100%;
-  max-width: 1060px;
+  max-width: 1140px;
   margin: 0 auto;
-  padding: 32px 36px 56px;
+  padding: 32px 44px 56px;
 }
 
 .page-header {

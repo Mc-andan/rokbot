@@ -82,6 +82,13 @@ describe('Admin UI (/admin/) cleanroom console', () => {
       expect(ADMIN_HTML).toContain(`data-page="${page}"`);
     }
     expect(ADMIN_HTML).toContain('/overview');
+    expect(ADMIN_HTML).toContain('tokenUsage');
+    expect(ADMIN_HTML).toContain('hourlyBuckets');
+    expect(ADMIN_HTML).toContain('dailyBuckets');
+    expect(ADMIN_HTML).toContain('devicesCount');
+    expect(ADMIN_HTML).toContain('connectedDesktopsCount');
+    expect(ADMIN_HTML).toContain('activeBotsCount');
+    expect(ADMIN_HTML).toContain('max-width: 1140px');
     expect(ADMIN_HTML).toContain('/model/sync');
     expect(ADMIN_HTML).toContain('/model/test');
     expect(ADMIN_HTML).toContain('/model/routing-log');
@@ -115,6 +122,9 @@ describe('Admin UI (/admin/) cleanroom console', () => {
 
     expect(svgApi.styleOrder).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
     expect(svgApi.botAvatar()).toContain('data-avatar-style="orb"');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('#06B6D4');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('stop-color="blue"');
+    expect(svgApi.livingLogo(156, 'hero', false)).toContain('viewBox="-80 -80 1184 1184"');
 
     for (const st of svgApi.styleOrder) {
       const rendered = svgApi.botAvatar(st, undefined, 54);

@@ -2,12 +2,14 @@ import path from 'node:path';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
+import type { CuaRelay } from './cua-relay.js';
 import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
-import { APPROVAL_CARD_TTL_MS, KERNEL_TOOL_SPECS, ToolRunner } from './tools.js';
+import { APPROVAL_CARD_TTL_MS, ToolRunner } from './tools.js';
 
 export interface SendPromptInput {
   agentId: string;
@@ -31,8 +33,10 @@ export class AgentKernel {
     private readonly bus: EventBus,
     private readonly router: ModelRouter,
     private readonly boxManager: BoxManager,
+    connectors?: ConnectorsManager,
+    cuaRelay?: CuaRelay,
   ) {
-    this.tools = new ToolRunner(db, boxManager);
+    this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay);
   }
 
   sendPrompt(input: SendPromptInput): { accepted: true } {
@@ -402,9 +406,10 @@ export class AgentKernel {
       const toolCalls: ToolCall[] = [];
       let lastCandidateInfo = { providerId: 'prov-demo', profileId: 'prof-demo', model: 'rokbot-demo-1' };
 
+      let sawUsage = false;
       for await (const { event, candidate } of this.router.streamWithFallback(speaker.id, {
         messages,
-        tools: KERNEL_TOOL_SPECS,
+        tools: this.tools.getToolsForAgent(convId),
         signal,
         metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
       })) {
@@ -516,6 +521,7 @@ export class AgentKernel {
         } else if (event.type === 'tool-call') {
           toolCalls.push(event.call);
         } else if (event.type === 'usage') {
+          sawUsage = true;
           agg.input += event.usage.input;
           agg.output += event.usage.output;
           agg.cacheRead = (agg.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
@@ -533,8 +539,26 @@ export class AgentKernel {
             cacheRead: event.usage.cacheRead,
             cacheWrite: event.usage.cacheWrite,
             reasoning: event.usage.reasoning,
+            latencyMs: Math.max(1, Date.now() - (textTs ?? reasoningTs ?? Date.now())),
           });
         }
+      }
+
+      if (!sawUsage && (textAccum.length > 0 || reasoningAccum.length > 0 || toolCalls.length > 0)) {
+        const estInput = Math.max(16, Math.ceil(messages.reduce((s, m) => s + m.content.length, 0) / 4));
+        const estOutput = Math.max(8, Math.ceil((textAccum.length + reasoningAccum.length) / 4));
+        agg.input += estInput;
+        agg.output += estOutput;
+        this.db.recordUsage({
+          userId,
+          agentId: convId,
+          providerId: lastCandidateInfo.providerId,
+          profileId: lastCandidateInfo.profileId,
+          model: lastCandidateInfo.model,
+          input: estInput,
+          output: estOutput,
+          latencyMs: Math.max(1, Date.now() - (textTs ?? reasoningTs ?? Date.now())),
+        });
       }
 
       // Close open reasoning stream if still open
@@ -635,7 +659,7 @@ export class AgentKernel {
           continue;
         }
 
-        const review = this.tools.checkAutoReview(convId, userId, tc.name, tc.arguments);
+        const review = this.tools.checkAutoReview(convId, userId, tc.name, tc.arguments, requestId);
 
         if (review.blocked) {
           const tcEntry = this.db.appendTranscriptEntry(convId, {
@@ -668,7 +692,8 @@ export class AgentKernel {
           const expiresAtMs = now + APPROVAL_CARD_TTL_MS;
           const cardId = `apr-${uuid().slice(0, 12)}`;
           const approvalType = review.approvalType;
-          const containerKey = approvalType === 'local-tool-permission' ? 'ask' : 'approval';
+          const containerKey =
+            approvalType === 'local-tool-permission' || approvalType === 'connector-grant' ? 'ask' : 'approval';
           const cardEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'send-message',
             id: cardId,
@@ -693,10 +718,26 @@ export class AgentKernel {
           });
           this.db.db
             .prepare(
-              `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, status, expires_at_ms, created_at_ms)
-               VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+              `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
             )
-            .run(uuid(), convId, cardId, approvalType, tc.name, review.actionSignature, expiresAtMs, now);
+            .run(
+              uuid(),
+              convId,
+              cardId,
+              approvalType,
+              tc.name,
+              review.actionSignature,
+              JSON.stringify({
+                toolCallId: tc.id,
+                toolName: tc.name,
+                arguments: tc.arguments,
+                requestId,
+                userId,
+              }),
+              expiresAtMs,
+              now,
+            );
           this.db.updateAgentFields(convId, {
             awaitingUserResponse: { kind: 'approval', entryId: cardId },
           });
@@ -786,11 +827,11 @@ export class AgentKernel {
 
   /* --------------------------- Card Resolutions -------------------------- */
 
-  resolveApproval(params: {
+  async resolveApproval(params: {
     agentId: string;
     entryId: string;
     decision: 'allow' | 'allow-once' | 'deny' | 'always';
-  }): void {
+  }): Promise<void> {
     const entry = this.db.getTranscriptEntry(params.agentId, params.entryId);
     if (!entry || entry.kind !== 'send-message') {
       throw new HttpError(404, `approval entry not found: ${params.entryId}`);
@@ -831,10 +872,13 @@ export class AgentKernel {
       message: updatedMsg,
     });
 
+    const aprRow = this.db.db
+      .prepare('SELECT action_signature, tool_name, tool_args_json FROM approvals WHERE agent_id = ? AND entry_id = ?')
+      .get(params.agentId, params.entryId) as
+      | { action_signature?: string; tool_name?: string; tool_args_json?: string }
+      | undefined;
+
     if (status === 'always-allowed') {
-      const aprRow = this.db.db
-        .prepare('SELECT action_signature FROM approvals WHERE agent_id = ? AND entry_id = ?')
-        .get(params.agentId, params.entryId) as { action_signature?: string } | undefined;
       const sig = aprRow?.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
       this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
     } else {
@@ -851,28 +895,117 @@ export class AgentKernel {
     );
 
     if (!expired && (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always')) {
-      const outcome = this.db.appendTranscriptEntry(params.agentId, {
-        kind: 'send-message',
-        id: `apr-done-${uuid().slice(0, 12)}`,
-        streaming: false,
-        message: {
-          type: 'text',
-          content: `Approved (${params.decision}): executed ${String(box.command ?? box.toolName ?? 'action')}.`,
-        },
-        timestampMs: Date.now(),
-      });
-      this.bus.publish(
-        'transcript',
-        { type: 'appended', agentId: params.agentId, entry: outcome },
-        { ownerUserId: agent?.ownerUserId, agentId: params.agentId },
-      );
+      const stored = aprRow?.tool_args_json
+        ? (JSON.parse(aprRow.tool_args_json) as {
+            toolCallId?: string;
+            toolName?: string;
+            arguments?: Record<string, unknown>;
+            requestId?: string;
+            userId?: string;
+          })
+        : null;
+      const realToolName = stored?.toolName ?? aprRow?.tool_name;
+      if (realToolName && realToolName !== 'request_approval' && agent) {
+        const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
+        const tcArgs = stored?.arguments ?? {};
+        const reqId = stored?.requestId ?? `req-${uuid().slice(0, 12)}`;
+        const userId = stored?.userId ?? agent.ownerUserId;
+
+        const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-call',
+          id: `tc-${uuid().slice(0, 12)}`,
+          toolCallId: tcId,
+          name: realToolName,
+          input: tcArgs,
+          status: 'running',
+          requestId: reqId,
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+
+        const execRes = await this.tools.execute(params.agentId, userId, realToolName, tcArgs);
+
+        const tcDone = this.db.updateTranscriptEntry(params.agentId, {
+          ...tcEntry,
+          status: execRes.isError ? 'error' : 'done',
+        });
+        this.bus.publish('transcript', { type: 'updated', agentId: params.agentId, entry: tcDone }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+
+        const trEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-result',
+          id: `tr-${uuid().slice(0, 12)}`,
+          toolCallId: tcId,
+          output: execRes.output as Record<string, unknown>,
+          isError: Boolean(execRes.isError),
+          requestId: reqId,
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+
+        if (execRes.imageAttachment) {
+          const imgEntry = this.db.appendTranscriptEntry(params.agentId, {
+            kind: 'send-message',
+            id: `img-${uuid().slice(0, 12)}`,
+            streaming: false,
+            requestId: reqId,
+            message: {
+              type: 'image',
+              content: execRes.imageAttachment.caption ?? 'Captured screenshot',
+              attachments: [
+                {
+                  kind: 'image',
+                  path: execRes.imageAttachment.path,
+                  fileName: execRes.imageAttachment.fileName,
+                  mimeType: execRes.imageAttachment.mimeType,
+                  width: execRes.imageAttachment.width,
+                  height: execRes.imageAttachment.height,
+                  sizeBytes: execRes.imageAttachment.sizeBytes,
+                },
+              ],
+            },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: imgEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+        }
+
+        const outSummary = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
+        const outcome = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'send-message',
+          id: `apr-done-${uuid().slice(0, 12)}`,
+          streaming: false,
+          requestId: reqId,
+          message: {
+            type: 'text',
+            content: `Approved (${params.decision}): executed ${realToolName}.\nResult: ${outSummary.slice(0, 1200)}`,
+          },
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: outcome }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+      } else {
+        const outcome = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'send-message',
+          id: `apr-done-${uuid().slice(0, 12)}`,
+          streaming: false,
+          message: {
+            type: 'text',
+            content: `Approved (${params.decision}): executed ${String(box.command ?? box.toolName ?? 'action')}.`,
+          },
+          timestampMs: Date.now(),
+        });
+        this.bus.publish(
+          'transcript',
+          { type: 'appended', agentId: params.agentId, entry: outcome },
+          { ownerUserId: agent?.ownerUserId, agentId: params.agentId },
+        );
+      }
     }
 
     if (agent) {
+      const latestAgent = this.db.getAgentRecord(params.agentId) ?? agent;
       this.bus.publish(
         'agent-upserted',
-        { activeAgentId: params.agentId, agent: this.db.toAgentSummary(agent, false) },
-        { ownerUserId: agent.ownerUserId, agentId: params.agentId },
+        { activeAgentId: params.agentId, agent: this.db.toAgentSummary(latestAgent, false) },
+        { ownerUserId: latestAgent.ownerUserId, agentId: params.agentId },
       );
     }
   }

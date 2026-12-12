@@ -1,13 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { BotAvatarStyle, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
 import type { EventBus } from '../events/bus.js';
+import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
-import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import {
   asArgs,
   badRequest,
@@ -81,6 +83,8 @@ export interface RpcDeps {
   bus: EventBus;
   kernel: AgentKernel;
   boxManager: BoxManager;
+  connectors: ConnectorsManager;
+  cuaRelay: CuaRelay;
   attachments: AttachmentService;
   scheduler: AutomationScheduler;
   voice: VoiceGateway;
@@ -148,6 +152,7 @@ export class RpcRouter {
         const description = optStr(args, 'description', method) ?? '';
         const avatarShape = optStr(args, 'avatarShape', method) ?? 'circle';
         const avatarColor = optStr(args, 'avatarColor', method) ?? 'blue';
+        const avatarStyle = normalizeAvatarStyle(optStr(args, 'avatarStyle', method));
         const now = Date.now();
         const id = `bot-${uuid().slice(0, 12)}`;
         const rec: AgentRecord = {
@@ -161,6 +166,7 @@ export class RpcRouter {
           avatarVersion: 1,
           avatarShape,
           avatarColor,
+          avatarStyle,
           isActive: false,
           isRunning: false,
           isComposingMessage: false,
@@ -206,6 +212,7 @@ export class RpcRouter {
             description: src.description,
             avatarShape: src.avatarShape,
             avatarColor: src.avatarColor,
+            avatarStyle: src.avatarStyle,
           },
           auth,
           req,
@@ -216,15 +223,36 @@ export class RpcRouter {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         const profileRaw = args.profile;
-        if (!profileRaw || typeof profileRaw !== 'object' || Array.isArray(profileRaw)) {
+        const patch: Partial<AgentRecord> = {};
+        if (profileRaw && typeof profileRaw === 'object' && !Array.isArray(profileRaw)) {
+          const profile = profileRaw as Args;
+          if (profile.name !== undefined) patch.name = str(profile, 'name', `${method}.profile`, { min: 1, max: 120 });
+          if (profile.title !== undefined) patch.title = str(profile, 'title', `${method}.profile`, { max: 200 });
+          if (profile.description !== undefined) patch.description = str(profile, 'description', `${method}.profile`, { max: 1000 });
+          if (profile.avatarShape !== undefined) patch.avatarShape = str(profile, 'avatarShape', `${method}.profile`, { min: 1, max: 40 });
+          if (profile.avatarColor !== undefined) patch.avatarColor = str(profile, 'avatarColor', `${method}.profile`, { min: 1, max: 40 });
+          if (profile.avatarStyle !== undefined) patch.avatarStyle = normalizeAvatarStyle(str(profile, 'avatarStyle', `${method}.profile`));
+        } else if (args.avatarStyle === undefined) {
           throw badRequest(`${method}: args.profile: must be object`);
         }
-        const profile = profileRaw as Args;
-        const patch: Partial<AgentRecord> = {};
-        if (profile.name !== undefined) patch.name = str(profile, 'name', `${method}.profile`, { min: 1, max: 120 });
-        if (profile.title !== undefined) patch.title = str(profile, 'title', `${method}.profile`, { max: 200 });
-        if (profile.description !== undefined) patch.description = str(profile, 'description', `${method}.profile`, { max: 1000 });
+        if (args.avatarStyle !== undefined) {
+          patch.avatarStyle = normalizeAvatarStyle(str(args, 'avatarStyle', method));
+        }
         const updated = this.deps.db.updateAgentFields(id, patch)!;
+        const summary = this.deps.db.toAgentSummary(updated, slim);
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: summary },
+          { ownerUserId: updated.ownerUserId, agentId: id },
+        );
+        return summary;
+      }
+
+      case 'agents.setAvatarStyle': {
+        const id = optStr(args, 'id', method) ?? str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const avatarStyle = normalizeAvatarStyle(str(args, 'avatarStyle', method, { min: 1 }));
+        const updated = this.deps.db.updateAgentFields(id, { avatarStyle: avatarStyle as BotAvatarStyle })!;
         const summary = this.deps.db.toAgentSummary(updated, slim);
         this.deps.bus.publish(
           'agent-upserted',
@@ -477,6 +505,7 @@ export class RpcRouter {
           avatarVersion: 1,
           avatarShape: 'circle',
           avatarColor: 'purple',
+          avatarStyle: 'orb',
           isActive: false,
           isRunning: false,
           isComposingMessage: false,
@@ -672,7 +701,7 @@ export class RpcRouter {
         if (!['allow', 'deny', 'always'].includes(decision)) {
           throw badRequest(`${method}: args.decision: must be allow|deny|always`);
         }
-        this.deps.kernel.resolveApproval({ agentId, entryId, decision: decision as 'allow' | 'deny' | 'always' });
+        await this.deps.kernel.resolveApproval({ agentId, entryId, decision: decision as 'allow' | 'deny' | 'always' });
         return null;
       }
 
@@ -686,7 +715,7 @@ export class RpcRouter {
         if (!['allow-once', 'allow', 'deny', 'always'].includes(decision)) {
           throw badRequest(`${method}: args.decision: must be allow-once|deny|always`);
         }
-        this.deps.kernel.resolveApproval({
+        await this.deps.kernel.resolveApproval({
           agentId,
           entryId,
           decision: decision as 'allow-once' | 'allow' | 'deny' | 'always',
@@ -702,7 +731,7 @@ export class RpcRouter {
         if (!['allow', 'allow-once', 'deny', 'always'].includes(decision)) {
           throw badRequest(`${method}: args.decision: must be allow|allow-once|deny|always`);
         }
-        this.deps.kernel.resolveApproval({
+        await this.deps.kernel.resolveApproval({
           agentId,
           entryId,
           decision: decision as 'allow' | 'allow-once' | 'deny' | 'always',
@@ -1072,6 +1101,108 @@ export class RpcRouter {
         return null;
       }
 
+      /* ---------------------- Connectors & Tool Permissions ---------------------- */
+      case 'connectors.list': {
+        return {
+          ok: true,
+          connectors: this.deps.connectors.listInstalled(),
+          catalog: this.deps.connectors.listCatalog(),
+        };
+      }
+
+      case 'connectors.catalog': {
+        return {
+          ok: true,
+          items: this.deps.connectors.listCatalog(
+            optStr(args, 'category', method),
+            optStr(args, 'query', method),
+          ),
+        };
+      }
+
+      case 'connectors.install': {
+        return {
+          ok: true,
+          connector: this.deps.connectors.installConnector(
+            args as Parameters<ConnectorsManager['installConnector']>[0],
+          ),
+        };
+      }
+
+      case 'connectors.update': {
+        const id = str(args, 'id', method, { min: 1 });
+        return {
+          ok: true,
+          connector: this.deps.connectors.updateConnector(
+            id,
+            args as Parameters<ConnectorsManager['updateConnector']>[1],
+          ),
+        };
+      }
+
+      case 'connectors.delete': {
+        const id = str(args, 'id', method, { min: 1 });
+        const deleted = this.deps.connectors.deleteConnector(id);
+        if (!deleted) throw notFound(`connector not found: ${id}`);
+        return { ok: true, id };
+      }
+
+      case 'connectors.test': {
+        const id = str(args, 'id', method, { min: 1 });
+        return await this.deps.connectors.testConnector(id);
+      }
+
+      case 'connectors.accounts.add': {
+        const connectorId = str(args, 'connectorId', method, { min: 1 });
+        return {
+          ok: true,
+          account: this.deps.connectors.addAccount(
+            connectorId,
+            args as Parameters<ConnectorsManager['addAccount']>[1],
+          ),
+        };
+      }
+
+      case 'connectors.accounts.rename': {
+        const connectorId = str(args, 'connectorId', method, { min: 1 });
+        const accountId = str(args, 'accountId', method, { min: 1 });
+        const label = str(args, 'label', method, { min: 1 });
+        return {
+          ok: true,
+          account: this.deps.connectors.renameAccount(connectorId, accountId, label),
+        };
+      }
+
+      case 'connectors.accounts.remove': {
+        const connectorId = str(args, 'connectorId', method, { min: 1 });
+        const accountId = str(args, 'accountId', method, { min: 1 });
+        this.deps.connectors.removeAccount(connectorId, accountId);
+        return { ok: true };
+      }
+
+      case 'connectors.import': {
+        return this.deps.connectors.importPackage(args.package ?? args);
+      }
+
+      case 'connectors.export': {
+        return this.deps.connectors.exportPackage(optStr(args, 'id', method));
+      }
+
+      case 'agents.toolPermissions.get': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.connectors.getBotToolPermissions(agentId);
+      }
+
+      case 'agents.toolPermissions.set': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.connectors.setBotToolPermissions(
+          agentId,
+          args as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
+        );
+      }
+
       default: {
         // Fallback for remaining open/admin RPC methods declared in Appendix A
         if (method === 'updateForeverBox' || method === 'updateHostNow') {
@@ -1087,9 +1218,25 @@ export class RpcRouter {
           const rows = this.deps.db.db.prepare('SELECT id, name, description, published FROM skills').all();
           return { items: rows };
         }
-        if (method === 'getMcpState' || method === 'getMcpCatalog' || method === 'listBoxMcpServers') {
-          const rows = this.deps.db.db.prepare('SELECT id, name, kind, url, enabled FROM connectors').all();
-          return { servers: rows };
+        if (method === 'getMcpState' || method === 'listBoxMcpServers') {
+          return { servers: this.deps.connectors.listInstalled() };
+        }
+        if (method === 'getMcpCatalog') {
+          return { items: this.deps.connectors.listCatalog() };
+        }
+        if (method === 'installMcpEntry') {
+          return { connector: this.deps.connectors.installConnector(args as Parameters<ConnectorsManager['installConnector']>[0]) };
+        }
+        if (method === 'removeMcpServer') {
+          const id = optStr(args, 'id', method) ?? str(args, 'serverId', method, { min: 1 });
+          this.deps.connectors.deleteConnector(id);
+          return { ok: true };
+        }
+        if (method === 'toggleMcpToolDisabled') {
+          const serverId = str(args, 'serverId', method, { min: 1 });
+          const toolName = str(args, 'toolName', method, { min: 1 });
+          const disabled = optBool(args, 'disabled', method) ?? true;
+          return this.deps.connectors.toggleToolDisabled(serverId, toolName, disabled);
         }
         if (method === 'listBotTemplates') {
           return { templates: [] };

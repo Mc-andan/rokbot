@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
+  BOT_AVATAR_STYLE_IDS,
   derivePendingAction,
   type AgentSummary,
+  type BotAvatarStyle,
   type HostSettings,
   type LastEntry,
   type ModelRoutingConfig,
@@ -55,6 +57,7 @@ export interface AgentRecord {
   avatarVersion: number;
   avatarShape: string;
   avatarColor: string;
+  avatarStyle?: BotAvatarStyle;
   isActive: boolean;
   isRunning: boolean;
   isComposingMessage: boolean;
@@ -90,6 +93,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   userTimeZoneOverride: false,
   hasSeenOnboarding: true,
   publicCanvasSharingEnabled: true,
+  defaultBotAvatarStyle: 'orb',
 };
 
 export const USER_SCOPED_SETTING_KEYS = new Set<string>([
@@ -136,6 +140,13 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+export function normalizeAvatarStyle(raw: string | null | undefined): BotAvatarStyle {
+  if (raw && (BOT_AVATAR_STYLE_IDS as readonly string[]).includes(raw)) {
+    return raw as BotAvatarStyle;
+  }
+  return 'orb';
 }
 
 export class HostDatabase {
@@ -226,6 +237,25 @@ export class HostDatabase {
           now,
         );
     }
+
+    const existingCua = this.db.prepare('SELECT id FROM plugins WHERE id = ?').get('cua-driver');
+    if (!existingCua) {
+      this.db
+        .prepare(
+          `INSERT INTO plugins (
+             id, machine_id, name, description, icon, category, version,
+             experimental, third_party, removable, enabled, available, running,
+             has_ui, ui_json, capabilities_json, created_at_ms
+           ) VALUES (?, 'local', ?, ?, 'monitor', 'automation', '1.0.0', 0, 0, 0, 1, 1, 1, 0, NULL, ?, ?)`,
+        )
+        .run(
+          'cua-driver',
+          'CUA 图形驱动 / CUA GUI Driver',
+          'Built-in cleanroom Desktop CUA GUI automation, screen capture, input, and accessibility driver',
+          JSON.stringify(['cua', 'screen', 'input', 'accessibility']),
+          now,
+        );
+    }
   }
 
   /* -------------------------------- Users -------------------------------- */
@@ -296,6 +326,22 @@ export class HostDatabase {
     this.db
       .prepare('UPDATE users SET password_hash = ?, updated_at_ms = ? WHERE id = ?')
       .run(passwordHash, Date.now(), userId);
+  }
+
+  updateUserAdmin(userId: string, patch: { displayName?: string; role?: UserRole }): UserRow | null {
+    const u = this.getUserById(userId);
+    if (!u) return null;
+    const nextDisplay = patch.displayName !== undefined ? patch.displayName : u.displayName;
+    const nextRole = patch.role !== undefined ? patch.role : u.role;
+    this.db
+      .prepare('UPDATE users SET display_name = ?, role = ?, updated_at_ms = ? WHERE id = ?')
+      .run(nextDisplay, nextRole, Date.now(), userId);
+    return this.getUserById(userId);
+  }
+
+  deleteUser(userId: string): boolean {
+    const res = this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    return res.changes > 0;
   }
 
   private mapUser(r: Record<string, unknown>): UserRow {
@@ -451,12 +497,12 @@ export class HostDatabase {
         .prepare(
           `INSERT INTO agents (
              id, owner_user_id, name, title, description, role,
-             avatar_path, avatar_version, avatar_shape, avatar_color,
+             avatar_path, avatar_version, avatar_shape, avatar_color, avatar_style,
              is_active, is_running, is_composing_message, has_unread, unread_count,
              last_viewed_at_ms, last_activity_at_ms, awaiting_user_response_json, active_progress_json,
              notifications_enabled, notify_on_updates_enabled, is_hidden_from_sidebar, origin, is_group,
              voice_json, created_at_ms, updated_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           rec.id,
@@ -469,6 +515,7 @@ export class HostDatabase {
           rec.avatarVersion,
           rec.avatarShape,
           rec.avatarColor,
+          normalizeAvatarStyle(rec.avatarStyle),
           rec.isActive ? 1 : 0,
           rec.isRunning ? 1 : 0,
           rec.isComposingMessage ? 1 : 0,
@@ -507,7 +554,7 @@ export class HostDatabase {
       .prepare(
         `UPDATE agents SET
            name = ?, title = ?, description = ?, role = ?,
-           avatar_path = ?, avatar_version = ?, avatar_shape = ?, avatar_color = ?,
+           avatar_path = ?, avatar_version = ?, avatar_shape = ?, avatar_color = ?, avatar_style = ?,
            is_active = ?, is_running = ?, is_composing_message = ?,
            has_unread = ?, unread_count = ?, last_viewed_at_ms = ?, last_activity_at_ms = ?,
            awaiting_user_response_json = ?, active_progress_json = ?,
@@ -524,6 +571,7 @@ export class HostDatabase {
         next.avatarVersion,
         next.avatarShape,
         next.avatarColor,
+        normalizeAvatarStyle(next.avatarStyle),
         next.isActive ? 1 : 0,
         next.isRunning ? 1 : 0,
         next.isComposingMessage ? 1 : 0,
@@ -672,6 +720,7 @@ export class HostDatabase {
       avatarVersion: rec.avatarVersion,
       avatarShape: rec.avatarShape,
       avatarColor: rec.avatarColor,
+      avatarStyle: normalizeAvatarStyle(rec.avatarStyle),
       createdAt: rec.createdAtMs,
       createdAtMs: rec.createdAtMs,
       updatedAt: rec.updatedAtMs,
@@ -715,6 +764,7 @@ export class HostDatabase {
       avatarVersion: Number(r.avatar_version ?? 1),
       avatarShape: String(r.avatar_shape ?? 'circle'),
       avatarColor: String(r.avatar_color ?? 'blue'),
+      avatarStyle: normalizeAvatarStyle(typeof r.avatar_style === 'string' ? r.avatar_style : undefined),
       isActive: Boolean(r.is_active),
       isRunning: Boolean(r.is_running),
       isComposingMessage: Boolean(r.is_composing_message),
@@ -1022,7 +1072,11 @@ export class HostDatabase {
     cacheRead?: number;
     cacheWrite?: number;
     reasoning?: number;
+    latencyMs?: number;
+    costUsd?: number;
   }): void {
+    const id = uuid();
+    const now = Date.now();
     this.db
       .prepare(
         `INSERT INTO usage_ledger
@@ -1030,7 +1084,7 @@ export class HostDatabase {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        uuid(),
+        id,
         entry.userId,
         entry.agentId,
         entry.providerId,
@@ -1043,7 +1097,31 @@ export class HostDatabase {
         entry.cacheRead ?? 0,
         entry.cacheWrite ?? 0,
         entry.reasoning ?? 0,
-        Date.now(),
+        now,
+      );
+
+    this.db
+      .prepare(
+        `INSERT INTO token_usage_events
+         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, cost_usd, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        entry.userId,
+        entry.agentId,
+        entry.providerId,
+        entry.profileId,
+        entry.model,
+        entry.kind ?? 'chat',
+        entry.status ?? 'ok',
+        entry.input,
+        entry.output,
+        entry.cacheRead ?? 0,
+        entry.reasoning ?? 0,
+        entry.latencyMs ?? null,
+        entry.costUsd ?? null,
+        now,
       );
   }
 }

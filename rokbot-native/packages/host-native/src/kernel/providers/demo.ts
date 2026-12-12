@@ -137,6 +137,59 @@ export class DemoLlmProvider implements LlmProvider {
         return;
       }
 
+      if (
+        lower.includes('cua') ||
+        prompt.includes('截屏') ||
+        lower.includes('computer use') ||
+        prompt.includes('控制桌面')
+      ) {
+        const cuaTool = lower.includes('display')
+          ? 'plg_cua_driver_cua_displays'
+          : lower.includes('window')
+            ? 'plg_cua_driver_cua_list_windows'
+            : lower.includes('click')
+              ? 'plg_cua_driver_cua_click'
+              : 'plg_cua_driver_cua_screenshot';
+        const cuaArgs =
+          cuaTool === 'plg_cua_driver_cua_click'
+            ? { x: 120, y: 240, button: 'left' }
+            : { format: 'png' };
+        yield {
+          type: 'tool-call',
+          call: {
+            id: `tc-${uuid().slice(0, 8)}`,
+            name: cuaTool,
+            arguments: cuaArgs,
+          },
+        };
+        yield { type: 'usage', usage: { input: 105, output: 32 } };
+        yield { type: 'done', stopReason: 'tool_calls' };
+        return;
+      }
+
+      if (
+        lower.includes('mcp') ||
+        lower.includes('filesystem') ||
+        prompt.includes('列目录') ||
+        lower.includes('list files') ||
+        lower.includes('github')
+      ) {
+        const isGithub = lower.includes('github');
+        const toolName = isGithub ? 'github_list_repos' : 'fs_list_dir';
+        const toolArgs = isGithub ? {} : { path: '.' };
+        yield {
+          type: 'tool-call',
+          call: {
+            id: `tc-${uuid().slice(0, 8)}`,
+            name: toolName,
+            arguments: toolArgs,
+          },
+        };
+        yield { type: 'usage', usage: { input: 105, output: 32 } };
+        yield { type: 'done', stopReason: 'tool_calls' };
+        return;
+      }
+
       if (lower.includes('image') || lower.includes('picture') || lower.includes('photo') || lower.includes('chart') || lower.includes('screenshot')) {
         yield {
           type: 'tool-call',

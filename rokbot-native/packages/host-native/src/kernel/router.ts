@@ -1,8 +1,17 @@
-import type { EffortLevel, ModelRoutingConfig, ModelRoute, ScenarioKey, ScenarioRoute } from '@rokbot/protocol';
+import type {
+  EffortLevel,
+  ModelCatalogSyncResult,
+  ModelRoutingConfig,
+  ModelRoute,
+  ModelTestResult,
+  ScenarioKey,
+  ScenarioRoute,
+} from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { DemoLlmProvider } from './providers/demo.js';
 import { createProvider } from './providers/index.js';
+import { joinUrl } from './providers/sse-lines.js';
 import { ProviderError, type FetchLike, type LlmProvider, type StreamEvent, type StreamRequest } from './providers/types.js';
 
 export interface ResolvedCandidate {
@@ -43,6 +52,15 @@ export class ModelRouter {
 
   hasRealConfiguredKey(): boolean {
     const { config } = this.db.getModelConfigRow();
+    const defProfile = config.defaultRoute
+      ? config.profiles.find((p) => p.id === config.defaultRoute?.profileId)
+      : undefined;
+    const defProvider = defProfile
+      ? config.providers.find((p) => p.id === defProfile.providerId)
+      : undefined;
+    if (defProvider && defProvider.baseUrl !== 'demo://local') {
+      return true;
+    }
     return config.providers.some(
       (p) => p.baseUrl !== 'demo://local' && typeof p.apiKey === 'string' && p.apiKey.trim().length > 0,
     );
@@ -341,53 +359,206 @@ export class ModelRouter {
     return [...this.routingLog];
   }
 
-  async testProfile(profileId?: string): Promise<{
-    ok: boolean;
-    profileId: string;
-    model: string;
-    reply: string;
-    latencyMs: number;
-    message: string;
-  }> {
+  async testProfile(
+    input?:
+      | string
+      | {
+          profileId?: string;
+          providerId?: string;
+          apiFormat?: 'openai' | 'openai-responses' | 'anthropic' | 'demo';
+          baseUrl?: string;
+          apiKey?: string;
+          model?: string;
+        },
+  ): Promise<
+    ModelTestResult & {
+      replyPreview: string;
+      statusCode?: number;
+      message: string;
+    }
+  > {
     const start = Date.now();
     const { config } = this.db.getModelConfigRow();
-    const pid = profileId ?? config.defaultRoute?.profileId ?? config.profiles[0]?.id ?? 'prof-demo';
-    const profile = config.profiles.find((p) => p.id === pid);
-    if (!profile) throw new HttpError(404, `unknown profile: ${pid}`);
-    const provCfg = config.providers.find((p) => p.id === profile.providerId);
-    if (!provCfg) throw new HttpError(404, `unknown provider: ${profile.providerId}`);
+    const opts = typeof input === 'string' ? { profileId: input } : input ?? {};
 
-    const useDemo = this.isDemoForced() || provCfg.baseUrl === 'demo://local' || !provCfg.apiKey;
+    let pid = opts.profileId ?? config.defaultRoute?.profileId ?? config.profiles[0]?.id ?? 'prof-demo';
+    const savedProfile = config.profiles.find((p) => p.id === pid);
+    const savedProvider =
+      (opts.providerId ? config.providers.find((p) => p.id === opts.providerId) : undefined) ??
+      (savedProfile ? config.providers.find((p) => p.id === savedProfile.providerId) : undefined);
+
+    if (!opts.baseUrl && !opts.apiFormat && !savedProfile) {
+      throw new HttpError(404, `unknown profile: ${pid}`);
+    }
+    if (!opts.baseUrl && opts.apiFormat !== 'demo' && !savedProvider) {
+      throw new HttpError(404, `unknown provider: ${savedProfile?.providerId ?? opts.providerId ?? 'unknown'}`);
+    }
+
+    const baseUrl = opts.baseUrl?.trim() || savedProvider?.baseUrl || 'demo://local';
+    const apiFormat = opts.apiFormat || (baseUrl === 'demo://local' ? 'demo' : savedProvider?.apiFormat ?? 'openai');
+    const apiKey = opts.apiKey !== undefined && opts.apiKey !== '' ? opts.apiKey : savedProvider?.apiKey;
+    const model = opts.model?.trim() || savedProfile?.model || 'rokbot-demo-1';
+    const providerId = savedProvider?.id || opts.providerId || 'inline-test';
+    if (!opts.profileId && opts.baseUrl) pid = 'inline-profile';
+
+    const useDemo = this.isDemoForced() || baseUrl === 'demo://local' || apiFormat === 'demo';
     const provider = useDemo
-      ? new DemoLlmProvider(provCfg.id, 0)
+      ? new DemoLlmProvider(providerId, 0)
       : createProvider(
           {
-            id: provCfg.id,
-            name: provCfg.name,
-            apiFormat: provCfg.apiFormat,
-            baseUrl: provCfg.baseUrl,
-            apiKey: provCfg.apiKey,
+            id: providerId,
+            name: savedProvider?.name ?? 'Inline Test',
+            apiFormat: apiFormat as 'openai' | 'openai-responses' | 'anthropic',
+            baseUrl,
+            ...(apiKey ? { apiKey } : {}),
           },
           this.opts.fetchImpl,
         );
 
-    let reply = '';
-    for await (const ev of provider.stream({
-      model: profile.model,
-      messages: [{ role: 'user', content: 'ping' }],
-      maxOutputTokens: 32,
-    })) {
-      if (ev.type === 'text') reply += ev.delta;
+    try {
+      let reply = '';
+      let ttftMs: number | undefined;
+      for await (const ev of provider.stream({
+        model,
+        messages: [{ role: 'user', content: 'Reply with a short hello and confirm connectivity.' }],
+        maxOutputTokens: 32,
+      })) {
+        if (ev.type === 'text') {
+          if (ttftMs === undefined) ttftMs = Date.now() - start;
+          reply += ev.delta;
+        }
+      }
+      const latencyMs = Date.now() - start;
+      return {
+        ok: true,
+        profileId: pid,
+        providerId,
+        model,
+        reply,
+        replyPreview: reply.slice(0, 200),
+        latencyMs,
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+        statusCode: 200,
+        error: null,
+        message: 'Connection verified',
+        testedAtMs: Date.now(),
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - start;
+      const statusCode = err instanceof ProviderError && err.status !== null ? err.status : undefined;
+      const error = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        profileId: pid,
+        providerId,
+        model,
+        reply: '',
+        replyPreview: '',
+        latencyMs,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        error,
+        message: error,
+        testedAtMs: Date.now(),
+      };
+    }
+  }
+
+  async syncCatalog(
+    input:
+      | string
+      | {
+          providerId?: string;
+          apiFormat?: 'openai' | 'openai-responses' | 'anthropic';
+          baseUrl?: string;
+          apiKey?: string;
+        },
+  ): Promise<ModelCatalogSyncResult> {
+    const { config } = this.db.getModelConfigRow();
+    const opts = typeof input === 'string' ? { providerId: input } : input ?? {};
+    const provider = opts.providerId
+      ? config.providers.find((p) => p.id === opts.providerId)
+      : config.providers.find((p) => p.baseUrl !== 'demo://local') ?? config.providers[0];
+
+    const providerId = provider?.id ?? opts.providerId ?? 'prov-demo';
+    const baseUrl = opts.baseUrl?.trim() || provider?.baseUrl || 'demo://local';
+    const apiFormat = opts.apiFormat || provider?.apiFormat || 'openai';
+    const apiKey = opts.apiKey || provider?.apiKey;
+    const syncedAtMs = Date.now();
+
+    if (baseUrl === 'demo://local') {
+      const ids = ['rokbot-demo-1'];
+      return {
+        ok: true,
+        providerId,
+        syncedAtMs,
+        addedCount: 0,
+        updatedCount: 0,
+        totalCount: ids.length,
+        modelIds: ids,
+        error: null,
+      };
     }
 
-    return {
-      ok: true,
-      profileId: profile.id,
-      model: profile.model,
-      reply,
-      latencyMs: Date.now() - start,
-      message: 'Connection verified',
-    };
+    try {
+      const fetchFn = this.opts.fetchImpl ?? (globalThis.fetch as FetchLike);
+      const url = joinUrl(baseUrl, '/models');
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (apiFormat === 'anthropic') {
+        headers['anthropic-version'] = '2023-06-01';
+        if (apiKey) headers['x-api-key'] = apiKey;
+      } else if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+
+      const resp = await fetchFn(url, { method: 'GET', headers });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        return {
+          ok: false,
+          providerId,
+          syncedAtMs,
+          addedCount: 0,
+          updatedCount: 0,
+          totalCount: 0,
+          modelIds: [],
+          error: `HTTP ${resp.status}: ${txt.slice(0, 200)}`,
+        };
+      }
+      const json = (await resp.json()) as { data?: { id?: string }[]; models?: ({ id?: string } | string)[] };
+      const rawList = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
+      const modelIds = rawList
+        .map((item) => (typeof item === 'string' ? item : String(item?.id ?? '')))
+        .filter((id) => id.length > 0);
+
+      const existingSynced = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
+      const prevIds = new Set(existingSynced[providerId] ?? []);
+      const addedCount = modelIds.filter((id) => !prevIds.has(id)).length;
+      const updatedCount = modelIds.length - addedCount;
+      existingSynced[providerId] = modelIds;
+      this.db.setJsonScope('model_catalog_synced', existingSynced);
+
+      return {
+        ok: true,
+        providerId,
+        syncedAtMs,
+        addedCount,
+        updatedCount,
+        totalCount: modelIds.length,
+        modelIds,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        providerId,
+        syncedAtMs,
+        addedCount: 0,
+        updatedCount: 0,
+        totalCount: 0,
+        modelIds: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   listCatalog() {
@@ -405,6 +576,20 @@ export class ModelRouter {
       contextWindowTokens: p.contextWindowTokens ?? 128_000,
       summaryThresholdTokens: p.summaryThresholdTokens ?? 96_000,
     }));
+    const syncedMap = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
+    for (const ids of Object.values(syncedMap)) {
+      for (const id of ids) {
+        if (!models.some((m) => m.id === id)) {
+          models.push({
+            id,
+            efforts: ['default', 'low', 'medium', 'high'],
+            source: 'provider',
+            contextWindowTokens: 128_000,
+            summaryThresholdTokens: 96_000,
+          });
+        }
+      }
+    }
     const reference: {
       id: string;
       efforts: EffortLevel[];

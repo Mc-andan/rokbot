@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { HostDatabase } from '../storage/db.js';
 import type { BoxManager } from '../box/client.js';
-import type { ToolSpec } from './providers/types.js';
-import { makeDemoPng } from '../util/png.js';
+import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
+import type { HostDatabase } from '../storage/db.js';
 import { sha256Hex, uuid } from '../util/ids.js';
+import { makeDemoPng } from '../util/png.js';
+import type { CuaRelay } from './cua-relay.js';
+import type { ToolSpec } from './providers/types.js';
 
 export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
@@ -51,6 +54,14 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
 ];
+
+export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
+
+export const CUA_KERNEL_TOOL_SPECS: ToolSpec[] = CUA_DRIVER_TOOLS.map((t) => ({
+  name: `${CUA_TOOL_PREFIX}${t.name}`,
+  description: t.description,
+  parameters: t.inputSchema ?? { type: 'object', properties: {} },
+}));
 
 function evalArithmetic(expr: string): number {
   const cleaned = expr.replace(/\s+/g, '');
@@ -104,18 +115,83 @@ function evalArithmetic(expr: string): number {
 export interface ApprovalCheck {
   required: boolean;
   blocked?: boolean;
-  approvalType: 'auto-review-approval' | 'local-tool-permission';
+  approvalType: 'auto-review-approval' | 'local-tool-permission' | 'connector-grant';
   actionSignature: string;
   reason?: string;
+}
+
+export interface ToolExecutionResult {
+  output: unknown;
+  isError?: boolean;
+  imageAttachment?: {
+    path: string;
+    fileName: string;
+    mimeType: string;
+    width: number;
+    height: number;
+    sizeBytes: number;
+    caption?: string;
+  };
 }
 
 export class ToolRunner {
   constructor(
     private readonly db: HostDatabase,
     private readonly boxManager: BoxManager,
+    private readonly connectors?: ConnectorsManager,
+    private readonly cuaRelay?: CuaRelay,
   ) {}
 
-  checkAutoReview(agentId: string, userId: string, toolName: string, args: Record<string, unknown>): ApprovalCheck {
+  getToolsForAgent(agentId: string): ToolSpec[] {
+    const specs: ToolSpec[] = [...KERNEL_TOOL_SPECS];
+    const seen = new Set(specs.map((s) => s.name));
+
+    if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
+      for (const spec of CUA_KERNEL_TOOL_SPECS) {
+        if (!seen.has(spec.name)) {
+          specs.push(spec);
+          seen.add(spec.name);
+        }
+      }
+    }
+
+    if (this.connectors) {
+      const botPerms = this.connectors.getBotToolPermissions(agentId);
+      for (const { connector, tool, qualifiedName } of this.connectors.listEnabledConnectorTools()) {
+        if (botPerms.tools[tool.name] === 'deny' || botPerms.connectors[connector.id] === 'deny') {
+          continue;
+        }
+        const exposedName = seen.has(tool.name) ? qualifiedName : tool.name;
+        if (!seen.has(exposedName)) {
+          specs.push({
+            name: exposedName,
+            description: `[${connector.name}] ${tool.description}`,
+            parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+          });
+          seen.add(exposedName);
+        }
+      }
+    }
+
+    return specs;
+  }
+
+  private isCuaToolName(toolName: string): boolean {
+    if (toolName.startsWith(CUA_TOOL_PREFIX)) return true;
+    return CUA_DRIVER_TOOLS.some((t) => t.name === toolName);
+  }
+
+  private normalizeCuaAction(toolName: string): string {
+    return toolName.startsWith(CUA_TOOL_PREFIX) ? toolName.slice(CUA_TOOL_PREFIX.length) : toolName;
+  }
+
+  checkAutoReview(
+    agentId: string,
+    userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    requestId?: string,
+  ): ApprovalCheck {
     const settings = this.db.getHostSettings(userId);
     const sig = `${toolName}:${JSON.stringify(args)}`;
 
@@ -129,6 +205,14 @@ export class ToolRunner {
       )
       .get(agentId, sig, now);
     if (grant) {
+      this.connectors?.recordAudit({
+        agentId,
+        requestId,
+        toolName,
+        command: JSON.stringify(args),
+        decision: 'allow',
+        reason: '24h always-allow grant',
+      });
       return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
     }
 
@@ -141,6 +225,70 @@ export class ToolRunner {
         actionSignature: `${String(args.toolName ?? 'box_exec')}:${String(args.command ?? '')}`,
         reason: typeof args.reason === 'string' ? args.reason : undefined,
       };
+    }
+
+    if (this.isCuaToolName(toolName)) {
+      if (this.connectors) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName,
+          connectorId: 'cua-driver',
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'ask') {
+          return {
+            required: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+      }
+      return { required: true, approvalType: 'local-tool-permission', actionSignature: sig, reason: 'CUA requires approval' };
+    }
+
+    if (this.connectors) {
+      const owner = this.connectors.findToolOwner(toolName);
+      if (owner) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName: owner.tool.name,
+          connectorId: owner.connector.id,
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'connector-grant',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'ask') {
+          return {
+            required: true,
+            approvalType: 'connector-grant',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        return { required: false, approvalType: 'connector-grant', actionSignature: sig };
+      }
     }
 
     if (toolName === 'box_exec') {
@@ -206,12 +354,46 @@ export class ToolRunner {
     }
   }
 
+  private saveImageAttachment(
+    agentId: string,
+    userId: string,
+    fileName: string,
+    buf: Buffer,
+    mimeType = 'image/png',
+    width = 96,
+    height = 96,
+    caption?: string,
+  ): NonNullable<ToolExecutionResult['imageAttachment']> {
+    const attDir = path.join(this.db.agentsDir, agentId, 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${fileName}`;
+    const absPath = path.join(attDir, storedName);
+    fs.writeFileSync(absPath, buf);
+
+    this.db.db
+      .prepare(
+        `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(uuid(), agentId, userId, fileName, absPath, mimeType, buf.length, sha256Hex(buf), Date.now());
+
+    return {
+      path: absPath,
+      fileName,
+      mimeType,
+      width,
+      height,
+      sizeBytes: buf.length,
+      ...(caption ? { caption } : {}),
+    };
+  }
+
   async execute(
     agentId: string,
     userId: string,
     toolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ output: unknown; isError?: boolean; imageAttachment?: { path: string; fileName: string; mimeType: string; width: number; height: number; sizeBytes: number; caption?: string } }> {
+  ): Promise<ToolExecutionResult> {
     if (toolName === 'demo_calculator') {
       const expr = String(args.expression ?? '0');
       const value = evalArithmetic(expr);
@@ -229,30 +411,19 @@ export class ToolRunner {
       const rawName = String(args.fileName ?? 'demo-preview.png').replace(/[^A-Za-z0-9._-]/g, '_');
       const fileName = rawName.endsWith('.png') ? rawName : `${rawName}.png`;
       const png = makeDemoPng(96, 96);
-      const attDir = path.join(this.db.agentsDir, agentId, 'attachments');
-      fs.mkdirSync(attDir, { recursive: true });
-      const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${fileName}`;
-      const absPath = path.join(attDir, storedName);
-      fs.writeFileSync(absPath, png);
-
-      this.db.db
-        .prepare(
-          `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
-           VALUES (?, ?, ?, ?, ?, 'image/png', ?, ?, ?)`,
-        )
-        .run(uuid(), agentId, userId, fileName, absPath, png.length, sha256Hex(png), Date.now());
-
+      const att = this.saveImageAttachment(
+        agentId,
+        userId,
+        fileName,
+        png,
+        'image/png',
+        96,
+        96,
+        typeof args.caption === 'string' ? args.caption : undefined,
+      );
       return {
-        output: { path: absPath, fileName, width: 96, height: 96, sizeBytes: png.length },
-        imageAttachment: {
-          path: absPath,
-          fileName,
-          mimeType: 'image/png',
-          width: 96,
-          height: 96,
-          sizeBytes: png.length,
-          ...(typeof args.caption === 'string' ? { caption: args.caption } : {}),
-        },
+        output: { path: att.path, fileName, width: 96, height: 96, sizeBytes: png.length },
+        imageAttachment: att,
       };
     }
 
@@ -272,6 +443,50 @@ export class ToolRunner {
           timedOut: false,
         },
       };
+    }
+
+    if (this.isCuaToolName(toolName)) {
+      if (!this.cuaRelay) {
+        return { output: { error: 'CUA relay not configured' }, isError: true };
+      }
+      const action = this.normalizeCuaAction(toolName);
+      const computerId = typeof args.computerId === 'string' && args.computerId ? args.computerId : 'local';
+      const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : 15_000;
+      const result = await this.cuaRelay.dispatchCommand(computerId, action, args, timeoutMs);
+
+      if (result.screenshotBase64) {
+        const buf = Buffer.from(result.screenshotBase64, 'base64');
+        const mime = result.mimeType ?? 'image/png';
+        const ext = mime.includes('jpeg') ? 'jpg' : 'png';
+        const att = this.saveImageAttachment(
+          agentId,
+          userId,
+          `cua-screenshot.${ext}`,
+          buf,
+          mime,
+          result.width ?? 1280,
+          result.height ?? 800,
+          `Desktop CUA ${action} capture`,
+        );
+        const { screenshotBase64: _omit, ...rest } = result;
+        return {
+          output: { ...rest, attachmentPath: att.path },
+          isError: !result.ok,
+          imageAttachment: att,
+        };
+      }
+
+      return {
+        output: result,
+        isError: !result.ok,
+      };
+    }
+
+    if (this.connectors) {
+      const owner = this.connectors.findToolOwner(toolName);
+      if (owner) {
+        return await this.connectors.executeTool(owner.connector.id, owner.tool.name, args);
+      }
     }
 
     return { output: { error: `Unknown tool: ${toolName}` }, isError: true };

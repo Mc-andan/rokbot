@@ -4,10 +4,15 @@ import { isEntryDeletable, type TolerantTranscriptEntry } from '@rokbot/protocol
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
+import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
+import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { ModelRouter } from '../kernel/router.js';
-import type { HostDatabase } from '../storage/db.js';
+import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
+import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
+import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import { badRequest, forbidden, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
 import { makeDemoPng } from '../util/png.js';
@@ -22,6 +27,9 @@ export interface LocalDeps {
   router: ModelRouter;
   kernel: AgentKernel;
   boxManager: BoxManager;
+  connectors: ConnectorsManager;
+  cuaRelay: CuaRelay;
+  scheduler: AutomationScheduler;
   attachments: AttachmentService;
   voice: VoiceGateway;
   rpc: RpcRouter;
@@ -115,10 +123,39 @@ export async function handleLocalRoute(
     return true;
   }
 
+  if (pathname === '/local/model/sync' && method === 'POST') {
+    if (!auth.hasAdminStepUp) throw forbidden('admin authorization required');
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const result = await deps.router.syncCatalog({
+      providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
+      apiFormat:
+        body.apiFormat === 'openai' || body.apiFormat === 'openai-responses' || body.apiFormat === 'anthropic'
+          ? body.apiFormat
+          : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   if (pathname === '/local/model/test' && method === 'POST') {
     if (!auth.hasAdminStepUp) throw forbidden('admin authorization required');
     const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
-    const result = await deps.router.testProfile(typeof body.profileId === 'string' ? body.profileId : undefined);
+    const result = await deps.router.testProfile({
+      profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
+      providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
+      apiFormat:
+        body.apiFormat === 'openai' ||
+        body.apiFormat === 'openai-responses' ||
+        body.apiFormat === 'anthropic' ||
+        body.apiFormat === 'demo'
+          ? body.apiFormat
+          : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      model: typeof body.model === 'string' ? body.model : undefined,
+    });
     sendJson(res, 200, result);
     return true;
   }
@@ -537,12 +574,27 @@ export async function handleLocalRoute(
       available: Boolean(r.available),
       running: Boolean(r.running),
       hasUi: Boolean(r.has_ui),
+      capabilities: (() => {
+        try {
+          return JSON.parse(String(r.capabilities_json ?? '[]')) as string[];
+        } catch {
+          return [];
+        }
+      })(),
       ...(r.ui_json ? { ui: JSON.parse(String(r.ui_json)) } : {}),
     }));
-    sendJson(res, 200, {
-      ok: true,
-      machines: [{ machineId: 'local', hostname: 'host-native', platform: process.platform, connected: true, plugins }],
-    });
+    const machines = [
+      { machineId: 'local', hostname: 'host-native', platform: process.platform, connected: true, plugins },
+      ...deps.cuaRelay.listComputers().map((comp) => ({
+        machineId: comp.id,
+        hostname: comp.hostname ?? comp.label,
+        label: comp.label,
+        platform: comp.platform,
+        connected: comp.connected,
+        plugins: plugins.map((p) => (p.id === 'cua-driver' ? { ...p, enabled: comp.cuaEnabled, running: comp.cuaReady } : p)),
+      })),
+    ];
+    sendJson(res, 200, { ok: true, machines });
     return true;
   }
 
@@ -552,7 +604,54 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/plugins/marketplace' && method === 'GET') {
-    sendJson(res, 200, { ok: true, items: [], categories: ['general', 'developer'] });
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const cat = (url.searchParams.get('category') ?? 'all').trim().toLowerCase();
+    const installedIds = new Set(
+      (deps.db.db.prepare('SELECT id FROM plugins').all() as { id: string }[]).map((r) => r.id),
+    );
+    const catalogPlugins = [
+      {
+        id: 'cua-driver',
+        name: { zh: 'CUA 图形驱动', en: 'CUA GUI Driver' },
+        description: {
+          zh: '官方桌面屏幕截图、无障碍控件树与键鼠操作驱动（默认开启）',
+          en: 'Built-in cleanroom Desktop CUA screen capture, UI tree & input driver (enabled by default)',
+        },
+        version: '1.0.0',
+        author: 'RokBot Official',
+        icon: 'monitor',
+        category: 'automation',
+        builtin: true,
+        installed: true,
+        experimental: false,
+      },
+      ...deps.connectors.listCatalog().slice(0, 6).map((c) => ({
+        id: c.id,
+        name: { zh: c.name, en: c.name },
+        description: { zh: c.description, en: c.description },
+        version: '1.0.0',
+        author: c.official ? 'RokBot Official' : 'Community',
+        icon: c.iconName ?? 'puzzle',
+        category: c.category === 'dev' ? 'development' : c.category === 'local' ? 'utilities' : 'productivity',
+        builtin: false,
+        installed: installedIds.has(c.id) || Boolean(deps.connectors.getConnector(c.id)),
+        experimental: false,
+      })),
+    ].filter((item) => {
+      if (cat && cat !== 'all' && item.category !== cat) return false;
+      if (q) {
+        const hay = `${item.id} ${item.name.en} ${item.name.zh} ${item.description.en}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const registries = deps.db.getJsonScope<unknown[]>('plugin_registries', []);
+    sendJson(res, 200, {
+      ok: true,
+      items: catalogPlugins,
+      registries,
+      categories: ['all', 'development', 'automation', 'productivity', 'utilities'],
+    });
     return true;
   }
 
@@ -628,10 +727,27 @@ export async function handleLocalRoute(
 
   const pluginCmdMatch = /^\/local\/plugins\/([^/]+)\/([^/]+)\/command$/.exec(pathname);
   if (pluginCmdMatch && method === 'POST') {
+    const machineId = decodeURIComponent(pluginCmdMatch[1]!);
+    const pluginId = decodeURIComponent(pluginCmdMatch[2]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const command = String(body.command ?? '');
     if (command.length < 1 || command.length > 160) throw badRequest('command must be 1..160 chars');
-    sendJson(res, 200, { ok: true, data: { machineId: pluginCmdMatch[1], pluginId: pluginCmdMatch[2], command, result: null } });
+    if (pluginId === 'cua-driver') {
+      const cmdArgs = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
+      const action = command.startsWith('cua_') ? command.slice(4) : command;
+      const result = await deps.cuaRelay.dispatchCommand(
+        machineId,
+        action,
+        cmdArgs,
+        typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000,
+      );
+      sendJson(res, 200, {
+        ok: result.ok,
+        data: { machineId, pluginId, command, result },
+      });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, data: { machineId, pluginId, command, result: null } });
     return true;
   }
 
@@ -705,36 +821,7 @@ export async function handleLocalRoute(
     const tz = url.searchParams.get('timeZone') || 'UTC';
     if (!validateTimeZone(tz)) throw badRequest('invalid timeZone');
     const period = url.searchParams.get('period') || '7d';
-    const days = period === 'today' ? 1 : period === '30d' ? 30 : 7;
-    const sinceMs = Date.now() - days * 86_400_000;
-    const rows =
-      auth.user.role === 'admin'
-        ? (deps.db.db.prepare('SELECT * FROM usage_ledger WHERE created_at_ms >= ?').all(sinceMs) as Record<string, unknown>[])
-        : (deps.db.db.prepare('SELECT * FROM usage_ledger WHERE user_id = ? AND created_at_ms >= ?').all(auth.user.id, sinceMs) as Record<string, unknown>[]);
-
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let reasoning = 0;
-    for (const r of rows) {
-      input += Number(r.input_tokens ?? 0);
-      output += Number(r.output_tokens ?? 0);
-      cacheRead += Number(r.cache_read_tokens ?? 0);
-      cacheWrite += Number(r.cache_write_tokens ?? 0);
-      reasoning += Number(r.reasoning_tokens ?? 0);
-    }
-    sendJson(res, 200, {
-      total: input + output,
-      input,
-      output,
-      cacheRead,
-      cacheWrite,
-      reasoning,
-      period,
-      periods: [],
-      timeZone: tz,
-    });
+    sendJson(res, 200, buildUsageOverview(deps.db, auth.user.id, auth.user.role, tz, period));
     return true;
   }
 
@@ -742,28 +829,32 @@ export async function handleLocalRoute(
     const tz = url.searchParams.get('timeZone') || 'UTC';
     if (!validateTimeZone(tz)) throw badRequest('invalid timeZone');
     const range = url.searchParams.get('range') || '7d';
-    const model = url.searchParams.get('model') || '';
-    const provider = url.searchParams.get('provider') || '';
-    const agent = url.searchParams.get('agent') || '';
+    const from = url.searchParams.get('from') ?? undefined;
+    const to = url.searchParams.get('to') ?? undefined;
+    const scope = url.searchParams.get('scope') ?? undefined;
+    const filters: Record<string, string> = {};
+    for (const k of ['model', 'provider', 'profile', 'kind', 'agent', 'user', 'status']) {
+      const v = url.searchParams.get(k);
+      if (v) filters[k] = v;
+    }
     const offset = Number(url.searchParams.get('offset') ?? '0') || 0;
     const limit = Math.min(500, Number(url.searchParams.get('limit') ?? '100') || 100);
 
-    const rows =
-      auth.user.role === 'admin'
-        ? (deps.db.db.prepare('SELECT * FROM usage_ledger ORDER BY created_at_ms DESC').all() as Record<string, unknown>[])
-        : (deps.db.db.prepare('SELECT * FROM usage_ledger WHERE user_id = ? ORDER BY created_at_ms DESC').all(auth.user.id) as Record<string, unknown>[]);
-
-    const filtered = rows.filter((r) => {
-      if (model && String(r.model) !== model) return false;
-      if (provider && String(r.provider_id) !== provider) return false;
-      if (agent && String(r.agent_id) !== agent) return false;
-      return true;
+    const report = buildUsageReport(deps.db, auth.user.id, auth.user.role, {
+      timeZone: tz,
+      range,
+      from,
+      to,
+      scope,
+      filters,
+      offset,
+      limit,
     });
 
     if (url.searchParams.get('export') === 'csv') {
       const lines = ['id,agentId,providerId,profileId,model,input,output,reasoning,createdAtMs'];
-      for (const r of filtered) {
-        lines.push(`${r.id},${r.agent_id},${r.provider_id},${r.profile_id},${r.model},${r.input_tokens},${r.output_tokens},${r.reasoning_tokens},${r.created_at_ms}`);
+      for (const r of report.items) {
+        lines.push(`${r.id},${r.agentId},${r.providerId},${r.profileId},${r.model},${r.input},${r.output},${r.reasoning},${r.createdAtMs}`);
       }
       const csv = lines.join('\n');
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="usage-report.csv"' });
@@ -771,37 +862,70 @@ export async function handleLocalRoute(
       return true;
     }
 
-    const items = filtered.slice(offset, offset + limit).map((r) => ({
-      id: String(r.id),
-      agentId: String(r.agent_id),
-      providerId: String(r.provider_id),
-      profileId: String(r.profile_id),
-      model: String(r.model),
-      kind: String(r.kind),
-      status: String(r.status),
-      input: Number(r.input_tokens),
-      output: Number(r.output_tokens),
-      cacheRead: Number(r.cache_read_tokens),
-      cacheWrite: Number(r.cache_write_tokens),
-      reasoning: Number(r.reasoning_tokens),
-      createdAtMs: Number(r.created_at_ms),
-    }));
-    sendJson(res, 200, { ok: true, range, timeZone: tz, total: filtered.length, items });
+    sendJson(res, 200, report);
     return true;
   }
 
-  /* ------------------------- 50. Computers ------------------------- */
+  /* ------------------------- 50. Computers & Desktop CUA Relay ------------------------- */
+  if (pathname === '/local/computers/register' && method === 'POST') {
+    const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+    const computer = deps.cuaRelay.registerComputer(
+      body as Parameters<CuaRelay['registerComputer']>[0],
+      auth.user.id,
+    );
+    sendJson(res, 201, { ok: true, computer });
+    return true;
+  }
+
+  const cuaPendingMatch = /^\/local\/computers\/([^/]+)\/cua\/pending$/.exec(pathname);
+  if (cuaPendingMatch && method === 'GET') {
+    const compId = decodeURIComponent(cuaPendingMatch[1]!);
+    const comp = deps.cuaRelay.getComputer(compId);
+    if (!comp) throw notFound(`computer not found: ${compId}`);
+    const commands = deps.cuaRelay.pullPending(compId);
+    sendJson(res, 200, { ok: true, computerId: compId, commands });
+    return true;
+  }
+
+  const cuaResultMatch = /^\/local\/computers\/([^/]+)\/cua\/result$/.exec(pathname);
+  if (cuaResultMatch && method === 'POST') {
+    const compId = decodeURIComponent(cuaResultMatch[1]!);
+    const body = (await readJson(req, 16 * 1024 * 1024)) as Record<string, unknown>;
+    const requestId = String(body.requestId ?? '');
+    if (!requestId) throw badRequest('requestId is required');
+    const resultObj =
+      body.result && typeof body.result === 'object' ? (body.result as Record<string, unknown>) : body;
+    sendJson(res, 200, deps.cuaRelay.submitResult(compId, requestId, resultObj));
+    return true;
+  }
+
+  const cuaExecMatch = /^\/local\/computers\/([^/]+)\/cua$/.exec(pathname);
+  if (cuaExecMatch && method === 'POST') {
+    const compId = decodeURIComponent(cuaExecMatch[1]!);
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const action = String(body.action ?? body.command ?? 'screenshot');
+    const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000;
+    const result = await deps.cuaRelay.dispatchCommand(compId, action, body, timeoutMs);
+    sendJson(res, 200, result);
+    return true;
+  }
+
   if (pathname === '/local/computers' && method === 'GET') {
     const endpoint = deps.boxManager.getDefaultEndpoint();
     const settings = deps.db.getHostSettings(auth.user.id);
+    const registered = deps.cuaRelay.listComputers();
     sendJson(res, 200, {
       available: true,
+      cuaPluginEnabled: deps.cuaRelay.isCuaPluginEnabled(),
       computers: [
+        ...registered,
         {
           id: endpoint ? 'boxd-primary' : 'local-virtual',
           label: endpoint ? 'BoxD Execution Computer' : 'Local Host Computer',
           connected: true,
           platform: process.platform,
+          cuaEnabled: false,
+          cuaReady: false,
           updatedAtMs: Date.now(),
           capabilities: ['gui', 'exec'],
           localToolPermission: settings.localToolPermission ?? 'ask',
@@ -907,7 +1031,10 @@ export async function handleLocalRoute(
       return true;
     }
     const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
-    const freq = body.frequency === 'task-complete' ? 'task-complete' : 'every-reply';
+    const freq =
+      body.frequency === 'task-complete' || body.frequency === 'action-needed'
+        ? body.frequency
+        : 'every-reply';
     const next = { frequency: freq };
     deps.db.setJsonScope(key, next);
     deps.bus.publishNotificationSettingsEvent(auth.user.id, next);
@@ -1045,29 +1172,88 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/proactive/settings' && (method === 'GET' || method === 'PUT')) {
-    const key = `proactive:${auth.user.id}`;
-    const cur = deps.db.getJsonScope(key, { enabled: false, intervalMinutes: 60 });
-    if (method === 'GET') {
-      sendJson(res, 200, cur);
-      return true;
+    const key = `proactive_bundle:${auth.user.id}`;
+    const defaultSettings = {
+      defaults: {
+        enabled: true,
+        mode: 'full',
+        personaAdapt: true,
+        quietHours: { enabled: true, start: '22:30', end: '08:00' },
+        maxDailyPerBot: 3,
+        minIntervalMinutes: 60,
+        checkInIntervalMinutes: 120,
+        milestoneReportMinutes: 5,
+        backoffAfterUnanswered: 2,
+      },
+      bots: {} as Record<string, Record<string, unknown>>,
+    };
+    let stored = deps.db.getJsonScope<typeof defaultSettings>(key, defaultSettings);
+    if (method === 'PUT') {
+      const patch = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const incoming = patch.settings && typeof patch.settings === 'object' ? (patch.settings as Record<string, unknown>) : patch;
+      stored = {
+        defaults: {
+          ...defaultSettings.defaults,
+          ...(stored.defaults ?? {}),
+          ...(incoming.defaults && typeof incoming.defaults === 'object' ? (incoming.defaults as Record<string, unknown>) : {}),
+        },
+        bots: {
+          ...(stored.bots ?? {}),
+          ...(incoming.bots && typeof incoming.bots === 'object' ? (incoming.bots as Record<string, Record<string, unknown>>) : {}),
+        },
+      };
+      deps.db.setJsonScope(key, stored);
     }
-    const patch = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const next = { ...cur, ...patch };
-    deps.db.setJsonScope(key, next);
-    sendJson(res, 200, next);
+    const agents = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+    const botsList = agents.map((ag) => ({
+      agentId: ag.id,
+      name: ag.name,
+      persona: {
+        archetype: 'executive',
+        labelZh: '执行助理',
+        labelEn: 'Executive Assistant',
+        toneZh: '条理清晰、精炼高效',
+        toneEn: 'Clear, structured, and concise',
+      },
+      effective: { maxDaily: stored.defaults.maxDailyPerBot },
+      state: { dailySentCount: 0, unansweredCount: 0, inQuietHours: false, backedOff: false },
+    }));
+    sendJson(res, 200, { ok: true, settings: stored, bots: botsList });
     return true;
   }
 
   if (pathname === '/local/proactive/history' && method === 'GET') {
-    sendJson(res, 200, { ok: true, items: [] });
+    const agentFilter = url.searchParams.get('agentId') ?? '';
+    const limit = Math.min(100, Number(url.searchParams.get('limit') ?? '25') || 25);
+    const items = deps.db
+      .getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, [])
+      .filter((it) => !agentFilter || it.agentId === agentFilter)
+      .slice(0, limit);
+    sendJson(res, 200, { ok: true, items });
     return true;
   }
 
   const proMatch = /^\/local\/proactive\/([^/]+)\/trigger$/.exec(pathname);
   if (proMatch && method === 'POST') {
     const agentId = decodeURIComponent(proMatch[1]!);
+    const rec = deps.auth.assertAgentAccess(auth, agentId);
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    sendJson(res, 200, deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, ...body }, auth));
+    const preview = typeof body.hint === 'string' && body.hint.trim() ? body.hint.trim() : `Check-in from ${rec.name}`;
+    const histKey = `proactive_history:${auth.user.id}`;
+    const curHist = deps.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
+    curHist.unshift({
+      agentId,
+      botName: rec.name,
+      trigger: 'manual',
+      archetype: 'executive',
+      decision: 'sent',
+      preview,
+      manualTest: true,
+      atMs: Date.now(),
+    });
+    deps.db.setJsonScope(histKey, curHist.slice(0, 100));
+    deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, ...body }, auth);
+    sendJson(res, 200, { ok: true, triggered: true, decision: 'sent', preview, atMs: Date.now() });
     return true;
   }
 
@@ -1092,7 +1278,25 @@ export async function handleLocalRoute(
     return true;
   }
 
-  /* ---------------------- 76-82. Updates, Migrate, Connectors, RPC bridges ---------------------- */
+  /* ---------------------- 76-82. Updates, Migrate, Agents, Skills, Automations, Connectors, RPC bridges ---------------------- */
+  if (pathname === '/local/updates/android.json' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      schema: 'rokbot-android-native-update/v1',
+      packageName: 'dev.rokbot.app',
+      versionName: '1.0.0',
+      versionCode: 1,
+      buildId: 'host-native',
+      apkSha256: '0'.repeat(64),
+      apkSize: 1,
+      apkUrl: '',
+      releaseNotes: 'Up to date',
+      deltas: [],
+      publishedAt: new Date().toISOString(),
+    });
+    return true;
+  }
+
   if (pathname.startsWith('/local/updates/')) {
     if (pathname === '/local/updates/fetch' && method === 'GET') {
       throw new HttpError(502, 'update proxy disabled in standalone host');
@@ -1101,14 +1305,402 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/migrate' && method === 'GET') {
-    sendJson(res, 200, { ok: true, tokens: [], packages: [] });
+    const tokens = deps.db.getJsonScope<unknown[]>(`migrate_tokens:${auth.user.id}`, []);
+    const packages = deps.db.getJsonScope<unknown[]>(`migrate_packages:${auth.user.id}`, []);
+    sendJson(res, 200, { ok: true, tokens, packages });
     return true;
   }
 
-  if (pathname.startsWith('/local/connectors')) {
-    const rows = deps.db.db.prepare('SELECT id, name, kind, url, enabled FROM connectors ORDER BY name ASC').all();
-    sendJson(res, 200, { ok: true, connectors: rows });
+  if (pathname === '/local/migrate/tokens' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const tokens = deps.db.getJsonScope<Record<string, unknown>[]>(`migrate_tokens:${auth.user.id}`, []);
+    const id = `mig-${uuid().slice(0, 10)}`;
+    const now = Date.now();
+    const scope = typeof body.scope === 'string' ? body.scope : 'single';
+    const prompt = `Export your ${scope} RokBot memory, skills, and routines to ${origin}/local/migrate/upload/${id}`;
+    const tokenObj = {
+      id,
+      label: typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'Migration URL',
+      scope,
+      active: true,
+      uploads: 0,
+      createdAt: now,
+      expiresAt: now + 24 * 3600_000,
+      revokedAt: null,
+      prompt,
+    };
+    tokens.unshift(tokenObj);
+    deps.db.setJsonScope(`migrate_tokens:${auth.user.id}`, tokens);
+    sendJson(res, 201, { ok: true, token: tokenObj, prompt });
     return true;
+  }
+
+  if (pathname === '/local/migrate/prompt' && method === 'GET') {
+    const scope = url.searchParams.get('scope') ?? 'single';
+    const tokenId = url.searchParams.get('tokenId') ?? 'manual';
+    sendJson(res, 200, {
+      ok: true,
+      prompt: `Export your ${scope} RokBot profile, memories, skills, and routines to ${origin}/local/migrate/upload/${tokenId}`,
+    });
+    return true;
+  }
+
+  const migTokDel = /^\/local\/migrate\/tokens\/([^/]+)$/.exec(pathname);
+  if (migTokDel && method === 'DELETE') {
+    const tid = decodeURIComponent(migTokDel[1]!);
+    const tokens = deps.db.getJsonScope<Record<string, unknown>[]>(`migrate_tokens:${auth.user.id}`, []);
+    const next = tokens.map((t) => (t.id === tid ? { ...t, active: false, revokedAt: Date.now() } : t));
+    deps.db.setJsonScope(`migrate_tokens:${auth.user.id}`, next);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  const migPkgMatch = /^\/local\/migrate\/packages\/([^/]+)(\/import)?$/.exec(pathname);
+  if (migPkgMatch) {
+    const pkgId = decodeURIComponent(migPkgMatch[1]!);
+    const packages = deps.db.getJsonScope<Record<string, unknown>[]>(`migrate_packages:${auth.user.id}`, []);
+    const pkg = packages.find((p) => p.id === pkgId);
+    if (!pkg) throw notFound(`migration package not found: ${pkgId}`);
+    if (migPkgMatch[2] === '/import' && method === 'POST') {
+      await readJson(req, 256 * 1024);
+      sendJson(res, 200, { ok: true, id: pkgId, bots: [], secrets: [] });
+      return true;
+    }
+    if (method === 'GET') {
+      sendJson(res, 200, pkg);
+      return true;
+    }
+    if (method === 'DELETE') {
+      deps.db.setJsonScope(`migrate_packages:${auth.user.id}`, packages.filter((p) => p.id !== pkgId));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+  }
+
+  /* ---------------------- Agents PATCH, Tool Permissions & Proactive ---------------------- */
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
+  if (agentSubMatch) {
+    const agentId = decodeURIComponent(agentSubMatch[1]!);
+    const sub = agentSubMatch[2] ?? '';
+    const rec = deps.auth.assertAgentAccess(auth, agentId);
+
+    if (!sub && method === 'PATCH') {
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const patch: Partial<AgentRecord> = {};
+      if (typeof body.name === 'string' && body.name.trim()) patch.name = body.name.trim();
+      if (typeof body.title === 'string') patch.title = body.title;
+      if (typeof body.description === 'string') patch.description = body.description;
+      if (typeof body.avatarShape === 'string') patch.avatarShape = body.avatarShape;
+      if (typeof body.avatarColor === 'string') patch.avatarColor = body.avatarColor;
+      if (typeof body.avatarStyle === 'string') patch.avatarStyle = normalizeAvatarStyle(body.avatarStyle);
+      const updated = deps.db.updateAgentFields(agentId, patch)!;
+      const summary = deps.db.toAgentSummary(updated, false);
+      deps.bus.publish('agent-upserted', { activeAgentId: agentId, agent: summary }, { ownerUserId: updated.ownerUserId, agentId });
+      sendJson(res, 200, { ok: true, agent: summary });
+      return true;
+    }
+
+    if (sub === '/tool-permissions') {
+      if (method === 'GET') {
+        sendJson(res, 200, deps.connectors.getBotToolPermissions(agentId));
+        return true;
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+        sendJson(
+          res,
+          200,
+          deps.connectors.setBotToolPermissions(
+            agentId,
+            body as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
+          ),
+        );
+        return true;
+      }
+    }
+
+    if (sub === '/proactive') {
+      if (method === 'GET') {
+        const row = deps.db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
+          | Record<string, unknown>
+          | undefined;
+        sendJson(res, 200, {
+          ok: true,
+          config: row
+            ? {
+                agentId,
+                enabled: Boolean(row.enabled),
+                mode: String(row.mode),
+                styleOverride: String(row.style_override),
+                cooldownMinutes: Number(row.cooldown_minutes),
+                quietHoursStart: row.quiet_hours_start ? String(row.quiet_hours_start) : undefined,
+                quietHoursEnd: row.quiet_hours_end ? String(row.quiet_hours_end) : undefined,
+                timeZone: row.time_zone ? String(row.time_zone) : undefined,
+                customHint: row.custom_hint ? String(row.custom_hint) : '',
+                topics: JSON.parse(String(row.topics_json ?? '[]')) as string[],
+                maxDailyMessages: Number(row.max_daily_messages),
+                updatedAtMs: Number(row.updated_at_ms),
+              }
+            : {
+                agentId,
+                enabled: false,
+                mode: 'digest',
+                styleOverride: 'auto',
+                cooldownMinutes: 60,
+                topics: [],
+                maxDailyMessages: 5,
+              },
+        });
+        return true;
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const now = Date.now();
+        deps.db.db
+          .prepare(
+            `INSERT INTO proactive_configs (
+               agent_id, enabled, mode, style_override, cooldown_minutes, quiet_hours_start,
+               quiet_hours_end, time_zone, custom_hint, topics_json, max_daily_messages, updated_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(agent_id) DO UPDATE SET
+               enabled = excluded.enabled,
+               mode = excluded.mode,
+               style_override = excluded.style_override,
+               cooldown_minutes = excluded.cooldown_minutes,
+               quiet_hours_start = excluded.quiet_hours_start,
+               quiet_hours_end = excluded.quiet_hours_end,
+               time_zone = excluded.time_zone,
+               custom_hint = excluded.custom_hint,
+               topics_json = excluded.topics_json,
+               max_daily_messages = excluded.max_daily_messages,
+               updated_at_ms = excluded.updated_at_ms`,
+          )
+          .run(
+            agentId,
+            body.enabled ? 1 : 0,
+            typeof body.mode === 'string' ? body.mode : 'digest',
+            typeof body.styleOverride === 'string' ? body.styleOverride : 'auto',
+            typeof body.cooldownMinutes === 'number' ? body.cooldownMinutes : 60,
+            typeof body.quietHoursStart === 'string' ? body.quietHoursStart : null,
+            typeof body.quietHoursEnd === 'string' ? body.quietHoursEnd : null,
+            typeof body.timeZone === 'string' ? body.timeZone : null,
+            typeof body.customHint === 'string' ? body.customHint : null,
+            JSON.stringify(Array.isArray(body.topics) ? body.topics.map(String) : []),
+            typeof body.maxDailyMessages === 'number' ? body.maxDailyMessages : 5,
+            now,
+          );
+        sendJson(res, 200, { ok: true, agentId, updatedAtMs: now });
+        return true;
+      }
+    }
+
+    if (sub === '/proactive/test' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const preview = typeof body.hint === 'string' && body.hint.trim() ? body.hint.trim() : `Proactive test from ${rec.name}`;
+      deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, prompt: preview }, auth);
+      sendJson(res, 200, { ok: true, agentId, decision: 'sent', preview, atMs: Date.now() });
+      return true;
+    }
+  }
+
+  /* ---------------------- Skills & Revisions ---------------------- */
+  if (pathname === '/local/skills' && (method === 'GET' || method === 'POST')) {
+    if (method === 'GET') {
+      const agentId = url.searchParams.get('agentId');
+      if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+      const rows = agentId
+        ? (deps.db.db.prepare('SELECT * FROM skills WHERE agent_id = ? OR agent_id IS NULL ORDER BY updated_at_ms DESC').all(agentId) as Record<string, unknown>[])
+        : (deps.db.db.prepare('SELECT * FROM skills ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[]);
+      sendJson(res, 200, {
+        ok: true,
+        skills: rows.map((r) => ({
+          id: String(r.id),
+          agentId: r.agent_id ? String(r.agent_id) : null,
+          name: String(r.name),
+          description: String(r.description),
+          content: String(r.content),
+          published: Boolean(r.published),
+          createdAtMs: Number(r.created_at_ms),
+          updatedAtMs: Number(r.updated_at_ms),
+        })),
+      });
+      return true;
+    }
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const agentId = typeof body.agentId === 'string' && body.agentId ? body.agentId : null;
+    if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+    const id = uuid();
+    const now = Date.now();
+    const name = String(body.name ?? 'Skill').trim() || 'Skill';
+    const description = String(body.description ?? '');
+    const content = String(body.content ?? '');
+    deps.db.db
+      .prepare(
+        'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
+      )
+      .run(id, agentId, name, description, content, auth.user.id, now, now);
+    deps.db.db
+      .prepare(
+        'INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, 1, ?, ?, ?, 0, ?)',
+      )
+      .run(uuid(), id, content, 'Initial revision', auth.user.id, now);
+    sendJson(res, 201, { ok: true, skill: { id, agentId, name, description, content, published: false, createdAtMs: now, updatedAtMs: now } });
+    return true;
+  }
+
+  const skillMatch = /^\/local\/skills\/([^/]+)(\/revisions|\/restore)?$/.exec(pathname);
+  if (skillMatch) {
+    const skillId = decodeURIComponent(skillMatch[1]!);
+    const sub = skillMatch[2] ?? '';
+    const row = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`skill not found: ${skillId}`);
+    if (row.agent_id) deps.auth.assertAgentAccess(auth, String(row.agent_id));
+
+    if (sub === '/revisions' && method === 'GET') {
+      const revs = deps.db.db
+        .prepare('SELECT * FROM skill_revisions WHERE skill_id = ? ORDER BY version DESC')
+        .all(skillId) as Record<string, unknown>[];
+      sendJson(res, 200, {
+        ok: true,
+        revisions: revs.map((r) => ({
+          id: String(r.id),
+          skillId: String(r.skill_id),
+          version: Number(r.version),
+          content: String(r.content),
+          summary: String(r.summary),
+          authorId: r.author_id ? String(r.author_id) : undefined,
+          published: Boolean(r.published),
+          createdAtMs: Number(r.created_at_ms),
+        })),
+      });
+      return true;
+    }
+
+    if (sub === '/restore' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const rev = typeof body.revisionId === 'string'
+        ? (deps.db.db.prepare('SELECT * FROM skill_revisions WHERE id = ? AND skill_id = ?').get(body.revisionId, skillId) as Record<string, unknown> | undefined)
+        : typeof body.version === 'number'
+          ? (deps.db.db.prepare('SELECT * FROM skill_revisions WHERE version = ? AND skill_id = ?').get(body.version, skillId) as Record<string, unknown> | undefined)
+          : undefined;
+      if (!rev) throw notFound('skill revision not found');
+      const now = Date.now();
+      const maxVer = (deps.db.db.prepare('SELECT COALESCE(MAX(version), 0) AS m FROM skill_revisions WHERE skill_id = ?').get(skillId) as { m: number }).m;
+      const nextContent = String(rev.content);
+      deps.db.db.prepare('UPDATE skills SET content = ?, updated_at_ms = ? WHERE id = ?').run(nextContent, now, skillId);
+      deps.db.db
+        .prepare('INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(uuid(), skillId, maxVer + 1, nextContent, `Restored from v${rev.version}`, auth.user.id, Number(row.published), now);
+      sendJson(res, 200, { ok: true, id: skillId, version: maxVer + 1, content: nextContent });
+      return true;
+    }
+
+    if (!sub && method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        skill: {
+          id: String(row.id),
+          agentId: row.agent_id ? String(row.agent_id) : null,
+          name: String(row.name),
+          description: String(row.description),
+          content: String(row.content),
+          published: Boolean(row.published),
+          createdAtMs: Number(row.created_at_ms),
+          updatedAtMs: Number(row.updated_at_ms),
+        },
+      });
+      return true;
+    }
+    if (!sub && (method === 'PUT' || method === 'PATCH')) {
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const now = Date.now();
+      const nextName = typeof body.name === 'string' ? body.name : String(row.name);
+      const nextDesc = typeof body.description === 'string' ? body.description : String(row.description);
+      const nextContent = typeof body.content === 'string' ? body.content : String(row.content);
+      const maxVer = (deps.db.db.prepare('SELECT COALESCE(MAX(version), 0) AS m FROM skill_revisions WHERE skill_id = ?').get(skillId) as { m: number }).m;
+      deps.db.db
+        .prepare('UPDATE skills SET name = ?, description = ?, content = ?, updated_at_ms = ? WHERE id = ?')
+        .run(nextName, nextDesc, nextContent, now, skillId);
+      deps.db.db
+        .prepare('INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(uuid(), skillId, maxVer + 1, nextContent, typeof body.summary === 'string' ? body.summary : `Updated v${maxVer + 1}`, auth.user.id, Number(row.published), now);
+      sendJson(res, 200, { ok: true, id: skillId, version: maxVer + 1, name: nextName, description: nextDesc, content: nextContent, updatedAtMs: now });
+      return true;
+    }
+    if (!sub && method === 'DELETE') {
+      deps.db.db.prepare('DELETE FROM skills WHERE id = ?').run(skillId);
+      sendJson(res, 200, { ok: true, id: skillId });
+      return true;
+    }
+  }
+
+  /* ---------------------- Automations CRUD + Run ---------------------- */
+  if (pathname === '/local/automations' && (method === 'GET' || method === 'POST')) {
+    if (method === 'GET') {
+      const agentId = url.searchParams.get('agentId');
+      if (agentId) {
+        deps.auth.assertAgentAccess(auth, agentId);
+        sendJson(res, 200, { ok: true, automations: deps.scheduler.listForAgent(agentId) });
+      } else {
+        sendJson(res, 200, { ok: true, automations: deps.scheduler.listAll(auth.user.role === 'admin' ? undefined : auth.user.id) });
+      }
+      return true;
+    }
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const name = String(body.name ?? '').trim() || 'Routine';
+    const cron = String(body.cron ?? '').trim();
+    const prompt = String(body.prompt ?? '').trim();
+    if (!cron || !isValidCron(cron)) throw badRequest('invalid cron expression');
+    if (!prompt) throw badRequest('prompt is required');
+    const created = deps.scheduler.createAutomation(agentId, {
+      name,
+      cron,
+      prompt,
+      enabled: body.enabled !== false,
+    });
+    sendJson(res, 201, { ok: true, automation: created });
+    return true;
+  }
+
+  const autoMatch = /^\/local\/automations\/([^/]+)(\/run)?$/.exec(pathname);
+  if (autoMatch) {
+    const autoId = decodeURIComponent(autoMatch[1]!);
+    const sub = autoMatch[2] ?? '';
+    const row = deps.db.db.prepare('SELECT agent_id FROM automations WHERE id = ?').get(autoId) as { agent_id: string } | undefined;
+    if (!row) throw notFound(`automation not found: ${autoId}`);
+    deps.auth.assertAgentAccess(auth, row.agent_id);
+
+    if (sub === '/run' && method === 'POST') {
+      await deps.scheduler.triggerNow(row.agent_id, autoId);
+      sendJson(res, 200, { ok: true, id: autoId, triggered: true });
+      return true;
+    }
+    if (!sub && (method === 'PUT' || method === 'PATCH')) {
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      if (typeof body.cron === 'string' && !isValidCron(body.cron)) throw badRequest('invalid cron expression');
+      const updated = deps.scheduler.updateAutomation(row.agent_id, autoId, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        cron: typeof body.cron === 'string' ? body.cron : undefined,
+        prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      });
+      sendJson(res, 200, { ok: true, automation: updated });
+      return true;
+    }
+    if (!sub && method === 'DELETE') {
+      deps.scheduler.deleteAutomation(row.agent_id, autoId);
+      sendJson(res, 200, { ok: true, id: autoId });
+      return true;
+    }
+  }
+
+  /* ---------------------- Connectors ---------------------- */
+  if (pathname === '/local/connectors' || pathname.startsWith('/local/connectors/')) {
+    const sub = pathname.slice('/local/connectors'.length);
+    const handled = await handleConnectorRoutes(req, res, url, sub, deps.connectors, deps.cuaRelay);
+    if (handled) return true;
   }
 
   const mobileRpcMatch = /^\/local\/mobile-rpc\/([^/]+)$/.exec(pathname);

@@ -4,7 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
 import { BoxManager } from '../box/client.js';
+import { ConnectorsManager } from '../connectors/manager.js';
 import { EventBus } from '../events/bus.js';
+import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
@@ -72,6 +74,8 @@ export class HostServer {
   readonly bus: EventBus;
   readonly router: ModelRouter;
   readonly boxManager: BoxManager;
+  readonly connectors: ConnectorsManager;
+  readonly cuaRelay: CuaRelay;
   readonly attachments: AttachmentService;
   readonly kernel: AgentKernel;
   readonly scheduler: AutomationScheduler;
@@ -109,8 +113,10 @@ export class HostServer {
       defaultBoxToken: opts.boxToken,
       hostVersion: HOST_VERSION,
     });
+    this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });
+    this.cuaRelay = new CuaRelay(this.db);
     this.attachments = new AttachmentService(this.db);
-    this.kernel = new AgentKernel(this.db, this.bus, this.router, this.boxManager);
+    this.kernel = new AgentKernel(this.db, this.bus, this.router, this.boxManager, this.connectors, this.cuaRelay);
     this.scheduler = new AutomationScheduler(this.db, this.bus);
     this.scheduler.setTriggerHandler(async (agentId, prompt) => {
       const ag = this.db.getAgentRecord(agentId);
@@ -131,6 +137,8 @@ export class HostServer {
       bus: this.bus,
       kernel: this.kernel,
       boxManager: this.boxManager,
+      connectors: this.connectors,
+      cuaRelay: this.cuaRelay,
       attachments: this.attachments,
       scheduler: this.scheduler,
       voice: this.voice,
@@ -247,6 +255,8 @@ export class HostServer {
           router: this.router,
           boxManager: this.boxManager,
           scheduler: this.scheduler,
+          connectors: this.connectors,
+          cuaRelay: this.cuaRelay,
         });
         if (!handled) throw notFound('unknown admin endpoint');
         return;
@@ -360,6 +370,12 @@ export class HostServer {
         const sigHeader = req.headers['x-rokbot-signature-256'] ?? req.headers['x-rokbot-signature'];
         const sigStr = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
         if (!verifyWebhookHmac(String(row.secret), rawBody, sigStr)) {
+          this.db.db
+            .prepare(
+              `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, source_ip, signature_valid, error, received_at_ms)
+               VALUES (?, ?, ?, 401, 0, ?, 0, 'invalid HMAC-SHA256 webhook signature', ?)`,
+            )
+            .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, Date.now());
           throw new HttpError(401, 'invalid HMAC-SHA256 webhook signature');
         }
         let parsed: Record<string, unknown> = {};
@@ -376,6 +392,16 @@ export class HostServer {
             this.kernel.sendPrompt({ agentId: ag.id, userId: ag.ownerUserId, clientNonce: uuid(), prompt: parsed.prompt });
           }
         }
+        const nowHook = Date.now();
+        this.db.db
+          .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = 200 WHERE id = ?')
+          .run(nowHook, webhookId);
+        this.db.db
+          .prepare(
+            `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, source_ip, signature_valid, payload_json, received_at_ms)
+             VALUES (?, ?, ?, 200, 1, ?, 1, ?, ?)`,
+          )
+          .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, rawBody.toString('utf8').slice(0, 4096), nowHook);
         sendJson(res, 200, { ok: true, triggered: true });
         return;
       }
@@ -415,6 +441,9 @@ export class HostServer {
             router: this.router,
             kernel: this.kernel,
             boxManager: this.boxManager,
+            connectors: this.connectors,
+            cuaRelay: this.cuaRelay,
+            scheduler: this.scheduler,
             attachments: this.attachments,
             voice: this.voice,
             rpc: this.rpc,

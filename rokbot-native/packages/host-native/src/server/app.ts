@@ -1,0 +1,547 @@
+import fs from 'node:fs';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
+import { BoxManager } from '../box/client.js';
+import { EventBus } from '../events/bus.js';
+import { AgentKernel } from '../kernel/kernel.js';
+import type { FetchLike } from '../kernel/providers/types.js';
+import { ModelRouter } from '../kernel/router.js';
+import { AutomationScheduler, verifyWebhookHmac } from '../kernel/scheduler.js';
+import { HostDatabase } from '../storage/db.js';
+import { cookie, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
+import { uuid } from '../util/ids.js';
+import { makeDemoPng } from '../util/png.js';
+import { handleAdminApi } from './admin-routes.js';
+import { ADMIN_HTML } from './admin-ui.js';
+import { AttachmentService } from './attachments.js';
+import { handleLocalRoute } from './local-routes.js';
+import { HOST_VERSION, RpcRouter } from './rpc.js';
+import { VncProxy } from './vnc.js';
+import { VoiceGateway } from './voice.js';
+
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+const STATIC_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json',
+};
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers':
+    'Authorization, Content-Type, Last-Event-ID, x-rokbot-foreground, x-rokbot-client, x-rokbot-admin-password, x-sand-slim-avatars, x-rokbot-web, x-rokbot-csrf',
+};
+
+export interface HostServerOptions {
+  dataDir: string;
+  port?: number;
+  host?: string;
+  forceDemoLlm?: boolean;
+  webDistDir?: string;
+  keepaliveMs?: number;
+  maxDevices?: number;
+  pairRateLimit?: number;
+  fetchImpl?: FetchLike;
+  boxExecUrl?: string;
+  boxWindowUrl?: string;
+  boxVncUrl?: string;
+  boxToken?: string;
+}
+
+export class HostServer {
+  readonly db: HostDatabase;
+  readonly auth: AuthService;
+  readonly bus: EventBus;
+  readonly router: ModelRouter;
+  readonly boxManager: BoxManager;
+  readonly attachments: AttachmentService;
+  readonly kernel: AgentKernel;
+  readonly scheduler: AutomationScheduler;
+  readonly voice: VoiceGateway;
+  readonly vnc: VncProxy;
+  readonly rpc: RpcRouter;
+  readonly httpServer: http.Server;
+
+  private readonly host: string;
+  private readonly requestedPort: number;
+  private readonly webDistDir: string;
+  private actualPort = 0;
+
+  constructor(opts: HostServerOptions) {
+    this.host = opts.host ?? '127.0.0.1';
+    this.requestedPort = opts.port ?? 18990;
+    this.webDistDir = path.resolve(
+      opts.webDistDir ?? process.env.ROKBOT_WEB_DIST ?? path.join(PACKAGE_ROOT, '../web-ui/dist'),
+    );
+
+    this.db = new HostDatabase(opts.dataDir);
+    this.auth = new AuthService(this.db, {
+      maxDevices: opts.maxDevices,
+      pairRateLimit: opts.pairRateLimit,
+    });
+    this.bus = new EventBus(this.db, { keepaliveMs: opts.keepaliveMs });
+    this.router = new ModelRouter(this.db, {
+      forceDemo: opts.forceDemoLlm,
+      fetchImpl: opts.fetchImpl,
+    });
+    this.boxManager = new BoxManager(this.db, {
+      defaultExecUrl: opts.boxExecUrl,
+      defaultWindowUrl: opts.boxWindowUrl,
+      defaultVncUrl: opts.boxVncUrl,
+      defaultBoxToken: opts.boxToken,
+      hostVersion: HOST_VERSION,
+    });
+    this.attachments = new AttachmentService(this.db);
+    this.kernel = new AgentKernel(this.db, this.bus, this.router, this.boxManager);
+    this.scheduler = new AutomationScheduler(this.db, this.bus);
+    this.scheduler.setTriggerHandler(async (agentId, prompt) => {
+      const ag = this.db.getAgentRecord(agentId);
+      if (!ag) return;
+      this.kernel.sendPrompt({
+        agentId,
+        userId: ag.ownerUserId,
+        clientNonce: uuid(),
+        prompt,
+      });
+      await this.kernel.drainAgent(agentId);
+    });
+    this.voice = new VoiceGateway(this.db);
+    this.vnc = new VncProxy(this.boxManager);
+    this.rpc = new RpcRouter({
+      db: this.db,
+      auth: this.auth,
+      bus: this.bus,
+      kernel: this.kernel,
+      boxManager: this.boxManager,
+      attachments: this.attachments,
+      scheduler: this.scheduler,
+      voice: this.voice,
+    });
+
+    this.httpServer = http.createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+
+    this.httpServer.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const normPath = url.pathname.replace(/^\/+/, '/');
+      if (normPath === '/local/voice/realtime') {
+        this.voice.handleUpgrade(req, socket, head);
+        return;
+      }
+      if (normPath.startsWith('/vnc/')) {
+        this.vnc.handleUpgrade(req, socket, head, url);
+        return;
+      }
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+    });
+  }
+
+  get port(): number {
+    return this.actualPort;
+  }
+
+  get url(): string {
+    const addr = this.host === '0.0.0.0' || this.host === '::' ? '127.0.0.1' : this.host;
+    return `http://${addr}:${this.actualPort}`;
+  }
+
+  async start(startScheduler = true): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      this.httpServer.once('error', reject);
+      this.httpServer.listen(this.requestedPort, this.host, () => {
+        this.httpServer.off('error', reject);
+        const addr = this.httpServer.address();
+        this.actualPort = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
+        resolve();
+      });
+    });
+    if (startScheduler) this.scheduler.start();
+  }
+
+  async stop(): Promise<void> {
+    this.scheduler.stop();
+    this.bus.closeAll();
+    this.voice.closeAll();
+    await new Promise<void>((resolve) => {
+      this.httpServer.close(() => resolve());
+    });
+    this.db.close();
+  }
+
+  private getOrigin(req: IncomingMessage): string {
+    const proto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto']
+        : 'http';
+    const host = req.headers.host ?? `127.0.0.1:${this.actualPort}`;
+    return `${proto}://${host}`;
+  }
+
+  private applyCors(res: ServerResponse): void {
+    for (const [k, v] of Object.entries(CORS_HEADERS)) {
+      res.setHeader(k, v);
+    }
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.applyCors(res);
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const origin = this.getOrigin(req);
+    const url = new URL(req.url || '/', origin);
+    const pathname = url.pathname;
+
+    try {
+      /* ---------------------- 1. Health ---------------------- */
+      if ((pathname === '/health' || pathname === '/healthz') && method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          initialized: this.auth.isInitialized(),
+        });
+        return;
+      }
+
+      /* ---------------------- 2. Root & Admin UI ---------------------- */
+      if (pathname === '/' && method === 'GET') {
+        res.writeHead(302, { Location: this.auth.isInitialized() ? '/web/' : '/admin/' });
+        res.end();
+        return;
+      }
+
+      if ((pathname === '/admin' || pathname === '/admin/') && method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(ADMIN_HTML);
+        return;
+      }
+
+      if (pathname.startsWith('/admin/api/')) {
+        const handled = await handleAdminApi(req, res, url, {
+          db: this.db,
+          auth: this.auth,
+          bus: this.bus,
+          router: this.router,
+          boxManager: this.boxManager,
+          scheduler: this.scheduler,
+        });
+        if (!handled) throw notFound('unknown admin endpoint');
+        return;
+      }
+
+      /* ---------------------- 3. Connect & Pairing ---------------------- */
+      if (pathname === '/connect/pair' && method === 'POST') {
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+        const result = this.auth.pair(
+          {
+            deviceName: String(body.deviceName ?? ''),
+            platform: String(body.platform ?? 'desktop'),
+            clientKind: typeof body.clientKind === 'string' ? body.clientKind : undefined,
+            clientDeviceId: typeof body.clientDeviceId === 'string' ? body.clientDeviceId : undefined,
+            bundleId: typeof body.bundleId === 'string' ? body.bundleId : undefined,
+            appVersion: typeof body.appVersion === 'string' ? body.appVersion : undefined,
+            pairingKey: typeof body.pairingKey === 'string' ? body.pairingKey : undefined,
+            password: typeof body.password === 'string' ? body.password : undefined,
+            username: typeof body.username === 'string' ? body.username : undefined,
+          },
+          origin,
+          remoteIp,
+        );
+        const headers: Record<string, string> = {};
+        if (result.platform === 'web') {
+          headers['Set-Cookie'] = cookie(WEB_COOKIE_NAME, result.token, { maxAgeSec: 30 * 86400 });
+        }
+        sendJson(
+          res,
+          201,
+          {
+            deviceId: result.deviceId,
+            token: result.token,
+            gatewayUrl: result.gatewayUrl,
+            notificationUrl: result.notificationUrl,
+            user: result.user,
+          },
+          headers,
+        );
+        return;
+      }
+
+      if (pathname === '/connect/status' && method === 'GET') {
+        const auth = this.auth.authenticateDeviceRequest(req);
+        sendJson(res, 200, {
+          deviceId: auth.device?.id ?? 'web',
+          deviceName: auth.device?.deviceName ?? auth.user.displayName,
+          platform: auth.device?.platform ?? 'web',
+          connected: true,
+          needsModel: this.router.needsModel(),
+          brand: 'RokBot',
+          lastSeenAt: auth.device?.lastSeenAtMs ?? Date.now(),
+        });
+        return;
+      }
+
+      if (pathname === '/connect/attachment' && method === 'POST') {
+        this.auth.authenticateDeviceRequest(req);
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const fileUrl = typeof body.url === 'string' ? body.url : '';
+        sendJson(res, 200, this.attachments.readImageDataUrl(fileUrl, true));
+        return;
+      }
+
+      /* ---------------------- 4. Web Auth Helpers & Static Web UI ---------------------- */
+      if (pathname === '/web/api/session' && method === 'GET') {
+        try {
+          const auth = this.auth.authenticateDeviceRequest(req);
+          sendJson(res, 200, {
+            authenticated: true,
+            deviceId: auth.device?.id ?? null,
+            user: {
+              id: auth.user.id,
+              username: auth.user.username,
+              displayName: auth.user.displayName,
+              role: auth.user.role,
+            },
+          });
+        } catch {
+          sendJson(res, 200, { authenticated: false, deviceId: null, user: null });
+        }
+        return;
+      }
+
+      if (pathname === '/web/api/logout' && method === 'POST') {
+        try {
+          const auth = this.auth.authenticateDeviceRequest(req);
+          if (auth.device) this.db.revokeDevice(auth.device.id);
+        } catch {
+          // clear cookie regardless
+        }
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie(WEB_COOKIE_NAME, '', { maxAgeSec: 0 }) });
+        return;
+      }
+
+      if (pathname === '/web' || pathname.startsWith('/web/')) {
+        this.serveWebUi(res, pathname);
+        return;
+      }
+
+      /* ---------------------- 5. Inbound HMAC Webhooks ---------------------- */
+      const hookMatch = /^\/webhooks\/trigger\/([^/]+)$/.exec(pathname);
+      if (hookMatch && method === 'POST') {
+        const webhookId = decodeURIComponent(hookMatch[1]!);
+        const row = this.db.db.prepare('SELECT * FROM webhooks WHERE id = ?').get(webhookId) as
+          | Record<string, unknown>
+          | undefined;
+        if (!row || !row.enabled) throw notFound('webhook not found');
+        const rawBody = await readBody(req, 256 * 1024);
+        const sigHeader = req.headers['x-rokbot-signature-256'] ?? req.headers['x-rokbot-signature'];
+        const sigStr = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
+        if (!verifyWebhookHmac(String(row.secret), rawBody, sigStr)) {
+          throw new HttpError(401, 'invalid HMAC-SHA256 webhook signature');
+        }
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = rawBody.length > 0 ? (JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>) : {};
+        } catch {
+          // ignore non-json payload
+        }
+        if (row.agent_id && row.automation_id) {
+          await this.scheduler.triggerNow(String(row.agent_id), String(row.automation_id));
+        } else if (row.agent_id && typeof parsed.prompt === 'string') {
+          const ag = this.db.getAgentRecord(String(row.agent_id));
+          if (ag) {
+            this.kernel.sendPrompt({ agentId: ag.id, userId: ag.ownerUserId, clientNonce: uuid(), prompt: parsed.prompt });
+          }
+        }
+        sendJson(res, 200, { ok: true, triggered: true });
+        return;
+      }
+
+      /* ---------------------- 6. VNC Proxy ---------------------- */
+      if (pathname.replace(/^\/+/, '/').startsWith('/vnc/')) {
+        await this.vnc.handleHttp(req, res, url);
+        return;
+      }
+
+      /* ---------------------- 7. Authenticated Device Routes ---------------------- */
+      const auth = this.auth.authenticateDeviceRequest(req);
+
+      if (pathname.startsWith('/api/')) {
+        if (method !== 'POST') throw new HttpError(405, 'method not allowed');
+        const rpcMethod = pathname.slice('/api/'.length);
+        const body = await readJson(req, 40 * 1024 * 1024);
+        // API_CONTRACT §2.3: sendPrompt body limit 256 KB
+        if (rpcMethod === 'sendPrompt' && Number(req.headers['content-length'] ?? '0') > 256 * 1024) {
+          throw new HttpError(413, 'sendPrompt body exceeds 256 KB');
+        }
+        const result = await this.rpc.dispatch(rpcMethod, body, auth, req);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname.startsWith('/local/')) {
+        const handled = await handleLocalRoute(
+          req,
+          res,
+          url,
+          auth,
+          {
+            db: this.db,
+            auth: this.auth,
+            bus: this.bus,
+            router: this.router,
+            kernel: this.kernel,
+            boxManager: this.boxManager,
+            attachments: this.attachments,
+            voice: this.voice,
+            rpc: this.rpc,
+          },
+          origin,
+        );
+        if (!handled) throw notFound(`unknown local route: ${pathname}`);
+        return;
+      }
+
+      if (pathname === '/events' && method === 'GET') {
+        const lastEventId =
+          (typeof req.headers['last-event-id'] === 'string' ? req.headers['last-event-id'] : null) ??
+          url.searchParams.get('lastEventId');
+        this.bus.subscribeEvents({
+          res,
+          userId: auth.user.id,
+          role: auth.user.role,
+          channelsQuery: url.searchParams.get('channels'),
+          lastEventId,
+          slimAvatars: req.headers['x-sand-slim-avatars'] === '1',
+        });
+        return;
+      }
+
+      if (pathname === '/notifications/events' && method === 'GET') {
+        const lastEventId =
+          typeof req.headers['last-event-id'] === 'string' ? req.headers['last-event-id'] : null;
+        this.bus.subscribeNotifications({
+          res,
+          userId: auth.user.id,
+          deviceId: auth.device?.id ?? null,
+          foreground: req.headers['x-rokbot-foreground'] === '1',
+          lastEventId,
+        });
+        return;
+      }
+
+      if (pathname === '/notifications' && method === 'GET') {
+        const rows = this.db.db
+          .prepare(
+            'SELECT id, type, agent_id, title, body, created_at_iso, deep_link FROM notifications WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
+          )
+          .all(auth.user.id) as Record<string, unknown>[];
+        sendJson(
+          res,
+          200,
+          rows.map((r) => ({
+            id: String(r.id),
+            type: String(r.type),
+            agentId: String(r.agent_id),
+            title: String(r.title),
+            body: String(r.body),
+            createdAt: String(r.created_at_iso),
+            deepLink: String(r.deep_link),
+          })),
+        );
+        return;
+      }
+
+      const avatarMatch = /^\/avatars\/([^/]+)$/.exec(pathname);
+      if (avatarMatch && method === 'GET') {
+        const agentId = decodeURIComponent(avatarMatch[1]!);
+        const rec = this.auth.assertAgentAccess(auth, agentId);
+        if (rec.avatarPath && fs.existsSync(rec.avatarPath)) {
+          const buf = fs.readFileSync(rec.avatarPath);
+          res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=3600' });
+          res.end(buf);
+        } else {
+          const png = makeDemoPng(64, 64);
+          res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'private, max-age=300' });
+          res.end(png);
+        }
+        return;
+      }
+
+      throw notFound(`not found: ${pathname}`);
+    } catch (err) {
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, err.body ?? { error: err.message }, err.headers);
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendJson(res, 500, { error: msg });
+      }
+    }
+  }
+
+  private serveWebUi(res: ServerResponse, pathname: string): void {
+    const rel = pathname === '/web' || pathname === '/web/' ? 'index.html' : pathname.slice('/web/'.length);
+    const cleaned = rel.split('?')[0]!;
+    if (cleaned.includes('..')) {
+      sendJson(res, 403, { error: 'forbidden' });
+      return;
+    }
+
+    if (fs.existsSync(this.webDistDir)) {
+      const candidate = path.resolve(this.webDistDir, cleaned || 'index.html');
+      if (candidate.startsWith(this.webDistDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const ext = path.extname(candidate).toLowerCase();
+        const buf = fs.readFileSync(candidate);
+        res.writeHead(200, { 'Content-Type': STATIC_MIME[ext] ?? 'application/octet-stream', 'Content-Length': buf.length });
+        res.end(buf);
+        return;
+      }
+      // SPA fallback to index.html for /web/login, /web/chat/...
+      const indexHtml = path.join(this.webDistDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        const buf = fs.readFileSync(indexHtml);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': buf.length });
+        res.end(buf);
+        return;
+      }
+    }
+
+    // Fallback clean HTML when web-ui/dist is not built yet
+    const placeholder = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>RokBot Web UI</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:520px;margin:64px auto;padding:0 16px">
+  <h2>RokBot Host Ready</h2>
+  <p>Web UI dist was not found at <code>${this.webDistDir}</code>.</p>
+  <p>Build <code>@rokbot/web-ui</code> or set <code>ROKBOT_WEB_DIST</code>, or open <a href="/admin/">Host Admin</a>.</p>
+</body></html>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(placeholder);
+  }
+}
+
+export function createHostServer(opts: HostServerOptions): HostServer {
+  return new HostServer(opts);
+}

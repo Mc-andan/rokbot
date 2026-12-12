@@ -1,0 +1,43 @@
+{
+  "name": "@rokbot/host-native",
+  "version": "0.1.0",
+  "description": "Cleanroom unified RokBot Host server + Agent kernel (Node.js, TypeScript, SQLite)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "rokbot-host": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm --filter @rokbot/protocol build && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "start": "node dist/cli.js --port 18990 --data ./.data"
+  },
+  "dependencies": {
+    "@rokbot/protocol": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,484 @@
+import type { HostDatabase } from '../storage/db.js';
+import { HttpError } from '../util/http.js';
+import { newToken, sha256Hex, uuid } from '../util/ids.js';
+
+export interface BoxdEndpoint {
+  execBaseUrl: string;
+  windowBaseUrl: string;
+  vncBaseUrl?: string;
+  token: string;
+}
+
+export interface BoxdExecRequest {
+  cmd: string | string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  stdin?: string;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  id?: string;
+  interactive?: boolean;
+}
+
+export interface BoxdExecResult {
+  id: string;
+  stdout: string;
+  stderr: string;
+  stdoutBase64: boolean;
+  stderrBase64: boolean;
+  exitCode: number;
+  signal: string | null;
+  timedOut: boolean;
+  cancelled: boolean;
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface BoxdFork {
+  id: number;
+  name?: string;
+  port: number;
+  display: string | null;
+  vncToken: string | null;
+  cwd: string;
+  gui: boolean;
+  createdAtMs: number;
+}
+
+export interface ForeverBoxStatus {
+  agentId: string;
+  state: 'running' | 'starting' | 'stopped' | 'error';
+  vncUrl: string;
+  windows: { windowIndex: number; vncUrl: string }[];
+  imageUpdateAvailable: boolean;
+  hostVersion: string;
+  hostUpdateAvailable: boolean;
+  handoff: Record<string, unknown> | null;
+}
+
+export class BoxdError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BoxdError';
+  }
+}
+
+export class BoxdClient {
+  constructor(
+    private readonly endpoint: BoxdEndpoint,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      Authorization: `Bearer ${this.endpoint.token}`,
+      ...extra,
+    };
+  }
+
+  private async requestJson<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
+    const url = `${base.replace(/\/+$/, '')}${path}`;
+    const res = await this.fetchImpl(url, {
+      ...init,
+      headers: {
+        ...this.authHeaders(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+    if (!res.ok) {
+      const errObj =
+        parsed && typeof parsed === 'object' && 'error' in parsed
+          ? (parsed as { error?: { code?: string; message?: string } }).error
+          : undefined;
+      throw new BoxdError(
+        res.status,
+        errObj?.code ?? 'internal',
+        errObj?.message ?? `boxd HTTP ${res.status}`,
+      );
+    }
+    return parsed as T;
+  }
+
+  async health(authenticated = true): Promise<Record<string, unknown>> {
+    const url = `${this.endpoint.execBaseUrl.replace(/\/+$/, '')}/health`;
+    const res = await this.fetchImpl(url, {
+      headers: authenticated ? this.authHeaders() : {},
+    });
+    if (!res.ok) throw new BoxdError(res.status, 'unavailable', `health HTTP ${res.status}`);
+    return (await res.json()) as Record<string, unknown>;
+  }
+
+  async exec(req: BoxdExecRequest): Promise<BoxdExecResult> {
+    return this.requestJson<BoxdExecResult>(this.endpoint.execBaseUrl, '/v1/exec', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async *execStream(req: BoxdExecRequest, signal?: AbortSignal): AsyncIterable<Record<string, unknown>> {
+    const url = `${this.endpoint.execBaseUrl.replace(/\/+$/, '')}/v1/exec/stream`;
+    const res = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: this.authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(req),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new BoxdError(res.status, 'internal', `exec/stream HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) yield JSON.parse(line) as Record<string, unknown>;
+      }
+    }
+    if (buf.trim()) yield JSON.parse(buf.trim()) as Record<string, unknown>;
+  }
+
+  async cancelExec(id: string, signal: 'TERM' | 'KILL' = 'TERM'): Promise<{ ok: boolean }> {
+    return this.requestJson(this.endpoint.execBaseUrl, `/v1/exec/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ signal }),
+    });
+  }
+
+  async statFile(filePath: string, hash = false): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams({ path: filePath, ...(hash ? { hash: '1' } : {}) });
+    return this.requestJson(this.endpoint.execBaseUrl, `/v1/files/stat?${qs}`);
+  }
+
+  async listFiles(dirPath: string, hidden = false): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams({ path: dirPath, ...(hidden ? { hidden: '1' } : {}) });
+    return this.requestJson(this.endpoint.execBaseUrl, `/v1/files/list?${qs}`);
+  }
+
+  async readFileChunk(filePath: string, offset = 0, length = 1048576): Promise<{
+    path: string;
+    offset: number;
+    length: number;
+    size: number;
+    eof: boolean;
+    data: string;
+    sha256: string;
+  }> {
+    return this.requestJson(this.endpoint.execBaseUrl, '/v1/files/read', {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, offset, length }),
+    });
+  }
+
+  async writeFileChunk(params: {
+    path: string;
+    offset: number;
+    data: string;
+    sha256?: string;
+    truncate?: boolean;
+    mkdirs?: boolean;
+    final?: boolean;
+    fileSha256?: string;
+  }): Promise<Record<string, unknown>> {
+    const chunkSha = params.sha256 ?? sha256Hex(Buffer.from(params.data, 'base64'));
+    return this.requestJson(this.endpoint.execBaseUrl, '/v1/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ ...params, sha256: chunkSha }),
+    });
+  }
+
+  async screenshot(format: 'png' | 'jpeg' = 'png', quality = 80, scale = 1): Promise<{
+    bytes: Buffer;
+    contentType: string;
+    width: number;
+    height: number;
+  }> {
+    const qs = new URLSearchParams({
+      format,
+      quality: String(quality),
+      scale: String(scale),
+    });
+    const url = `${this.endpoint.windowBaseUrl.replace(/\/+$/, '')}/v1/screenshot?${qs}`;
+    const res = await this.fetchImpl(url, { headers: this.authHeaders() });
+    if (!res.ok) throw new BoxdError(res.status, 'unavailable', `screenshot HTTP ${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return {
+      bytes,
+      contentType: res.headers.get('content-type') ?? `image/${format}`,
+      width: Number(res.headers.get('x-screen-width') ?? '1280'),
+      height: Number(res.headers.get('x-screen-height') ?? '800'),
+    };
+  }
+
+  async windowAction(route: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.requestJson(this.endpoint.windowBaseUrl, route, {
+      method: body ? 'POST' : 'GET',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  }
+
+  async createFork(opts: { name?: string; gui?: boolean; width?: number; height?: number } = {}): Promise<BoxdFork> {
+    return this.requestJson<BoxdFork>(this.endpoint.execBaseUrl, '/v1/forks', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  }
+
+  async listForks(): Promise<{ forks: BoxdFork[] }> {
+    return this.requestJson<{ forks: BoxdFork[] }>(this.endpoint.execBaseUrl, '/v1/forks');
+  }
+
+  async deleteFork(id: number, purge = false): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>(
+      this.endpoint.execBaseUrl,
+      `/v1/forks/${id}${purge ? '?purge=1' : ''}`,
+      { method: 'DELETE' },
+    );
+  }
+}
+
+export class BoxManager {
+  private readonly vncTickets = new Map<string, { agentId: string; slot: 'desktop' | 'fork'; token: string; expiresAtMs: number }>();
+
+  constructor(
+    private readonly db: HostDatabase,
+    private readonly opts: {
+      defaultExecUrl?: string;
+      defaultWindowUrl?: string;
+      defaultVncUrl?: string;
+      defaultBoxToken?: string;
+      hostVersion: string;
+    },
+  ) {}
+
+  getDefaultEndpoint(): BoxdEndpoint | null {
+    const execUrl = this.opts.defaultExecUrl ?? process.env.ROKBOT_BOX_EXEC_URL ?? '';
+    const windowUrl = this.opts.defaultWindowUrl ?? process.env.ROKBOT_BOX_WINDOW_URL ?? '';
+    const token = this.opts.defaultBoxToken ?? process.env.ROKBOT_BOX_TOKEN ?? '';
+    if (!execUrl) return null;
+    const derivedWindow =
+      windowUrl ||
+      (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':1339$1') : execUrl);
+    const derivedVnc =
+      this.opts.defaultVncUrl ??
+      process.env.ROKBOT_BOX_VNC_URL ??
+      process.env.ROKBOT_BOX_NOVNC_URL ??
+      (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':6081$1') : '');
+    return {
+      execBaseUrl: execUrl,
+      windowBaseUrl: derivedWindow,
+      vncBaseUrl: derivedVnc,
+      token,
+    };
+  }
+
+  getClientForAgent(agentId: string): BoxdClient | null {
+    const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
+      | Record<string, unknown>
+      | undefined;
+    if (row && String(row.exec_url)) {
+      return new BoxdClient({
+        execBaseUrl: String(row.exec_url),
+        windowBaseUrl: String(row.gui_url || String(row.exec_url).replace(':1337', ':1339')),
+        vncBaseUrl: String(row.vnc_url || String(row.exec_url).replace(':1337', ':6081')),
+        token: String(row.token || this.opts.defaultBoxToken || process.env.ROKBOT_BOX_TOKEN || ''),
+      });
+    }
+    const def = this.getDefaultEndpoint();
+    return def ? new BoxdClient(def) : null;
+  }
+
+  issueVncTicket(agentId: string, slot: 'desktop' | 'fork' = 'desktop', vncToken = '1'): string {
+    const ticket = newToken();
+    this.vncTickets.set(ticket, {
+      agentId,
+      slot,
+      token: vncToken,
+      expiresAtMs: Date.now() + 30 * 60 * 1000,
+    });
+    return ticket;
+  }
+
+  validateVncTicket(ticket: string | null | undefined): { agentId: string; slot: 'desktop' | 'fork'; token: string } | null {
+    if (!ticket) return null;
+    const entry = this.vncTickets.get(ticket);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= Date.now()) {
+      this.vncTickets.delete(ticket);
+      return null;
+    }
+    return { agentId: entry.agentId, slot: entry.slot, token: entry.token };
+  }
+
+  private buildVncUrl(ticket: string, slot: 'desktop' | 'fork' = 'desktop', vncToken?: string): string {
+    const wsPath = `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}${vncToken ? `&token=${encodeURIComponent(vncToken)}` : ''}`;
+    return `/vnc/${slot}/vnc.html?path=${encodeURIComponent(wsPath)}&autoconnect=1&resize=remote`;
+  }
+
+  async getStatus(agentId: string): Promise<ForeverBoxStatus> {
+    const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
+      | Record<string, unknown>
+      | undefined;
+    const ticket = this.issueVncTicket(agentId, 'desktop', row?.vnc_token ? String(row.vnc_token) : '1');
+    const vncUrl = this.buildVncUrl(ticket, 'desktop', row?.vnc_token ? String(row.vnc_token) : undefined);
+
+    const client = this.getClientForAgent(agentId);
+    let state: ForeverBoxStatus['state'] = (row?.state as ForeverBoxStatus['state']) ?? 'stopped';
+    if (client) {
+      try {
+        const h = await client.health(false);
+        state = h.ready ? 'running' : 'starting';
+      } catch {
+        state = row?.state === 'running' ? 'error' : 'stopped';
+      }
+    }
+
+    return {
+      agentId,
+      state,
+      vncUrl,
+      windows: [{ windowIndex: 1, vncUrl }],
+      imageUpdateAvailable: false,
+      hostVersion: this.opts.hostVersion,
+      hostUpdateAvailable: false,
+      handoff: row?.handoff_json ? (JSON.parse(String(row.handoff_json)) as Record<string, unknown>) : null,
+    };
+  }
+
+  async ensureBox(agentId: string): Promise<ForeverBoxStatus> {
+    const now = Date.now();
+    const existing = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
+      | Record<string, unknown>
+      | undefined;
+    const def = this.getDefaultEndpoint();
+
+    let state: ForeverBoxStatus['state'] = 'running';
+    let execUrl = def?.execBaseUrl ?? '';
+    let guiUrl = def?.windowBaseUrl ?? '';
+    let vncUrlBase = def?.vncBaseUrl ?? '';
+    let forkId: number | null = existing?.fork_id ? Number(existing.fork_id) : null;
+    let forkPort: number | null = existing?.fork_port ? Number(existing.fork_port) : null;
+    let vncToken: string | null = existing?.vnc_token ? String(existing.vnc_token) : '1';
+
+    if (def) {
+      const client = new BoxdClient(def);
+      try {
+        await client.health(false);
+        // Create an isolated fork for non-main bots if boxd supports forks
+        if (agentId !== 'main' && !forkId) {
+          try {
+            const fork = await client.createFork({ name: agentId, gui: true });
+            forkId = fork.id;
+            forkPort = fork.port;
+            vncToken = fork.vncToken ?? String(10 + fork.id);
+            const u = new URL(def.execBaseUrl);
+            u.port = String(fork.port);
+            execUrl = u.toString().replace(/\/+$/, '');
+            guiUrl = execUrl;
+          } catch {
+            // Fall back to main box if fork creation fails or limit reached
+          }
+        }
+      } catch {
+        state = 'error';
+      }
+    } else {
+      // Built-in local virtual box state when no external boxd daemon is attached
+      state = 'running';
+    }
+
+    this.db.db
+      .prepare(
+        `INSERT INTO boxes (id, agent_id, name, exec_url, gui_url, vnc_url, token, state, fork_id, fork_port, vnc_token, handoff_json, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           exec_url = excluded.exec_url,
+           gui_url = excluded.gui_url,
+           vnc_url = excluded.vnc_url,
+           state = excluded.state,
+           fork_id = excluded.fork_id,
+           fork_port = excluded.fork_port,
+           vnc_token = excluded.vnc_token,
+           updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        existing?.id ? String(existing.id) : uuid(),
+        agentId,
+        `box-${agentId}`,
+        execUrl,
+        guiUrl,
+        vncUrlBase,
+        def?.token ?? '',
+        state,
+        forkId,
+        forkPort,
+        vncToken,
+        now,
+      );
+
+    const slot = forkId ? 'fork' : 'desktop';
+    const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1');
+    const vncUrl = this.buildVncUrl(ticket, slot, vncToken ?? undefined);
+
+    return {
+      agentId,
+      state,
+      vncUrl,
+      windows: [{ windowIndex: 1, vncUrl }],
+      imageUpdateAvailable: false,
+      hostVersion: this.opts.hostVersion,
+      hostUpdateAvailable: false,
+      handoff: null,
+    };
+  }
+
+  setHandoff(agentId: string, handoff: Record<string, unknown> | null): void {
+    const existing = this.db.db.prepare('SELECT id FROM boxes WHERE agent_id = ?').get(agentId);
+    if (!existing) {
+      this.db.db
+        .prepare(
+          'INSERT INTO boxes (id, agent_id, name, state, handoff_json, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(uuid(), agentId, `box-${agentId}`, 'running', handoff ? JSON.stringify(handoff) : null, Date.now());
+    } else {
+      this.db.db
+        .prepare('UPDATE boxes SET handoff_json = ?, updated_at_ms = ? WHERE agent_id = ?')
+        .run(handoff ? JSON.stringify(handoff) : null, Date.now(), agentId);
+    }
+  }
+
+  listBoxes(): Record<string, unknown>[] {
+    return this.db.db.prepare('SELECT * FROM boxes ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[];
+  }
+
+  getRemoteVncOrigin(slot: 'desktop' | 'fork'): string | null {
+    const def = this.getDefaultEndpoint();
+    if (!def?.vncBaseUrl) return null;
+    if (slot === 'desktop') {
+      return def.vncBaseUrl.replace(/:6081(\/|$)/, ':6080$1');
+    }
+    return def.vncBaseUrl;
+  }
+
+  assertBoxToken(token: string | undefined): void {
+    if (!token) throw new HttpError(401, 'missing box token');
+  }
+}

@@ -1,0 +1,1162 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { IncomingMessage } from 'node:http';
+import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { AuthContext, AuthService } from '../auth/service.js';
+import type { BoxManager } from '../box/client.js';
+import type { EventBus } from '../events/bus.js';
+import type { AgentKernel } from '../kernel/kernel.js';
+import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
+import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import {
+  asArgs,
+  badRequest,
+  forbidden,
+  HttpError,
+  notFound,
+  optBool,
+  optNum,
+  optStr,
+  str,
+  strArray,
+  type Args,
+} from '../util/http.js';
+import { AGENT_ID_RE, uuid } from '../util/ids.js';
+import type { AttachmentService } from './attachments.js';
+import type { VoiceGateway } from './voice.js';
+
+export const HOST_VERSION = '0.1.0-native';
+export const HOST_CAPABILITIES = [
+  'orderedReplicasV1',
+  'sendAcceptanceV1',
+  'windowedTranscript',
+];
+
+const HOST_ONLY_METHODS = new Set([
+  'localApplicationRpc',
+  'deleteAgent',
+  'deliverAgentMessage',
+  'importLocalSharedBot',
+  'importLocalMigrationBot',
+  'importLocalMigrationUserMemory',
+  'listSidebarSections',
+  'assignAgentToSidebarSection',
+]);
+
+const ADMIN_METHODS = new Set([
+  'publishBotTemplate',
+  'deleteBotTemplate',
+  'setBotTemplateVisibility',
+  'getListenerConnectUrl',
+  'completeGithubConnect',
+  'installMcpEntry',
+  'updateMcpPluginInstall',
+  'removeMcpServer',
+  'uninstallMcpPlugin',
+  'authenticateMcpServer',
+  'renameMcpAccount',
+  'removeMcpAccount',
+  'setMcpCustomInstructions',
+  'toggleMcpToolDisabled',
+  'publishSkill',
+  'resyncPublishedSkill',
+  'unpublishSkill',
+  'unpublishPluginListing',
+  'packSkillForPublish',
+  'settleSkillPublish',
+  'prepareSkillUnpublish',
+  'preparePluginListingUnpublish',
+  'setBoxSecrets',
+  'getBoxSecretsStatus',
+  'carryBoxSecretsToBot',
+  'revealBoxCardSecrets',
+  'completeMcpOAuth',
+  'updateForeverBox',
+  'updateHostNow',
+]);
+
+export interface RpcDeps {
+  db: HostDatabase;
+  auth: AuthService;
+  bus: EventBus;
+  kernel: AgentKernel;
+  boxManager: BoxManager;
+  attachments: AttachmentService;
+  scheduler: AutomationScheduler;
+  voice: VoiceGateway;
+}
+
+function isSlimAvatars(req: IncomingMessage): boolean {
+  return req.headers['x-sand-slim-avatars'] === '1';
+}
+
+function isMobileClient(req: IncomingMessage, auth: AuthContext): boolean {
+  const plat = auth.device?.platform ?? '';
+  if (plat === 'ios' || plat === 'android') return true;
+  const hdr = String(req.headers['x-rokbot-client'] ?? '').toLowerCase();
+  return hdr.includes('ios') || hdr.includes('android');
+}
+
+function buildConversationOutline(entries: TolerantTranscriptEntry[]) {
+  const items: { entryId: string; title: string; timestampMs: number }[] = [];
+  for (const e of entries) {
+    if (e.kind === 'message' && (e as { role?: string }).role === 'user') {
+      const content = String((e as { content?: string }).content ?? '').trim();
+      if (content && e.id) {
+        items.push({ entryId: e.id, title: content.slice(0, 80), timestampMs: e.timestampMs ?? 0 });
+      }
+    }
+  }
+  return items;
+}
+
+export class RpcRouter {
+  constructor(private readonly deps: RpcDeps) {}
+
+  async dispatch(method: string, rawBody: unknown, auth: AuthContext, req: IncomingMessage): Promise<unknown> {
+    if (HOST_ONLY_METHODS.has(method)) {
+      throw forbidden(`${method}: host-only RPC cannot be called by devices`);
+    }
+    if (ADMIN_METHODS.has(method)) {
+      this.deps.auth.assertAdmin(auth);
+    }
+
+    const args = asArgs(rawBody, method);
+    const slim = isSlimAvatars(req);
+
+    switch (method) {
+      /* ---------------------- Roster & Agents ---------------------- */
+      case 'listAgents': {
+        const recs = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        return recs.map((r) => this.deps.db.toAgentSummary(r, slim));
+      }
+
+      case 'countAgents': {
+        return this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role).length;
+      }
+
+      case 'getAgent': {
+        const id = str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        return this.deps.db.toAgentSummary(rec, slim);
+      }
+
+      case 'createAgent': {
+        const name = str(args, 'name', method, { min: 1, max: 120 }).trim();
+        if (!name) throw badRequest(`${method}: args.name: must be non-empty string`);
+        const title = optStr(args, 'title', method) ?? '';
+        const description = optStr(args, 'description', method) ?? '';
+        const avatarShape = optStr(args, 'avatarShape', method) ?? 'circle';
+        const avatarColor = optStr(args, 'avatarColor', method) ?? 'blue';
+        const now = Date.now();
+        const id = `bot-${uuid().slice(0, 12)}`;
+        const rec: AgentRecord = {
+          id,
+          ownerUserId: auth.user.id,
+          name,
+          title,
+          description,
+          role: 'assistant',
+          avatarPath: null,
+          avatarVersion: 1,
+          avatarShape,
+          avatarColor,
+          isActive: false,
+          isRunning: false,
+          isComposingMessage: false,
+          hasUnread: false,
+          unreadCount: 0,
+          lastViewedAtMs: now,
+          lastActivityAtMs: now,
+          awaitingUserResponse: null,
+          activeProgress: null,
+          notificationsEnabled: true,
+          notifyOnUpdatesEnabled: true,
+          isHiddenFromSidebar: false,
+          origin: 'user',
+          isGroup: false,
+          voice: {},
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        this.deps.db.insertAgent(rec);
+        const summary = this.deps.db.toAgentSummary(rec, slim);
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: summary },
+          { ownerUserId: auth.user.id, agentId: id },
+        );
+        return { agent: summary, transcript: [] };
+      }
+
+      case 'createAgentFromTemplate': {
+        const tplId = optStr(args, 'agentId', method) ?? optStr(args, 'templateId', method) ?? 'template';
+        const name = optStr(args, 'name', method) ?? `Bot (${tplId})`;
+        return this.dispatch('createAgent', { name, title: 'From template' }, auth, req);
+      }
+
+      case 'duplicateAgent': {
+        const id = str(args, 'id', method, { min: 1 });
+        const src = this.deps.auth.assertAgentAccess(auth, id);
+        return this.dispatch(
+          'createAgent',
+          {
+            name: `${src.name} Copy`,
+            title: src.title,
+            description: src.description,
+            avatarShape: src.avatarShape,
+            avatarColor: src.avatarColor,
+          },
+          auth,
+          req,
+        );
+      }
+
+      case 'updateAgent': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const profileRaw = args.profile;
+        if (!profileRaw || typeof profileRaw !== 'object' || Array.isArray(profileRaw)) {
+          throw badRequest(`${method}: args.profile: must be object`);
+        }
+        const profile = profileRaw as Args;
+        const patch: Partial<AgentRecord> = {};
+        if (profile.name !== undefined) patch.name = str(profile, 'name', `${method}.profile`, { min: 1, max: 120 });
+        if (profile.title !== undefined) patch.title = str(profile, 'title', `${method}.profile`, { max: 200 });
+        if (profile.description !== undefined) patch.description = str(profile, 'description', `${method}.profile`, { max: 1000 });
+        const updated = this.deps.db.updateAgentFields(id, patch)!;
+        const summary = this.deps.db.toAgentSummary(updated, slim);
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: summary },
+          { ownerUserId: updated.ownerUserId, agentId: id },
+        );
+        return summary;
+      }
+
+      case 'setAgentAvatarBytes': {
+        const id = str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const pngBase64 = str(args, 'pngBase64', method);
+        let avatarPath = rec.avatarPath;
+        if (pngBase64.trim().length === 0) {
+          if (avatarPath && fs.existsSync(avatarPath)) fs.unlinkSync(avatarPath);
+          avatarPath = null;
+        } else {
+          const buf = Buffer.from(pngBase64, 'base64');
+          if (buf.length > 5 * 1024 * 1024) throw new HttpError(413, 'avatar exceeds 5 MB');
+          const dir = path.join(this.deps.db.agentsDir, id);
+          fs.mkdirSync(dir, { recursive: true });
+          avatarPath = path.join(dir, 'avatar.png');
+          fs.writeFileSync(avatarPath, buf);
+        }
+        const updated = this.deps.db.updateAgentFields(id, {
+          avatarPath,
+          avatarVersion: rec.avatarVersion + 1,
+        })!;
+        const summary = this.deps.db.toAgentSummary(updated, slim);
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: id });
+        return summary;
+      }
+
+      case 'deleteAgents': {
+        const ids = strArray(args, 'ids', method);
+        const accessible: string[] = [];
+        for (const id of ids) {
+          const rec = this.deps.db.canUserAccessAgent(auth.user.id, auth.user.role, id);
+          if (rec) accessible.push(id);
+        }
+        const deletedIds = this.deps.db.deleteAgents(accessible);
+        for (const id of deletedIds) {
+          this.deps.bus.publish('agent-deleted', { id }, { ownerUserId: auth.user.id });
+        }
+        this.deps.bus.publishAgentsSnapshot(auth.user.role === 'admin' ? undefined : auth.user.id);
+        return { ok: true, deletedIds };
+      }
+
+      case 'seedConversationName': {
+        const id = str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const tail = this.deps.db.getTranscriptTail(id, undefined, 10).entries;
+        const firstUser = tail.find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user');
+        const nextName =
+          firstUser && typeof (firstUser as { content?: string }).content === 'string'
+            ? (firstUser as { content: string }).content.trim().slice(0, 36) || rec.name
+            : rec.name;
+        const updated = this.deps.db.updateAgentFields(id, { name: nextName })!;
+        return { agent: this.deps.db.toAgentSummary(updated, slim) };
+      }
+
+      case 'setAgentUnread': {
+        const id = str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const unread = optBool(args, 'unread', method);
+        if (unread === undefined) throw badRequest(`${method}: args.unread: must be boolean`);
+        const updated = this.deps.db.updateAgentFields(id, {
+          hasUnread: unread,
+          unreadCount: unread ? Math.max(1, rec.unreadCount) : 0,
+        })!;
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) }, { ownerUserId: updated.ownerUserId, agentId: id });
+        return null;
+      }
+
+      case 'setAgentHiddenFromSidebar': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const hidden = optBool(args, 'hidden', method);
+        if (hidden === undefined) throw badRequest(`${method}: args.hidden: must be boolean`);
+        const updated = this.deps.db.updateAgentFields(id, { isHiddenFromSidebar: hidden })!;
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) }, { ownerUserId: updated.ownerUserId, agentId: id });
+        return null;
+      }
+
+      case 'setAgentNotifyOnUpdates': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const enabled = optBool(args, 'enabled', method);
+        if (enabled === undefined) throw badRequest(`${method}: args.enabled: must be boolean`);
+        this.deps.db.updateAgentFields(id, { notifyOnUpdatesEnabled: enabled });
+        return null;
+      }
+
+      case 'setAgentVoice': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const voice = args.voice && typeof args.voice === 'object' ? (args.voice as Record<string, unknown>) : {};
+        this.deps.db.updateAgentFields(id, { voice });
+        return null;
+      }
+
+      case 'markAgentRead': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const updated = this.deps.db.updateAgentFields(id, {
+          hasUnread: false,
+          unreadCount: 0,
+          lastViewedAtMs: Date.now(),
+        })!;
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+          { ownerUserId: updated.ownerUserId, agentId: id },
+        );
+        return null;
+      }
+
+      case 'markAgentViewed': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now() });
+        return null;
+      }
+
+      case 'openAgent': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.db.setActiveAgent(id);
+        this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now(), hasUnread: false, unreadCount: 0 });
+        return null;
+      }
+
+      case 'searchAgents': {
+        const query = str(args, 'query', method).toLowerCase();
+        const limit = optNum(args, 'limit', method) ?? 50;
+        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        const items: { agentId: string; entryId?: string; snippet: string; timestampMs: number }[] = [];
+        for (const ag of agents) {
+          if (items.length >= limit) break;
+          if (!query || ag.name.toLowerCase().includes(query) || ag.title.toLowerCase().includes(query)) {
+            items.push({ agentId: ag.id, snippet: ag.name, timestampMs: ag.updatedAtMs });
+          }
+          const entries = this.deps.db.getTranscriptTail(ag.id, undefined, 200).entries;
+          for (let i = entries.length - 1; i >= 0 && items.length < limit; i--) {
+            const e = entries[i]!;
+            const txt = JSON.stringify(e);
+            if (!query || txt.toLowerCase().includes(query)) {
+              const snippet =
+                (e as { content?: string }).content ??
+                ((e as { message?: { content?: string } }).message?.content) ??
+                txt.slice(0, 120);
+              items.push({ agentId: ag.id, entryId: e.id, snippet: String(snippet).slice(0, 160), timestampMs: e.timestampMs ?? 0 });
+            }
+          }
+        }
+        return { items: items.slice(0, limit) };
+      }
+
+      case 'searchMedia': {
+        const query = (optStr(args, 'query', method) ?? '').toLowerCase();
+        const targetAgentId = optStr(args, 'agentId', method);
+        const kindsFilter = args.kinds !== undefined ? new Set(strArray(args, 'kinds', method)) : null;
+        const limit = Math.min(200, optNum(args, 'limit', method) ?? 50);
+        const cursor = Number(optStr(args, 'cursor', method) ?? '0') || 0;
+
+        const agents = targetAgentId
+          ? [this.deps.auth.assertAgentAccess(auth, targetAgentId)]
+          : this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        const allowedIds = new Set(agents.map((a) => a.id));
+
+        const rows = this.deps.db.db
+          .prepare('SELECT * FROM attachments ORDER BY created_at_ms DESC')
+          .all() as Record<string, unknown>[];
+        const items: {
+          agentId: string;
+          entryId: string;
+          path: string;
+          fileName: string;
+          mimeType: string;
+          kind: string;
+          timestampMs: number;
+        }[] = [];
+
+        for (const r of rows) {
+          const agId = String(r.agent_id);
+          if (!allowedIds.has(agId)) continue;
+          const fileName = String(r.file_name);
+          const mimeType = String(r.mime_type);
+          const kind = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('video/') ? 'video' : mimeType.startsWith('audio/') ? 'audio' : 'file';
+          if (kindsFilter && !kindsFilter.has(kind)) continue;
+          if (query && !fileName.toLowerCase().includes(query)) continue;
+          items.push({
+            agentId: agId,
+            entryId: String(r.id),
+            path: String(r.file_path),
+            fileName,
+            mimeType,
+            kind,
+            timestampMs: Number(r.created_at_ms),
+          });
+        }
+
+        const page = items.slice(cursor, cursor + limit);
+        const nextCursor = cursor + limit < items.length ? String(cursor + limit) : undefined;
+        return { items: page, ...(nextCursor ? { nextCursor } : {}) };
+      }
+
+      case 'searchConversation': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const query = str(args, 'query', method).toLowerCase();
+        const entries = this.deps.db.getTranscriptTail(agentId, undefined, 500).entries;
+        const items = entries
+          .filter((e) => JSON.stringify(e).toLowerCase().includes(query))
+          .map((e) => ({
+            entryId: e.id,
+            snippet: String((e as { content?: string }).content ?? (e as { message?: { content?: string } }).message?.content ?? '').slice(0, 160),
+            timestampMs: e.timestampMs,
+          }));
+        return { items };
+      }
+
+      /* --------------------------- Groups --------------------------- */
+      case 'createGroup': {
+        const memberAgentIds = strArray(args, 'memberAgentIds', method);
+        if (memberAgentIds.length < 1 || memberAgentIds.length > 6) {
+          throw badRequest(`${method}: args.memberAgentIds: must contain 1..6 bot ids`);
+        }
+        const uniqueIds = [...new Set(memberAgentIds)];
+        const members: AgentRecord[] = [];
+        for (const mid of uniqueIds) {
+          const m = this.deps.auth.assertAgentAccess(auth, mid);
+          if (m.isGroup) throw badRequest(`${method}: group members cannot be groups (${mid})`);
+          members.push(m);
+        }
+        const rawName = optStr(args, 'name', method)?.trim();
+        const name = rawName && rawName.length > 0 ? rawName : members.map((m) => m.name).join(', ');
+        const description = optStr(args, 'description', method) ?? '';
+        const now = Date.now();
+        const id = `grp-${uuid().slice(0, 12)}`;
+        const rec: AgentRecord = {
+          id,
+          ownerUserId: auth.user.id,
+          name,
+          title: 'Group Chat',
+          description,
+          role: 'assistant',
+          avatarPath: null,
+          avatarVersion: 1,
+          avatarShape: 'circle',
+          avatarColor: 'purple',
+          isActive: false,
+          isRunning: false,
+          isComposingMessage: false,
+          hasUnread: false,
+          unreadCount: 0,
+          lastViewedAtMs: now,
+          lastActivityAtMs: now,
+          awaitingUserResponse: null,
+          activeProgress: null,
+          notificationsEnabled: true,
+          notifyOnUpdatesEnabled: true,
+          isHiddenFromSidebar: false,
+          origin: 'user',
+          isGroup: true,
+          voice: {},
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        this.deps.db.insertAgent(rec, uniqueIds);
+        const summary = this.deps.db.toAgentSummary(rec, slim);
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: auth.user.id, agentId: id });
+        return { agent: summary, transcript: [] };
+      }
+
+      case 'setGroupMembers': {
+        const id = str(args, 'id', method, { min: 1 });
+        const grp = this.deps.auth.assertAgentAccess(auth, id);
+        if (!grp.isGroup) throw notFound(`group not found: ${id}`);
+        const memberAgentIds = strArray(args, 'memberAgentIds', method);
+        if (memberAgentIds.length < 1 || memberAgentIds.length > 6) {
+          throw badRequest(`${method}: args.memberAgentIds: must contain 1..6 bot ids`);
+        }
+        const uniqueIds = [...new Set(memberAgentIds)];
+        for (const mid of uniqueIds) {
+          const m = this.deps.auth.assertAgentAccess(auth, mid);
+          if (m.isGroup) throw badRequest(`${method}: group members cannot be groups (${mid})`);
+        }
+        this.deps.db.setGroupMembers(id, uniqueIds);
+        const updated = this.deps.db.getAgentRecord(id)!;
+        const summary = this.deps.db.toAgentSummary(updated, slim);
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: id });
+        return { agent: summary };
+      }
+
+      /* ------------------------- Transcript ------------------------- */
+      case 'getAgentTranscriptTail':
+      case 'getAgentTranscriptPage':
+      case 'openAgentTail': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const beforeSeq = optNum(args, 'beforeSeq', method);
+        const limit = optNum(args, 'limit', method) ?? 500;
+        if (method === 'openAgentTail') {
+          this.deps.db.setActiveAgent(id);
+          this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now() });
+        }
+        return this.deps.db.getTranscriptTail(id, beforeSeq, limit);
+      }
+
+      case 'getAgentTranscript': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const beforeSeq = optNum(args, 'beforeSeq', method);
+        const limit = optNum(args, 'limit', method) ?? 500;
+        const res = this.deps.db.getTranscriptTail(id, beforeSeq, limit);
+        return { entries: res.entries, nextBeforeSeq: res.nextBeforeSeq ?? null, cloudAgentPeerIds: [] };
+      }
+
+      case 'openAgentWindowed':
+      case 'getAgentTranscriptWindow': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const beforeSeq = optNum(args, 'beforeSeq', method);
+        const cap = isMobileClient(req, auth) ? 80 : 120;
+        const reqLimit = optNum(args, 'limit', method);
+        const limit = reqLimit ? Math.min(cap, reqLimit) : cap;
+        if (method === 'openAgentWindowed') {
+          this.deps.db.setActiveAgent(id);
+          this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now(), hasUnread: false, unreadCount: 0 });
+        }
+        const res = this.deps.db.getTranscriptTail(id, beforeSeq, limit);
+        const threadCounts: Record<string, number> = {};
+        for (const e of res.entries) {
+          if (typeof e.replyTo === 'string' && e.replyTo.length > 0) {
+            threadCounts[e.replyTo] = (threadCounts[e.replyTo] ?? 0) + 1;
+          }
+        }
+        return { ...res, threadCounts };
+      }
+
+      case 'getAgentThread': {
+        const id = str(args, 'id', method, { min: 1 });
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const all = this.deps.db.getTranscriptTail(id, undefined, 500).entries;
+        const entries = all.filter((e) => e.id === entryId || e.replyTo === entryId);
+        return { entries };
+      }
+
+      case 'getConversationOutline': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const all = this.deps.db.getTranscriptTail(id, undefined, 500).entries;
+        return { items: buildConversationOutline(all) };
+      }
+
+      /* ---------------------- Sending & Run Control ---------------------- */
+      case 'sendPrompt': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const clientNonce = str(args, 'clientNonce', method, { min: 1 });
+        const prompt = optStr(args, 'prompt', method) ?? '';
+        const attachmentPaths = args.attachmentPaths !== undefined ? strArray(args, 'attachmentPaths', method) : undefined;
+        const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
+        const replyTo = optStr(args, 'replyTo', method);
+        const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
+        return this.deps.kernel.sendPrompt({
+          agentId,
+          userId: auth.user.id,
+          clientNonce,
+          prompt,
+          attachmentPaths,
+          attachmentNames,
+          replyTo,
+          directAddressedAcceptance,
+        });
+      }
+
+      case 'promptAcceptanceStatus': {
+        const agentId = optStr(args, 'agentId', method);
+        if (agentId) this.deps.auth.assertAgentAccess(auth, agentId);
+        const clientNonce = str(args, 'clientNonce', method, { min: 1 });
+        const st = this.deps.kernel.getPromptAcceptanceStatus(clientNonce);
+        if (!st) throw notFound(`unknown clientNonce: ${clientNonce}`);
+        return st;
+      }
+
+      case 'interruptAgentRun': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        return this.deps.kernel.interruptAgentRun(id);
+      }
+
+      case 'kickstartAgent': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.kernel.sendPrompt({
+          agentId: id,
+          userId: auth.user.id,
+          clientNonce: uuid(),
+          prompt: 'Continue',
+        });
+        return null;
+      }
+
+      case 'startFreshConversation': {
+        const id = str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.kernel.interruptAgentRun(id);
+        this.deps.db.clearTranscript(id);
+        this.deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
+        this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries: [] }, { ownerUserId: rec.ownerUserId, agentId: id });
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(this.deps.db.getAgentRecord(id)!, slim) }, { ownerUserId: rec.ownerUserId, agentId: id });
+        return null;
+      }
+
+      case 'rollBackConversation': {
+        const id = str(args, 'id', method, { min: 1 });
+        const toEntryId = str(args, 'toEntryId', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const ok = this.deps.db.markBranchedAfter(id, toEntryId);
+        if (!ok) throw notFound(`entry not found: ${toEntryId}`);
+        const entries = this.deps.db.getTranscriptTail(id, undefined, 500).entries;
+        this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries }, { ownerUserId: rec.ownerUserId, agentId: id });
+        return null;
+      }
+
+      case 'sendDraft':
+      case 'discardDraft':
+      case 'reactToMessage':
+      case 'voteFeedback': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return null;
+      }
+
+      /* ---------------------- Cards: Approvals & Forms ---------------------- */
+      case 'resolveAutoReviewApproval': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const decision = str(args, 'decision', method, { min: 1 });
+        if (!['allow', 'deny', 'always'].includes(decision)) {
+          throw badRequest(`${method}: args.decision: must be allow|deny|always`);
+        }
+        this.deps.kernel.resolveApproval({ agentId, entryId, decision: decision as 'allow' | 'deny' | 'always' });
+        return null;
+      }
+
+      case 'resolveLocalToolPermission':
+      case 'resolveConnectorGrant':
+      case 'resolveVirtualCardApproval': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const decision = str(args, 'decision', method, { min: 1 });
+        if (!['allow-once', 'allow', 'deny', 'always'].includes(decision)) {
+          throw badRequest(`${method}: args.decision: must be allow-once|deny|always`);
+        }
+        this.deps.kernel.resolveApproval({
+          agentId,
+          entryId,
+          decision: decision as 'allow-once' | 'allow' | 'deny' | 'always',
+        });
+        return null;
+      }
+
+      case 'resolveApproval': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const decision = str(args, 'decision', method, { min: 1 });
+        if (!['allow', 'allow-once', 'deny', 'always'].includes(decision)) {
+          throw badRequest(`${method}: args.decision: must be allow|allow-once|deny|always`);
+        }
+        this.deps.kernel.resolveApproval({
+          agentId,
+          entryId,
+          decision: decision as 'allow' | 'allow-once' | 'deny' | 'always',
+        });
+        return null;
+      }
+
+      case 'submitUserForm':
+      case 'submitForm': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const values =
+          args.values && typeof args.values === 'object' && !Array.isArray(args.values)
+            ? (args.values as Record<string, unknown>)
+            : {};
+        this.deps.kernel.submitUserForm(agentId, entryId, values);
+        return null;
+      }
+
+      case 'dismissUserForm': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        this.deps.kernel.dismissUserForm(agentId, entryId);
+        return null;
+      }
+
+      case 'respondToWidget': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        this.deps.kernel.respondToWidget(agentId, entryId, args.value ?? null);
+        return null;
+      }
+
+      case 'dismissWidget': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        this.deps.kernel.dismissWidget(agentId, entryId);
+        return null;
+      }
+
+      case 'submitSecret':
+      case 'storeSecret': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const value = str(args, 'value', method);
+        const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
+        if (!entry || entry.kind !== 'send-message') throw notFound(`entry not found: ${entryId}`);
+        const updated = this.deps.db.updateTranscriptEntry(agentId, {
+          ...entry,
+          credentialResolution: { status: 'submitted', hasValue: value.length > 0, submittedAtMs: Date.now() },
+        });
+        this.deps.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: auth.user.id, agentId });
+        return null;
+      }
+
+      /* --------------------------- Attachments --------------------------- */
+      case 'uploadAttachmentChunk': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const uploadId = str(args, 'uploadId', method, { min: 1 });
+        const filename = str(args, 'filename', method, { min: 1 });
+        const offset = optNum(args, 'offset', method);
+        const totalSize = optNum(args, 'totalSize', method);
+        const bytesBase64 = str(args, 'bytesBase64', method);
+        if (offset === undefined) throw badRequest(`${method}: args.offset: must be number`);
+        if (totalSize === undefined) throw badRequest(`${method}: args.totalSize: must be number`);
+        return this.deps.attachments.uploadChunk({
+          agentId,
+          userId: auth.user.id,
+          uploadId,
+          filename,
+          offset,
+          totalSize,
+          bytesBase64,
+        });
+      }
+
+      case 'uploadAttachment': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const filename = str(args, 'filename', method, { min: 1 });
+        const bytesBase64 = str(args, 'bytesBase64', method);
+        return this.deps.attachments.uploadSingle(agentId, auth.user.id, filename, bytesBase64);
+      }
+
+      case 'readAttachmentChunk': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const filePath = str(args, 'path', method, { min: 1 });
+        const offset = optNum(args, 'offset', method) ?? 0;
+        const length = optNum(args, 'length', method) ?? 65536;
+        return this.deps.attachments.readChunk(agentId, filePath, offset, length);
+      }
+
+      case 'readAttachmentImage': {
+        const filePath = str(args, 'path', method, { min: 1 });
+        return this.deps.attachments.readImageDataUrl(filePath, false);
+      }
+
+      case 'readAttachmentText': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const filePath = str(args, 'path', method, { min: 1 });
+        const maxBytes = optNum(args, 'maxBytes', method) ?? 256 * 1024;
+        return this.deps.attachments.readText(agentId, filePath, maxBytes);
+      }
+
+      /* ---------------------- Host Settings & Status ---------------------- */
+      case 'getHostSettings': {
+        return this.deps.db.getHostSettings(auth.user.id);
+      }
+
+      case 'setHostSettings': {
+        const { settings, fields } = this.deps.db.setHostSettings(auth.user.id, auth.user.role, args);
+        this.deps.bus.publish('host-settings', { fields }, { ownerUserId: auth.user.role === 'admin' ? undefined : auth.user.id });
+        return settings;
+      }
+
+      case 'getHostStatus':
+      case 'getHostCapabilities': {
+        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        return {
+          hostVersion: HOST_VERSION,
+          latestHostVersion: HOST_VERSION,
+          hostUpdateAvailable: false,
+          isBusy: agents.some((a) => a.isRunning),
+          capabilities: HOST_CAPABILITIES,
+        };
+      }
+
+      case 'setWindowFocused': {
+        return null;
+      }
+
+      case 'getTrays': {
+        const rows = this.deps.db.db
+          .prepare('SELECT id, agent_id, title, body, kind, created_at_ms FROM trays WHERE user_id = ? ORDER BY created_at_ms DESC')
+          .all(auth.user.id) as Record<string, unknown>[];
+        return rows.map((r) => ({
+          id: String(r.id),
+          agentId: r.agent_id ? String(r.agent_id) : null,
+          title: String(r.title),
+          body: String(r.body),
+          kind: String(r.kind),
+          createdAtMs: Number(r.created_at_ms),
+        }));
+      }
+
+      case 'dismissTray': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.db.db.prepare('DELETE FROM trays WHERE id = ? AND user_id = ?').run(id, auth.user.id);
+        this.deps.bus.publish('tray', {}, { ownerUserId: auth.user.id });
+        return null;
+      }
+
+      case 'clearTrays': {
+        this.deps.db.db.prepare('DELETE FROM trays WHERE user_id = ?').run(auth.user.id);
+        this.deps.bus.publish('tray', {}, { ownerUserId: auth.user.id });
+        return null;
+      }
+
+      case 'getAsyncTasks': {
+        const id = optStr(args, 'id', method);
+        if (id) this.deps.auth.assertAgentAccess(auth, id);
+        return [];
+      }
+
+      /* ---------------------- Forever Box ---------------------- */
+      case 'getForeverBoxStatus': {
+        const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
+        if (!id) throw badRequest(`${method}: args.id: must be string`);
+        this.deps.auth.assertAgentAccess(auth, id);
+        return this.deps.boxManager.getStatus(id);
+      }
+
+      case 'ensureForeverBox': {
+        const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
+        if (!id) throw badRequest(`${method}: args.id: must be string`);
+        this.deps.auth.assertAgentAccess(auth, id);
+        const st = await this.deps.boxManager.ensureBox(id);
+        this.deps.bus.publish('forever-box', st, { ownerUserId: auth.user.id, agentId: id });
+        return st;
+      }
+
+      case 'handBackForeverBox': {
+        const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
+        if (!id) throw badRequest(`${method}: args.id: must be string`);
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.boxManager.setHandoff(id, null);
+        this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
+        this.deps.bus.publish('forever-box', { agentId: id, handoff: null }, { ownerUserId: auth.user.id, agentId: id });
+        return null;
+      }
+
+      /* ---------------------- Automations & Skills ---------------------- */
+      case 'getAgentAutomations': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        return this.deps.scheduler.listForAgent(id);
+      }
+
+      case 'listAllAutomations': {
+        return this.deps.scheduler.listAll(auth.user.role === 'admin' ? undefined : auth.user.id);
+      }
+
+      case 'createAgentAutomation': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const auto = args.automation && typeof args.automation === 'object' ? (args.automation as Args) : {};
+        const name = str(auto, 'name', `${method}.automation`, { min: 1 });
+        const cron = str(auto, 'cron', `${method}.automation`, { min: 1 });
+        const prompt = str(auto, 'prompt', `${method}.automation`, { min: 1 });
+        const enabled = optBool(auto, 'enabled', `${method}.automation`);
+        if (!isValidCron(cron)) throw badRequest(`${method}: invalid cron expression`);
+        return this.deps.scheduler.createAutomation(id, { name, cron, prompt, enabled });
+      }
+
+      case 'updateAgentAutomation': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const auto = args.automation && typeof args.automation === 'object' ? (args.automation as Args) : {};
+        const automationId = optStr(auto, 'id', `${method}.automation`) ?? optStr(args, 'automationId', method);
+        if (!automationId) throw badRequest(`${method}: missing automation id`);
+        const cron = optStr(auto, 'cron', `${method}.automation`);
+        if (cron && !isValidCron(cron)) throw badRequest(`${method}: invalid cron expression`);
+        const updated = this.deps.scheduler.updateAutomation(id, automationId, {
+          name: optStr(auto, 'name', `${method}.automation`),
+          cron,
+          prompt: optStr(auto, 'prompt', `${method}.automation`),
+          enabled: optBool(auto, 'enabled', `${method}.automation`),
+        });
+        if (!updated) throw notFound(`automation not found: ${automationId}`);
+        return updated;
+      }
+
+      case 'deleteAgentAutomation': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const automationId = str(args, 'automationId', method, { min: 1 });
+        this.deps.scheduler.deleteAutomation(id, automationId);
+        return null;
+      }
+
+      case 'setAgentAutomationEnabled': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const automationId = str(args, 'automationId', method, { min: 1 });
+        const enabled = optBool(args, 'enabled', method);
+        if (enabled === undefined) throw badRequest(`${method}: args.enabled: must be boolean`);
+        this.deps.scheduler.updateAutomation(id, automationId, { enabled });
+        return null;
+      }
+
+      case 'runAgentAutomationNow':
+      case 'runAutomationWebhook': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const automationId = str(args, 'automationId', method, { min: 1 });
+        const ok = await this.deps.scheduler.triggerNow(id, automationId);
+        if (!ok) throw notFound(`automation not found: ${automationId}`);
+        return null;
+      }
+
+      case 'getAutomationWebhookCredential': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const automationId = str(args, 'automationId', method, { min: 1 });
+        const cred = this.deps.scheduler.getWebhookCredential(id, automationId);
+        if (!cred) throw notFound(`webhook not found for automation: ${automationId}`);
+        return cred;
+      }
+
+      case 'getAgentWorkflows': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const rows = this.deps.db.db
+          .prepare('SELECT id, name, published_by_user_id FROM skills WHERE agent_id = ? OR agent_id IS NULL')
+          .all(id) as Record<string, unknown>[];
+        return rows.map((r) => ({
+          id: String(r.id),
+          name: String(r.name),
+          publishedByCurrentUser: r.published_by_user_id === auth.user.id,
+        }));
+      }
+
+      case 'createAgentWorkflow': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const name = optStr(args, 'name', method) ?? 'Workflow';
+        const content = optStr(args, 'content', method) ?? '';
+        const wfId = uuid();
+        const now = Date.now();
+        this.deps.db.db
+          .prepare(
+            'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
+          )
+          .run(wfId, id, name, '', content, auth.user.id, now, now);
+        this.deps.bus.publish('workflows', { agentId: id }, { ownerUserId: auth.user.id, agentId: id });
+        return { id: wfId, name, publishedByCurrentUser: true };
+      }
+
+      case 'getAgentTodos': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const rows = this.deps.db.db
+          .prepare("SELECT id, title, done FROM agent_tasks WHERE agent_id = ? AND kind = 'todo' ORDER BY created_at_ms ASC")
+          .all(id) as Record<string, unknown>[];
+        return { items: rows.map((r) => ({ id: String(r.id), text: String(r.title), done: Boolean(r.done) })) };
+      }
+
+      case 'getSubagents': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        return { items: [] };
+      }
+
+      case 'getAgentTasks': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const rows = this.deps.db.db
+          .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? ORDER BY created_at_ms DESC')
+          .all(agentId) as Record<string, unknown>[];
+        return {
+          items: rows.map((r) => ({
+            id: String(r.id),
+            agentId: String(r.agent_id),
+            title: String(r.title),
+            status: String(r.status),
+            done: Boolean(r.done),
+            read: Boolean(r.read),
+            pinned: Boolean(r.pinned),
+          })),
+        };
+      }
+
+      case 'markAgentTaskDone':
+      case 'markAgentTaskRead':
+      case 'setAgentTaskPinned': {
+        const agentId = str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const taskId = optStr(args, 'taskId', method);
+        if (taskId) {
+          const col = method === 'markAgentTaskDone' ? 'done' : method === 'markAgentTaskRead' ? 'read' : 'pinned';
+          const val = method === 'setAgentTaskPinned' ? (optBool(args, 'pinned', method) ? 1 : 0) : 1;
+          this.deps.db.db.prepare(`UPDATE agent_tasks SET ${col} = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`).run(val, Date.now(), taskId, agentId);
+        }
+        return null;
+      }
+
+      /* ---------------------- Voice Calls ---------------------- */
+      case 'getVoiceCall': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        return this.deps.voice.getCallForAgent(id);
+      }
+
+      case 'recordVoiceCall':
+      case 'setVoiceCallPresence':
+      case 'nudgeVoiceCall': {
+        const id = optStr(args, 'id', method) ?? (args.record && typeof args.record === 'object' ? optStr(args.record as Args, 'agentId', method) : undefined);
+        if (id) this.deps.auth.assertAgentAccess(auth, id);
+        return null;
+      }
+
+      default: {
+        // Fallback for remaining open/admin RPC methods declared in Appendix A
+        if (method === 'updateForeverBox' || method === 'updateHostNow') {
+          return null;
+        }
+        if (method === 'publishSkill' || method === 'resyncPublishedSkill' || method === 'unpublishSkill') {
+          const wfId = str(args, 'workflowId', method, { min: 1 });
+          const pub = method === 'unpublishSkill' ? 0 : 1;
+          this.deps.db.db.prepare('UPDATE skills SET published = ?, updated_at_ms = ? WHERE id = ?').run(pub, Date.now(), wfId);
+          return { ok: true };
+        }
+        if (method === 'skillsCatalog') {
+          const rows = this.deps.db.db.prepare('SELECT id, name, description, published FROM skills').all();
+          return { items: rows };
+        }
+        if (method === 'getMcpState' || method === 'getMcpCatalog' || method === 'listBoxMcpServers') {
+          const rows = this.deps.db.db.prepare('SELECT id, name, kind, url, enabled FROM connectors').all();
+          return { servers: rows };
+        }
+        if (method === 'listBotTemplates') {
+          return { templates: [] };
+        }
+        if (method === 'getAgentAvatar' || method === 'getAgentNotificationAvatar') {
+          const id = str(args, 'id', method, { min: 1 });
+          const rec = this.deps.auth.assertAgentAccess(auth, id);
+          if (rec.avatarPath && fs.existsSync(rec.avatarPath)) {
+            return { dataUrl: `data:image/png;base64,${fs.readFileSync(rec.avatarPath).toString('base64')}` };
+          }
+          return { dataUrl: null };
+        }
+        throw notFound(`unknown RPC method: ${method}`);
+      }
+    }
+  }
+
+  /** Internal localApplicationRpc handler (only invoked by /local/* routes). */
+  internalLocalApplicationRpc(action: string, payload: Record<string, unknown>, auth: AuthContext): unknown {
+    switch (action) {
+      case 'rokbot.context.overview': {
+        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        return {
+          ok: true,
+          items: agents.map((a) => this.deps.kernel.inspectContext(a.id, false)),
+        };
+      }
+      case 'rokbot.context.inspect': {
+        const agentId = String(payload.agentId ?? '');
+        if (!AGENT_ID_RE.test(agentId)) throw badRequest('invalid agentId');
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.inspectContext(
+          agentId,
+          Boolean(payload.includeItems),
+          typeof payload.category === 'string' ? payload.category : 'all',
+        );
+      }
+      case 'rokbot.context.compact': {
+        const agentId = String(payload.agentId ?? '');
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.compactContext(agentId, payload.force !== false);
+      }
+      case 'rokbot.task-progress.list': {
+        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        return {
+          ok: true,
+          items: agents.filter((a) => a.activeProgress).map((a) => ({ agentId: a.id, ...a.activeProgress })),
+        };
+      }
+      case 'rokbot.task-progress.get': {
+        const agentId = String(payload.agentId ?? '');
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        return { ok: true, snapshot: rec.activeProgress };
+      }
+      case 'rokbot.proactive.trigger': {
+        const agentId = String(payload.agentId ?? '');
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        this.deps.kernel.sendPrompt({
+          agentId,
+          userId: auth.user.id,
+          clientNonce: uuid(),
+          prompt: String(payload.prompt ?? 'Proactive check-in'),
+        });
+        return { ok: true, triggered: true };
+      }
+      default:
+        return { ok: true, action };
+    }
+  }
+}

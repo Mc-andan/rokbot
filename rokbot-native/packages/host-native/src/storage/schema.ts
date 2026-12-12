@@ -1,0 +1,330 @@
+import Database from 'better-sqlite3';
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+  password_hash TEXT NOT NULL,
+  avatar_data_url TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_name TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  client_kind TEXT NOT NULL,
+  client_device_id TEXT NOT NULL,
+  bundle_id TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL DEFAULT '',
+  token_hash TEXT NOT NULL UNIQUE,
+  admin_trusted INTEGER NOT NULL DEFAULT 0,
+  push_capable INTEGER NOT NULL DEFAULT 0,
+  push_config_json TEXT NOT NULL DEFAULT '{"provider":"none"}',
+  revoked_at_ms INTEGER,
+  created_at_ms INTEGER NOT NULL,
+  last_seen_at_ms INTEGER NOT NULL,
+  UNIQUE (platform, client_device_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS pairing_keys (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by_user_id TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  used_at_ms INTEGER,
+  used_by_device_id TEXT,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at_ms INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'assistant',
+  avatar_path TEXT,
+  avatar_version INTEGER NOT NULL DEFAULT 1,
+  avatar_shape TEXT NOT NULL DEFAULT 'circle',
+  avatar_color TEXT NOT NULL DEFAULT 'blue',
+  is_active INTEGER NOT NULL DEFAULT 0,
+  is_running INTEGER NOT NULL DEFAULT 0,
+  is_composing_message INTEGER NOT NULL DEFAULT 0,
+  has_unread INTEGER NOT NULL DEFAULT 0,
+  unread_count INTEGER NOT NULL DEFAULT 0,
+  last_viewed_at_ms INTEGER NOT NULL DEFAULT 0,
+  last_activity_at_ms INTEGER NOT NULL DEFAULT 0,
+  awaiting_user_response_json TEXT,
+  active_progress_json TEXT,
+  notifications_enabled INTEGER NOT NULL DEFAULT 1,
+  notify_on_updates_enabled INTEGER NOT NULL DEFAULT 1,
+  is_hidden_from_sidebar INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL DEFAULT 'user',
+  is_group INTEGER NOT NULL DEFAULT 0,
+  voice_json TEXT NOT NULL DEFAULT '{}',
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  member_agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (group_id, member_agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS transcript_entries (
+  id TEXT NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  timestamp_ms INTEGER NOT NULL,
+  branched INTEGER NOT NULL DEFAULT 0,
+  client_nonce TEXT,
+  batch_id TEXT,
+  request_id TEXT,
+  reply_to TEXT,
+  payload_json TEXT NOT NULL,
+  PRIMARY KEY (agent_id, id),
+  UNIQUE (agent_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_transcript_agent_seq ON transcript_entries(agent_id, seq);
+CREATE INDEX IF NOT EXISTS idx_transcript_nonce ON transcript_entries(agent_id, client_nonce);
+
+CREATE TABLE IF NOT EXISTS send_nonces (
+  client_nonce TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  file_path TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS library_files (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  content_type TEXT NOT NULL,
+  etag TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  UNIQUE (agent_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS automations (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  cron TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  prompt TEXT NOT NULL,
+  last_run_at_ms INTEGER,
+  next_run_at_ms INTEGER,
+  webhook_id TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  published_by_user_id TEXT,
+  published INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS connectors (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'mcp',
+  url TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  auth_json TEXT NOT NULL DEFAULT '{}',
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  config_json TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  reload_status TEXT NOT NULL DEFAULT 'ok',
+  reload_error TEXT,
+  updated_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  profile_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'chat',
+  status TEXT NOT NULL DEFAULT 'ok',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_ledger(created_at_ms);
+
+CREATE TABLE IF NOT EXISTS canvases (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
+  public_token TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
+  automation_id TEXT,
+  name TEXT NOT NULL,
+  target_url TEXT NOT NULL DEFAULT '',
+  secret TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_delivery_at_ms INTEGER,
+  last_status INTEGER,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  deep_link TEXT NOT NULL,
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS host_settings (
+  scope TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  entry_id TEXT NOT NULL,
+  approval_type TEXT NOT NULL,
+  tool_name TEXT,
+  action_signature TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  decision TEXT,
+  expires_at_ms INTEGER,
+  resolved_at_ms INTEGER,
+  always_allow_until_ms INTEGER,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_agent ON approvals(agent_id, action_signature, status);
+
+CREATE TABLE IF NOT EXISTS boxes (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT UNIQUE REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  exec_url TEXT NOT NULL DEFAULT '',
+  gui_url TEXT NOT NULL DEFAULT '',
+  vnc_url TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'stopped',
+  fork_id INTEGER,
+  fork_port INTEGER,
+  vnc_token TEXT,
+  handoff_json TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  done INTEGER NOT NULL DEFAULT 0,
+  read INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'task',
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trays (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'info',
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugins (
+  id TEXT PRIMARY KEY,
+  machine_id TEXT NOT NULL DEFAULT 'local',
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'general',
+  version TEXT NOT NULL DEFAULT '0.1.0',
+  experimental INTEGER NOT NULL DEFAULT 0,
+  third_party INTEGER NOT NULL DEFAULT 1,
+  removable INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  available INTEGER NOT NULL DEFAULT 1,
+  running INTEGER NOT NULL DEFAULT 0,
+  has_ui INTEGER NOT NULL DEFAULT 0,
+  ui_json TEXT,
+  created_at_ms INTEGER NOT NULL
+);
+`;
+
+export function openSqlite(dbPath: string): Database.Database {
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
+  db.exec(SCHEMA_SQL);
+  return db;
+}

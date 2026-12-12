@@ -9,18 +9,25 @@ struct AvatarStyleView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var selectedStyle: BotAvatarStyle = .orb
-    @State private var selectedShape: BotAvatarShapeKind = .circle
+    @State private var selectedShape: BotAvatarShapeKind = .blob
     @State private var selectedAccentHex: String? = nil
     @State private var isSaving: Bool = false
 
+    private let stageBots: [(shape: BotAvatarShapeKind, hex: String)] = [
+        (.blob, "#1084FE"),
+        (.cloud, "#9159FE"),
+        (.hex, "#FF6700"),
+        (.heart, "#FF309B"),
+    ]
+
     private let accentOptions: [(label: String, hex: String?)] = [
         (L10n.t("默认", "Auto"), nil),
+        ("Blue", "#1084FE"),
+        ("Violet", "#9159FE"),
         ("Cyan", "#06B6D4"),
-        ("Blue", "#2563EB"),
-        ("Purple", "#7C3AED"),
-        ("Emerald", "#10B981"),
-        ("Orange", "#F97316"),
-        ("Pink", "#DB2777"),
+        ("Orange", "#FF6700"),
+        ("Magenta", "#FF309B"),
+        ("Emerald", "#00C972"),
     ]
 
     private var targetAgent: AgentSummary? {
@@ -62,32 +69,26 @@ struct AvatarStyleView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Live Stage Preview (with 4-shape switcher)
+                    // 4-Bot Organic Preview Stage matching Android 1:1
                     RokBotCardGroup {
                         VStack(spacing: 16) {
-                            ZStack {
-                                RadialGradient(
-                                    colors: [
-                                        (selectedAccentHex.map { Color(rokHex: $0) } ?? selectedStyle.accent).opacity(scheme == .dark ? 0.25 : 0.14),
-                                        Color.clear
-                                    ],
-                                    center: .center,
-                                    startRadius: 12,
-                                    endRadius: 96
-                                )
-                                .frame(height: 150)
-
-                                RokBotLivingAvatar(
-                                    style: selectedStyle,
-                                    seed: targetAgent?.id ?? "rokbot-preview",
-                                    name: targetAgent?.name ?? "RokBot",
-                                    shape: selectedShape.rawValue,
-                                    accentHex: selectedAccentHex,
-                                    size: 104,
-                                    isActive: true
-                                )
-                                .shadow(color: p.shadowAmbient, radius: 12, y: 6)
+                            HStack(spacing: 14) {
+                                ForEach(Array(stageBots.enumerated()), id: \.offset) { idx, item in
+                                    let useSelected = targetAgent != nil && idx == 0
+                                    RokBotLivingAvatar(
+                                        style: selectedStyle,
+                                        seed: "\(selectedStyle.rawValue)-\(item.shape.rawValue)-\(idx)",
+                                        name: targetAgent?.name ?? "RokBot",
+                                        shape: useSelected ? selectedShape.rawValue : item.shape.rawValue,
+                                        accentHex: useSelected ? (selectedAccentHex ?? item.hex) : item.hex,
+                                        size: 62,
+                                        isActive: true
+                                    )
+                                    .shadow(color: Color(rokHex: item.hex).opacity(scheme == .dark ? 0.28 : 0.18), radius: 8, y: 4)
+                                }
                             }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 8)
 
                             VStack(spacing: 4) {
                                 HStack(spacing: 6) {
@@ -110,8 +111,8 @@ struct AvatarStyleView: View {
                                     .multilineTextAlignment(.center)
                             }
 
-                            // 4-shape stage selector
-                            HStack(spacing: 8) {
+                            // 6 Canonical Organic Shape Selector
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
                                 ForEach(BotAvatarShapeKind.allCases) { shapeKind in
                                     let active = selectedShape == shapeKind
                                     Button {
@@ -122,20 +123,21 @@ struct AvatarStyleView: View {
                                     } label: {
                                         VStack(spacing: 5) {
                                             BotAvatarClipShape(kind: shapeKind)
-                                                .fill(active ? p.accent : p.textMuted.opacity(scheme == .dark ? 0.35 : 0.25))
+                                                .fill(active ? p.accent : p.textMuted.opacity(scheme == .dark ? 0.35 : 0.22))
                                                 .frame(width: 24, height: 24)
                                                 .overlay(
                                                     BotAvatarClipShape(kind: shapeKind)
-                                                        .stroke(active ? p.accent : p.textSecondary.opacity(0.65), lineWidth: 1.5)
+                                                        .stroke(active ? p.accent : p.textSecondary.opacity(0.65), lineWidth: 1.4)
                                                 )
                                             Text(shapeKind.label)
-                                                .font(.system(size: 11, weight: active ? .bold : .medium))
+                                                .font(.system(size: 10.5, weight: active ? .bold : .medium))
                                                 .foregroundStyle(active ? p.textPrimary : p.textSecondary)
+                                                .lineLimit(1)
                                         }
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
+                                        .padding(.vertical, 7)
                                         .background(active ? p.bgSurface2 : Color.clear)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -146,7 +148,7 @@ struct AvatarStyleView: View {
 
                     // Color accent dots
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L10n.t("光效色调", "Accent tone"))
+                        Text(L10n.t("配色", "Bot hue"))
                             .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
                             .foregroundStyle(p.textSecondary)
                             .padding(.leading, 4)
@@ -163,7 +165,7 @@ struct AvatarStyleView: View {
                                             Circle()
                                                 .fill(opt.hex.map { Color(rokHex: $0) } ?? selectedStyle.accent)
                                                 .frame(width: 14, height: 14)
-                                                .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1))
+                                                .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
                                             Text(opt.label)
                                                 .font(.system(size: 13, weight: isSel ? .bold : .medium))
                                                 .foregroundStyle(isSel ? p.accentText : p.textPrimary)
@@ -214,8 +216,19 @@ struct AvatarStyleView: View {
         }
     }
 
+    private func styleRowPreview(_ style: BotAvatarStyle) -> (shape: String, hex: String) {
+        switch style {
+        case .orb: return ("blob", "#06B6D4")
+        case .chassis: return ("heart", "#FF309B")
+        case .antenna: return ("cloud", "#9159FE")
+        case .visor: return ("hex", "#FF6700")
+        case .pixel: return ("star", "#00C972")
+        }
+    }
+
     private func styleRow(style: BotAvatarStyle, palette p: RokBotPalette) -> some View {
         let isSelected = selectedStyle == style
+        let preview = styleRowPreview(style)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
@@ -227,8 +240,8 @@ struct AvatarStyleView: View {
                     style: style,
                     seed: targetAgent?.id ?? style.rawValue,
                     name: targetAgent?.name ?? "RokBot",
-                    shape: selectedShape.rawValue,
-                    accentHex: selectedAccentHex,
+                    shape: targetAgent != nil ? selectedShape.rawValue : preview.shape,
+                    accentHex: selectedAccentHex ?? preview.hex,
                     size: 50,
                     isActive: isSelected
                 )
@@ -273,17 +286,15 @@ struct AvatarStyleView: View {
         defer { isSaving = false }
         if let agentId = targetAgentId {
             try? await session.setAgentAvatarStyle(agentId: agentId, style: selectedStyle)
-            if selectedAccentHex != nil || selectedShape != .circle {
-                _ = try? await session.http.rpc("updateAgent", args: .object([
-                    "id": .string(agentId),
+            _ = try? await session.http.rpc("updateAgent", args: .object([
+                "id": .string(agentId),
+                "avatarStyle": .string(selectedStyle.rawValue),
+                "profile": .object([
                     "avatarStyle": .string(selectedStyle.rawValue),
-                    "profile": .object([
-                        "avatarStyle": .string(selectedStyle.rawValue),
-                        "avatarShape": .string(selectedShape.rawValue),
-                        "avatarColor": selectedAccentHex.map(JSONValue.string) ?? .null,
-                    ]),
-                ]))
-            }
+                    "avatarShape": .string(selectedShape.rawValue),
+                    "avatarColor": selectedAccentHex.map(JSONValue.string) ?? .null,
+                ]),
+            ]))
             session.showToast(L10n.t("已更新 Bot 样式", "Bot style updated"))
         } else {
             session.setGlobalAvatarStyle(selectedStyle)

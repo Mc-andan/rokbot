@@ -258,10 +258,14 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
 
 @Suite("HTTP Client, Chunked Upload, Deep Links & Helpers")
 struct HTTPClientTests {
-    @Test("Pairing normalizes code and sends ios platform")
+    @Test("Login sends username, password and ios platform to /connect/login")
     func pairingAndAuth() async throws {
         let transport = MockTransport { req in
-            if req.url?.path == "/connect/pair" {
+            if req.url?.path == "/connect/login" {
+                let body = try! JSONValue.decode(req.httpBody!)
+                #expect(body["username"]?.string == "alice")
+                #expect(body["password"]?.string == "secret-pw")
+                #expect(body["platform"]?.string == "ios")
                 let json = #"{"deviceId":"d1","token":"abcdefghijklmnopqrstuvwxyz123456","gatewayUrl":"http://127.0.0.1:18990"}"#
                 return (201, [:], Data(json.utf8))
             }
@@ -274,12 +278,12 @@ struct HTTPClientTests {
         #expect(health.ok == true)
         #expect(health.route == "direct")
 
-        let req = PairRequest(deviceName: "iPhone", clientDeviceId: "install-1", pairingKey: "hnj-d3d")
-        #expect(req.pairingKey == "HNJD3D")
-        #expect(PairRequest.isValidPairingKey("hnj d3d") == true)
-        #expect(PairRequest.isValidPairingKey("000000") == false)
+        let req = PairRequest(deviceName: "iPhone", clientDeviceId: "install-1", username: " alice ", password: "secret-pw")
+        #expect(req.username == "alice")
+        #expect(req.password == "secret-pw")
+        #expect(req.platform == "ios")
 
-        let resp = try await client.pair(hostURL: url, request: req)
+        let resp = try await client.login(hostURL: url, request: req)
         #expect(resp.deviceId == "d1")
     }
 
@@ -344,11 +348,12 @@ struct HTTPClientTests {
 
     @Test("Parses rokbot-local://connect deep links with URLComponents")
     func connectUriParser() {
-        let valid = URL(string: "rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&code=hnj-d3d&auto=1&tab=connectors&theme=dark")!
+        let valid = URL(string: "rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&username=admin&password=pw123&auto=1&tab=connectors&theme=dark")!
         let parsed = RokBotDeepLink.parseConnectUri(valid)
         #expect(parsed != nil)
         #expect(parsed?.url == "http://127.0.0.1:18990")
-        #expect(parsed?.code == "HNJD3D")
+        #expect(parsed?.username == "admin")
+        #expect(parsed?.password == "pw123")
         #expect(parsed?.auto == true)
         #expect(parsed?.tab == "connectors")
         #expect(parsed?.theme == .dark)
@@ -371,7 +376,7 @@ struct HTTPClientTests {
         #expect(tabOnly?.theme == .dark)
 
         // Missing url without tab/theme or invalid target url must return nil
-        #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?code=HNJD3D")!) == nil)
+        #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?username=admin")!) == nil)
         #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?url=javascript:alert(1)")!) == nil)
         #expect(RokBotDeepLink.parseConnectUri(URL(string: "https://example.com/connect?url=http://localhost")!) == nil)
     }

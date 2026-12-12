@@ -8,10 +8,9 @@ struct PairingView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var hostURL: String = "http://127.0.0.1:18990"
-    @State private var authMode: Int = 0 // 0 = 6-char OTP pairing code, 1 = password
-    @State private var pairingCode: String = ""
-    @State private var username: String = ""
+    @State private var username: String = "admin"
     @State private var password: String = ""
+    @State private var showPassword: Bool = false
     @State private var isTailcat: Bool = false
     @State private var isConnecting: Bool = false
     @State private var isProbing: Bool = false
@@ -21,19 +20,17 @@ struct PairingView: View {
     @State private var showDevOptions: Bool = false
     @State private var discoveredHosts: [DiscoveredLanHost] = []
     @State private var logoState: RokBotLogoState = .idle
-    @FocusState private var otpFocused: Bool
 
     @State private var lanScanner = LanHostScanner()
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         ZStack {
-            // Subtle atmospheric radial backdrop
             p.bgPaper.ignoresSafeArea()
             RadialGradient(
                 colors: [
-                    Color(rokHex: "#06B6D4").opacity(scheme == .dark ? 0.14 : 0.08),
-                    p.blueAccent.opacity(scheme == .dark ? 0.09 : 0.04),
+                    Color(rokHex: "#1084FE").opacity(scheme == .dark ? 0.14 : 0.08),
+                    Color(rokHex: "#06B6D4").opacity(scheme == .dark ? 0.08 : 0.04),
                     Color.clear,
                 ],
                 center: .top,
@@ -70,7 +67,7 @@ struct PairingView: View {
                         }
                     }
 
-                    // Elevated glass pairing card
+                    // Elevated glass Sign In card
                     VStack(alignment: .leading, spacing: 18) {
                         // Living brand header
                         VStack(spacing: 10) {
@@ -81,8 +78,8 @@ struct PairingView: View {
                                 .foregroundStyle(p.textPrimary)
 
                             Text(L10n.t(
-                                "连接你的 RokBot Host，随时随地协作",
-                                "Pair with your RokBot Host to collaborate anywhere"
+                                "使用管理员或成员账号密码登录 Host",
+                                "Sign in to your RokBot Host with username and password"
                             ))
                             .font(.system(size: 14))
                             .foregroundStyle(p.textSecondary)
@@ -126,7 +123,7 @@ struct PairingView: View {
                                         .clipShape(Circle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(L10n.t("粘贴地址或配对链接", "Paste URL or magic link"))
+                                .accessibilityLabel(L10n.t("粘贴地址或连接链接", "Paste URL or connect link"))
                             }
                             .padding(.horizontal, 12)
                             .frame(height: 46)
@@ -137,10 +134,10 @@ struct PairingView: View {
                                     .stroke(p.borderSubtle, lineWidth: 1)
                             )
 
-                            // Quick LAN discovery / Magic Link paste chips
+                            // Quick LAN discovery / Link paste chips
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    quickChip(icon: "qrcode", title: L10n.t("粘贴配对链接", "Paste magic link"), palette: p) {
+                                    quickChip(icon: "link", title: L10n.t("粘贴链接", "Paste link"), palette: p) {
                                         pasteMagicLinkOrHost()
                                     }
                                     quickChip(icon: "waveform.path.ecg", title: L10n.t("检测连通性", "Probe /health"), palette: p) {
@@ -156,23 +153,73 @@ struct PairingView: View {
                             }
                         }
 
-                        // Auth mode switch
-                        HStack(spacing: 4) {
-                            segmentButton(title: L10n.t("6 位配对码", "Pairing code"), selected: authMode == 0, palette: p) {
-                                authMode = 0
+                        // Username + Password Credentials (ONLY login mode)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L10n.t("账号", "Username"))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(p.textSecondary)
+                            HStack(spacing: 8) {
+                                Image(systemName: "person")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(p.textSecondary)
+                                TextField(L10n.t("admin 或成员用户名", "admin or member username"), text: $username)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(p.textPrimary)
                             }
-                            segmentButton(title: L10n.t("管理员密码", "Password"), selected: authMode == 1, palette: p) {
-                                authMode = 1
-                            }
-                        }
-                        .padding(4)
-                        .background(p.bgSurface2)
-                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous))
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
+                            .background(p.bgSurface2)
+                            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous)
+                                    .stroke(p.borderSubtle, lineWidth: 1)
+                            )
 
-                        if authMode == 0 {
-                            otpSection(palette: p)
-                        } else {
-                            passwordSection(palette: p)
+                            Text(L10n.t("密码", "Password"))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(p.textSecondary)
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(p.textSecondary)
+                                Group {
+                                    if showPassword {
+                                        TextField("••••••••", text: $password)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                    } else {
+                                        SecureField("••••••••", text: $password)
+                                    }
+                                }
+                                .font(.system(size: 15))
+                                .foregroundStyle(p.textPrimary)
+                                .onSubmit {
+                                    if canSubmit {
+                                        Task { await signIn() }
+                                    }
+                                }
+
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(p.textSecondary)
+                                        .frame(width: 30, height: 30)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showPassword ? L10n.t("隐藏密码", "Hide password") : L10n.t("显示密码", "Show password"))
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
+                            .background(p.bgSurface2)
+                            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous)
+                                    .stroke(p.borderSubtle, lineWidth: 1)
+                            )
                         }
 
                         if let errorText {
@@ -189,18 +236,18 @@ struct PairingView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
-                        // Connect primary CTA
+                        // Primary Sign In CTA
                         Button {
-                            Task { await connect() }
+                            Task { await signIn() }
                         } label: {
                             HStack(spacing: 8) {
                                 if isConnecting {
                                     ProgressView().tint(p.accentText)
                                 } else {
-                                    Image(systemName: "bolt.horizontal.circle.fill")
+                                    Image(systemName: "arrow.right.circle.fill")
                                         .font(.system(size: 17))
                                 }
-                                Text(isConnecting ? L10n.t("正在连接…", "Connecting…") : L10n.t("立即配对连接", "Pair & Connect"))
+                                Text(isConnecting ? L10n.t("正在登录…", "Signing in…") : L10n.t("登录", "Sign In"))
                                     .font(.system(size: 16, weight: .bold))
                             }
                             .foregroundStyle(p.accentText)
@@ -283,93 +330,6 @@ struct PairingView: View {
         }
     }
 
-    // MARK: - 6-Cell Interactive OTP Section
-
-    private func otpSection(palette p: RokBotPalette) -> some View {
-        let chars = Array(pairingCode.padding(toLength: 6, withPad: " ", startingAt: 0))
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(L10n.t("6 位配对码", "6-digit pairing code"))
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(p.textSecondary)
-                Spacer()
-                if !pairingCode.isEmpty {
-                    Button(L10n.t("清空", "Clear")) {
-                        pairingCode = ""
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(p.textSecondary)
-                    .buttonStyle(.plain)
-                }
-            }
-
-            ZStack {
-                // Hidden synchronized input field for seamless typing, backspace & paste
-                TextField("", text: $pairingCode)
-                    .focused($otpFocused)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .keyboardType(.asciiCapable)
-                    .opacity(0.015)
-                    .frame(height: 54)
-                    .onChange(of: pairingCode) { _, next in
-                        if let parsed = RokBotDeepLink.parseConnectUri(URL(string: next.trimmingCharacters(in: .whitespacesAndNewlines)) ?? URL(fileURLWithPath: "/")) {
-                            applyConnectParams(parsed)
-                            return
-                        }
-                        let norm = String(PairRequest.normalizePairingKey(next).prefix(6))
-                        if norm != next { pairingCode = norm }
-                    }
-
-                HStack(spacing: 8) {
-                    ForEach(0..<6, id: \.self) { idx in
-                        let ch = idx < pairingCode.count ? String(chars[idx]) : ""
-                        let isActiveCell = otpFocused && (idx == min(pairingCode.count, 5))
-                        Text(ch)
-                            .font(.system(size: 22, weight: .bold, design: .monospaced))
-                            .foregroundStyle(p.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 54)
-                            .background(p.bgSurface2)
-                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .stroke(isActiveCell ? p.blueAccent : p.border, lineWidth: isActiveCell ? 1.8 : 1)
-                            )
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    otpFocused = true
-                }
-            }
-        }
-    }
-
-    private func passwordSection(palette p: RokBotPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.t("用户名（可选，多用户 Host）", "Username (optional)"))
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(p.textSecondary)
-            TextField(L10n.t("默认管理员", "Default admin"), text: $username)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .background(p.bgSurface2)
-                .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
-
-            Text(L10n.t("密码", "Password"))
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(p.textSecondary)
-            SecureField("••••••••", text: $password)
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .background(p.bgSurface2)
-                .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
-        }
-    }
-
     private func healthBadge(palette p: RokBotPalette) -> some View {
         Button {
             Task { await probeHost() }
@@ -415,30 +375,10 @@ struct PairingView: View {
         .buttonStyle(.plain)
     }
 
-    private func segmentButton(title: String, selected: Bool, palette p: RokBotPalette, action: @escaping () -> Void) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
-                action()
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(selected ? p.accentText : p.textSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background(selected ? p.accent : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill - 4, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
     private var canSubmit: Bool {
         let hasURL = !hostURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if authMode == 0 {
-            return hasURL && PairRequest.normalizePairingKey(pairingCode).count == 6
-        }
-        return hasURL && !password.isEmpty
+        let hasUser = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasURL && hasUser && !password.isEmpty
     }
 
     private func applyPendingDeepLink() {
@@ -452,9 +392,11 @@ struct PairingView: View {
             hostURL = url
             Task { await probeHost() }
         }
-        if let code = params.code {
-            authMode = 0
-            pairingCode = String(PairRequest.normalizePairingKey(code).prefix(6))
+        if let user = params.username, !user.isEmpty {
+            username = user
+        }
+        if let pass = params.password, !pass.isEmpty {
+            password = pass
         }
     }
 
@@ -465,14 +407,9 @@ struct PairingView: View {
         }
         if let url = URL(string: raw), let params = RokBotDeepLink.parseConnectUri(url) {
             applyConnectParams(params)
-            if params.auto && (params.code != nil || params.token != nil) {
+            if params.auto && (params.password != nil || params.token != nil) {
                 Task { await session.performAutoConnect(params) }
             }
-            return
-        }
-        if PairRequest.isValidPairingKey(raw) {
-            authMode = 0
-            pairingCode = PairRequest.normalizePairingKey(raw)
             return
         }
         hostURL = raw
@@ -505,18 +442,17 @@ struct PairingView: View {
         }
     }
 
-    private func connect() async {
+    private func signIn() async {
         errorText = nil
         isConnecting = true
         logoState = .connecting
         defer { isConnecting = false }
 
         do {
-            try await session.pair(
+            try await session.login(
                 hostURLString: hostURL,
-                pairingKey: authMode == 0 ? pairingCode : nil,
-                password: authMode == 1 ? password : nil,
-                username: authMode == 1 ? username : nil
+                username: username,
+                password: password
             )
             logoState = .success
             UINotificationFeedbackGenerator().notificationOccurred(.success)

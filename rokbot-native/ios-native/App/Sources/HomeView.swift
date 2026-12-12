@@ -152,7 +152,7 @@ struct HomeView: View {
                     Button {
                         showRePairSheet = true
                     } label: {
-                        Label(L10n.t("扫码或切换 Host", "Scan or switch Host"), systemImage: "qrcode.viewfinder")
+                        Label(L10n.t("切换 Host / 重新登录", "Switch Host / Sign In"), systemImage: "server.rack")
                     }
                 }
                 .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))

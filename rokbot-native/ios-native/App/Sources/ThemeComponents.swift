@@ -178,7 +178,7 @@ struct AgentAvatarView: View {
                         style: effectiveStyle,
                         seed: agent.id,
                         name: agent.name,
-                        shape: agent.avatarShape ?? "circle",
+                        shape: agent.avatarShape ?? "blob",
                         accentHex: agent.avatarColor,
                         size: size,
                         isActive: showRunningDot || agent.isRunning || agent.isComposingMessage

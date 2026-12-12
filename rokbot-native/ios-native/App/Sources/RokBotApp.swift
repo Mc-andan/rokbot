@@ -112,7 +112,7 @@ private struct RootContentView: View {
                     p.bgPaper.opacity(0.88).ignoresSafeArea()
                     VStack(spacing: 14) {
                         RokBotLivingLogo(state: .connecting, size: 72)
-                        Text(L10n.t("正在自动配对…", "Auto-pairing…"))
+                        Text(L10n.t("正在自动登录…", "Signing in…"))
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                     }

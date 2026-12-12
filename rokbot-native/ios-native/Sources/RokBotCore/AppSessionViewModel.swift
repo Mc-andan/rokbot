@@ -6,7 +6,8 @@ import SwiftUI
 
 public struct RokBotConnectUriParams: Sendable, Equatable {
     public var url: String?
-    public var code: String?
+    public var username: String?
+    public var password: String?
     public var token: String?
     public var auto: Bool
     public var tab: String?
@@ -15,7 +16,8 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
 
     public init(
         url: String? = nil,
-        code: String? = nil,
+        username: String? = nil,
+        password: String? = nil,
         token: String? = nil,
         auto: Bool = false,
         tab: String? = nil,
@@ -23,7 +25,8 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
         agentId: String? = nil
     ) {
         self.url = url
-        self.code = code
+        self.username = username
+        self.password = password
         self.token = token
         self.auto = auto
         self.tab = tab
@@ -68,7 +71,8 @@ public enum RokBotDeepLink: Sendable, Equatable {
             }
         }
 
-        let rawCode = queryValue("code").flatMap { $0.isEmpty ? nil : PairRequest.normalizePairingKey($0) }
+        let username = queryValue("username").flatMap { $0.isEmpty ? nil : $0 }
+        let password = queryValue("password").flatMap { $0.isEmpty ? nil : $0 }
         let token = queryValue("token").flatMap { $0.isEmpty ? nil : $0 }
 
         var auto = false
@@ -90,7 +94,7 @@ public enum RokBotDeepLink: Sendable, Equatable {
         }
 
         // Allow tab/theme-only deep links (e.g. `rokbot-local://connect?tab=connectors`) when url= is omitted,
-        // while still rejecting bare `rokbot-local://connect?code=XXX` with no url and no tab/theme.
+        // while still rejecting bare links with no url and no tab/theme.
         let normalizedUrl = (rawTarget?.isEmpty == false) ? rawTarget : nil
         if normalizedUrl == nil && tab == nil && theme == nil {
             return nil
@@ -98,7 +102,8 @@ public enum RokBotDeepLink: Sendable, Equatable {
 
         return RokBotConnectUriParams(
             url: normalizedUrl,
-            code: rawCode,
+            username: username,
+            password: password,
             token: token,
             auto: auto,
             tab: tab,
@@ -304,9 +309,9 @@ public final class AppSessionViewModel {
         agent.explicitAvatarStyle ?? globalAvatarStyle
     }
 
-    // MARK: - Pairing
+    // MARK: - Sign In
 
-    public func pair(hostURLString: String, pairingKey: String?, password: String?, username: String?) async throws {
+    public func login(hostURLString: String, username: String, password: String) async throws {
         var trimmed = hostURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.contains("://") {
             trimmed = "http://\(trimmed)"
@@ -323,11 +328,10 @@ public final class AppSessionViewModel {
         let req = PairRequest(
             deviceName: deviceName,
             clientDeviceId: clientId,
-            pairingKey: pairingKey,
-            password: password,
-            username: username
+            username: username.isEmpty ? "admin" : username,
+            password: password
         )
-        let resp = try await http.pair(hostURL: url, request: req)
+        let resp = try await http.login(hostURL: url, request: req)
         let canonicalOrigin = URL(string: resp.gatewayUrl) ?? url
         let profile = HostProfile(gatewayUrl: canonicalOrigin.absoluteString, deviceId: resp.deviceId, user: resp.user)
 
@@ -368,7 +372,7 @@ public final class AppSessionViewModel {
     private func handleUnauthorized() {
         Task {
             await signOut(revokeOnHost: false)
-            showToast(L10n.t("登录凭据已失效，请重新配对", "Session expired, please pair again"))
+            showToast(L10n.t("登录凭据已失效，请重新登录", "Session expired, please sign in again"))
         }
     }
 
@@ -450,7 +454,7 @@ public final class AppSessionViewModel {
                 setAppearance(theme)
             }
             pendingConnectParams = params
-            if params.auto && (params.code != nil || params.token != nil) && params.url != nil {
+            if params.auto && (params.password != nil || params.token != nil) && params.url != nil {
                 Task { await performAutoConnect(params) }
             } else if isPaired {
                 navigateForDeepLinkTab(params.tab, agentId: params.agentId)
@@ -509,8 +513,12 @@ public final class AppSessionViewModel {
         defer { isAutoPairing = false }
         do {
             guard let targetUrl = params.url ?? hostProfile?.gatewayUrl else { return }
-            if let code = params.code, !code.isEmpty {
-                try await pair(hostURLString: targetUrl, pairingKey: code, password: nil, username: nil)
+            if let password = params.password, !password.isEmpty {
+                try await login(
+                    hostURLString: targetUrl,
+                    username: params.username ?? "admin",
+                    password: password
+                )
             } else if let token = params.token, !token.isEmpty,
                       let baseURL = URL(string: targetUrl) {
                 let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: getOrCreateInstallId(), user: nil)

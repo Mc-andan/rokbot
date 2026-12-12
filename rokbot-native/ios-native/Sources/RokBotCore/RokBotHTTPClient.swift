@@ -94,11 +94,15 @@ public actor RokBotHTTPClient {
         )
     }
 
-    public func pair(hostURL: URL, request: PairRequest) async throws -> PairResponse {
+    public func login(hostURL: URL, request: PairRequest) async throws -> PairResponse {
         let body = try JSONEncoder().encode(request)
-        let req = try buildRequest(base: hostURL, method: "POST", path: "/connect/pair", body: body, requiresAuth: false)
+        let req = try buildRequest(base: hostURL, method: "POST", path: "/connect/login", body: body, requiresAuth: false)
         let (data, _) = try await execute(req, suppressUnauthorizedHook: true)
         return try JSONDecoder().decode(PairResponse.self, from: data)
+    }
+
+    public func pair(hostURL: URL, request: PairRequest) async throws -> PairResponse {
+        try await login(hostURL: hostURL, request: request)
     }
 
     public func getConnectStatus() async throws -> ConnectStatus {

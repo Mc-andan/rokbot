@@ -199,7 +199,7 @@ public struct HostSettings: Sendable, Hashable {
     }
 }
 
-// MARK: - Pairing (§1.2)
+// MARK: - Sign In / Connect (§1.2)
 
 public struct PairRequest: Sendable, Codable, Equatable {
     public var deviceName: String
@@ -207,28 +207,15 @@ public struct PairRequest: Sendable, Codable, Equatable {
     public var clientKind: String = "ios"
     public var clientDeviceId: String
     public var bundleId: String = "dev.rokbot.app"
-    public var pairingKey: String?
-    public var password: String?
-    public var username: String?
+    public var appVersion: String = "0.1.0"
+    public var username: String
+    public var password: String
 
-    public init(deviceName: String, clientDeviceId: String, pairingKey: String? = nil,
-                password: String? = nil, username: String? = nil) {
+    public init(deviceName: String, clientDeviceId: String, username: String, password: String) {
         self.deviceName = String(deviceName.prefix(80))
         self.clientDeviceId = clientDeviceId
-        self.pairingKey = pairingKey.map(PairRequest.normalizePairingKey)
+        self.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         self.password = password
-        self.username = username?.isEmpty == true ? nil : username
-    }
-
-    /// Upper-cases and strips spaces and dashes (§1.2).
-    public static func normalizePairingKey(_ raw: String) -> String {
-        raw.uppercased().filter { !$0.isWhitespace && $0 != "-" }
-    }
-
-    public static func isValidPairingKey(_ raw: String) -> Bool {
-        let key = normalizePairingKey(raw)
-        let allowed = Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-        return key.count == 6 && key.allSatisfy { allowed.contains($0) }
     }
 }
 

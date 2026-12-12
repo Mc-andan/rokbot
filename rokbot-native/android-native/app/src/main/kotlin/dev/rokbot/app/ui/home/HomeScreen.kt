@@ -384,7 +384,7 @@ private fun HomeTopBar(
                     onLongClick = onAvatarLongClick
                 )
         ) {
-            val profileUrl = state.profile.avatarDataUrl ?: gatewayUrl?.let { "${it.trimEnd('/')}/local/profile/avatar" }
+            val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
             SingleAvatarCore(
                 id = Storage.getDeviceId(LocalContext.current) ?: "user",
                 name = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(LocalContext.current) ?: "Me" },

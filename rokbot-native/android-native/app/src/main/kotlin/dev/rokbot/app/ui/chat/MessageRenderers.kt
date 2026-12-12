@@ -855,7 +855,7 @@ fun ApprovalCardView(
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.bgSurface2, contentColor = colors.textPrimary)
                     ) {
-                        Text(tr("拒绝", "Deny"))
+                        Text(tr("拒绝", "Deny"), color = colors.textPrimary)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -863,7 +863,7 @@ fun ApprovalCardView(
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
                     ) {
-                        Text(tr("允许一次", "Allow once"))
+                        Text(tr("允许一次", "Allow once"), color = colors.accentText)
                     }
                 }
             }
@@ -931,7 +931,7 @@ fun FormCardView(
                                 onClick = { onRespondWidget(freeText) },
                                 enabled = freeText.isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                            ) { Text(tr("提交", "Submit")) }
+                            ) { Text(tr("提交", "Submit"), color = colors.accentText) }
                         }
                     }
                 } else {
@@ -953,7 +953,7 @@ fun FormCardView(
                                 onSubmitForm(obj)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                        ) { Text(tr("提交", "Submit")) }
+                        ) { Text(tr("提交", "Submit"), color = colors.accentText) }
                     }
                 }
             }

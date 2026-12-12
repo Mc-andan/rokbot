@@ -97,7 +97,7 @@ fun SettingsHomeScreen(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val profileUrl = state.profile.avatarDataUrl ?: gatewayUrl?.let { "${it.trimEnd('/')}/local/profile/avatar" }
+                    val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
                     Box(modifier = Modifier.size(48.dp).clip(CircleShape)) {
                         SingleAvatarCore(
                             id = Storage.getDeviceId(context) ?: "user",

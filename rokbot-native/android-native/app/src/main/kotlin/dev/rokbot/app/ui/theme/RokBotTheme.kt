@@ -88,33 +88,27 @@ fun RokBotTheme(
     val m3Typography = Typography(
         titleLarge = TextStyle(
             fontSize = RokBotType.headerTitleSize,
-            fontWeight = RokBotType.headerTitleWeight,
-            color = colors.textPrimary
+            fontWeight = RokBotType.headerTitleWeight
         ),
         titleMedium = TextStyle(
             fontSize = RokBotType.listTitleSize,
-            fontWeight = RokBotType.listTitleWeight,
-            color = colors.textPrimary
+            fontWeight = RokBotType.listTitleWeight
         ),
         bodyLarge = TextStyle(
             fontSize = RokBotType.navRowSize,
-            fontWeight = RokBotType.navRowWeight,
-            color = colors.textPrimary
+            fontWeight = RokBotType.navRowWeight
         ),
         bodyMedium = TextStyle(
             fontSize = RokBotType.listPreviewSize,
-            fontWeight = RokBotType.listPreviewWeight,
-            color = colors.textSecondary
+            fontWeight = RokBotType.listPreviewWeight
         ),
         labelMedium = TextStyle(
             fontSize = RokBotType.sectionLabelSize,
-            fontWeight = RokBotType.sectionLabelWeight,
-            color = colors.textSecondary
+            fontWeight = RokBotType.sectionLabelWeight
         ),
         labelSmall = TextStyle(
             fontSize = RokBotType.timestampSize,
             fontWeight = RokBotType.timestampWeight,
-            color = colors.textMuted,
             lineHeight = 16.sp
         )
     )

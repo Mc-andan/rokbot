@@ -363,6 +363,15 @@ public actor PersistenceStore {
         return val
     }
 
+    public func saveGlobalAvatarStyle(_ style: BotAvatarStyle) throws {
+        try setCodable(style.rawValue, forKey: Self.globalKey("avatarStyle"))
+    }
+
+    public func loadGlobalAvatarStyle() -> BotAvatarStyle {
+        let raw = getCodable(String.self, forKey: Self.globalKey("avatarStyle"))
+        return BotAvatarStyle.from(id: raw)
+    }
+
     public func saveLastEventId(_ id: String?, hostId: String, stream: String) throws {
         let key = Self.key(hostId, "lastEventId:\(stream)")
         if let id {

@@ -81,6 +81,7 @@ struct HomeView: View {
                                             isPinned: home.isPinned(agent.id),
                                             isOffline: session.connectionState != .connected || session.isSnapshotStale,
                                             pulseActive: pulseActive,
+                                            globalStyle: session.globalAvatarStyle,
                                             timeZone: resolvedTimeZone,
                                             http: session.http
                                         )
@@ -119,24 +120,45 @@ struct HomeView: View {
                 }
             }
 
-            // Bottom Floating Bar (UX_SPEC §3.1)
+            // Bottom Floating Bar (UX_SPEC §3.1 + Connectors Parity)
             HStack(spacing: 12) {
                 Button {
-                    showRePairSheet = true
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    session.isConnectorsPresented = true
                 } label: {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .frame(width: 48, height: 48)
-                        .background(p.bgCard)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.3 : 0.08), radius: 6, y: 2)
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(p.blueAccent)
+                            .background(p.bgCard.clipShape(Circle()))
+                            .offset(x: 5, y: -4)
+                    }
+                    .frame(width: 48, height: 48)
+                    .background(p.bgCard)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                    .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("扫码或切换 Host", "Scan or switch Host"))
+                .contextMenu {
+                    Button {
+                        session.isConnectorsPresented = true
+                    } label: {
+                        Label(L10n.t("连接应用与 MCP", "Connectors & Apps"), systemImage: "square.grid.2x2")
+                    }
+                    Button {
+                        showRePairSheet = true
+                    } label: {
+                        Label(L10n.t("扫码或切换 Host", "Scan or switch Host"), systemImage: "qrcode.viewfinder")
+                    }
+                }
+                .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))
 
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     showSearchSheet = true
                 } label: {
                     HStack(spacing: 8) {
@@ -153,7 +175,7 @@ struct HomeView: View {
                     .background(p.bgCard)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.3 : 0.08), radius: 6, y: 2)
+                    .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
             }
@@ -391,6 +413,7 @@ private struct AgentListRow: View {
     let isPinned: Bool
     let isOffline: Bool
     let pulseActive: Bool
+    let globalStyle: BotAvatarStyle
     let timeZone: TimeZone
     let http: RokBotHTTPClient
 
@@ -405,6 +428,7 @@ private struct AgentListRow: View {
                 size: RokBotSize.listAvatar,
                 showRunningDot: groupKey == .running,
                 dimmed: isOffline,
+                globalStyle: globalStyle,
                 http: http
             )
             .opacity(groupKey == .running && pulseActive ? 0.85 : 1.0)
@@ -703,7 +727,7 @@ private struct HomeSearchSheet: View {
                                 onSelectAgent(agent.id)
                             } label: {
                                 HStack {
-                                    AgentAvatarView(agent: agent, size: 32, http: session.http)
+                                    AgentAvatarView(agent: agent, size: 32, globalStyle: session.globalAvatarStyle, http: session.http)
                                     Text(agent.name)
                                 }
                             }

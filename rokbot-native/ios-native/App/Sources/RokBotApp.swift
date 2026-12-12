@@ -1,10 +1,20 @@
 import RokBotCore
 import SwiftUI
+import UIKit
 
 @main
 struct RokBotApp: App {
     @State private var session = AppSessionViewModel()
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        // Prevent any initial white flash before SwiftUI renders first frame.
+        let isSystemDark = UITraitCollection.current.userInterfaceStyle == .dark
+        let bg = isSystemDark
+            ? UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0, alpha: 1)
+            : UIColor(red: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFC / 255.0, alpha: 1)
+        UIWindow.appearance().backgroundColor = bg
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -33,6 +43,8 @@ private struct RootContentView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         ZStack(alignment: .top) {
+            p.bgPaper.ignoresSafeArea()
+
             if session.isPaired {
                 NavigationStack(path: $path) {
                     HomeView(session: session) { agentId in
@@ -72,6 +84,7 @@ private struct RootContentView: View {
                         }
                     }
                 }
+                .background(p.bgPaper.ignoresSafeArea())
                 .onChange(of: session.activeChatAgentId) { _, target in
                     if let target, path.last != .chat(target) {
                         path = [.chat(target)]
@@ -82,8 +95,32 @@ private struct RootContentView: View {
                 .fullScreenCover(isPresented: $session.isSettingsPresented) {
                     SettingsView(session: session)
                 }
+                .fullScreenCover(isPresented: $session.isConnectorsPresented) {
+                    ConnectorsView(session: session)
+                }
+                .fullScreenCover(isPresented: $session.isAvatarStylePresented) {
+                    AvatarStyleView(session: session, targetAgentId: session.avatarStyleTargetAgentId)
+                }
             } else {
                 PairingView(session: session)
+            }
+
+            if session.isAutoPairing {
+                ZStack {
+                    p.bgPaper.opacity(0.88).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        RokBotLivingLogo(state: .connecting, size: 72)
+                        Text(L10n.t("正在自动配对…", "Auto-pairing…"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    .padding(28)
+                    .background(p.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(p.border, lineWidth: 1))
+                    .shadow(color: p.shadowAmbient, radius: 18, y: 8)
+                }
+                .transition(.opacity)
             }
 
             if let toast = session.toastMessage {
@@ -99,6 +136,41 @@ private struct RootContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .onAppear {
+            syncWindowAppearance(scheme: scheme, appearance: session.appearance)
+        }
+        .onChange(of: scheme) { _, next in
+            syncWindowAppearance(scheme: next, appearance: session.appearance)
+        }
+        .onChange(of: session.appearance) { _, next in
+            syncWindowAppearance(scheme: scheme, appearance: next)
+        }
         .animation(.easeInOut(duration: RokBotMotion.durBase), value: session.toastMessage)
+        .animation(.easeInOut(duration: RokBotMotion.durFast), value: session.isAutoPairing)
+    }
+
+    private func syncWindowAppearance(scheme: ColorScheme, appearance: AppAppearance) {
+        let isDark: Bool
+        switch appearance {
+        case .dark: isDark = true
+        case .light: isDark = false
+        case .system: isDark = (scheme == .dark)
+        }
+        let bg = isDark
+            ? UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0, alpha: 1)
+            : UIColor(red: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFC / 255.0, alpha: 1)
+        UIWindow.appearance().backgroundColor = bg
+        for scene in UIApplication.shared.connectedScenes {
+            if let windowScene = scene as? UIWindowScene {
+                for window in windowScene.windows {
+                    window.backgroundColor = bg
+                    window.overrideUserInterfaceStyle = switch appearance {
+                    case .dark: .dark
+                    case .light: .light
+                    case .system: .unspecified
+                    }
+                }
+            }
+        }
     }
 }

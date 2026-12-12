@@ -2,6 +2,51 @@ import RokBotCore
 import SwiftUI
 import UIKit
 
+// MARK: - Unified RokBot Capsule Toggle Style
+
+struct RokBotToggleStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let isOn = configuration.isOn
+        let trackColor = isOn ? p.switchTrackOn : p.switchTrackOff
+        let thumbColor = isOn ? p.switchThumbOn : p.switchThumbOff
+
+        HStack {
+            configuration.label
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: isOn ? .trailing : .leading) {
+                    Capsule(style: .continuous)
+                        .fill(trackColor)
+                        .frame(width: 50, height: 28)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(isOn ? Color.clear : p.border, lineWidth: 1)
+                        )
+
+                    Circle()
+                        .fill(thumbColor)
+                        .frame(width: 22, height: 22)
+                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
+                        .padding(3)
+                }
+                .opacity(isEnabled ? 1.0 : 0.5)
+                .contentShape(Rectangle().size(width: 56, height: 38))
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(isOn ? L10n.t("已开启", "On") : L10n.t("已关闭", "Off"))
+        }
+    }
+}
+
 // MARK: - Palette Access
 
 extension View {
@@ -21,7 +66,10 @@ struct CircleIconButton: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        Button(action: action) {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
             Image(systemName: systemName)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(tint ?? p.textPrimary)
@@ -29,7 +77,7 @@ struct CircleIconButton: View {
                 .background(p.bgCard)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                .shadow(color: Color.black.opacity(scheme == .dark ? 0.25 : 0.06), radius: 4, y: 2)
+                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
                 .contentShape(Rectangle().size(width: RokBotSize.minTouchTarget, height: RokBotSize.minTouchTarget))
         }
         .buttonStyle(.plain)
@@ -82,7 +130,7 @@ struct ChevronGlyph: View {
     }
 }
 
-// MARK: - Agent & Group Avatar (UX_SPEC §1.1, §3.3)
+// MARK: - Agent & Group Avatar (Reactive Living Brand)
 
 actor AvatarImageCache {
     static let shared = AvatarImageCache()
@@ -98,27 +146,45 @@ struct AgentAvatarView: View {
     var size: CGFloat = RokBotSize.listAvatar
     var showRunningDot: Bool = false
     var dimmed: Bool = false
+    var styleOverride: BotAvatarStyle? = nil
+    var globalStyle: BotAvatarStyle = .orb
     var http: RokBotHTTPClient? = nil
 
     @State private var loadedImage: UIImage?
     @Environment(\.colorScheme) private var scheme
+
+    private var effectiveStyle: BotAvatarStyle {
+        styleOverride ?? agent.explicitAvatarStyle ?? globalStyle
+    }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         ZStack(alignment: .bottomTrailing) {
             Group {
                 if agent.isGroup && !members.isEmpty {
-                    groupMosaic
+                    GroupLivingMosaicView(
+                        members: members,
+                        globalStyle: globalStyle,
+                        size: size
+                    )
                 } else if let img = loadedImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
                 } else {
-                    fallbackGlyph
+                    RokBotLivingAvatar(
+                        style: effectiveStyle,
+                        seed: agent.id,
+                        name: agent.name,
+                        shape: agent.avatarShape ?? "circle",
+                        accentHex: agent.avatarColor,
+                        size: size,
+                        isActive: showRunningDot || agent.isRunning || agent.isComposingMessage
+                    )
                 }
             }
-            .frame(width: size, height: size)
-            .clipShape(Circle())
             .opacity(dimmed ? 0.6 : 1.0)
 
             if showRunningDot {
@@ -143,51 +209,6 @@ struct AgentAvatarView: View {
             }
         }
     }
-
-    private var fallbackGlyph: some View {
-        let color = Hashing.avatarColor(for: agent.id)
-        let initials = Hashing.avatarInitials(for: agent.name)
-        return ZStack {
-            LinearGradient(
-                colors: [color.opacity(0.92), color],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Text(initials)
-                .font(.system(size: size * 0.4, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-        }
-    }
-
-    private var groupMosaic: some View {
-        let slice = Array(members.prefix(4))
-        let cellSize = size / 2 - 1
-        return VStack(spacing: 2) {
-            HStack(spacing: 2) {
-                if slice.indices.contains(0) { miniCell(slice[0], size: cellSize) }
-                if slice.indices.contains(1) { miniCell(slice[1], size: cellSize) }
-            }
-            if slice.count > 2 {
-                HStack(spacing: 2) {
-                    if slice.indices.contains(2) { miniCell(slice[2], size: cellSize) }
-                    if slice.indices.contains(3) { miniCell(slice[3], size: cellSize) }
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .background(RokBotPalette.forScheme(scheme).bgSurface2)
-    }
-
-    private func miniCell(_ member: AgentSummary, size: CGFloat) -> some View {
-        ZStack {
-            Hashing.avatarColor(for: member.id)
-            Text(Hashing.avatarInitials(for: member.name))
-                .font(.system(size: max(9, size * 0.42), weight: .bold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-    }
 }
 
 struct UserProfileAvatarView: View {
@@ -203,9 +224,13 @@ struct UserProfileAvatarView: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    Color(rokHex: "#4F46E5")
+                    LinearGradient(
+                        colors: [Color(rokHex: "#4F46E5"), Color(rokHex: "#2563EB")],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
                     Text(Hashing.avatarInitials(for: name))
-                        .font(.system(size: size * 0.42, weight: .bold))
+                        .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                 }
             }

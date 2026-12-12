@@ -20,6 +20,9 @@ struct BotDetailView: View {
     @State private var showContextSheet = false
     @State private var showModelSheet = false
     @State private var showMembersSheet = false
+    @State private var showAvatarStyleSheet = false
+    @State private var showToolPermissionsSheet = false
+    @State private var showSkillsSheet = false
     @State private var showGenerateAvatar = false
     @State private var showDeleteConfirm = false
     @State private var showVNC = false
@@ -95,6 +98,7 @@ struct BotDetailView: View {
                             agent: agent,
                             members: session.home.memberAvatars(for: agent),
                             size: RokBotSize.detailAvatar,
+                            globalStyle: session.globalAvatarStyle,
                             http: session.http
                         )
 
@@ -153,10 +157,42 @@ struct BotDetailView: View {
                         }
                     }
 
-                    // Card 2: Instructions
+                    // Card 2: Appearance Style, Instructions, Skills & Tool Permissions
                     RokBotCardGroup {
+                        if !agent.isGroup {
+                            let resolvedStyle = session.resolvedAvatarStyle(for: agent)
+                            detailRow(
+                                icon: "sparkles",
+                                title: L10n.t("外观样式", "Appearance style"),
+                                trailing: L10n.isChinese ? resolvedStyle.nameZh : resolvedStyle.nameEn,
+                                palette: p
+                            ) {
+                                showAvatarStyleSheet = true
+                            }
+                            RokBotDivider()
+                        }
                         detailRow(icon: "doc.text", title: L10n.t("指令", "Instructions"), palette: p) {
                             showInstructionsSheet = true
+                        }
+                        if !agent.isGroup {
+                            RokBotDivider()
+                            detailRow(
+                                icon: "wand.and.stars",
+                                title: L10n.t("技能", "Skills"),
+                                trailing: vm.skills.isEmpty ? nil : "\(vm.skills.count)",
+                                palette: p
+                            ) {
+                                showSkillsSheet = true
+                            }
+                            RokBotDivider()
+                            detailRow(
+                                icon: "lock.shield",
+                                title: L10n.t("工具与权限", "Tools & Permissions"),
+                                trailing: vm.toolPermissions.defaultLevel.label,
+                                palette: p
+                            ) {
+                                showToolPermissionsSheet = true
+                            }
                         }
                     }
 
@@ -199,7 +235,7 @@ struct BotDetailView: View {
                                     set: { _ in Task { try? await vm.toggleNotifications() } }
                                 ))
                                 .labelsHidden()
-                                .tint(p.accent)
+                                .toggleStyle(RokBotToggleStyle())
                             }
                             .padding(.horizontal, 16)
                             .frame(minHeight: RokBotSize.rowMin)
@@ -266,6 +302,15 @@ struct BotDetailView: View {
         }
         .sheet(isPresented: $showMembersSheet) {
             GroupMembersSheet(vm: vm, allBots: session.home.agents.filter { !$0.isGroup })
+        }
+        .fullScreenCover(isPresented: $showAvatarStyleSheet) {
+            AvatarStyleView(session: session, targetAgentId: agentId)
+        }
+        .sheet(isPresented: $showToolPermissionsSheet) {
+            BotToolPermissionsSheet(vm: vm)
+        }
+        .sheet(isPresented: $showSkillsSheet) {
+            BotSkillsSheet(vm: vm)
         }
         .sheet(isPresented: $showVNC) {
             if let vncURL {
@@ -394,6 +439,8 @@ private struct EditInstructionsSheet: View {
 private struct RoutinesSheet: View {
     @Bindable var vm: BotDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showEditor = false
+    @State private var editingItem: JSONValue?
 
     var body: some View {
         NavigationStack {
@@ -407,12 +454,18 @@ private struct RoutinesSheet: View {
                         let cron = item["cron"]?.text ?? ""
                         let enabled = item["enabled"]?.bool ?? true
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(name).font(.headline)
-                                if !cron.isEmpty { Text(cron).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                            Button {
+                                editingItem = item
+                                showEditor = true
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(name).font(.headline)
+                                    if !cron.isEmpty { Text(cron).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                                }
                             }
+                            .buttonStyle(.plain)
                             Spacer()
-                            Button(L10n.t("立即运行", "Run")) {
+                            Button(L10n.t("运行", "Run")) {
                                 Task { await vm.runAutomationNow(id: id) }
                             }
                             .buttonStyle(.bordered)
@@ -420,6 +473,12 @@ private struct RoutinesSheet: View {
                                 Task { await vm.toggleAutomation(id: id, enabled: val) }
                             }))
                             .labelsHidden()
+                            .toggleStyle(RokBotToggleStyle())
+                        }
+                        .swipeActions {
+                            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                                Task { await vm.deleteAutomation(id: id) }
+                            }
                         }
                     }
                 }
@@ -428,6 +487,182 @@ private struct RoutinesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        editingItem = nil
+                        showEditor = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+            .sheet(isPresented: $showEditor) {
+                RoutineEditorSheet(vm: vm, existing: editingItem)
+            }
+        }
+    }
+}
+
+private struct RoutineEditorSheet: View {
+    @Bindable var vm: BotDetailViewModel
+    let existing: JSONValue?
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var cron = "0 9 * * *"
+    @State private var prompt = ""
+    @State private var enabled = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(L10n.t("任务名称", "Routine name"), text: $name)
+                TextField("Cron (0 9 * * *)", text: $cron)
+                    .font(.system(size: 14, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                Toggle(L10n.t("启用", "Enabled"), isOn: $enabled)
+                    .toggleStyle(RokBotToggleStyle())
+                Section(L10n.t("执行提示词", "Prompt")) {
+                    TextEditor(text: $prompt).frame(minHeight: 110)
+                }
+            }
+            .navigationTitle(existing == nil ? L10n.t("新建例行任务", "New Routine") : L10n.t("编辑例行任务", "Edit Routine"))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if let existing {
+                    name = existing["name"]?.text ?? ""
+                    cron = existing["cron"]?.text ?? "0 9 * * *"
+                    prompt = existing["prompt"]?.text ?? ""
+                    enabled = existing["enabled"]?.bool ?? true
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("取消", "Cancel")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.t("保存", "Save")) {
+                        Task {
+                            if let id = existing?["id"]?.text {
+                                await vm.updateAutomation(id: id, name: name, prompt: prompt, cron: cron, enabled: enabled)
+                            } else {
+                                await vm.createAutomation(name: name, prompt: prompt, cron: cron)
+                            }
+                            dismiss()
+                        }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+private struct BotSkillsSheet: View {
+    @Bindable var vm: BotDetailViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showNew = false
+    @State private var editingSkill: JSONValue?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if vm.skills.isEmpty {
+                    ContentUnavailableView(L10n.t("暂无技能", "No skills"), systemImage: "wand.and.stars")
+                } else {
+                    ForEach(Array(vm.skills.enumerated()), id: \.offset) { _, skill in
+                        let name = skill["name"]?.text ?? skill["id"]?.text ?? "Skill"
+                        let summary = skill["summary"]?.text ?? skill["content"]?.text ?? ""
+                        Button {
+                            editingSkill = skill
+                            showNew = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(name).font(.headline)
+                                if !summary.isEmpty {
+                                    Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L10n.t("技能", "Skills"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        editingSkill = nil
+                        showNew = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+            .sheet(isPresented: $showNew) {
+                SkillEditorSheet(vm: vm, existing: editingSkill)
+            }
+        }
+    }
+}
+
+private struct SkillEditorSheet: View {
+    @Bindable var vm: BotDetailViewModel
+    let existing: JSONValue?
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var content = ""
+    @State private var revisions: [JSONValue] = []
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(L10n.t("技能名称", "Skill name"), text: $name)
+                Section(L10n.t("技能指令", "Skill content")) {
+                    TextEditor(text: $content).frame(minHeight: 160)
+                }
+                if !revisions.isEmpty {
+                    Section(L10n.t("历史版本", "Revisions")) {
+                        ForEach(Array(revisions.enumerated()), id: \.offset) { _, rev in
+                            let rid = rev["id"]?.text ?? ""
+                            let ver = rev["version"]?.int ?? 1
+                            HStack {
+                                Text("v\(ver)")
+                                Spacer()
+                                Button(L10n.t("恢复", "Restore")) {
+                                    if let sid = existing?["id"]?.text {
+                                        Task {
+                                            await vm.restoreSkillRevision(skillId: sid, revisionId: rid)
+                                            dismiss()
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? L10n.t("新建技能", "New Skill") : L10n.t("编辑技能", "Edit Skill"))
+            .navigationBarTitleDisplayMode(.inline)
+            .task {
+                if let existing {
+                    name = existing["name"]?.text ?? ""
+                    content = existing["content"]?.text ?? ""
+                    if let sid = existing["id"]?.text {
+                        revisions = await vm.loadSkillRevisions(skillId: sid)
+                    }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("取消", "Cancel")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.t("保存", "Save")) {
+                        Task {
+                            await vm.saveSkill(skillId: existing?["id"]?.text, name: name, content: content)
+                            dismiss()
+                        }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
         }
     }
@@ -491,18 +726,35 @@ private struct BotModelPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(vm.availableProfiles, id: \.id) { prof in
+            List {
                 Button {
                     Task {
-                        try? await vm.setBotModelRoute(profileId: prof.id)
+                        try? await vm.setBotModelRoute(profileId: nil)
                         dismiss()
                     }
                 } label: {
                     HStack {
-                        Text(prof.name)
+                        Text(L10n.t("跟随 Host 默认路由", "Follow Host Default"))
                         Spacer()
-                        if vm.modelProfileName == prof.name {
+                        if vm.modelProfileId == nil {
                             Image(systemName: "checkmark")
+                        }
+                    }
+                }
+
+                ForEach(vm.availableProfiles, id: \.id) { prof in
+                    Button {
+                        Task {
+                            try? await vm.setBotModelRoute(profileId: prof.id)
+                            dismiss()
+                        }
+                    } label: {
+                        HStack {
+                            Text(prof.name)
+                            Spacer()
+                            if vm.modelProfileId == prof.id {
+                                Image(systemName: "checkmark")
+                            }
                         }
                     }
                 }

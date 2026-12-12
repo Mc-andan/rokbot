@@ -173,13 +173,27 @@ public actor RokBotHTTPClient {
         return AgentSummary(json: json["agent"] ?? json)
     }
 
-    public func updateAgent(id: String, name: String?, title: String?, description: String?) async throws -> AgentSummary? {
+    public func updateAgent(id: String, name: String?, title: String?, description: String?, avatarStyle: BotAvatarStyle? = nil) async throws -> AgentSummary? {
         var profile: [String: JSONValue] = [:]
         if let name { profile["name"] = .string(name) }
         if let title { profile["title"] = .string(title) }
         if let description { profile["description"] = .string(description) }
-        let json = try await rpc("updateAgent", args: .object(["id": .string(id), "profile": .object(profile)]))
+        if let avatarStyle { profile["avatarStyle"] = .string(avatarStyle.rawValue) }
+        var args: [String: JSONValue] = ["id": .string(id), "profile": .object(profile)]
+        if let avatarStyle { args["avatarStyle"] = .string(avatarStyle.rawValue) }
+        let json = try await rpc("updateAgent", args: .object(args))
         return AgentSummary(json: json)
+    }
+
+    public func patchAgentAvatarStyle(id: String, style: BotAvatarStyle) async throws -> AgentSummary? {
+        do {
+            let json = try await sendJSON("PATCH", path: "/local/agents/\(urlEscaped(id))", body: .object([
+                "avatarStyle": .string(style.rawValue)
+            ]))
+            return AgentSummary(json: json["agent"] ?? json)
+        } catch {
+            return try await updateAgent(id: id, name: nil, title: nil, description: nil, avatarStyle: style)
+        }
     }
 
     public func duplicateAgent(id: String) async throws -> AgentSummary? {
@@ -506,6 +520,33 @@ public actor RokBotHTTPClient {
         ]))
     }
 
+    public func createAgentAutomation(id: String, name: String, prompt: String, cron: String) async throws -> JSONValue {
+        try await rpc("createAgentAutomation", args: .object([
+            "id": .string(id),
+            "name": .string(name),
+            "prompt": .string(prompt),
+            "cron": .string(cron),
+        ]))
+    }
+
+    public func updateAgentAutomation(id: String, automationId: String, name: String, prompt: String, cron: String, enabled: Bool) async throws {
+        _ = try await rpc("updateAgentAutomation", args: .object([
+            "id": .string(id),
+            "automationId": .string(automationId),
+            "name": .string(name),
+            "prompt": .string(prompt),
+            "cron": .string(cron),
+            "enabled": .bool(enabled),
+        ]))
+    }
+
+    public func deleteAgentAutomation(id: String, automationId: String) async throws {
+        _ = try await rpc("deleteAgentAutomation", args: .object([
+            "id": .string(id),
+            "automationId": .string(automationId),
+        ]))
+    }
+
     // MARK: - `/local/*` Routes (§3)
 
     public func getLocalStatus() async throws -> JSONValue { try await getJSON("/local/status") }
@@ -615,6 +656,85 @@ public actor RokBotHTTPClient {
     }
 
     public func getConnectors() async throws -> JSONValue { try await getJSON("/local/connectors") }
+
+    public func getConnectorsCatalog() async throws -> JSONValue {
+        try await getJSON("/local/connectors/catalog")
+    }
+
+    public func installConnector(_ payload: [String: JSONValue]) async throws -> JSONValue {
+        try await sendJSON("POST", path: "/local/connectors", body: .object(payload))
+    }
+
+    public func updateConnector(id: String, patch: [String: JSONValue]) async throws -> JSONValue {
+        try await sendJSON("PATCH", path: "/local/connectors/\(urlEscaped(id))", body: .object(patch))
+    }
+
+    public func deleteConnector(id: String) async throws {
+        _ = try await sendJSON("DELETE", path: "/local/connectors/\(urlEscaped(id))", body: nil)
+    }
+
+    public func testConnector(id: String) async throws -> ConnectorHealthResult {
+        let json = try await sendJSON("POST", path: "/local/connectors/\(urlEscaped(id))/test", body: .object([:]))
+        return ConnectorHealthResult(json: json, fallbackId: id)
+    }
+
+    public func toggleConnectorTool(connectorId: String, toolName: String, disabled: Bool) async throws {
+        _ = try await sendJSON("POST", path: "/local/connectors/\(urlEscaped(connectorId))/tools/toggle", body: .object([
+            "toolName": .string(toolName),
+            "disabled": .bool(disabled),
+        ]))
+    }
+
+    public func connectConnectorAccount(connectorId: String, label: String?, token: String?) async throws -> JSONValue {
+        var body: [String: JSONValue] = [:]
+        if let label, !label.isEmpty { body["label"] = .string(label) }
+        if let token, !token.isEmpty { body["token"] = .string(token) }
+        return try await sendJSON("POST", path: "/local/connectors/\(urlEscaped(connectorId))/accounts", body: .object(body))
+    }
+
+    public func removeConnectorAccount(connectorId: String, accountId: String) async throws {
+        _ = try await sendJSON("DELETE", path: "/local/connectors/\(urlEscaped(connectorId))/accounts/\(urlEscaped(accountId))", body: nil)
+    }
+
+    public func importRokBotApp(json: JSONValue) async throws -> JSONValue {
+        try await sendJSON("POST", path: "/local/connectors/import", body: json)
+    }
+
+    public func getBotToolPermissions(agentId: String) async throws -> BotToolPermissions {
+        let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/tool-permissions")
+        return BotToolPermissions(json: json, fallbackAgentId: agentId)
+    }
+
+    public func putBotToolPermissions(agentId: String, permissions: BotToolPermissions) async throws -> BotToolPermissions {
+        let json = try await sendJSON("PUT", path: "/local/agents/\(urlEscaped(agentId))/tool-permissions", body: permissions.toJSON())
+        return BotToolPermissions(json: json, fallbackAgentId: agentId)
+    }
+
+    public func triggerCuaAction(computerId: String, action: [String: JSONValue]) async throws -> JSONValue {
+        try await sendJSON("POST", path: "/local/computers/\(urlEscaped(computerId))/cua", body: .object(action))
+    }
+
+    public func getAgentSkills(agentId: String) async throws -> [JSONValue] {
+        let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/skills")
+        return json["skills"]?.array ?? json.array ?? []
+    }
+
+    public func saveAgentSkill(agentId: String, skillId: String?, name: String, content: String) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["name": .string(name), "content": .string(content)]
+        if let skillId { body["skillId"] = .string(skillId) }
+        return try await sendJSON("POST", path: "/local/agents/\(urlEscaped(agentId))/skills", body: .object(body))
+    }
+
+    public func getSkillRevisions(agentId: String, skillId: String) async throws -> [JSONValue] {
+        let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/skills/\(urlEscaped(skillId))/revisions")
+        return json["revisions"]?.array ?? json.array ?? []
+    }
+
+    public func restoreSkillRevision(agentId: String, skillId: String, revisionId: String) async throws -> JSONValue {
+        try await sendJSON("POST", path: "/local/agents/\(urlEscaped(agentId))/skills/\(urlEscaped(skillId))/restore", body: .object([
+            "revisionId": .string(revisionId),
+        ]))
+    }
 
     public func getProfile() async throws -> JSONValue { try await getJSON("/local/profile") }
     public func putProfile(displayName: String?, avatarDataUrl: String?) async throws -> JSONValue {

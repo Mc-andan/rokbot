@@ -4,33 +4,132 @@ import SwiftUI
 
 // MARK: - Deep Link Router (API_CONTRACT §11)
 
+public struct RokBotConnectUriParams: Sendable, Equatable {
+    public var url: String
+    public var code: String?
+    public var token: String?
+    public var auto: Bool
+    public var tab: String?
+    public var theme: AppAppearance?
+    public var agentId: String?
+
+    public init(
+        url: String,
+        code: String? = nil,
+        token: String? = nil,
+        auto: Bool = false,
+        tab: String? = nil,
+        theme: AppAppearance? = nil,
+        agentId: String? = nil
+    ) {
+        self.url = url
+        self.code = code
+        self.token = token
+        self.auto = auto
+        self.tab = tab
+        self.theme = theme
+        self.agentId = agentId
+    }
+}
+
 public enum RokBotDeepLink: Sendable, Equatable {
+    case connect(RokBotConnectUriParams)
     case agent(id: String)
     case settings(anchor: String, agentId: String?)
+    case connectors
+    case avatarStyle(agentId: String?)
+    case home
 
-    public static func parse(_ url: URL) -> RokBotDeepLink? {
-        let scheme = url.scheme?.lowercased()
-        if scheme == "rokbot-local" {
-            let host = url.host?.lowercased()
-            let comps = url.pathComponents.filter { $0 != "/" }
-            if host == "agent", let id = comps.first, !id.isEmpty {
-                return .agent(id: id)
-            }
-            if host == "settings" {
-                let anchor = Self.canonicalSettingsAnchor(comps.first ?? "")
-                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-                let aid = q?.first(where: { $0.name == "agentId" })?.value
-                return .settings(anchor: anchor, agentId: aid)
+    public static func parseConnectUri(_ url: URL) -> RokBotConnectUriParams? {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "rokbot-local" || scheme == "rokbot" else {
+            return nil
+        }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let host = components.host?.lowercased() ?? ""
+        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let isConnectRoute = (host == "connect" && trimmedPath.isEmpty) || (host.isEmpty && trimmedPath == "connect")
+        guard isConnectRoute else { return nil }
+
+        let items = components.queryItems ?? []
+        func queryValue(_ name: String) -> String? {
+            items.first(where: { $0.name.lowercased() == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        guard let rawTarget = queryValue("url"), !rawTarget.isEmpty,
+              let targetURL = URL(string: rawTarget),
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host != nil else {
+            return nil
+        }
+
+        let rawCode = queryValue("code").flatMap { $0.isEmpty ? nil : PairRequest.normalizePairingKey($0) }
+        let token = queryValue("token").flatMap { $0.isEmpty ? nil : $0 }
+
+        var auto = false
+        if let autoItem = items.first(where: { $0.name.lowercased() == "auto" }) {
+            let val = (autoItem.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if val.isEmpty || val == "1" || val == "true" || val == "yes" {
+                auto = true
             }
         }
-        if scheme == "grokbot" || scheme == "sand" {
-            let comps = url.pathComponents.filter { $0 != "/" }
-            if comps.last?.lowercased() == "settings" {
-                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-                let anchor = Self.canonicalSettingsAnchor(q?.first(where: { $0.name == "id" })?.value ?? "")
-                let aid = q?.first(where: { $0.name == "agentId" })?.value
-                return .settings(anchor: anchor, agentId: aid)
-            }
+
+        let tab = queryValue("tab").flatMap { $0.isEmpty ? nil : $0.lowercased() }
+        let agentId = queryValue("agentid").flatMap { $0.isEmpty ? nil : $0 }
+
+        let theme: AppAppearance?
+        switch queryValue("theme")?.lowercased() {
+        case "light": theme = .light
+        case "dark": theme = .dark
+        default: theme = nil
+        }
+
+        return RokBotConnectUriParams(
+            url: rawTarget,
+            code: rawCode,
+            token: token,
+            auto: auto,
+            tab: tab,
+            theme: theme,
+            agentId: agentId
+        )
+    }
+
+    public static func parse(_ url: URL) -> RokBotDeepLink? {
+        if let connect = parseConnectUri(url) {
+            return .connect(connect)
+        }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "rokbot-local" || scheme == "rokbot" else {
+            return nil
+        }
+        let host = url.host?.lowercased() ?? ""
+        let comps = url.pathComponents.filter { $0 != "/" }
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+
+        if host == "home" || (host.isEmpty && comps.first?.lowercased() == "home") {
+            return .home
+        }
+        if host == "connectors" || (host.isEmpty && comps.first?.lowercased() == "connectors") {
+            return .connectors
+        }
+        if host == "avatar" || host == "avatar-style" {
+            let aid = q?.first(where: { $0.name == "agentId" })?.value ?? comps.first
+            return .avatarStyle(agentId: aid)
+        }
+        if host == "agent", let id = comps.first, !id.isEmpty {
+            return .agent(id: id)
+        }
+        if host == "settings" || comps.last?.lowercased() == "settings" {
+            let rawAnchor = comps.last?.lowercased() == "settings"
+                ? (q?.first(where: { $0.name == "id" })?.value ?? "")
+                : (comps.first ?? "")
+            let anchor = Self.canonicalSettingsAnchor(rawAnchor)
+            let aid = q?.first(where: { $0.name == "agentId" })?.value
+            return .settings(anchor: anchor, agentId: aid)
         }
         return nil
     }
@@ -92,10 +191,16 @@ public final class AppSessionViewModel {
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
+    public var globalAvatarStyle: BotAvatarStyle = .orb
     public var activeChatAgentId: String?
     public var isSettingsPresented: Bool = false
     public var settingsDeepLinkAnchor: String?
     public var isAboutOnlyPresented: Bool = false
+    public var isConnectorsPresented: Bool = false
+    public var isAvatarStylePresented: Bool = false
+    public var avatarStyleTargetAgentId: String?
+    public var pendingConnectParams: RokBotConnectUriParams?
+    public var isAutoPairing: Bool = false
     public var toastMessage: String?
 
     public let http: RokBotHTTPClient
@@ -134,6 +239,7 @@ public final class AppSessionViewModel {
     public func bootstrap() async {
         appearance = await store.loadAppearance()
         language = await store.loadLanguage()
+        globalAvatarStyle = await store.loadGlobalAvatarStyle()
         L10n.language = language
 
         await http.setUnauthorizedHandler { [weak self] in
@@ -165,6 +271,28 @@ public final class AppSessionViewModel {
         language = newLanguage
         L10n.language = newLanguage
         Task { try? await store.saveLanguage(newLanguage) }
+    }
+
+    public func setGlobalAvatarStyle(_ style: BotAvatarStyle) {
+        globalAvatarStyle = style
+        Task {
+            try? await store.saveGlobalAvatarStyle(style)
+            _ = try? await http.setHostSettings(["defaultBotAvatarStyle": .string(style.rawValue)])
+        }
+    }
+
+    public func setAgentAvatarStyle(agentId: String, style: BotAvatarStyle) async throws {
+        if let updated = try await http.patchAgentAvatarStyle(id: agentId, style: style) {
+            home.upsertAgent(updated)
+        } else if var local = home.agent(for: agentId) {
+            local.avatarStyle = style
+            local.explicitAvatarStyle = style
+            home.upsertAgent(local)
+        }
+    }
+
+    public func resolvedAvatarStyle(for agent: AgentSummary) -> BotAvatarStyle {
+        agent.explicitAvatarStyle ?? globalAvatarStyle
     }
 
     // MARK: - Pairing
@@ -259,6 +387,8 @@ public final class AppSessionViewModel {
                 self.notifications = notifs
             }
             self.isSnapshotStale = false
+            self.globalAvatarStyle = settings.defaultBotAvatarStyle
+            try? await store.saveGlobalAvatarStyle(settings.defaultBotAvatarStyle)
             await home.applyFreshData(agents: agents, settings: settings)
             scheduleSnapshotSave()
             await processOutboxQueue()
@@ -306,9 +436,38 @@ public final class AppSessionViewModel {
     public func handleDeepLink(_ url: URL) {
         guard let target = RokBotDeepLink.parse(url) else { return }
         switch target {
+        case .connect(let params):
+            if let theme = params.theme {
+                setAppearance(theme)
+            }
+            pendingConnectParams = params
+            if params.auto && (params.code != nil || params.token != nil) {
+                Task { await performAutoConnect(params) }
+            } else if isPaired {
+                navigateForDeepLinkTab(params.tab, agentId: params.agentId)
+            }
+        case .home:
+            guard isPaired else { return }
+            isSettingsPresented = false
+            isConnectorsPresented = false
+            isAvatarStylePresented = false
+            activeChatAgentId = nil
+        case .connectors:
+            guard isPaired else { return }
+            isSettingsPresented = false
+            isAvatarStylePresented = false
+            isConnectorsPresented = true
+        case .avatarStyle(let agentId):
+            guard isPaired else { return }
+            isSettingsPresented = false
+            isConnectorsPresented = false
+            avatarStyleTargetAgentId = agentId
+            isAvatarStylePresented = true
         case .agent(let id):
             guard isPaired else { return }
             isSettingsPresented = false
+            isConnectorsPresented = false
+            isAvatarStylePresented = false
             activeChatAgentId = id
         case .settings(let anchor, let agentId):
             if !isPaired {
@@ -317,11 +476,74 @@ public final class AppSessionViewModel {
                 }
                 return
             }
+            if anchor == "connectors" || anchor == "plugins" {
+                isSettingsPresented = false
+                isConnectorsPresented = true
+                return
+            }
+            if anchor == "avatar-style" {
+                isSettingsPresented = false
+                avatarStyleTargetAgentId = agentId
+                isAvatarStylePresented = true
+                return
+            }
             if anchor == "context", let agentId {
                 activeChatAgentId = agentId
             }
             settingsDeepLinkAnchor = anchor
             isSettingsPresented = true
+        }
+    }
+
+    public func performAutoConnect(_ params: RokBotConnectUriParams) async {
+        isAutoPairing = true
+        defer { isAutoPairing = false }
+        do {
+            if let code = params.code, !code.isEmpty {
+                try await pair(hostURLString: params.url, pairingKey: code, password: nil, username: nil)
+            } else if let token = params.token, !token.isEmpty,
+                      let baseURL = URL(string: params.url) {
+                let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: getOrCreateInstallId(), user: nil)
+                try secrets.saveSecret(token, forAccount: profile.hostId)
+                try await store.saveHostProfile(profile)
+                self.hostProfile = profile
+                self.isPaired = true
+                await http.configure(baseURL: baseURL, token: token)
+                await home.configure(hostId: profile.hostId)
+                await startStreams(profile: profile, baseURL: baseURL, token: token)
+                await refreshAll()
+                startNetworkMonitor()
+            } else {
+                return
+            }
+            navigateForDeepLinkTab(params.tab, agentId: params.agentId)
+            pendingConnectParams = nil
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func navigateForDeepLinkTab(_ tab: String?, agentId: String?) {
+        guard isPaired else { return }
+        isSettingsPresented = false
+        isConnectorsPresented = false
+        isAvatarStylePresented = false
+        switch tab?.lowercased() {
+        case "connectors":
+            isConnectorsPresented = true
+        case "avatar", "avatar-style":
+            avatarStyleTargetAgentId = agentId
+            isAvatarStylePresented = true
+        case "settings":
+            isSettingsPresented = true
+        case "chat":
+            if let agentId, !agentId.isEmpty {
+                activeChatAgentId = agentId
+            } else if let first = home.agents.first(where: { !$0.isHiddenFromSidebar }) {
+                activeChatAgentId = first.id
+            }
+        default:
+            activeChatAgentId = nil
         }
     }
 

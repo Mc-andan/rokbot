@@ -329,11 +329,217 @@ struct HTTPClientTests {
     @Test("Parses deep links and avatar initials")
     func deepLinksAndInitials() {
         #expect(RokBotDeepLink.parse(URL(string: "rokbot-local://agent/bot-7")!) == .agent(id: "bot-7"))
-        #expect(RokBotDeepLink.parse(URL(string: "grokbot://app/v1/settings?id=usage-breakdown")!) == .settings(anchor: "usage", agentId: nil))
-        #expect(RokBotDeepLink.parse(URL(string: "sand://app/v1/settings?id=bot-computer")!) == .settings(anchor: "computers", agentId: nil))
+        #expect(RokBotDeepLink.parse(URL(string: "rokbot://app/v1/settings?id=usage-breakdown")!) == .settings(anchor: "usage", agentId: nil))
+        #expect(RokBotDeepLink.parse(URL(string: "rokbot-local://settings/bot-computer")!) == .settings(anchor: "computers", agentId: nil))
+        #expect(RokBotDeepLink.parse(URL(string: "rokbot-local://connectors")!) == .connectors)
+        #expect(RokBotDeepLink.parse(URL(string: "rokbot-local://avatar-style?agentId=bot-1")!) == .avatarStyle(agentId: "bot-1"))
+        // Legacy schemes must be rejected in cleanroom build
+        #expect(RokBotDeepLink.parse(URL(string: "grokbot://app/v1/settings?id=usage")!) == nil)
+        #expect(RokBotDeepLink.parse(URL(string: "sand://app/v1/settings?id=bot-computer")!) == nil)
 
         #expect(Hashing.avatarInitials(for: "部署助手") == "部")
         #expect(Hashing.avatarInitials(for: "Code Review") == "CR")
         #expect(Hashing.avatarInitials(for: "Alice") == "AL")
+    }
+
+    @Test("Parses rokbot-local://connect deep links with URLComponents")
+    func connectUriParser() {
+        let valid = URL(string: "rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&code=hnj-d3d&auto=1&tab=connectors&theme=dark")!
+        let parsed = RokBotDeepLink.parseConnectUri(valid)
+        #expect(parsed != nil)
+        #expect(parsed?.url == "http://127.0.0.1:18990")
+        #expect(parsed?.code == "HNJD3D")
+        #expect(parsed?.auto == true)
+        #expect(parsed?.tab == "connectors")
+        #expect(parsed?.theme == .dark)
+
+        #expect(RokBotDeepLink.parse(valid) == .connect(parsed!))
+
+        let lightChat = URL(string: "rokbot://connect?url=https%3A%2F%2Fhost.example.com&token=secret123&auto=0&tab=chat&agentId=bot-2&theme=light")!
+        let p2 = RokBotDeepLink.parseConnectUri(lightChat)
+        #expect(p2?.token == "secret123")
+        #expect(p2?.auto == false)
+        #expect(p2?.tab == "chat")
+        #expect(p2?.agentId == "bot-2")
+        #expect(p2?.theme == .light)
+
+        // Missing or invalid target url must return nil
+        #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?code=HNJD3D")!) == nil)
+        #expect(RokBotDeepLink.parseConnectUri(URL(string: "rokbot-local://connect?url=javascript:alert(1)")!) == nil)
+        #expect(RokBotDeepLink.parseConnectUri(URL(string: "https://example.com/connect?url=http://localhost")!) == nil)
+    }
+}
+
+@Suite("Living Brand & Fluid Orb Default")
+struct LivingBrandTests {
+    @Test("Fluid Orb (orb) is #1 official default style")
+    func fluidOrbIsDefault() {
+        #expect(BotAvatarStyle.defaultStyle == .orb)
+        #expect(RokBotAvatarStyles.defaultStyle == .orb)
+        #expect(RokBotAvatarStyles.all == [.orb, .chassis, .antenna, .visor, .pixel])
+        #expect(RokBotAvatarStyles.all.first == .orb)
+        #expect(BotAvatarStyle.orb.isDefault == true)
+        #expect(BotAvatarStyle.from(id: nil) == .orb)
+        #expect(BotAvatarStyle.from(id: "unknown-legacy") == .orb)
+        #expect(BotAvatarStyle.from(id: "visor") == .visor)
+
+        let minimalAgent = AgentSummary(json: ["id": "bot-1", "name": "Helper"])!
+        #expect(minimalAgent.avatarStyle == .orb)
+        #expect(minimalAgent.explicitAvatarStyle == nil)
+
+        let customAgent = AgentSummary(json: ["id": "bot-2", "name": "Coder", "avatarStyle": "pixel"])!
+        #expect(customAgent.avatarStyle == .pixel)
+        #expect(customAgent.explicitAvatarStyle == .pixel)
+    }
+}
+
+@Suite("Markdown Block Parser")
+struct MarkdownBlockParserTests {
+    @Test("Separates prose, elevated GFM tables, lists, and streaming unclosed code fences")
+    func parsesBlocksCleanly() {
+        let md = """
+        # Release Report
+
+        Everything is **ready** for deployment.
+
+        | Service | Status | Latency |
+        | :--- | :---: | ---: |
+        | Host | Ready | 12ms |
+        | CUA | Active | 4ms |
+
+        - Verified *Markdown* prose
+        - Checked `cua-driver`
+
+        1. Build core
+        2. Run tests
+
+        > Note: Zero clipping.
+
+        ```swift
+        let state = "streaming"
+        print(state)
+        """
+
+        let blocks = MarkdownBlockParser.parse(md)
+        #expect(blocks.count == 7)
+
+        if case .heading(_, let level, let hText) = blocks[0] {
+            #expect(level == 1)
+            #expect(hText == "Release Report")
+        } else {
+            Issue.record("Expected heading at index 0")
+        }
+
+        if case .paragraph(_, let pText) = blocks[1] {
+            #expect(pText == "Everything is **ready** for deployment.")
+        } else {
+            Issue.record("Expected paragraph at index 1")
+        }
+
+        if case .table(_, let headers, let alignments, let rows) = blocks[2] {
+            #expect(headers == ["Service", "Status", "Latency"])
+            #expect(alignments == [.leading, .center, .trailing])
+            #expect(rows.count == 2)
+            #expect(rows[0] == ["Host", "Ready", "12ms"])
+        } else {
+            Issue.record("Expected table at index 2")
+        }
+
+        if case .bulletList(_, let bullets) = blocks[3] {
+            #expect(bullets.count == 2)
+        } else {
+            Issue.record("Expected bulletList at index 3")
+        }
+
+        if case .orderedList(_, let ordered) = blocks[4] {
+            #expect(ordered.count == 2)
+            #expect(ordered[1].number == 2)
+        } else {
+            Issue.record("Expected orderedList at index 4")
+        }
+
+        if case .quote(_, let qText) = blocks[5] {
+            #expect(qText == "Note: Zero clipping.")
+        } else {
+            Issue.record("Expected quote at index 5")
+        }
+
+        if case .code(_, let lang, let code, let isUnclosed) = blocks[6] {
+            #expect(lang == "swift")
+            #expect(isUnclosed == true)
+            #expect(code.contains("print(state)"))
+        } else {
+            Issue.record("Expected streaming unclosed code block at index 6")
+        }
+    }
+}
+
+@Suite("Connectors & Desktop CUA Models")
+struct ConnectorsAndCuaModelTests {
+    @Test("Decodes InstalledConnector, BotToolPermissions, CUA status, and built-in catalog")
+    @MainActor
+    func connectorsAndCuaModels() {
+        let connJson: JSONValue = [
+            "id": "conn-github",
+            "catalogId": "github",
+            "name": "GitHub",
+            "kind": "oauth",
+            "category": "dev",
+            "enabled": true,
+            "status": "connected",
+            "accounts": [
+                ["id": "acc-1", "label": "work@rokbot.dev", "status": "active", "isDefault": true]
+            ],
+            "tools": [
+                ["name": "github_list_prs", "description": "List PRs", "readOnlyHint": true, "enabled": true]
+            ]
+        ]
+        let conn = InstalledConnector(json: connJson)!
+        #expect(conn.id == "conn-github")
+        #expect(conn.category == .dev)
+        #expect(conn.accounts.first?.displayLabel == "work@rokbot.dev")
+        #expect(conn.tools.first?.name == "github_list_prs")
+
+        let permsJson: JSONValue = [
+            "agentId": "bot-1",
+            "defaultLevel": "ask",
+            "tools": ["cua_screenshot": "allow", "cua_click": "ask"],
+            "connectors": ["conn-github": "deny"]
+        ]
+        let perms = BotToolPermissions(json: permsJson, fallbackAgentId: "bot-1")
+        #expect(perms.defaultLevel == .ask)
+        #expect(perms.tools["cua_screenshot"] == .allow)
+        #expect(perms.connectors["conn-github"] == .deny)
+
+        let cuaJson: JSONValue = [
+            "available": true,
+            "running": true,
+            "platform": "darwin",
+            "machineId": "mac-1",
+            "capabilities": ["cua", "screen", "input"]
+        ]
+        let cua = CuaDriverStatus(json: cuaJson)
+        #expect(cua.available == true)
+        #expect(cua.running == true)
+        #expect(cua.capabilities.contains("cua"))
+
+        let comp = RegisteredDesktopComputer(json: [
+            "id": "box-1",
+            "label": "MacBook Pro",
+            "platform": "darwin",
+            "connected": true,
+            "cuaEnabled": true,
+            "permissions": ["accessibility": "granted", "screenRecording": "granted"]
+        ])!
+        #expect(comp.cuaReady == true)
+        #expect(comp.permissions?.accessibility == "granted")
+
+        let localPresets = ConnectorsViewModel.defaultCatalog.filter { $0.category == .local }
+        let appItems = ConnectorsViewModel.defaultCatalog.filter { $0.category != .local }
+        #expect(localPresets.count == 4)
+        #expect(appItems.count >= 18)
+        for cat in ConnectorCategory.filterTabs {
+            #expect(appItems.contains(where: { $0.category == cat }))
+        }
     }
 }

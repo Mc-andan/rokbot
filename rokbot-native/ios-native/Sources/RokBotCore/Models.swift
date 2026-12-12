@@ -26,6 +26,8 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var avatarVersion: Double?
     public var avatarColor: String?
     public var avatarShape: String?
+    public var avatarStyle: BotAvatarStyle
+    public var explicitAvatarStyle: BotAvatarStyle?
     public var createdAtMs: Double
     public var updatedAtMs: Double
     public var isRunning: Bool
@@ -61,6 +63,8 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         self.avatarVersion = nil
         self.avatarColor = nil
         self.avatarShape = nil
+        self.avatarStyle = .defaultStyle
+        self.explicitAvatarStyle = nil
         self.createdAtMs = 0
         self.updatedAtMs = 0
         self.isRunning = isRunning
@@ -94,6 +98,9 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         avatarVersion = json["avatarVersion"]?.double
         avatarColor = json["avatarColor"]?.string
         avatarShape = json["avatarShape"]?.string
+        let rawStyle = json["avatarStyle"]?.string
+        explicitAvatarStyle = rawStyle.flatMap(BotAvatarStyle.init(rawValue:))
+        avatarStyle = BotAvatarStyle.from(id: rawStyle)
         createdAtMs = json["createdAtMs"]?.double ?? json["createdAt"]?.double ?? 0
         updatedAtMs = json["updatedAtMs"]?.double ?? json["updatedAt"]?.double ?? 0
         isRunning = json["isRunning"]?.bool ?? false
@@ -182,6 +189,7 @@ public struct HostSettings: Sendable, Hashable {
     public var localToolPermission: String { raw["localToolPermission"]?.string ?? "ask" }
     public var userTimeZone: String? { raw["userTimeZone"]?.string }
     public var userTimeZoneOverride: Bool { raw["userTimeZoneOverride"]?.bool ?? false }
+    public var defaultBotAvatarStyle: BotAvatarStyle { BotAvatarStyle.from(id: raw["defaultBotAvatarStyle"]?.string) }
     public var sidebarSections: [SidebarSection] {
         raw["sidebarSections"]?.array?.compactMap { s in
             guard let id = s["id"]?.string else { return nil }
@@ -317,5 +325,566 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
         title = json["title"]?.string ?? ""
         body = json["body"]?.string ?? ""
         createdAt = json["createdAt"]?.string
+    }
+}
+
+// MARK: - Connectors, OAuth & Desktop CUA Models
+
+public enum ConnectorCategory: String, CaseIterable, Identifiable, Sendable, Codable {
+    case office
+    case comm
+    case dev
+    case data
+    case sales
+    case finance
+    case design
+    case local
+    case custom
+
+    public var id: String { rawValue }
+
+    /// Seven primary filter categories shown as chips in ConnectorsView.
+    public static let filterTabs: [ConnectorCategory] = [
+        .office, .comm, .dev, .data, .sales, .finance, .design
+    ]
+
+    public var title: String {
+        switch self {
+        case .office: return L10n.t("办公效率", "Office")
+        case .comm: return L10n.t("沟通协作", "Comm")
+        case .dev: return L10n.t("研发工具", "Dev")
+        case .data: return L10n.t("数据与库", "Data")
+        case .sales: return L10n.t("销售 CRM", "Sales")
+        case .finance: return L10n.t("财务支付", "Finance")
+        case .design: return L10n.t("设计与创意", "Design")
+        case .local: return L10n.t("本地 MCP", "Local MCP")
+        case .custom: return L10n.t("自定义", "Custom")
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .office: return "doc.text"
+        case .comm: return "bubble.left.and.bubble.right"
+        case .dev: return "chevron.left.forwardslash.chevron.right"
+        case .data: return "cylinder.split.1x2"
+        case .sales: return "briefcase"
+        case .finance: return "creditcard"
+        case .design: return "paintbrush"
+        case .local: return "terminal"
+        case .custom: return "puzzlepiece.extension"
+        }
+    }
+
+    public static func from(_ raw: String?) -> ConnectorCategory {
+        guard let raw else { return .custom }
+        return ConnectorCategory(rawValue: raw.lowercased()) ?? .custom
+    }
+}
+
+public struct ConnectorCatalogItem: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var slug: String?
+    public var name: String
+    public var description: String
+    public var category: ConnectorCategory
+    public var transport: String
+    public var authType: String
+    public var iconName: String?
+    public var endpointUrl: String?
+    public var command: String?
+    public var args: [String]
+    public var scopes: [String]
+    public var featured: Bool
+    public var official: Bool
+    public var tags: [String]
+
+    public init(
+        id: String,
+        slug: String? = nil,
+        name: String,
+        description: String = "",
+        category: ConnectorCategory,
+        transport: String = "http",
+        authType: String = "none",
+        iconName: String? = nil,
+        endpointUrl: String? = nil,
+        command: String? = nil,
+        args: [String] = [],
+        scopes: [String] = [],
+        featured: Bool = false,
+        official: Bool = false,
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.slug = slug
+        self.name = name
+        self.description = description
+        self.category = category
+        self.transport = transport
+        self.authType = authType
+        self.iconName = iconName
+        self.endpointUrl = endpointUrl
+        self.command = command
+        self.args = args
+        self.scopes = scopes
+        self.featured = featured
+        self.official = official
+        self.tags = tags
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.string, !id.isEmpty else { return nil }
+        self.init(
+            id: id,
+            slug: json["slug"]?.text,
+            name: json["name"]?.text ?? id,
+            description: json["description"]?.text ?? "",
+            category: ConnectorCategory.from(json["category"]?.string),
+            transport: json["transport"]?.text ?? "http",
+            authType: json["authType"]?.text ?? "none",
+            iconName: json["iconName"]?.text,
+            endpointUrl: json["endpointUrl"]?.text,
+            command: json["command"]?.text,
+            args: json["args"]?.array?.compactMap(\.string) ?? [],
+            scopes: json["scopes"]?.array?.compactMap(\.string) ?? [],
+            featured: json["featured"]?.bool ?? false,
+            official: json["official"]?.bool ?? false,
+            tags: json["tags"]?.array?.compactMap(\.string) ?? []
+        )
+    }
+}
+
+public struct ConnectorAccount: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var connectorId: String
+    public var label: String?
+    public var email: String?
+    public var subject: String?
+    public var status: String
+    public var scopes: [String]
+    public var isDefault: Bool
+
+    public init(
+        id: String,
+        connectorId: String,
+        label: String? = nil,
+        email: String? = nil,
+        subject: String? = nil,
+        status: String = "active",
+        scopes: [String] = [],
+        isDefault: Bool = false
+    ) {
+        self.id = id
+        self.connectorId = connectorId
+        self.label = label
+        self.email = email
+        self.subject = subject
+        self.status = status
+        self.scopes = scopes
+        self.isDefault = isDefault
+    }
+
+    public init?(json: JSONValue, fallbackConnectorId: String = "") {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.init(
+            id: id,
+            connectorId: json["connectorId"]?.text ?? fallbackConnectorId,
+            label: json["label"]?.text,
+            email: json["email"]?.text,
+            subject: json["subject"]?.text,
+            status: json["status"]?.text ?? "active",
+            scopes: json["scopes"]?.array?.compactMap(\.string) ?? [],
+            isDefault: json["isDefault"]?.bool ?? false
+        )
+    }
+
+    public var displayLabel: String {
+        if let label, !label.isEmpty { return label }
+        if let email, !email.isEmpty { return email }
+        if let subject, !subject.isEmpty { return subject }
+        return id
+    }
+}
+
+public struct ConnectorToolDef: Sendable, Hashable, Identifiable, Codable {
+    public var id: String { name }
+    public var name: String
+    public var connectorId: String?
+    public var title: String?
+    public var description: String
+    public var readOnlyHint: Bool?
+    public var destructiveHint: Bool?
+    public var enabled: Bool
+
+    public init(
+        name: String,
+        connectorId: String? = nil,
+        title: String? = nil,
+        description: String = "",
+        readOnlyHint: Bool? = nil,
+        destructiveHint: Bool? = nil,
+        enabled: Bool = true
+    ) {
+        self.name = name
+        self.connectorId = connectorId
+        self.title = title
+        self.description = description
+        self.readOnlyHint = readOnlyHint
+        self.destructiveHint = destructiveHint
+        self.enabled = enabled
+    }
+
+    public init?(json: JSONValue, connectorId: String? = nil) {
+        if let str = json.string, !str.isEmpty {
+            self.init(name: str, connectorId: connectorId)
+            return
+        }
+        guard let name = json["name"]?.text, !name.isEmpty else { return nil }
+        self.init(
+            name: name,
+            connectorId: json["connectorId"]?.text ?? connectorId,
+            title: json["title"]?.text,
+            description: json["description"]?.text ?? "",
+            readOnlyHint: json["readOnlyHint"]?.bool,
+            destructiveHint: json["destructiveHint"]?.bool,
+            enabled: json["enabled"]?.bool ?? true
+        )
+    }
+}
+
+public struct InstalledConnector: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var catalogId: String?
+    public var name: String
+    public var kind: String
+    public var category: ConnectorCategory
+    public var enabled: Bool
+    public var url: String?
+    public var command: String?
+    public var args: [String]
+    public var customInstructions: String?
+    public var disabledTools: [String]
+    public var accounts: [ConnectorAccount]
+    public var activeAccountId: String?
+    public var status: String
+    public var lastCheckedAtMs: Double?
+    public var error: String?
+    public var tools: [ConnectorToolDef]
+
+    public init(
+        id: String,
+        catalogId: String? = nil,
+        name: String,
+        kind: String = "mcp-http",
+        category: ConnectorCategory = .custom,
+        enabled: Bool = true,
+        url: String? = nil,
+        command: String? = nil,
+        args: [String] = [],
+        customInstructions: String? = nil,
+        disabledTools: [String] = [],
+        accounts: [ConnectorAccount] = [],
+        activeAccountId: String? = nil,
+        status: String = "unknown",
+        lastCheckedAtMs: Double? = nil,
+        error: String? = nil,
+        tools: [ConnectorToolDef] = []
+    ) {
+        self.id = id
+        self.catalogId = catalogId
+        self.name = name
+        self.kind = kind
+        self.category = category
+        self.enabled = enabled
+        self.url = url
+        self.command = command
+        self.args = args
+        self.customInstructions = customInstructions
+        self.disabledTools = disabledTools
+        self.accounts = accounts
+        self.activeAccountId = activeAccountId
+        self.status = status
+        self.lastCheckedAtMs = lastCheckedAtMs
+        self.error = error
+        self.tools = tools
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        let accountsArr = (json["accounts"]?.array ?? []).compactMap {
+            ConnectorAccount(json: $0, fallbackConnectorId: id)
+        }
+        let toolsArr = (json["tools"]?.array ?? []).compactMap {
+            ConnectorToolDef(json: $0, connectorId: id)
+        }
+        let enabled = json["enabled"]?.bool ?? true
+        let fallbackStatus = enabled ? "connected" : "disconnected"
+        self.init(
+            id: id,
+            catalogId: json["catalogId"]?.text ?? json["catalog_id"]?.text,
+            name: json["name"]?.text ?? id,
+            kind: json["kind"]?.text ?? "mcp-http",
+            category: ConnectorCategory.from(json["category"]?.string),
+            enabled: enabled,
+            url: json["url"]?.text,
+            command: json["command"]?.text,
+            args: json["args"]?.array?.compactMap(\.string) ?? [],
+            customInstructions: json["customInstructions"]?.text,
+            disabledTools: json["disabledTools"]?.array?.compactMap(\.string) ?? [],
+            accounts: accountsArr,
+            activeAccountId: json["activeAccountId"]?.text,
+            status: json["status"]?.text ?? fallbackStatus,
+            lastCheckedAtMs: json["lastCheckedAtMs"]?.double ?? json["last_checked_at_ms"]?.double,
+            error: json["error"]?.text ?? json["last_error"]?.text,
+            tools: toolsArr
+        )
+    }
+}
+
+public enum ToolPermissionLevel: String, CaseIterable, Identifiable, Sendable, Codable {
+    case allow
+    case ask
+    case deny
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .allow: return L10n.t("始终允许", "Allow")
+        case .ask: return L10n.t("每次询问", "Ask")
+        case .deny: return L10n.t("拒绝", "Deny")
+        }
+    }
+
+    public static func from(_ raw: String?) -> ToolPermissionLevel {
+        guard let raw else { return .ask }
+        return ToolPermissionLevel(rawValue: raw.lowercased()) ?? .ask
+    }
+}
+
+public struct BotToolPermissions: Sendable, Hashable, Codable {
+    public var agentId: String
+    public var defaultLevel: ToolPermissionLevel
+    public var tools: [String: ToolPermissionLevel]
+    public var connectors: [String: ToolPermissionLevel]
+    public var updatedAtMs: Double?
+
+    public init(
+        agentId: String,
+        defaultLevel: ToolPermissionLevel = .ask,
+        tools: [String: ToolPermissionLevel] = [:],
+        connectors: [String: ToolPermissionLevel] = [:],
+        updatedAtMs: Double? = nil
+    ) {
+        self.agentId = agentId
+        self.defaultLevel = defaultLevel
+        self.tools = tools
+        self.connectors = connectors
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init(json: JSONValue, fallbackAgentId: String) {
+        var toolMap: [String: ToolPermissionLevel] = [:]
+        if let obj = json["tools"]?.object {
+            for (k, v) in obj {
+                toolMap[k] = ToolPermissionLevel.from(v.string)
+            }
+        }
+        var connMap: [String: ToolPermissionLevel] = [:]
+        if let obj = json["connectors"]?.object {
+            for (k, v) in obj {
+                connMap[k] = ToolPermissionLevel.from(v.string)
+            }
+        }
+        self.init(
+            agentId: json["agentId"]?.text ?? fallbackAgentId,
+            defaultLevel: ToolPermissionLevel.from(json["defaultLevel"]?.string),
+            tools: toolMap,
+            connectors: connMap,
+            updatedAtMs: json["updatedAtMs"]?.double
+        )
+    }
+
+    public func toJSON() -> JSONValue {
+        .object([
+            "agentId": .string(agentId),
+            "defaultLevel": .string(defaultLevel.rawValue),
+            "tools": .object(tools.mapValues { .string($0.rawValue) }),
+            "connectors": .object(connectors.mapValues { .string($0.rawValue) }),
+        ])
+    }
+}
+
+public struct ConnectorHealthResult: Sendable, Hashable, Codable {
+    public var connectorId: String
+    public var ok: Bool
+    public var status: String
+    public var latencyMs: Double?
+    public var toolCount: Int?
+    public var oauthValid: Bool?
+    public var checkedAtMs: Double
+    public var message: String?
+    public var error: String?
+
+    public init(
+        connectorId: String,
+        ok: Bool,
+        status: String,
+        latencyMs: Double? = nil,
+        toolCount: Int? = nil,
+        oauthValid: Bool? = nil,
+        checkedAtMs: Double = Date().timeIntervalSince1970 * 1000,
+        message: String? = nil,
+        error: String? = nil
+    ) {
+        self.connectorId = connectorId
+        self.ok = ok
+        self.status = status
+        self.latencyMs = latencyMs
+        self.toolCount = toolCount
+        self.oauthValid = oauthValid
+        self.checkedAtMs = checkedAtMs
+        self.message = message
+        self.error = error
+    }
+
+    public init(json: JSONValue, fallbackId: String = "") {
+        let okVal = json["ok"]?.bool ?? false
+        self.init(
+            connectorId: json["connectorId"]?.text ?? fallbackId,
+            ok: okVal,
+            status: json["status"]?.text ?? (okVal ? "healthy" : "error"),
+            latencyMs: json["latencyMs"]?.double,
+            toolCount: json["toolCount"]?.int,
+            oauthValid: json["oauthValid"]?.bool,
+            checkedAtMs: json["checkedAtMs"]?.double ?? Date().timeIntervalSince1970 * 1000,
+            message: json["message"]?.text,
+            error: json["error"]?.text
+        )
+    }
+}
+
+public struct CuaPermissionStatus: Sendable, Hashable, Codable {
+    public var accessibility: String
+    public var screenRecording: String
+    public var automation: String?
+    public var platform: String?
+    public var canPrompt: Bool
+
+    public init(
+        accessibility: String = "not-determined",
+        screenRecording: String = "not-determined",
+        automation: String? = nil,
+        platform: String? = nil,
+        canPrompt: Bool = true
+    ) {
+        self.accessibility = accessibility
+        self.screenRecording = screenRecording
+        self.automation = automation
+        self.platform = platform
+        self.canPrompt = canPrompt
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            accessibility: json["accessibility"]?.text ?? "not-determined",
+            screenRecording: json["screenRecording"]?.text ?? "not-determined",
+            automation: json["automation"]?.text,
+            platform: json["platform"]?.text,
+            canPrompt: json["canPrompt"]?.bool ?? true
+        )
+    }
+}
+
+public struct CuaDriverStatus: Sendable, Hashable, Codable {
+    public var available: Bool
+    public var running: Bool
+    public var version: String?
+    public var platform: String
+    public var machineId: String?
+    public var capabilities: [String]
+    public var error: String?
+
+    public init(
+        available: Bool = true,
+        running: Bool = true,
+        version: String? = nil,
+        platform: String = "darwin",
+        machineId: String? = nil,
+        capabilities: [String] = ["cua", "screen", "input", "accessibility"],
+        error: String? = nil
+    ) {
+        self.available = available
+        self.running = running
+        self.version = version
+        self.platform = platform
+        self.machineId = machineId
+        self.capabilities = capabilities
+        self.error = error
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            available: json["available"]?.bool ?? false,
+            running: json["running"]?.bool ?? (json["enabled"]?.bool ?? false),
+            version: json["version"]?.text,
+            platform: json["platform"]?.text ?? "darwin",
+            machineId: json["machineId"]?.text,
+            capabilities: json["capabilities"]?.array?.compactMap(\.string) ?? [],
+            error: json["error"]?.text
+        )
+    }
+}
+
+public struct RegisteredDesktopComputer: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var label: String
+    public var hostname: String?
+    public var platform: String
+    public var connected: Bool
+    public var cuaReady: Bool
+    public var capabilities: [String]
+    public var permissions: CuaPermissionStatus?
+    public var localToolPermission: String?
+
+    public init(
+        id: String,
+        label: String,
+        hostname: String? = nil,
+        platform: String = "darwin",
+        connected: Bool = false,
+        cuaReady: Bool = false,
+        capabilities: [String] = [],
+        permissions: CuaPermissionStatus? = nil,
+        localToolPermission: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.hostname = hostname
+        self.platform = platform
+        self.connected = connected
+        self.cuaReady = cuaReady
+        self.capabilities = capabilities
+        self.permissions = permissions
+        self.localToolPermission = localToolPermission
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        let perms = json["permissions"].map { CuaPermissionStatus(json: $0) }
+        let caps = json["capabilities"]?.array?.compactMap(\.string) ?? []
+        let ready = json["cuaReady"]?.bool ?? json["cuaEnabled"]?.bool ?? caps.contains("cua")
+        self.init(
+            id: id,
+            label: json["label"]?.text ?? json["hostname"]?.text ?? id,
+            hostname: json["hostname"]?.text,
+            platform: json["platform"]?.text ?? "darwin",
+            connected: json["connected"]?.bool ?? false,
+            cuaReady: ready,
+            capabilities: caps,
+            permissions: perms,
+            localToolPermission: json["localToolPermission"]?.text
+        )
     }
 }

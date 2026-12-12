@@ -17,7 +17,7 @@ struct SettingsView: View {
     }
 
     enum SettingsPage: String, Hashable {
-        case account, usage, plugins, connectors, computers, migrate, models, suggestions, proactive, notifications, appearance, language, context, library, connection, updates, about
+        case account, usage, plugins, connectors, avatarStyle, computers, migrate, models, suggestions, proactive, notifications, appearance, language, context, library, connection, updates, about
     }
 
     var body: some View {
@@ -75,13 +75,13 @@ struct SettingsView: View {
 
                             // 2. Connect apps & Connectors
                             RokBotCardGroup {
-                                Button { path.append(.plugins) } label: {
+                                Button { path.append(.connectors) } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(L10n.t("连接应用", "Connect apps"))
                                                 .font(.system(size: RokBotType.navRowSize))
                                                 .foregroundStyle(p.textPrimary)
-                                            Text(L10n.t("搜索插件", "Search plugins"))
+                                            Text(L10n.t("MCP 连接器、OAuth 与 CUA 图形驱动", "MCP Connectors, OAuth & Desktop CUA"))
                                                 .font(.system(size: 13))
                                                 .foregroundStyle(p.textSecondary)
                                         }
@@ -92,13 +92,14 @@ struct SettingsView: View {
                                     .frame(minHeight: 58)
                                 }
                                 .buttonStyle(.plain)
-                                .id("plugins")
+                                .id("connectors")
 
                                 RokBotDivider()
 
-                                navRow(title: L10n.t("连接器 (MCP)", "Connectors"), icon: "link", palette: p) {
-                                    path.append(.connectors)
+                                navRow(title: L10n.t("插件市场", "Plugins Marketplace"), icon: "puzzlepiece.extension", palette: p) {
+                                    path.append(.plugins)
                                 }
+                                .id("plugins")
                             }
 
                             // 3. Bot
@@ -115,7 +116,7 @@ struct SettingsView: View {
                                             set: { auto in Task { await vm.setAutoTimeZone(auto) } }
                                         ))
                                         .labelsHidden()
-                                        .tint(p.accent)
+                                        .toggleStyle(RokBotToggleStyle())
                                     }
                                     Text(L10n.t("Bot 的电脑跟随本设备时区", "Your Bot's computer follows this device's time zone."))
                                         .font(.system(size: 13))
@@ -204,7 +205,7 @@ struct SettingsView: View {
                                         set: { val in Task { await vm.setAutoReviewEnabled(val) } }
                                     ))
                                     .labelsHidden()
-                                    .tint(p.accent)
+                                    .toggleStyle(RokBotToggleStyle())
                                 }
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: RokBotSize.rowMin)
@@ -236,7 +237,7 @@ struct SettingsView: View {
                                         set: { val in Task { await vm.setNotificationsEnabled(val) } }
                                     ))
                                     .labelsHidden()
-                                    .tint(p.accent)
+                                    .toggleStyle(RokBotToggleStyle())
                                 }
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: RokBotSize.rowMin)
@@ -261,9 +262,36 @@ struct SettingsView: View {
                                 }
                             }
 
-                            // 6. Appearance & Language
+                            // 6. Appearance, Bot Icon Style & Language
                             sectionLabel(L10n.t("外观", "Appearance"), palette: p)
                             RokBotCardGroup {
+                                Button { path.append(.avatarStyle) } label: {
+                                    HStack(spacing: 12) {
+                                        RokBotLivingAvatar(
+                                            style: session.globalAvatarStyle,
+                                            seed: "settings-preview",
+                                            name: "RokBot",
+                                            size: 28,
+                                            isActive: true
+                                        )
+                                        Text(L10n.t("Bot 图标样式", "Bot Icon Style"))
+                                            .font(.system(size: RokBotType.navRowSize))
+                                            .foregroundStyle(p.textPrimary)
+                                        Spacer()
+                                        Text(L10n.isChinese ? session.globalAvatarStyle.nameZh : session.globalAvatarStyle.nameEn)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(p.textSecondary)
+                                        ChevronGlyph()
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: RokBotSize.rowMin)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id("avatar-style")
+
+                                RokBotDivider()
+
                                 navRow(title: L10n.t("外观", "Appearance"), trailing: session.appearance.displayName, palette: p) {
                                     path.append(.appearance)
                                 }
@@ -340,7 +368,8 @@ struct SettingsView: View {
         case .account: AccountSettingsView(vm: vm)
         case .usage: UsageSettingsView(vm: vm)
         case .plugins: PluginsSettingsView(vm: vm)
-        case .connectors: ConnectorsSettingsView(vm: vm)
+        case .connectors: ConnectorsView(session: session, embeddedInNavigation: true)
+        case .avatarStyle: AvatarStyleView(session: session)
         case .computers: ComputersSettingsView(vm: vm, session: session)
         case .library: GlobalLibrarySettingsView(session: session)
         case .context: GlobalContextSettingsView(vm: vm, session: session)
@@ -813,6 +842,7 @@ private struct PluginsSettingsView: View {
                                 }
                             }
                         }
+                        .toggleStyle(RokBotToggleStyle())
                     }
                 }
             }
@@ -902,6 +932,7 @@ private struct ProactiveSettingsView: View {
     var body: some View {
         Form {
             Toggle(L10n.t("启用主动互动", "Enable proactive interaction"), isOn: $enabled)
+                .toggleStyle(RokBotToggleStyle())
                 .onChange(of: enabled) { _, val in
                     Task {
                         _ = try? await session.http.sendJSON("PUT", path: "/local/proactive/settings", body: .object(["enabled": .bool(val)]))

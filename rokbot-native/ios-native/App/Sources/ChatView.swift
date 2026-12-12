@@ -51,11 +51,29 @@ struct ChatView: View {
                 chatHeader(palette: p)
             }
 
-            if vm.isRunning {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .tint(p.blueAccent)
-                    .frame(height: 2)
+            if vm.isRunning || (vm.taskProgressText?.isEmpty == false) {
+                HStack(spacing: 8) {
+                    MiniProgressOrb(size: 16)
+                    Text(vm.taskProgressText ?? L10n.t("正在一点点推进…", "Making steady progress…"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    if vm.isRunning {
+                        ProgressView()
+                            .scaleEffect(0.68)
+                            .tint(p.blueAccent)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(p.bgCard)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             // Transcript
@@ -189,6 +207,14 @@ struct ChatView: View {
                 }
             }
 
+            // Group @Bot mention chips (when chatting in a Group)
+            if let agent, agent.isGroup, !vm.isMultiSelectMode {
+                let members = session.home.memberAvatars(for: agent)
+                if !members.isEmpty {
+                    groupMentionStrip(members: members, palette: p)
+                }
+            }
+
             // Suggestions bar (UX_SPEC §4.3)
             if !vm.isSuggestionsDismissed && vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !vm.suggestions.isEmpty {
                 suggestionsBar(palette: p)
@@ -312,6 +338,8 @@ struct ChatView: View {
                             agent: agent,
                             members: session.home.memberAvatars(for: agent),
                             size: 28,
+                            showRunningDot: vm.isRunning,
+                            globalStyle: session.globalAvatarStyle,
                             http: session.http
                         )
                     }
@@ -323,9 +351,10 @@ struct ChatView: View {
                 .padding(.leading, 6)
                 .padding(.trailing, 14)
                 .frame(height: RokBotSize.circleButton)
-                .background(p.bgCard)
+                .background(p.bgGlass)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
             }
             .buttonStyle(.plain)
 
@@ -421,6 +450,46 @@ struct ChatView: View {
     }
 
     // MARK: - Suggestions & Composer
+
+    // MARK: - Group @Bot Mention Strip & Suggestions
+
+    private func groupMentionStrip(members: [AgentSummary], palette p: RokBotPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(members) { member in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        let token = "@\(member.name) "
+                        if !vm.composerText.contains(token) {
+                            vm.composerText = vm.composerText.isEmpty ? token : "\(vm.composerText) \(token)"
+                        }
+                        composerFocused = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            RokBotLivingAvatar(
+                                style: session.resolvedAvatarStyle(for: member),
+                                seed: member.id,
+                                name: member.name,
+                                size: 18,
+                                isActive: member.isRunning
+                            )
+                            Text("@\(member.name)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(p.bgCard)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.bottom, 4)
+    }
 
     private func suggestionsBar(palette p: RokBotPalette) -> some View {
         HStack(spacing: 8) {
@@ -811,9 +880,10 @@ private struct TranscriptRowView: View {
                     }
                     .onEnded { _ in
                         if dragX >= 64 {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             onQuote()
                         }
-                        withAnimation(.easeOut(duration: RokBotMotion.durBase)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                             dragX = 0
                         }
                         hapticFired = false
@@ -918,10 +988,18 @@ private struct TranscriptRowView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
                     if isGroup && showGroupAuthor, let author = entry.author {
-                        Text(author.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.textSecondary)
-                            .padding(.leading, 4)
+                        HStack(spacing: 5) {
+                            RokBotLivingAvatar(
+                                style: .orb,
+                                seed: author.id,
+                                name: author.name,
+                                size: 18
+                            )
+                            Text(author.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .padding(.leading, 4)
                     }
                     if !entry.attachments.isEmpty {
                         AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)

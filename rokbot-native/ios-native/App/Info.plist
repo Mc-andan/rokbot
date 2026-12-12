@@ -28,8 +28,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>rokbot-local</string>
-				<string>grokbot</string>
-				<string>sand</string>
+				<string>rokbot</string>
 			</array>
 		</dict>
 	</array>

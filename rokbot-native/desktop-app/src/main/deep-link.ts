@@ -1,4 +1,3 @@
-import { parseRokBotConnectUri } from '@rokbot/protocol';
 import type { DesktopDeepLink } from '../shared/desktop-bridge.js';
 
 const LEGACY_ANCHOR_ALIASES: Record<string, string> = {
@@ -29,6 +28,54 @@ function parseQuery(url: URL): Record<string, string> {
   return out;
 }
 
+function parseOptionalBool(raw: string | null): boolean | undefined {
+  if (raw === null) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === '' || v === '1' || v === 'true' || v === 'yes') return true;
+  if (v === '0' || v === 'false' || v === 'no') return false;
+  return undefined;
+}
+
+function parseConnectUrl(parsed: URL): DesktopDeepLink | null {
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+  const isConnectRoute =
+    (host === 'connect' && (path === '' || path === '/')) ||
+    (host === '' && path === '/connect');
+  if (!isConnectRoute) return null;
+
+  const rawTargetUrl = parsed.searchParams.get('url')?.trim();
+  if (!rawTargetUrl) return null;
+
+  let validated: URL;
+  try {
+    validated = new URL(rawTargetUrl);
+  } catch {
+    return null;
+  }
+  if (validated.protocol !== 'http:' && validated.protocol !== 'https:') {
+    return null;
+  }
+
+  const out: Extract<DesktopDeepLink, { kind: 'connect' }> = {
+    kind: 'connect',
+    url: rawTargetUrl,
+  };
+  const username = parsed.searchParams.get('username')?.trim();
+  if (username) out.username = username;
+  const password = parsed.searchParams.get('password');
+  if (password) out.password = password;
+  if (parsed.searchParams.has('auto')) {
+    const auto = parseOptionalBool(parsed.searchParams.get('auto'));
+    if (auto !== undefined) out.auto = auto;
+  }
+  const tab = parsed.searchParams.get('tab')?.trim();
+  if (tab) out.tab = tab;
+  const theme = parsed.searchParams.get('theme')?.trim().toLowerCase();
+  if (theme === 'light' || theme === 'dark') out.theme = theme;
+  return out;
+}
+
 /**
  * Parses `rokbot-local://connect?...`, `rokbot-local://agent/<id>`,
  * `rokbot-local://settings/<anchor>?...`, and legacy `grokbot://` / `sand://` URLs.
@@ -39,11 +86,6 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
   if (!trimmed || trimmed.length > 2048) return null;
   if (/(?:^|[\\/])\.\.(?:[\\/?#]|$)/.test(trimmed) || trimmed.includes('\\')) return null;
 
-  const connect = parseRokBotConnectUri(trimmed);
-  if (connect) {
-    return { kind: 'connect', ...connect };
-  }
-
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -52,6 +94,11 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
   }
 
   const scheme = parsed.protocol.toLowerCase();
+  if (scheme === 'rokbot-local:') {
+    const connect = parseConnectUrl(parsed);
+    if (connect) return connect;
+  }
+
   const host = parsed.hostname.toLowerCase();
   const segments = parsed.pathname
     .split('/')

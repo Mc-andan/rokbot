@@ -4,7 +4,6 @@ import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import { BrowserTransport } from '@/transport/browser-transport';
 import { DESKTOP_BRIDGE_VERSION, type RokBotDesktopBridge } from '@/transport/desktop-bridge';
 import { DesktopTransport } from '@/transport/desktop-transport';
-import { normalizePairingCode } from '@/transport/transport';
 
 describe('local-cache & transport', () => {
   beforeEach(() => {
@@ -77,9 +76,7 @@ describe('local-cache & transport', () => {
     expect(cache.readTranscriptTail('agent-31')).not.toBeNull();
   });
 
-  it('normalizes pairing code and sends x-rokbot-web + credentials in BrowserTransport', async () => {
-    expect(normalizePairingCode(' hn-jd 3d ')).toBe('HNJD3D');
-
+  it('logs in with username/password and sends x-rokbot-web + credentials in BrowserTransport', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -87,7 +84,7 @@ describe('local-cache & transport', () => {
           token: 'A'.repeat(43),
           gatewayUrl: 'http://127.0.0.1:18081',
           notificationUrl: 'http://127.0.0.1:18081/notifications/events',
-          user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin' },
+          user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'member' },
         }),
         { status: 201, headers: { 'content-type': 'application/json' } },
       ),
@@ -96,16 +93,18 @@ describe('local-cache & transport', () => {
     const transport = new BrowserTransport(fetchMock as unknown as typeof fetch);
     const account = await transport.pair({
       gatewayUrl: 'http://127.0.0.1:18081',
-      pairingKey: 'hn-jd 3d',
+      username: 'alice',
+      password: 'secret-password',
     });
 
     expect(account.deviceId).toBe('dev-123');
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe('http://127.0.0.1:18081/connect/pair');
+    expect(url).toBe('http://127.0.0.1:18081/connect/login');
     expect((init as RequestInit).credentials).toBe('include');
     expect(((init as RequestInit).headers as Record<string, string>)['x-rokbot-web']).toBe('1');
     const body = JSON.parse((init as RequestInit).body as string);
-    expect(body.pairingKey).toBe('HNJD3D');
+    expect(body.username).toBe('alice');
+    expect(body.password).toBe('secret-password');
     expect(body.platform).toBe('web');
   });
 

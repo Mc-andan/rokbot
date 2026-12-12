@@ -26,9 +26,8 @@ export interface DesktopAccount {
 
 export interface DesktopPairRequest {
   gatewayUrl: string;
-  pairingKey?: string;
-  password?: string;
   username?: string;
+  password: string;
   deviceName?: string;
 }
 
@@ -73,8 +72,8 @@ export type DesktopDeepLink =
   | {
       kind: 'connect';
       url: string;
-      code?: string;
-      token?: string;
+      username?: string;
+      password?: string;
       auto?: boolean;
       tab?: string;
       theme?: 'light' | 'dark';

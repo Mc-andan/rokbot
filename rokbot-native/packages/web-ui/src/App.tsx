@@ -1,13 +1,12 @@
 import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
-import { parseRokBotConnectUri } from '@rokbot/protocol';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
-import { LoginPage } from '@/components/login/LoginPage';
+import { LoginPage, parseConnectDeepLink } from '@/components/login/LoginPage';
 import { WorkspacePage } from '@/components/workspace/WorkspacePage';
 
 export const App: React.FC = () => {
@@ -27,11 +26,11 @@ export const App: React.FC = () => {
       const p = window.location.pathname;
       const h = window.location.hash;
       const params = new URLSearchParams(window.location.search);
-      const connectUri = params.get('connect') ? parseRokBotConnectUri(params.get('connect')!) : null;
+      const connectUri = params.get('connect') ? parseConnectDeepLink(params.get('connect')!) : null;
       if (connectUri?.theme) {
         setAppearance(connectUri.theme);
       }
-      if (params.get('connect') || (params.get('url') && params.get('code'))) {
+      if (params.get('connect') || params.get('url')) {
         setRoute('login');
         return;
       }
@@ -54,10 +53,14 @@ export const App: React.FC = () => {
       if (link.kind === 'connect') {
         if (link.theme) setAppearance(link.theme);
         setPendingConnectLink(link);
-        if (link.auto && link.code) {
+        if (link.auto && link.password) {
           void useSessionStore
             .getState()
-            .pair({ gatewayUrl: link.url, pairingKey: link.code })
+            .pair({
+              gatewayUrl: link.url,
+              username: link.username || 'admin',
+              password: link.password,
+            })
             .then(async () => {
               setPendingConnectLink(null);
               await Promise.all([

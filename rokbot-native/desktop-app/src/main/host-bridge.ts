@@ -40,10 +40,6 @@ export function normalizeGatewayUrl(raw: string): string {
   return u.origin;
 }
 
-export function normalizePairingKey(raw: string): string {
-  return raw.toUpperCase().replace(/[\s-]+/g, '');
-}
-
 export class HostBridgeError extends Error implements HostRpcError {
   readonly status: number;
   readonly body?: unknown;
@@ -344,10 +340,9 @@ export class HostBridge {
 
   async pair(req: DesktopPairRequest): Promise<DesktopAccount> {
     const gatewayUrl = normalizeGatewayUrl(req.gatewayUrl);
-    const hasKey = typeof req.pairingKey === 'string' && req.pairingKey.trim().length > 0;
     const hasPass = typeof req.password === 'string' && req.password.length > 0;
-    if (hasKey === hasPass) {
-      throw buildRpcError(400, { error: 'Provide either pairingKey or password' }, 'Provide either pairingKey or password');
+    if (!hasPass) {
+      throw buildRpcError(400, { error: 'Provide username and password' }, 'Provide username and password');
     }
 
     const body: Record<string, unknown> = {
@@ -356,18 +351,11 @@ export class HostBridge {
       clientKind: defaultClientKind(this.platform),
       clientDeviceId: this.clientDeviceId,
       bundleId: this.bundleId,
+      password: req.password,
+      ...(req.username?.trim() ? { username: req.username.trim() } : {}),
     };
 
-    if (hasKey) {
-      body.pairingKey = normalizePairingKey(req.pairingKey!);
-    } else {
-      body.password = req.password;
-      if (req.username?.trim()) {
-        body.username = req.username.trim();
-      }
-    }
-
-    const res = await this.fetchImpl(`${gatewayUrl}/connect/pair`, {
+    const res = await this.fetchImpl(`${gatewayUrl}/connect/login`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -378,7 +366,7 @@ export class HostBridge {
 
     const parsed = await res.json().catch(() => null);
     if (!res.ok) {
-      throw buildRpcError(res.status, parsed, `Pairing failed (${res.status})`);
+      throw buildRpcError(res.status, parsed, `Sign in failed (${res.status})`);
     }
 
     const reply = parsed as {
@@ -398,7 +386,7 @@ export class HostBridge {
       token: reply.token,
       label,
       user: reply.user ?? null,
-      adminTrusted: hasPass && (!reply.user || reply.user.role === 'admin'),
+      adminTrusted: !reply.user || reply.user.role === 'admin',
       makeActive: true,
     });
 

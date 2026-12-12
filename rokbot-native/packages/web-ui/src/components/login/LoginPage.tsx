@@ -3,26 +3,73 @@ import {
   Check,
   ChevronDown,
   ClipboardPaste,
+  Eye,
+  EyeOff,
   Globe,
-  KeyRound,
   Laptop,
+  Lock,
   Moon,
-  ShieldCheck,
   Sun,
   Trash2,
+  User,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import type { LogoAnimationState } from '@rokbot/design-tokens';
-import { parseRokBotConnectUri } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import type { AppearanceMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { normalizePairingCode } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+
+export interface ConnectLinkParams {
+  url: string;
+  username?: string;
+  password?: string;
+  auto?: boolean;
+  tab?: string;
+  theme?: 'light' | 'dark';
+}
+
+export function parseConnectDeepLink(rawUri: string): ConnectLinkParams | null {
+  if (typeof rawUri !== 'string') return null;
+  const trimmed = rawUri.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol.toLowerCase() !== 'rokbot-local:') return null;
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+  if (!((host === 'connect' && (path === '' || path === '/')) || (host === '' && path === '/connect'))) {
+    return null;
+  }
+  const targetUrl = parsed.searchParams.get('url')?.trim();
+  if (!targetUrl) return null;
+  try {
+    const u = new URL(targetUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  } catch {
+    return null;
+  }
+  const themeRaw = parsed.searchParams.get('theme')?.trim().toLowerCase();
+  const autoRaw = parsed.searchParams.get('auto')?.trim().toLowerCase();
+  return {
+    url: targetUrl,
+    ...(parsed.searchParams.get('username')?.trim()
+      ? { username: parsed.searchParams.get('username')!.trim() }
+      : {}),
+    ...(parsed.searchParams.get('password') ? { password: parsed.searchParams.get('password')! } : {}),
+    ...(autoRaw === '1' || autoRaw === 'true' ? { auto: true } : {}),
+    ...(parsed.searchParams.get('tab')?.trim() ? { tab: parsed.searchParams.get('tab')!.trim() } : {}),
+    ...(themeRaw === 'light' || themeRaw === 'dark' ? { theme: themeRaw } : {}),
+  };
+}
 
 function defaultHostUrl(): string {
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
@@ -46,44 +93,38 @@ export const LoginPage: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
-  const [authMode, setAuthMode] = useState<'code' | 'password'>('code');
-  const [pairingCode, setPairingCode] = useState('');
-  const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedOpen, setSavedOpen] = useState(true);
-  const [otpFocused, setOtpFocused] = useState(false);
   const [healthState, setHealthState] = useState<{
     status: 'probing' | 'online' | 'offline';
     version?: string;
   }>({ status: 'probing' });
 
-  const otpInputRef = useRef<HTMLInputElement>(null);
-  const autoPairedRef = useRef(false);
+  const autoLoggedInRef = useRef(false);
 
-  const runPairWithCode = useCallback(
-    async (targetUrl: string, rawCode: string) => {
-      const code = normalizePairingCode(rawCode);
-      if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
-        setError(
-          bi(
-            '请输入 6 位有效配对码（不含 I/O/1/0）',
-            'Enter a 6-character pairing code (no I, O, 1, or 0)',
-            lang,
-          ),
-        );
+  const runPasswordLogin = useCallback(
+    async (targetUrl: string, user: string, pass: string) => {
+      if (!pass) {
+        setError(bi('请输入密码', 'Please enter password', lang));
         return;
       }
       setSubmitting(true);
       setError(null);
       try {
-        await pair({ gatewayUrl: targetUrl, pairingKey: code });
+        await pair({
+          gatewayUrl: targetUrl,
+          password: pass,
+          ...(user.trim() ? { username: user.trim() } : {}),
+        });
         setSucceeded(true);
         await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
       } catch (err) {
-        setError(err instanceof Error ? err.message : bi('连接失败', 'Connection failed', lang));
+        setError(err instanceof Error ? err.message : bi('登录失败', 'Sign in failed', lang));
       } finally {
         setSubmitting(false);
       }
@@ -96,30 +137,31 @@ export const LoginPage: React.FC = () => {
     if (!pendingConnectLink) return;
     if (pendingConnectLink.theme) setAppearance(pendingConnectLink.theme);
     setHostUrl(pendingConnectLink.url);
-    if (pendingConnectLink.code) {
-      const clean = normalizePairingCode(pendingConnectLink.code).slice(0, 6);
-      setAuthMode('code');
-      setPairingCode(clean);
-      if (pendingConnectLink.auto && !autoPairedRef.current) {
-        autoPairedRef.current = true;
-        void runPairWithCode(pendingConnectLink.url, clean);
-      }
+    if (pendingConnectLink.username) setUsername(pendingConnectLink.username);
+    if (pendingConnectLink.password) setPassword(pendingConnectLink.password);
+    if (pendingConnectLink.auto && pendingConnectLink.password && !autoLoggedInRef.current) {
+      autoLoggedInRef.current = true;
+      void runPasswordLogin(
+        pendingConnectLink.url,
+        pendingConnectLink.username || 'admin',
+        pendingConnectLink.password,
+      );
     }
     setPendingConnectLink(null);
-  }, [pendingConnectLink, runPairWithCode, setAppearance, setPendingConnectLink]);
+  }, [pendingConnectLink, runPasswordLogin, setAppearance, setPendingConnectLink]);
 
-  // Parse `?connect=` or `?url=...&code=...` on mount + handle desktop deep-link
+  // Parse `?connect=` or `?url=...&username=...` on mount + handle desktop deep-link
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const connectParam = params.get('connect');
     const parsedConnect = connectParam
-      ? parseRokBotConnectUri(connectParam)
+      ? parseConnectDeepLink(connectParam)
       : params.get('url')
         ? {
             url: params.get('url')!,
-            code: params.get('code') ?? undefined,
-            token: params.get('token') ?? undefined,
+            username: params.get('username') ?? undefined,
+            password: params.get('password') ?? undefined,
             auto: params.get('auto') === '1' || params.get('auto') === 'true',
             theme: (params.get('theme') === 'dark' || params.get('theme') === 'light'
               ? params.get('theme')
@@ -130,14 +172,15 @@ export const LoginPage: React.FC = () => {
     if (parsedConnect) {
       if (parsedConnect.theme) setAppearance(parsedConnect.theme);
       setHostUrl(parsedConnect.url);
-      if (parsedConnect.code) {
-        const clean = normalizePairingCode(parsedConnect.code).slice(0, 6);
-        setAuthMode('code');
-        setPairingCode(clean);
-        if (parsedConnect.auto && !autoPairedRef.current) {
-          autoPairedRef.current = true;
-          void runPairWithCode(parsedConnect.url, clean);
-        }
+      if (parsedConnect.username) setUsername(parsedConnect.username);
+      if (parsedConnect.password) setPassword(parsedConnect.password);
+      if (parsedConnect.auto && parsedConnect.password && !autoLoggedInRef.current) {
+        autoLoggedInRef.current = true;
+        void runPasswordLogin(
+          parsedConnect.url,
+          parsedConnect.username || 'admin',
+          parsedConnect.password,
+        );
       }
     }
 
@@ -147,17 +190,14 @@ export const LoginPage: React.FC = () => {
       if (link.kind === 'connect') {
         if (link.theme) setAppearance(link.theme);
         setHostUrl(link.url);
-        if (link.code) {
-          const clean = normalizePairingCode(link.code).slice(0, 6);
-          setAuthMode('code');
-          setPairingCode(clean);
-          if (link.auto) {
-            void runPairWithCode(link.url, clean);
-          }
+        if (link.username) setUsername(link.username);
+        if (link.password) setPassword(link.password);
+        if (link.auto && link.password) {
+          void runPasswordLogin(link.url, link.username || 'admin', link.password);
         }
       }
     });
-  }, [runPairWithCode, setAppearance]);
+  }, [runPasswordLogin, setAppearance]);
 
   // Live `/health` probe on hostUrl change
   useEffect(() => {
@@ -202,13 +242,11 @@ export const LoginPage: React.FC = () => {
       const text = await navigator.clipboard?.readText();
       if (!text?.trim()) return;
       const trimmed = text.trim();
-      const parsed = parseRokBotConnectUri(trimmed);
+      const parsed = parseConnectDeepLink(trimmed);
       if (parsed) {
         setHostUrl(parsed.url);
-        if (parsed.code) {
-          setAuthMode('code');
-          setPairingCode(normalizePairingCode(parsed.code).slice(0, 6));
-        }
+        if (parsed.username) setUsername(parsed.username);
+        if (parsed.password) setPassword(parsed.password);
         if (parsed.theme) setAppearance(parsed.theme);
         pushToast(bi('已识别连接链接', 'Connection link applied', lang), 'success');
       } else {
@@ -216,22 +254,6 @@ export const LoginPage: React.FC = () => {
       }
     } catch {
       pushToast(bi('无法读取剪贴板', 'Clipboard unavailable', lang), 'warning');
-    }
-  };
-
-  const handleOtpChange = (raw: string) => {
-    const normalized = normalizePairingCode(raw).replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    setPairingCode(normalized);
-  };
-
-  const handleOtpKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && pairingCode.length > 0) {
-      // Native input handles deletion cleanly; ensure caret stays at end
-      return;
-    }
-    if (e.key === 'Enter' && pairingCode.length === 6) {
-      e.preventDefault();
-      void runPairWithCode(hostUrl.trim(), pairingCode);
     }
   };
 
@@ -243,30 +265,7 @@ export const LoginPage: React.FC = () => {
       setError(bi('请输入 Host 地址', 'Please enter Host address', lang));
       return;
     }
-
-    if (authMode === 'code') {
-      await runPairWithCode(trimmedHost, pairingCode);
-      return;
-    }
-
-    if (!password) {
-      setError(bi('请输入密码', 'Please enter password', lang));
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await pair({
-        gatewayUrl: trimmedHost,
-        password,
-        ...(username.trim() ? { username: username.trim() } : {}),
-      });
-      setSucceeded(true);
-      await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : bi('登录失败', 'Sign in failed', lang));
-    } finally {
-      setSubmitting(false);
-    }
+    await runPasswordLogin(trimmedHost, username, password);
   };
 
   const handleSwitchSaved = async (accountId: string) => {
@@ -350,12 +349,12 @@ export const LoginPage: React.FC = () => {
             RokBot · {bi('多端工作区', 'Connected Workspace', lang)}
           </p>
           <h1 className="text-[26px] font-bold tracking-tight mt-1">
-            {bi('连接你的 RokBot', 'Connect your RokBot', lang)}
+            {bi('登录你的 RokBot', 'Sign in to RokBot', lang)}
           </h1>
           <p className="text-[13.5px] text-[var(--rok-text-secondary)] mt-1 leading-relaxed max-w-[340px]">
             {bi(
-              '输入 6 位配对码，或使用管理员密码登录工作区。',
-              'Enter a 6-character pairing code or sign in with your password.',
+              '输入 Host 地址与管理员或成员账号密码，进入工作区。',
+              'Enter the Host address and your account credentials to sign in.',
               lang,
             )}
           </p>
@@ -483,142 +482,61 @@ export const LoginPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Auth mode segmented toggle */}
-          <div className="grid grid-cols-2 p-1 rounded-full bg-[var(--rok-bg-surface-2)]">
-            <button
-              type="button"
-              data-testid="login-mode-code"
-              onClick={() => {
-                setAuthMode('code');
-                setError(null);
-              }}
-              className={`h-9 rounded-full text-[13px] font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                authMode === 'code'
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] shadow-sm'
-                  : 'text-[var(--rok-text-secondary)]'
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>{bi('配对码', 'Pairing code', lang)}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="login-mode-password"
-              onClick={() => {
-                setAuthMode('password');
-                setError(null);
-              }}
-              className={`h-9 rounded-full text-[13px] font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                authMode === 'password'
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] shadow-sm'
-                  : 'text-[var(--rok-text-secondary)]'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{bi('管理员密码', 'Password', lang)}</span>
-            </button>
-          </div>
-
-          {authMode === 'code' ? (
+          {/* Username + Password inputs */}
+          <div className="space-y-3">
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="rok-code-input"
-                  className="text-[12.5px] font-semibold text-[var(--rok-text-secondary)]"
-                >
-                  {bi('6 位配对码', '6-character pairing code', lang)}
-                </label>
-                <span className="text-[11px] text-[var(--rok-text-muted)] font-mono">
-                  {pairingCode.length}/6
-                </span>
-              </div>
-
-              {/* 6-cell interactive OTP pairing input backed by unified accessible input */}
-              <div
-                className="relative"
-                onClick={() => otpInputRef.current?.focus()}
+              <label
+                htmlFor="rok-username-input"
+                className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
               >
-                <div className="grid grid-cols-6 gap-2">
-                  {Array.from({ length: 6 }, (_, idx) => {
-                    const ch = pairingCode[idx] ?? '';
-                    const isActive =
-                      otpFocused &&
-                      (idx === pairingCode.length || (pairingCode.length === 6 && idx === 5));
-                    return (
-                      <div
-                        key={idx}
-                        data-testid={`login-otp-cell-${idx}`}
-                        className={`h-12 rounded-[14px] flex items-center justify-center text-[20px] font-mono font-bold tracking-wider transition border ${
-                          isActive
-                            ? 'border-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-blue-accent)]/25 bg-[var(--rok-bg-card)]'
-                            : ch
-                              ? 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
-                              : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]'
-                        }`}
-                      >
-                        {ch || (
-                          <span className="text-[var(--rok-text-muted)]/35 text-sm">·</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                <input
-                  ref={otpInputRef}
-                  id="rok-code-input"
-                  data-testid="login-code-input"
-                  type="text"
-                  inputMode="text"
-                  autoCapitalize="characters"
-                  autoComplete="one-time-code"
-                  value={pairingCode}
-                  onFocus={() => setOtpFocused(true)}
-                  onBlur={() => setOtpFocused(false)}
-                  onChange={(e) => handleOtpChange(e.target.value)}
-                  onKeyDown={handleOtpKeyDown}
-                  aria-label={bi('6 位配对码', '6-character pairing code', lang)}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-text"
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div>
-                <label
-                  htmlFor="rok-username-input"
-                  className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
-                >
-                  {bi('用户名（管理员留空即可）', 'Username (optional for admin)', lang)}
-                </label>
+                {bi('账号（用户名）', 'Username', lang)}
+              </label>
+              <div className="relative flex items-center">
+                <User className="w-4 h-4 text-[var(--rok-text-muted)] absolute left-3.5 pointer-events-none" />
                 <input
                   id="rok-username-input"
                   data-testid="login-username-input"
                   type="text"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="admin"
-                  className="w-full h-11 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="rok-password-input"
-                  className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
-                >
-                  {bi('密码 / Token', 'Password / Token', lang)}
-                </label>
-                <input
-                  id="rok-password-input"
-                  data-testid="login-password-input"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full h-11 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
                 />
               </div>
             </div>
-          )}
+
+            <div>
+              <label
+                htmlFor="rok-password-input"
+                className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
+              >
+                {bi('密码', 'Password', lang)}
+              </label>
+              <div className="relative flex items-center">
+                <Lock className="w-4 h-4 text-[var(--rok-text-muted)] absolute left-3.5 pointer-events-none" />
+                <input
+                  id="rok-password-input"
+                  data-testid="login-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full h-11 pl-10 pr-11 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                />
+                <button
+                  type="button"
+                  data-testid="login-password-toggle"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? bi('隐藏密码', 'Hide password', lang) : bi('显示密码', 'Show password', lang)}
+                  className="absolute right-2.5 w-8 h-8 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
 
           {error && (
             <div
@@ -636,7 +554,7 @@ export const LoginPage: React.FC = () => {
             disabled={submitting}
             className="w-full h-11 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[15px] font-semibold hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? bi('正在连接…', 'Connecting…', lang) : bi('连接', 'Connect', lang)}
+            {submitting ? bi('正在登录…', 'Signing in…', lang) : bi('登录', 'Sign In', lang)}
           </button>
         </form>
       </div>

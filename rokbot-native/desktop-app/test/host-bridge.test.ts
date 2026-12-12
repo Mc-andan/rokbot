@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 describe('HostBridge', () => {
-  it('normalises pairingKey, pairs, injects Bearer token on rpc/request, and resolves rokbot-host:// assets', async () => {
+  it('logs in with username/password via POST /connect/login, injects Bearer token on rpc/request, and resolves rokbot-host:// assets', async () => {
     const store = await makeStore();
     const calls: Array<{ url: string; init?: RequestInit }> = [];
 
@@ -32,7 +32,7 @@ describe('HostBridge', () => {
       const url = typeof input === 'string' ? input : input.toString();
       calls.push({ url, init });
 
-      if (url.endsWith('/connect/pair')) {
+      if (url.endsWith('/connect/login')) {
         return new Response(
           JSON.stringify({
             deviceId: 'dev-uuid-1',
@@ -66,14 +66,16 @@ describe('HostBridge', () => {
 
     const account = await bridge.pair({
       gatewayUrl: 'http://127.0.0.1:18990/',
-      pairingKey: 'ab-cd 23',
+      username: 'admin',
+      password: 'admin-password',
     });
 
     expect(account.gatewayUrl).toBe('http://127.0.0.1:18990');
-    const pairBody = JSON.parse(String(calls[0]!.init?.body));
-    expect(pairBody.pairingKey).toBe('ABCD23');
-    expect(pairBody.platform).toBe('desktop');
-    expect(pairBody.clientKind).toBe('mac');
+    const loginBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(loginBody.username).toBe('admin');
+    expect(loginBody.password).toBe('admin-password');
+    expect(loginBody.platform).toBe('desktop');
+    expect(loginBody.clientKind).toBe('mac');
 
     const agents = await bridge.rpc<Array<{ id: string }>>('listAgents');
     expect(agents).toEqual([{ id: 'main', name: 'Main' }]);

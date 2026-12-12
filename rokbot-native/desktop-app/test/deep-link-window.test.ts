@@ -23,12 +23,13 @@ describe('deep-link parser', () => {
 
     expect(
       parseDeepLink(
-        'rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&code=HNJD3D&auto=1&tab=connectors&theme=dark',
+        'rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&username=alice&password=secret123&auto=1&tab=connectors&theme=dark',
       ),
     ).toEqual({
       kind: 'connect',
       url: 'http://127.0.0.1:18990',
-      code: 'HNJD3D',
+      username: 'alice',
+      password: 'secret123',
       auto: true,
       tab: 'connectors',
       theme: 'dark',

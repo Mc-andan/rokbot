@@ -66,8 +66,8 @@ interface UiState {
   cuaStatus: CuaDriverSnapshot | null;
   pendingConnectLink: {
     url: string;
-    code?: string;
-    token?: string;
+    username?: string;
+    password?: string;
     auto?: boolean;
     tab?: string;
     theme?: 'light' | 'dark';

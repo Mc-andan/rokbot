@@ -61,6 +61,7 @@ interface SessionState {
 
   initSession: () => Promise<TransportAccount | null>;
   pair: (params: PairParams) => Promise<TransportAccount>;
+  login: (params: PairParams) => Promise<TransportAccount>;
   switchAccount: (id: string) => Promise<void>;
   removeAccount: (id: string) => Promise<void>;
   logout: (revokeOnHost?: boolean) => Promise<void>;
@@ -177,6 +178,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
       navigateUrlForRoute('workspace');
       return account;
     },
+
+    login: async (params) => get().pair(params),
 
     switchAccount: async (id) => {
       const account = await api.transport.switchAccount(id);

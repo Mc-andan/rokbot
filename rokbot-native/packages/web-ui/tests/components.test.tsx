@@ -72,7 +72,7 @@ describe('UI components', () => {
     });
   });
 
-  it('renders LoginPage with theme toggle, mode toggle, and pairing code normalization', async () => {
+  it('renders password-only LoginPage with theme toggle, password visibility, and zero pairing-code UI', async () => {
     const pairSpy = vi.fn().mockResolvedValue({
       id: 'h1',
       gatewayUrl: 'http://127.0.0.1:18081',
@@ -84,14 +84,24 @@ describe('UI components', () => {
 
     render(<LoginPage />);
     expect(screen.getByTestId('login-page')).toBeInTheDocument();
+    expect(screen.queryByTestId('login-code-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-mode-code')).not.toBeInTheDocument();
 
-    const codeInput = screen.getByTestId('login-code-input');
-    await userEvent.type(codeInput, 'hn-jd 3d');
-    expect((codeInput as HTMLInputElement).value).toBe('HNJD3D');
+    const userInput = screen.getByTestId('login-username-input') as HTMLInputElement;
+    const passInput = screen.getByTestId('login-password-input') as HTMLInputElement;
+    expect(passInput.type).toBe('password');
+    await userEvent.click(screen.getByTestId('login-password-toggle'));
+    expect(passInput.type).toBe('text');
 
-    await userEvent.click(screen.getByTestId('login-mode-password'));
-    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
-    expect(screen.getByTestId('login-username-input')).toBeInTheDocument();
+    await userEvent.type(userInput, 'alice');
+    await userEvent.type(passInput, 'secret123');
+    await userEvent.click(screen.getByTestId('login-submit-btn'));
+
+    expect(pairSpy).toHaveBeenCalledWith({
+      gatewayUrl: window.location.origin,
+      username: 'alice',
+      password: 'secret123',
+    });
 
     await userEvent.click(screen.getByTestId('login-theme-btn'));
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');

@@ -29,9 +29,8 @@ export interface TransportAccount {
 
 export interface PairParams {
   gatewayUrl: string;
-  pairingKey?: string;
-  password?: string;
   username?: string;
+  password: string;
   deviceName?: string;
 }
 
@@ -80,10 +79,6 @@ export interface RokBotTransport {
 
   assetUrl(path: string): string;
   saveFile(defaultName: string, data: Uint8Array, mimeType?: string): Promise<string | null>;
-}
-
-export function normalizePairingCode(raw: string): string {
-  return raw.toUpperCase().replace(/[\s-]+/g, '').trim();
 }
 
 export function extractApiError(parsed: unknown, status: number): { message: string; code?: string } {

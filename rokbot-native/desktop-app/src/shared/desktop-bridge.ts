@@ -50,10 +50,8 @@ export interface DesktopAccount {
 export interface DesktopPairRequest {
   /** Host origin typed by the user, e.g. `http://127.0.0.1:18990`. */
   gatewayUrl: string;
-  /** Exactly one of pairingKey / password. Main upper-cases and strips spaces/dashes from pairingKey. */
-  pairingKey?: string;
-  password?: string;
   username?: string;
+  password: string;
   deviceName?: string;
 }
 
@@ -107,8 +105,8 @@ export type DesktopDeepLink =
   | {
       kind: 'connect';
       url: string;
-      code?: string;
-      token?: string;
+      username?: string;
+      password?: string;
       auto?: boolean;
       tab?: string;
       theme?: 'light' | 'dark';
@@ -210,7 +208,7 @@ export interface RokBotDesktopBridge {
   accounts: {
     list(): Promise<DesktopAccount[]>;
     active(): Promise<DesktopAccount | null>;
-    /** POST /connect/pair in main (platform:"desktop", clientKind mac|windows|linux); stores token; becomes active. Rejects with HostRpcError. */
+    /** POST /connect/login in main (platform:"desktop", clientKind mac|windows|linux); stores token; becomes active. Rejects with HostRpcError. */
     pair(req: DesktopPairRequest): Promise<DesktopAccount>;
     switchTo(id: string): Promise<DesktopAccount>;
     /** Forget locally (token wiped). The UI calls /local/device/revoke itself first if the user asked to revoke. */

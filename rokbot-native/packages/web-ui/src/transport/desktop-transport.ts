@@ -3,7 +3,6 @@ import type { HostConnectionState, HostRpcError, RokBotDesktopBridge, Unsub } fr
 import {
   extractApiError,
   fromDesktopAccount,
-  normalizePairingCode,
   TransportError,
   type PairParams,
   type RokBotTransport,
@@ -60,8 +59,7 @@ export class DesktopTransport implements RokBotTransport {
     try {
       const account = await this.bridge.accounts.pair({
         gatewayUrl: params.gatewayUrl.replace(/\/+$/, ''),
-        ...(params.pairingKey ? { pairingKey: normalizePairingCode(params.pairingKey) } : {}),
-        ...(params.password !== undefined ? { password: params.password } : {}),
+        password: params.password,
         ...(params.username ? { username: params.username } : {}),
         ...(params.deviceName ? { deviceName: params.deviceName } : {}),
       });

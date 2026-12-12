@@ -18,7 +18,6 @@ import {
 import type { HostConnectionState, Unsub } from './desktop-bridge';
 import {
   extractApiError,
-  normalizePairingCode,
   TransportError,
   type PairParams,
   type RokBotTransport,
@@ -158,17 +157,11 @@ export class BrowserTransport implements RokBotTransport {
       clientKind: 'web',
       clientDeviceId,
       bundleId: 'dev.rokbot.web',
+      password: params.password,
+      ...(params.username?.trim() ? { username: params.username.trim() } : {}),
     };
-    if (params.pairingKey) {
-      body.pairingKey = normalizePairingCode(params.pairingKey);
-    } else if (params.password !== undefined) {
-      body.password = params.password;
-    }
-    if (params.username?.trim()) {
-      body.username = params.username.trim();
-    }
 
-    const res = await this.fetchImpl(this.resolveUrl('/connect/pair', gatewayUrl), {
+    const res = await this.fetchImpl(this.resolveUrl('/connect/login', gatewayUrl), {
       method: 'POST',
       credentials: 'include',
       headers: {

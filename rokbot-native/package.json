@@ -1,0 +1,17 @@
+{
+  "name": "rokbot-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cleanroom native clients, protocol schemas, and design tokens for RokBot",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=24.22.1",
+    "pnpm": ">=12.16.1"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

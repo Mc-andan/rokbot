@@ -1,0 +1,289 @@
+import { z } from 'zod';
+import { ApiFormatSchema, EffortLevelSchema } from './common.js';
+
+export const ScenarioKeySchema = z.enum([
+  'suggestions',
+  'summarization',
+  'compaction',
+  'memoryExtraction',
+  'memory',
+  'autoReview',
+  'subagent',
+  'automation',
+  'proactive',
+]);
+export type ScenarioKey = z.infer<typeof ScenarioKeySchema>;
+
+export const AdaptiveTierSchema = z.enum(['simple', 'medium', 'complex']);
+export type AdaptiveTier = z.infer<typeof AdaptiveTierSchema>;
+
+export const ModelProviderSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  apiFormat: ApiFormatSchema,
+  baseUrl: z.string().url(),
+  apiKey: z.string().optional(),
+  hasApiKey: z.boolean().optional(),
+});
+export type ModelProvider = z.infer<typeof ModelProviderSchema>;
+
+export const ModelProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+  efforts: z.array(EffortLevelSchema).optional(),
+  effortsMode: z.enum(['auto', 'manual']).optional(),
+  contextWindowTokens: z.number().int().nonnegative().optional(),
+  summaryThresholdTokens: z.number().int().nonnegative().optional(),
+  contextMode: z.enum(['auto', 'manual']).optional(),
+});
+export type ModelProfile = z.infer<typeof ModelProfileSchema>;
+
+export const RouteFallbackSchema = z.object({
+  profileId: z.string().min(1),
+  effort: EffortLevelSchema.default('default'),
+  order: z.number().int().nonnegative().optional(),
+});
+export type RouteFallback = z.infer<typeof RouteFallbackSchema>;
+
+export const ModelRouteSchema = z.object({
+  profileId: z.string().min(1),
+  effort: EffortLevelSchema.default('default'),
+  fallbacks: z.array(RouteFallbackSchema).max(8).default([]),
+});
+export type ModelRoute = z.infer<typeof ModelRouteSchema>;
+
+export const ScenarioRouteSchema = z.object({
+  profileId: z.string().min(1),
+  effort: EffortLevelSchema.default('default'),
+});
+export type ScenarioRoute = z.infer<typeof ScenarioRouteSchema>;
+
+export const AdaptiveRoutingSchema = z.object({
+  enabled: z.boolean(),
+  classifierModel: z.string().min(1),
+  tiers: z
+    .record(
+      AdaptiveTierSchema,
+      z.object({
+        profileId: z.string().min(1),
+        effort: EffortLevelSchema.default('auto'),
+      }),
+    )
+    .nullable(),
+});
+export type AdaptiveRouting = z.infer<typeof AdaptiveRoutingSchema>;
+
+export const ModelRoutingConfigSchema = z.object({
+  version: z.literal(1),
+  providers: z.array(ModelProviderSchema),
+  profiles: z.array(ModelProfileSchema),
+  defaultRoute: ModelRouteSchema.nullable(),
+  botRoutes: z.record(z.string(), ModelRouteSchema).default({}),
+  scenarioRoutes: z.partialRecord(ScenarioKeySchema, ScenarioRouteSchema).default({}),
+  adaptiveRouting: AdaptiveRoutingSchema.optional(),
+  migrateLegacyRouting: z.boolean().optional(),
+});
+export type ModelRoutingConfig = z.infer<typeof ModelRoutingConfigSchema>;
+
+export const ModelReloadStatusSchema = z.object({
+  revision: z.string(),
+  status: z.enum(['applied', 'pending', 'failed']),
+  error: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type ModelReloadStatus = z.infer<typeof ModelReloadStatusSchema>;
+
+export const LocalModelResponseSchema = z.object({
+  ok: z.boolean(),
+  config: ModelRoutingConfigSchema,
+  configured: z.boolean(),
+  needsModel: z.boolean(),
+  routingMigrated: z.boolean().optional(),
+  reload: ModelReloadStatusSchema,
+  canConfigureModel: z.boolean(),
+});
+export type LocalModelResponse = z.infer<typeof LocalModelResponseSchema>;
+
+export const ModelCatalogEntrySchema = z.object({
+  id: z.string().min(1),
+  efforts: z.array(EffortLevelSchema),
+  source: z.enum(['provider', 'reference']).or(z.string()),
+  contextWindowTokens: z.number().int().nonnegative().optional(),
+  summaryThresholdTokens: z.number().int().nonnegative().optional(),
+});
+
+export const ModelCatalogResponseSchema = z.object({
+  ok: z.boolean(),
+  models: z.array(ModelCatalogEntrySchema),
+});
+export type ModelCatalogResponse = z.infer<typeof ModelCatalogResponseSchema>;
+
+export const ModelTestResponseSchema = z.object({
+  ok: z.boolean(),
+  profileId: z.string(),
+  model: z.string(),
+  reply: z.string(),
+  latencyMs: z.number().nonnegative(),
+  message: z.string().optional(),
+});
+export type ModelTestResponse = z.infer<typeof ModelTestResponseSchema>;
+
+// Usage Report
+export const UsageRangeIdSchema = z.enum(['today', '7d', '30d', 'all', 'custom']);
+export type UsageRangeId = z.infer<typeof UsageRangeIdSchema>;
+
+export const UsageDimensionSchema = z.enum([
+  'model',
+  'provider',
+  'profile',
+  'kind',
+  'agent',
+  'user',
+]);
+export type UsageDimension = z.infer<typeof UsageDimensionSchema>;
+
+export const UsageTotalsSchema = z.object({
+  requests: z.number().int().nonnegative(),
+  input: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  cacheWrite: z.number().int().nonnegative(),
+  reasoning: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  cancelled: z.number().int().nonnegative(),
+  statusRecorded: z.number().int().nonnegative(),
+  durationRecorded: z.number().int().nonnegative(),
+  ttftRecorded: z.number().int().nonnegative(),
+  avgDurationMs: z.number().nullable(),
+  p50DurationMs: z.number().nullable(),
+  p95DurationMs: z.number().nullable(),
+  avgTtftMs: z.number().nullable(),
+  p50TtftMs: z.number().nullable(),
+  outputTokensPerSec: z.number().nullable(),
+  totalTokensPerSec: z.number().nullable(),
+  failureRate: z.number().nullable(),
+  cacheHitRate: z.number().nullable(),
+  cost: z.number().nullable(),
+  costRecorded: z.number().int().nonnegative(),
+});
+export type UsageTotals = z.infer<typeof UsageTotalsSchema>;
+
+export const UsageBucketSchema = z.object({
+  start: z.string(),
+  requests: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  input: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  cacheWrite: z.number().int().nonnegative(),
+  reasoning: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  avgDurationMs: z.number().nullable(),
+  p50DurationMs: z.number().nullable(),
+  p95DurationMs: z.number().nullable(),
+  avgTtftMs: z.number().nullable(),
+  p50TtftMs: z.number().nullable(),
+  outputTokensPerSec: z.number().nullable(),
+  totalTokensPerSec: z.number().nullable(),
+  cacheHitRate: z.number().nullable(),
+  cost: z.number().nullable(),
+  models: z.array(z.object({ model: z.string(), total: z.number().int().nonnegative() })),
+});
+export type UsageBucket = z.infer<typeof UsageBucketSchema>;
+
+export const UsageBreakdownItemSchema = UsageTotalsSchema.extend({
+  key: z.string(),
+  label: z.string().nullable(),
+  share: z.number(),
+});
+export type UsageBreakdownItem = z.infer<typeof UsageBreakdownItemSchema>;
+
+export const UsageFilterOptionSchema = z.object({
+  key: z.string(),
+  label: z.string().nullable(),
+  requests: z.number().int().nonnegative(),
+});
+
+export const UsageRequestItemSchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  kind: z.string().nullable(),
+  model: z.string().nullable(),
+  agentId: z.string().nullable(),
+  agent: z.string().nullable(),
+  userId: z.string().nullable(),
+  user: z.string().nullable(),
+  profileId: z.string().nullable(),
+  profile: z.string().nullable(),
+  providerId: z.string().nullable(),
+  provider: z.string().nullable(),
+  effort: z.string().nullable(),
+  input: z.number().int().nonnegative(),
+  cached: z.number().int().nonnegative(),
+  cacheWrite: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  reasoning: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  durationMs: z.number().nullable(),
+  ttftMs: z.number().nullable(),
+  generationMs: z.number().nullable(),
+  cacheHitRate: z.number().nullable(),
+  outputTokensPerSec: z.number().nullable(),
+  totalTokensPerSec: z.number().nullable(),
+  status: z.string().nullable(),
+  error: z.string().nullable(),
+  cost: z.number().nullable(),
+  requestId: z.string().nullable(),
+});
+export type UsageRequestItem = z.infer<typeof UsageRequestItemSchema>;
+
+export const UsageReportResponseSchema = z.object({
+  version: z.literal(2),
+  timeZone: z.string(),
+  generatedAt: z.string(),
+  today: z.string(),
+  range: z.object({
+    id: UsageRangeIdSchema,
+    from: z.string(),
+    to: z.string(),
+    days: z.number().int().positive(),
+    unit: z.enum(['hour', 'day', 'month']),
+  }),
+  previous: z.object({ from: z.string(), to: z.string() }).nullable(),
+  filters: z.record(z.string(), z.string()),
+  priced: z.boolean(),
+  currency: z.string().nullable(),
+  totals: UsageTotalsSchema,
+  previousTotals: UsageTotalsSchema.nullable(),
+  changes: z.record(z.string(), z.number().nullable()).nullable(),
+  series: z.array(z.string()),
+  buckets: z.array(UsageBucketSchema),
+  dimensions: z.record(UsageDimensionSchema, z.array(UsageBreakdownItemSchema)),
+  options: z.record(z.string(), z.array(UsageFilterOptionSchema)),
+  recorded: z.object({
+    rows: z.number().int().nonnegative(),
+    agent: z.number().int().nonnegative(),
+    duration: z.number().int().nonnegative(),
+    status: z.number().int().nonnegative(),
+    profile: z.number().int().nonnegative(),
+  }),
+  requests: z.object({
+    total: z.number().int().nonnegative(),
+    offset: z.number().int().nonnegative(),
+    limit: z.number().int().positive(),
+    items: z.array(UsageRequestItemSchema),
+  }),
+});
+export type UsageReportResponse = z.infer<typeof UsageReportResponseSchema>;
+
+export const UsageSummaryResponseSchema = z.object({
+  total: z.number().int().nonnegative(),
+  input: z.number().int().nonnegative(),
+  output: z.number().int().nonnegative(),
+  period: z.string(),
+  timeZone: z.string(),
+});
+export type UsageSummaryResponse = z.infer<typeof UsageSummaryResponseSchema>;

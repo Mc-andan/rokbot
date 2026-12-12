@@ -1,0 +1,201 @@
+import { z } from 'zod';
+
+export const PendingActionKindSchema = z.enum(['question', 'approval']);
+export type PendingActionKind = z.infer<typeof PendingActionKindSchema>;
+
+export const PendingActionSchema = z.object({
+  kind: PendingActionKindSchema,
+  since: z.number(),
+  entryId: z.string().nullable(),
+});
+export type PendingAction = z.infer<typeof PendingActionSchema>;
+
+export const AttachmentKindCountSchema = z.object({
+  kind: z.string(),
+  count: z.number().int().nonnegative(),
+});
+
+export const LastEntrySchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('text'),
+    text: z.string(),
+  }),
+  z.object({
+    kind: z.literal('attachment'),
+    count: z.number().int().nonnegative(),
+    kinds: z.array(AttachmentKindCountSchema),
+  }),
+]);
+export type LastEntry = z.infer<typeof LastEntrySchema>;
+
+export const AgentAuthorSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  kind: z.string().optional(),
+});
+export type AgentAuthor = z.infer<typeof AgentAuthorSchema>;
+
+export const PushMessageContentSchema = z.object({
+  v: z.literal(1),
+  predecessorMessageId: z.string(),
+  message: z.object({
+    kind: z.literal('send-message'),
+    id: z.string(),
+    message: z.record(z.string(), z.unknown()),
+    author: AgentAuthorSchema.optional(),
+    replyTo: z.string().optional(),
+    batchId: z.string().optional(),
+    timestampMs: z.number().optional(),
+  }),
+});
+export type PushMessageContent = z.infer<typeof PushMessageContentSchema>;
+
+export const AgentSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  title: z.string().default(''),
+  description: z.string().default(''),
+  role: z.string().default('assistant'),
+  avatarDataUrl: z.string().nullable().optional(),
+  avatarUrl: z.string().nullable().optional(),
+  avatarVersion: z.number().nullable().optional(),
+  avatarShape: z.string().optional(),
+  avatarColor: z.string().optional(),
+  createdAt: z.number().optional(),
+  updatedAt: z.number().optional(),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+  isActive: z.boolean().default(false),
+  isRunning: z.boolean().default(false),
+  isComposingMessage: z.boolean().default(false),
+  lastEntry: LastEntrySchema.nullable().default(null),
+  lastMessageId: z.string().nullable().default(null),
+  lastMessagePreview: z.string().nullable().default(null),
+  lastMessagePreviewSource: z.string().nullable().default(null),
+  lastMessageAuthorId: z.string().nullable().default(null),
+  lastMessageAt: z.number().nullable().optional(),
+  pushMessageContent: PushMessageContentSchema.nullable().optional(),
+  newestEntryId: z.string().nullable().default(null),
+  hasUnread: z.boolean().default(false),
+  unreadCount: z.number().int().nonnegative().default(0),
+  lastViewedAt: z.number().default(0),
+  lastActivityAt: z.number().default(0),
+  awaitingUserResponse: z.unknown().nullable().default(null),
+  pendingAction: PendingActionSchema.nullable().optional(),
+  activeProgress: z.record(z.string(), z.unknown()).nullable().optional(),
+  notificationsEnabled: z.boolean().default(false),
+  notifyOnUpdatesEnabled: z.boolean().default(true),
+  isHiddenFromSidebar: z.boolean().default(false),
+  origin: z.string().default('user'),
+  isGroup: z.boolean().default(false),
+  memberIds: z.array(z.string()).default([]),
+}).passthrough();
+export type AgentSummary = z.infer<typeof AgentSummarySchema>;
+
+export const AutoReviewInstructionsSchema = z.object({
+  isEnabled: z.boolean(),
+  allowInstructions: z.array(z.string()),
+  blockInstructions: z.array(z.string()),
+});
+
+export const LocalToolPermissionSchema = z.enum(['always', 'ask', 'never']);
+export type LocalToolPermission = z.infer<typeof LocalToolPermissionSchema>;
+
+export const SidebarSectionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().optional(),
+  title: z.string().optional(),
+  agentIds: z.array(z.string()),
+  collapsed: z.boolean().optional(),
+}).passthrough();
+export type SidebarSection = z.infer<typeof SidebarSectionSchema>;
+
+export const HostSettingsSchema = z.object({
+  notifications: z
+    .object({
+      isEnabled: z.boolean(),
+    })
+    .optional(),
+  selectedTeamId: z.number().int().positive().optional(),
+  mcpCustomInstructionsAccountScope: z.string().optional(),
+  mcpCustomInstructions: z.record(z.string(), z.string()).optional(),
+  mcpCustomInstructionsByServerId: z.record(z.string(), z.string()).optional(),
+  mcpDisabledToolsByServerId: z.record(z.string(), z.array(z.string())).optional(),
+  mcpHeldAccountScopes: z.array(z.string()).optional(),
+  mcpBoxServers: z.array(z.string()).optional(),
+  userTimeZone: z.string().optional(),
+  userTimeZoneOverride: z.union([z.boolean(), z.string()]).optional(),
+  osLocale: z.string().optional(),
+  agentDefaultModel: z.record(z.string(), z.unknown()).optional(),
+  computerUseModel: z.record(z.string(), z.unknown()).optional(),
+  autoReviewInstructions: AutoReviewInstructionsSchema.optional(),
+  localToolPermission: LocalToolPermissionSchema.optional(),
+  webauthnProxyEnabled: z.boolean().optional(),
+  pinnedAgentIds: z.array(z.string()).optional(),
+  sidebarSections: z.array(SidebarSectionSchema).optional(),
+  hasSeenOnboarding: z.boolean().optional(),
+}).passthrough();
+export type HostSettings = z.infer<typeof HostSettingsSchema>;
+
+export const CreateAgentRequestSchema = z.object({
+  name: z.string().trim().min(1),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  avatarShape: z.string().optional(),
+  avatarColor: z.string().optional(),
+  clientNonce: z.string().optional(),
+});
+export type CreateAgentRequest = z.infer<typeof CreateAgentRequestSchema>;
+
+export const CreateGroupRequestSchema = z.object({
+  name: z.string().optional(),
+  description: z.string().optional(),
+  memberAgentIds: z.array(z.string().min(1)).min(1).max(6),
+});
+export type CreateGroupRequest = z.infer<typeof CreateGroupRequestSchema>;
+
+export const SetGroupMembersRequestSchema = z.object({
+  id: z.string().min(1),
+  memberAgentIds: z.array(z.string().min(1)).min(1).max(6),
+  requesterAgentId: z.string().optional(),
+});
+export type SetGroupMembersRequest = z.infer<typeof SetGroupMembersRequestSchema>;
+
+export const UpdateAgentRequestSchema = z.object({
+  id: z.string().min(1),
+  profile: z
+    .object({
+      name: z.string().optional(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+    })
+    .optional(),
+});
+export type UpdateAgentRequest = z.infer<typeof UpdateAgentRequestSchema>;
+
+export const DeleteAgentsRequestSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+});
+export type DeleteAgentsRequest = z.infer<typeof DeleteAgentsRequestSchema>;
+
+export const DeleteAgentsResponseSchema = z.object({
+  ok: z.boolean(),
+  deletedIds: z.array(z.string()),
+}).passthrough();
+export type DeleteAgentsResponse = z.infer<typeof DeleteAgentsResponseSchema>;
+
+export const SearchAgentsResponseSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        agentId: z.string(),
+        entryId: z.string().optional(),
+        snippet: z.string().optional(),
+        timestampMs: z.number().optional(),
+      }).passthrough(),
+    )
+    .optional(),
+  matches: z.array(z.record(z.string(), z.unknown())).optional(),
+  coverage: z.unknown().optional(),
+}).passthrough();
+export type SearchAgentsResponse = z.infer<typeof SearchAgentsResponseSchema>;

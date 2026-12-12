@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1
+
+# --- Stage 1: build static boxd binary (linux/amd64 & linux/arm64) ---
+FROM --platform=$BUILDPLATFORM golang:1.24-bookworm AS builder
+
+ARG TARGETOS=linux
+ARG TARGETARCH
+
+WORKDIR /src
+COPY daemon/go.mod ./
+RUN go mod download || true
+
+COPY daemon/ ./
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/boxd ./cmd/boxd
+
+# --- Stage 2: runtime computer image ---
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    DISPLAY=:1 \
+    BOXD_HOME=/home/box \
+    BOXD_FS_ROOTS=/home/box:/workspace:/tmp \
+    BOXD_GUI=x11 \
+    BOXD_DISPLAY=:1 \
+    BOXD_VNC_TOKEN_FILE=/run/boxd/vnc-tokens \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      jq \
+      procps \
+      supervisor \
+      xvfb \
+      openbox \
+      tigervnc-standalone-server \
+      novnc \
+      websockify \
+      xdotool \
+      scrot \
+      wmctrl \
+      x11-utils \
+      chromium \
+      nodejs \
+      npm \
+      python3 \
+      python3-pip \
+      python3-venv \
+      fonts-liberation \
+      fonts-noto-color-emoji \
+      dbus-x11 \
+    && npm install -g @playwright/mcp \
+    && npm cache clean --force \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -s /bin/bash -u 1000 box \
+    && mkdir -p /workspace /home/box/forks /run/boxd /var/log/supervisor /tmp/.X11-unix \
+    && chmod 1777 /tmp/.X11-unix \
+    && chown -R box:box /home/box /workspace /run/boxd /var/log/supervisor
+
+COPY --from=builder /out/boxd /usr/local/bin/boxd
+COPY docker/supervisord.conf /etc/supervisor/conf.d/boxd.conf
+COPY docker/entrypoint.sh /usr/local/bin/boxd-entrypoint.sh
+RUN chmod +x /usr/local/bin/boxd /usr/local/bin/boxd-entrypoint.sh
+
+EXPOSE 1337 1339 6080 6081 14001 14002 14003 14004 14005 14006 14007 14008
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:1337/health >/dev/null || exit 1
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/boxd-entrypoint.sh"]

@@ -1,0 +1,49 @@
+services:
+  box-native:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: rokbot-box-native
+    environment:
+      BOXD_TOKEN: ${BOXD_TOKEN:-rokbot-native-dev-box-token-0123456789abcdef}
+      BOXD_SCREEN_GEOMETRY: ${BOXD_SCREEN_GEOMETRY:-1280x800}
+      BOXD_FS_ROOTS: /home/box:/workspace:/tmp
+      BOXD_FORK_MAX: ${BOXD_FORK_MAX:-8}
+    ports:
+      - "1337:1337"
+      - "1339:1339"
+      - "6080:6080"
+      - "6081:6081"
+      - "14001-14008:14001-14008"
+    volumes:
+      - box-workspace:/workspace
+      - box-home:/home/box
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  host-native:
+    build:
+      context: ../packages/host-native
+      dockerfile: Dockerfile
+    container_name: rokbot-host-native
+    depends_on:
+      box-native:
+        condition: service_healthy
+    environment:
+      PORT: "18990"
+      ROKBOT_DATA_DIR: /data
+      ROKBOT_DEMO_LLM: ${ROKBOT_DEMO_LLM:-1}
+      ROKBOT_BOX_EXEC_URL: http://box-native:1337
+      ROKBOT_BOX_WINDOW_URL: http://box-native:1339
+      ROKBOT_BOX_NOVNC_URL: http://box-native:6081
+      ROKBOT_BOX_TOKEN: ${BOXD_TOKEN:-rokbot-native-dev-box-token-0123456789abcdef}
+    ports:
+      - "18990:18990"
+    volumes:
+      - host-data:/data
+    restart: unless-stopped
+
+volumes:
+  box-workspace:
+  box-home:
+  host-data:

@@ -54,6 +54,7 @@ public class BotContextActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         Storage.init(this);

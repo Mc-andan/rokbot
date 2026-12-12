@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -355,6 +357,10 @@ fun ChatScreen(
                         showMoreMenu = false
                         NativeActivityLauncher.launchBotContext(context, agentId, agent.name)
                     },
+                    onOpenTaskProgress = {
+                        showMoreMenu = false
+                        NativeActivityLauncher.launchTaskProgress(context, agentId, agent.name)
+                    },
                     onEnterDeleteMode = {
                         showMoreMenu = false
                         isMultiSelect = true
@@ -452,6 +458,7 @@ fun ChatScreen(
                                     }
                                 }
                                 is ChatRowModel.EntryRow -> {
+                                    val isLifted = actionMenuItem?.entryId == row.item.entryId
                                     TranscriptEntryRowWrapper(
                                         item = row.item,
                                         showGroupAuthor = row.showGroupAuthor,
@@ -460,6 +467,7 @@ fun ChatScreen(
                                         repository = repository,
                                         isMultiSelect = isMultiSelect,
                                         isSelected = row.item.entryId in selectedIds,
+                                        isLifted = isLifted,
                                         peekOffsetPx = transcriptPeekOffset.value,
                                         timeZone = timeZone,
                                         edgeExclusionPx = edgeExclusionPx,
@@ -511,6 +519,18 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
+
+                // Animated working pill ("正在一点点推进..." + mini Fluid Orb)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isRunning && !isMultiSelect,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 14.dp, bottom = 10.dp)
+                ) {
+                    WorkingStepPill(
+                        label = agent.activeProgress?.currentStep ?: agent.activeProgress?.title
+                    )
                 }
 
                 // Jump-to-bottom FAB
@@ -785,6 +805,7 @@ private fun ChatTopBar(
     onSearchInChat: () -> Unit,
     onOpenComputer: () -> Unit,
     onOpenContext: () -> Unit,
+    onOpenTaskProgress: () -> Unit,
     onEnterDeleteMode: () -> Unit,
     onStartFresh: () -> Unit,
     onToggleNotify: () -> Unit
@@ -865,6 +886,11 @@ private fun ChatTopBar(
                     onClick = onOpenContext
                 )
                 DropdownMenuItem(
+                    text = { Text(tr("任务进度", "Task progress")) },
+                    leadingIcon = { Icon(Icons.Rounded.ChecklistRtl, contentDescription = null) },
+                    onClick = onOpenTaskProgress
+                )
+                DropdownMenuItem(
                     text = { Text(tr("删除消息", "Delete messages")) },
                     leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
                     onClick = onEnterDeleteMode
@@ -937,6 +963,7 @@ private fun TranscriptEntryRowWrapper(
     repository: ChatRepository,
     isMultiSelect: Boolean,
     isSelected: Boolean,
+    isLifted: Boolean,
     peekOffsetPx: Float,
     timeZone: String?,
     edgeExclusionPx: Float,
@@ -956,10 +983,15 @@ private fun TranscriptEntryRowWrapper(
     val quoteThresholdPx = with(density) { 64.dp.toPx() }
     val quoteMaxPx = with(density) { 96.dp.toPx() }
     var ticked by remember { mutableStateOf(false) }
+    val liftScale by animateFloatAsState(
+        targetValue = if (isLifted) 1.02f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "lift_scale"
+    )
 
     val rowSelectable = item.isDeletable && !item.entryId.startsWith("local-")
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().scale(liftScale)) {
         // Right gutter timestamp revealed during swipe-left peek
         if (peekOffsetPx < -4f && item.timestampMs > 0L) {
             Text(

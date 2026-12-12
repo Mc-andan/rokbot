@@ -128,7 +128,15 @@ class HostApiService(
         return json.decodeFromJsonElement(agentElem)
     }
 
-    suspend fun updateAgent(id: String, name: String? = null, title: String? = null, description: String? = null): AgentSummary {
+    suspend fun updateAgent(
+        id: String,
+        name: String? = null,
+        title: String? = null,
+        description: String? = null,
+        avatarStyle: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null
+    ): AgentSummary {
         return rpc(
             "updateAgent",
             buildJsonObject {
@@ -137,9 +145,40 @@ class HostApiService(
                     if (name != null) put("name", name)
                     if (title != null) put("title", title)
                     if (description != null) put("description", description)
+                    if (avatarStyle != null) put("avatarStyle", avatarStyle)
+                    if (avatarShape != null) put("avatarShape", avatarShape)
+                    if (avatarColor != null) put("avatarColor", avatarColor)
                 }
             }
         )
+    }
+
+    suspend fun patchAgentAppearance(
+        id: String,
+        avatarStyle: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null
+    ): AgentSummary? {
+        val patchBody = buildJsonObject {
+            if (avatarStyle != null) put("avatarStyle", avatarStyle)
+            if (avatarShape != null) put("avatarShape", avatarShape)
+            if (avatarColor != null) put("avatarColor", avatarColor)
+        }
+        return runCatching {
+            val raw = requestRaw("PATCH", "/local/agents/${encodeSegment(id)}", patchBody.toString(), 15L)
+            val elem = json.parseToJsonElement(raw)
+            val target = (elem as? JsonObject)?.get("agent") ?: elem
+            json.decodeFromJsonElement<AgentSummary>(target)
+        }.getOrElse {
+            runCatching {
+                updateAgent(
+                    id = id,
+                    avatarStyle = avatarStyle,
+                    avatarShape = avatarShape,
+                    avatarColor = avatarColor
+                )
+            }.getOrNull()
+        }
     }
 
     suspend fun setAgentAvatarBytes(id: String, pngBase64: String): AgentSummary {
@@ -597,8 +636,127 @@ class HostApiService(
         })
     }
 
+    suspend fun updateAgentAutomation(
+        agentId: String,
+        automationId: String,
+        name: String? = null,
+        cron: String? = null,
+        prompt: String? = null,
+        enabled: Boolean? = null
+    ): AutomationItem {
+        return rpc("updateAgentAutomation", buildJsonObject {
+            put("id", agentId)
+            putJsonObject("automation") {
+                put("id", automationId)
+                if (name != null) put("name", name)
+                if (cron != null) put("cron", cron)
+                if (prompt != null) put("prompt", prompt)
+                if (enabled != null) put("enabled", enabled)
+            }
+        })
+    }
+
+    suspend fun deleteAgentAutomation(agentId: String, automationId: String) {
+        rpcUnit("deleteAgentAutomation", buildJsonObject {
+            put("id", agentId)
+            put("automationId", automationId)
+        })
+    }
+
     suspend fun getAgentWorkflows(agentId: String): List<WorkflowItem> {
         return rpc("getAgentWorkflows", buildJsonObject { put("id", agentId) })
+    }
+
+    suspend fun listAgentSkills(agentId: String): List<SkillItem> {
+        val raw = runCatching { getRaw("/local/skills?agentId=${encodeSegment(agentId)}") }.getOrNull()
+        if (raw != null) {
+            val elem = json.parseToJsonElement(raw)
+            val arr = when (elem) {
+                is JsonArray -> elem
+                is JsonObject -> elem["items"] as? JsonArray ?: elem["skills"] as? JsonArray ?: JsonArray(emptyList())
+                else -> JsonArray(emptyList())
+            }
+            val parsed = arr.mapNotNull { runCatching { json.decodeFromJsonElement<SkillItem>(it) }.getOrNull() }
+            if (parsed.isNotEmpty()) return parsed
+        }
+        val workflows = runCatching { getAgentWorkflows(agentId) }.getOrDefault(emptyList())
+        return workflows.map {
+            SkillItem(
+                id = it.id,
+                name = it.name,
+                description = it.description,
+                publishedByCurrentUser = it.publishedByCurrentUser
+            )
+        }
+    }
+
+    suspend fun updateSkillContent(agentId: String, skillId: String, name: String, content: String): Boolean {
+        val patchOk = runCatching {
+            requestRaw("PUT", "/local/skills/${encodeSegment(skillId)}", buildJsonObject {
+                put("agentId", agentId)
+                put("name", name)
+                put("content", content)
+            }.toString(), 20L)
+        }.isSuccess
+        if (patchOk) return true
+        return runCatching {
+            rpcUnit("createAgentWorkflow", buildJsonObject {
+                put("id", agentId)
+                put("name", name)
+                put("content", content)
+            })
+        }.isSuccess
+    }
+
+    suspend fun getSkillRevisions(skillId: String): List<SkillRevision> {
+        val raw = runCatching { getRaw("/local/skills/${encodeSegment(skillId)}/revisions") }.getOrNull()
+            ?: return emptyList()
+        val elem = json.parseToJsonElement(raw)
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> elem["revisions"] as? JsonArray ?: elem["items"] as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<SkillRevision>(it) }.getOrNull() }
+    }
+
+    suspend fun restoreSkillRevision(skillId: String, revisionId: String): Boolean {
+        return runCatching {
+            postJsonRaw("/local/skills/${encodeSegment(skillId)}/restore", buildJsonObject {
+                put("revisionId", revisionId)
+            })
+        }.isSuccess
+    }
+
+    suspend fun getModelConfigRaw(): JsonObject? {
+        return runCatching { json.parseToJsonElement(getRaw("/local/model")).jsonObject }.getOrNull()
+    }
+
+    suspend fun setBotModelRoute(agentId: String, profileId: String?, effort: String = "default"): Boolean {
+        val rawResp = getModelConfigRaw() ?: return false
+        val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+        val providers = currentCfg["providers"] as? JsonArray ?: return false
+        val profiles = currentCfg["profiles"] as? JsonArray ?: return false
+        val existingBotRoutes = (currentCfg["botRoutes"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+        if (profileId.isNullOrBlank()) {
+            existingBotRoutes.remove(agentId)
+        } else {
+            existingBotRoutes[agentId] = buildJsonObject {
+                put("profileId", profileId)
+                put("effort", effort)
+            }
+        }
+        val nextCfg = buildJsonObject {
+            put("version", currentCfg["version"]?.intVal ?: 1)
+            put("providers", providers)
+            put("profiles", profiles)
+            currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
+            put("botRoutes", JsonObject(existingBotRoutes))
+            currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+        }
+        return runCatching {
+            putJson<JsonElement>("/local/model", nextCfg)
+        }.isSuccess
     }
 
     suspend fun getContextInspection(agentId: String): ContextInspectionResponse {
@@ -684,7 +842,25 @@ class HostApiService(
         })
     }
 
-    // ---- Connectors ----
+    // ---- Probe & Connectors ----
+
+    suspend fun probeHealth(baseUrl: String): Result<HealthResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = baseUrl.trim().trimEnd('/')
+            val req = Request.Builder().url("$clean/health").get().build()
+            okHttpClient.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .build()
+                .newCall(req)
+                .execute()
+                .use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+                    json.decodeFromString<HealthResponse>(bodyStr)
+                }
+        }
+    }
 
     suspend fun listConnectors(): List<ConnectorInfo> = withContext(Dispatchers.IO) {
         val raw = runCatching { getRaw("/local/connectors") }.getOrNull()
@@ -692,12 +868,155 @@ class HostApiService(
             val elem = json.parseToJsonElement(raw)
             val arr = when (elem) {
                 is JsonArray -> elem
-                is JsonObject -> elem["connectors"] as? JsonArray ?: elem["items"] as? JsonArray ?: JsonArray(emptyList())
+                is JsonObject -> elem["connectors"] as? JsonArray
+                    ?: elem["servers"] as? JsonArray
+                    ?: elem["items"] as? JsonArray
+                    ?: JsonArray(emptyList())
                 else -> JsonArray(emptyList())
             }
             return@withContext arr.mapNotNull { runCatching { json.decodeFromJsonElement<ConnectorInfo>(it) }.getOrNull() }
         }
         emptyList()
+    }
+
+    suspend fun listAvailableMcpServers(): List<ConnectorInfo> = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            postJsonRaw("/local/mobile-rpc/GetAvailableMcpServers", JsonObject(emptyMap()))
+        }.getOrNull() ?: runCatching { rpcRaw("getMcpCatalog", JsonObject(emptyMap())) }.getOrNull()
+        if (raw != null) {
+            val elem = json.parseToJsonElement(raw)
+            val arr = (elem as? JsonObject)?.let {
+                it["servers"] as? JsonArray ?: it["connectors"] as? JsonArray ?: it["items"] as? JsonArray
+            } ?: (elem as? JsonArray) ?: JsonArray(emptyList())
+            return@withContext arr.mapNotNull { runCatching { json.decodeFromJsonElement<ConnectorInfo>(it) }.getOrNull() }
+        }
+        emptyList()
+    }
+
+    suspend fun installCustomMcpConnector(
+        name: String,
+        url: String,
+        transport: String = "http",
+        description: String = "",
+        headersJson: String = ""
+    ): Result<ConnectorInfo> = runCatching {
+        val body = buildJsonObject {
+            put("name", name)
+            put("url", url)
+            put("transport", transport)
+            put("kind", transport)
+            if (description.isNotBlank()) put("description", description)
+            if (headersJson.isNotBlank()) put("headers", headersJson)
+        }
+        val raw = runCatching { postJsonRaw("/local/connectors", body) }
+            .getOrElse { rpcRaw("installMcpEntry", body) }
+        val elem = json.parseToJsonElement(raw)
+        val obj = (elem as? JsonObject)?.get("connector") ?: elem
+        runCatching { json.decodeFromJsonElement<ConnectorInfo>(obj) }
+            .getOrDefault(ConnectorInfo(id = name.lowercase(), name = name, url = url, transport = transport, connected = true, installed = true))
+    }
+
+    suspend fun toggleConnectorEnabled(connectorId: String, enabled: Boolean): Boolean {
+        val body = buildJsonObject {
+            put("id", connectorId)
+            put("connectorId", connectorId)
+            put("enabled", enabled)
+        }
+        return runCatching { postJsonRaw("/local/connectors/${encodeSegment(connectorId)}/toggle", body) }.isSuccess ||
+            runCatching { postJsonRaw("/local/mobile-rpc/ToggleMcpServer", body) }.isSuccess
+    }
+
+    suspend fun removeConnector(connectorId: String): Boolean {
+        return runCatching { requestRaw("DELETE", "/local/connectors/${encodeSegment(connectorId)}", null, 20L) }.isSuccess ||
+            runCatching { rpcUnit("removeMcpServer", buildJsonObject { put("id", connectorId) }) }.isSuccess
+    }
+
+    suspend fun testConnectorConnection(connectorId: String, url: String? = null): Result<String> = runCatching {
+        val body = buildJsonObject {
+            put("id", connectorId)
+            put("serverId", connectorId)
+            if (!url.isNullOrBlank()) put("url", url)
+        }
+        val raw = runCatching { postJsonRaw("/local/connectors/${encodeSegment(connectorId)}/test", body) }
+            .getOrElse { postJsonRaw("/local/mobile-rpc/CheckHttpMcpStatus", body) }
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        obj?.get("message")?.str ?: obj?.get("status")?.str ?: "OK"
+    }
+
+    suspend fun listConnectorTools(connectorId: String): List<ConnectorToolItem> {
+        val raw = runCatching {
+            postJsonRaw("/local/mobile-rpc/ListSandMcpTools", buildJsonObject { put("serverId", connectorId) })
+        }.getOrNull() ?: runCatching {
+            rpcRaw("listMcpServerTools", buildJsonObject { put("serverId", connectorId) })
+        }.getOrNull() ?: return emptyList()
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+        val arr = (elem as? JsonObject)?.let { it["tools"] as? JsonArray ?: it["items"] as? JsonArray }
+            ?: (elem as? JsonArray) ?: JsonArray(emptyList())
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ConnectorToolItem>(it) }.getOrNull() }
+    }
+
+    suspend fun setBotConnectorToolPermission(
+        agentId: String,
+        connectorId: String,
+        toolName: String,
+        permission: String
+    ): Boolean {
+        val body = buildJsonObject {
+            put("agentId", agentId)
+            put("serverId", connectorId)
+            put("toolName", toolName)
+            put("permission", permission)
+        }
+        return runCatching { postJsonRaw("/local/mobile-rpc/SetGrokBotMcpToolPermissions", body) }.isSuccess ||
+            runCatching {
+                rpcUnit("toggleMcpToolDisabled", buildJsonObject {
+                    put("serverId", connectorId)
+                    put("toolName", toolName)
+                    put("disabled", permission == "deny")
+                })
+            }.isSuccess
+    }
+
+    suspend fun getCuaDriverStatus(): CuaDriverStatus {
+        val raw = runCatching { getRaw("/local/plugins") }.getOrNull() ?: return CuaDriverStatus()
+        val elem = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return CuaDriverStatus()
+        val machines = elem["machines"] as? JsonArray ?: return CuaDriverStatus()
+        for (m in machines) {
+            val mObj = m as? JsonObject ?: continue
+            val mName = mObj["hostname"]?.str ?: mObj["machineId"]?.str ?: "Desktop"
+            val mConnected = mObj["connected"]?.boolVal ?: false
+            val plugins = mObj["plugins"] as? JsonArray ?: continue
+            for (p in plugins) {
+                val pObj = p as? JsonObject ?: continue
+                val id = pObj["id"]?.str.orEmpty()
+                if (id == "cua" || id == "cua-driver") {
+                    return CuaDriverStatus(
+                        available = true,
+                        installed = true,
+                        enabled = pObj["enabled"]?.boolVal ?: false,
+                        connected = mConnected || (pObj["running"]?.boolVal ?: false),
+                        version = pObj["version"]?.str.orEmpty(),
+                        machineName = mName,
+                        capabilities = listOf("screen", "mouse", "keyboard", "windows"),
+                        permissionMode = "ask"
+                    )
+                }
+            }
+        }
+        return CuaDriverStatus(available = true, installed = false, enabled = false, connected = false)
+    }
+
+    suspend fun toggleCuaDriver(enabled: Boolean): Boolean {
+        return runCatching {
+            postJsonRaw("/local/plugins/marketplace/toggle", buildJsonObject {
+                put("pluginId", "cua-driver")
+                put("enabled", enabled)
+            })
+        }.isSuccess || runCatching {
+            postJsonRaw("/local/plugins/marketplace/install", buildJsonObject {
+                put("pluginId", "cua-driver")
+            })
+        }.isSuccess
     }
 
     // ---- Core HTTP helpers ----

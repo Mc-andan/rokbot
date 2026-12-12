@@ -51,7 +51,7 @@ import java.util.WeakHashMap;
  *       row missed them, or the user picked "official"), never after one missed match.</li>
  * </ul>
  */
-final class RokBotAvatarManager {
+public final class RokBotAvatarManager {
     static final String PREF_KEY = RokBotAvatarStyle.PREF_KEY;
     static final String DEFAULT_STYLE = RokBotAvatarStyle.DEFAULT;
     private static final String TAG = "RokBotAvatar";
@@ -135,11 +135,11 @@ final class RokBotAvatarManager {
     }
 
     /** The style in effect (the one cached source for every Bot icon). */
-    static String getStyle(Context context) {
+    public static String getStyle(Context context) {
         return RokBotAvatarStyle.current(context != null ? new PrefStore(context) : null);
     }
 
-    static void setStyle(Context context, String styleId) {
+    public static void setStyle(Context context, String styleId) {
         if (context == null || !RokBotAvatarStyle.select(new PrefStore(context), styleId)) return;
         for (Runnable listener : LISTENERS.toArray(new Runnable[0])) {
             if (listener != null) {
@@ -212,7 +212,7 @@ final class RokBotAvatarManager {
      * hand every mark back to the official look.
      */
     private static boolean stylesOn(Context context, String style) {
-        return !RokBotAvatarStyle.isOfficial(style) && Storage.hasStoredCredentials(context);
+        return Storage.hasStoredCredentials(context);
     }
 
     private static boolean isDark(Activity activity) {

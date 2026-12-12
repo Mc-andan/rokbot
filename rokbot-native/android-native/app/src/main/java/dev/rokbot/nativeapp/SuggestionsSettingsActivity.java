@@ -19,7 +19,6 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -64,11 +63,11 @@ public class SuggestionsSettingsActivity extends Activity {
     private boolean mSuppressToggleEvents = false;
     private final List<Phrase> mPhrases = new ArrayList<>();
 
-    private Switch mEnabledSwitch;
-    private Switch mAiSwitch;
-    private Switch mCompletionSwitch;
-    private Switch mLearningSwitch;
-    private Switch mLocalCompletionSwitch;
+    private UiChrome.RokBotSwitchView mEnabledSwitch;
+    private UiChrome.RokBotSwitchView mAiSwitch;
+    private UiChrome.RokBotSwitchView mCompletionSwitch;
+    private UiChrome.RokBotSwitchView mLearningSwitch;
+    private UiChrome.RokBotSwitchView mLocalCompletionSwitch;
     private View mAiRow;
     private EditText mAddInput;
     private TextView mAddButton;
@@ -77,6 +76,7 @@ public class SuggestionsSettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         buildUi();
@@ -117,7 +117,7 @@ public class SuggestionsSettingsActivity extends Activity {
         root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "开关", "Switches"), p));
         LinearLayout switchesCard = UiChrome.makeRowGroup(this, p);
 
-        mEnabledSwitch = new Switch(this);
+        mEnabledSwitch = UiChrome.makeRokBotSwitch(this, p);
         mEnabledSwitch.setContentDescription("suggestions_enabled_switch");
         mEnabledSwitch.setChecked(mEnabled);
         mEnabledSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -133,7 +133,7 @@ public class SuggestionsSettingsActivity extends Activity {
 
         switchesCard.addView(UiChrome.makeRowDivider(this, p));
 
-        mAiSwitch = new Switch(this);
+        mAiSwitch = UiChrome.makeRokBotSwitch(this, p);
         mAiSwitch.setContentDescription("suggestions_ai_switch");
         mAiSwitch.setChecked(mAiEnabled);
         mAiSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -151,7 +151,7 @@ public class SuggestionsSettingsActivity extends Activity {
         switchesCard.addView(UiChrome.makeRowDivider(this, p));
 
         // Independent of the suggestions switch: ghost-text completion while typing.
-        mCompletionSwitch = new Switch(this);
+        mCompletionSwitch = UiChrome.makeRokBotSwitch(this, p);
         mCompletionSwitch.setContentDescription("suggestions_completion_switch");
         mCompletionSwitch.setChecked(mCompletionEnabled);
         mCompletionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -169,7 +169,7 @@ public class SuggestionsSettingsActivity extends Activity {
         // Section: habits (learned on the Host from this user's own messages and reactions).
         root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "个性化", "Personalization"), p));
         LinearLayout habitsCard = UiChrome.makeRowGroup(this, p);
-        mLearningSwitch = new Switch(this);
+        mLearningSwitch = UiChrome.makeRokBotSwitch(this, p);
         mLearningSwitch.setContentDescription("suggestions_learning_switch");
         mLearningSwitch.setChecked(mLearningEnabled);
         mLearningSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -184,7 +184,7 @@ public class SuggestionsSettingsActivity extends Activity {
                 mLearningSwitch
         ));
         habitsCard.addView(UiChrome.makeRowDivider(this, p));
-        mLocalCompletionSwitch = new Switch(this);
+        mLocalCompletionSwitch = UiChrome.makeRokBotSwitch(this, p);
         mLocalCompletionSwitch.setContentDescription("suggestions_local_completion_switch");
         mLocalCompletionSwitch.setChecked(mLocalCompletionEnabled);
         mLocalCompletionSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -261,7 +261,7 @@ public class SuggestionsSettingsActivity extends Activity {
         renderPhrases(p);
     }
 
-    private LinearLayout makeSwitchRow(UiChrome.Palette p, String title, String subtitle, Switch sw) {
+    private LinearLayout makeSwitchRow(UiChrome.Palette p, String title, String subtitle, UiChrome.RokBotSwitchView sw) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);

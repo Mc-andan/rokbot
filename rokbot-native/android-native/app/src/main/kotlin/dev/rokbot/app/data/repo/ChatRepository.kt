@@ -6,8 +6,19 @@ import android.provider.OpenableColumns
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
 import dev.rokbot.app.data.remote.*
+import dev.rokbot.design.tokens.BotAvatarStyle
+import dev.rokbot.nativeapp.AppContextHolder
+import dev.rokbot.nativeapp.AppUpdater
+import dev.rokbot.nativeapp.ConnectionHistory
+import dev.rokbot.nativeapp.HostApiClient
+import dev.rokbot.nativeapp.HostProfile
 import dev.rokbot.nativeapp.Localize
+import dev.rokbot.nativeapp.NotificationService
+import dev.rokbot.nativeapp.PushManager
+import dev.rokbot.nativeapp.RokBotAvatarManager
 import dev.rokbot.nativeapp.Storage
+import dev.rokbot.nativeapp.TailcatManager
+import dev.rokbot.nativeapp.UiChrome
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
@@ -37,7 +48,8 @@ data class HomeUiState(
     val appearance: String = "auto",
     val language: String = "auto",
     val selectedSoundResName: String = "ping_1_open_blip",
-    val hapticsEnabled: Boolean = true
+    val hapticsEnabled: Boolean = true,
+    val avatarStyle: String = BotAvatarStyle.defaultStyle.id
 )
 
 data class ChatSessionState(
@@ -100,13 +112,28 @@ class ChatRepository(
         val language = Localize.getPreferredLanguage(context) ?: "auto"
         val sound = Storage.getStringPref(context, "notification_sound_key", "ping_1_open_blip")
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
+        val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         return HomeUiState(
             isPaired = Storage.isPaired(context),
             appearance = appearance,
             language = language,
             selectedSoundResName = sound,
-            hapticsEnabled = haptics
+            hapticsEnabled = haptics,
+            avatarStyle = avatarStyle
         )
+    }
+
+    fun refreshPreferencesFromStorage() {
+        val appearance = Storage.getThemePreference(context) ?: "auto"
+        val language = Localize.getPreferredLanguage(context) ?: "auto"
+        val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
+        _homeState.update {
+            it.copy(
+                appearance = appearance,
+                language = language,
+                avatarStyle = avatarStyle
+            )
+        }
     }
 
     fun refreshHostId(): String {
@@ -146,6 +173,7 @@ class ChatRepository(
             else -> "auto"
         }
         Storage.setThemePreference(context, normalized)
+        UiChrome.setObservedAppearance(context, normalized)
         _homeState.update { it.copy(appearance = normalized) }
     }
 
@@ -155,7 +183,126 @@ class ChatRepository(
             else -> "auto"
         }
         Localize.setPreferredLanguage(context, normalized)
+        Localize.clearObservedLanguage()
         _homeState.update { it.copy(language = normalized) }
+    }
+
+    fun setAvatarStyle(styleId: String) {
+        val resolved = BotAvatarStyle.fromId(styleId)
+        RokBotAvatarManager.setStyle(context, resolved.id)
+        _homeState.update { it.copy(avatarStyle = resolved.id) }
+    }
+
+    suspend fun updateAgentAppearance(
+        agentId: String,
+        avatarStyle: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null
+    ) {
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { a ->
+                    if (a.id == agentId) {
+                        a.copy(
+                            avatarStyle = avatarStyle ?: a.avatarStyle,
+                            avatarShape = avatarShape ?: a.avatarShape,
+                            avatarColor = avatarColor ?: a.avatarColor
+                        )
+                    } else a
+                }
+            )
+        }
+        api.patchAgentAppearance(
+            id = agentId,
+            avatarStyle = avatarStyle,
+            avatarShape = avatarShape,
+            avatarColor = avatarColor
+        )
+        scheduleHomeSnapshotSave()
+    }
+
+    suspend fun pairWithHost(
+        rawHost: String,
+        pairingCode: String = "",
+        username: String = "",
+        password: String = "",
+        useTailcat: Boolean = false,
+        addConnection: Boolean = false
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHost = rawHost.trim()
+            val cleanCode = pairingCode.trim().uppercase()
+            val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost)
+            if (Storage.isPaired(context)) {
+                ConnectionHistory.recordCurrent(context)
+            }
+            val pairCid = ConnectionHistory.chooseClientDeviceIdForPairing(
+                context,
+                cleanHost,
+                tc,
+                username.trim(),
+                addConnection
+            )
+            val res = HostApiClient.pair(
+                context,
+                cleanHost,
+                cleanCode,
+                username.trim(),
+                password,
+                tc,
+                pairCid
+            )
+            if (res.tailcat) {
+                Storage.saveTailcatCredentials(
+                    context,
+                    res.token,
+                    res.canonicalAddress,
+                    res.deviceId,
+                    res.networkIdentity,
+                    res.reportedGatewayUrl
+                )
+            } else {
+                Storage.saveCredentials(
+                    context,
+                    res.token,
+                    res.gatewayUrl,
+                    res.deviceId,
+                    res.reportedGatewayUrl
+                )
+            }
+            Storage.setAccountMeta(
+                context,
+                res.userId,
+                res.username,
+                res.userDisplayName,
+                res.userRole,
+                res.clientDeviceId
+            )
+            ConnectionHistory.recordCurrent(context)
+            NotificationService.sync(context, true)
+            PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), true)
+            HostProfile.clear()
+            HostProfile.refresh(context, true)
+            AppUpdater.onPairingChanged(context)
+            val needsModel = runCatching { api.getLocalStatus().needsModel }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                AppContextHolder.onPairingChanged()
+                onPairingStateChanged()
+            }
+            needsModel
+        }
+    }
+
+    suspend fun unpairCurrentHost() = withContext(Dispatchers.IO) {
+        ConnectionHistory.forgetCurrent(context)
+        TailcatManager.get().clear()
+        Storage.clearCredentials(context)
+        PushManager.getInstance(context).onForegroundChanged(false)
+        NotificationService.sync(context)
+        withContext(Dispatchers.Main) {
+            AppContextHolder.onPairingChanged()
+            onPairingStateChanged()
+        }
     }
 
     fun setSelectedSound(resName: String) {

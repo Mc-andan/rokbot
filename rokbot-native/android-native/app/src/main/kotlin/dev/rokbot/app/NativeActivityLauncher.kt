@@ -72,9 +72,10 @@ object NativeActivityLauncher {
         context.startActivity(intent)
     }
 
-    fun launchTaskProgress(context: Context, agentId: String? = null) {
+    fun launchTaskProgress(context: Context, agentId: String? = null, agentName: String? = null) {
         val intent = Intent(context, TaskProgressActivity::class.java).apply {
-            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
+            if (!agentId.isNullOrBlank()) putExtra(TaskProgressActivity.EXTRA_AGENT_ID, agentId)
+            if (!agentName.isNullOrBlank()) putExtra(TaskProgressActivity.EXTRA_AGENT_NAME, agentName)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

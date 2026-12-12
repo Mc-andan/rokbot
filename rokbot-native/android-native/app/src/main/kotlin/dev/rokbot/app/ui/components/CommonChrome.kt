@@ -1,15 +1,20 @@
 package dev.rokbot.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,6 +22,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -24,7 +31,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -37,11 +48,15 @@ import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.ui.theme.AvatarHelpers
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotPad
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.nativeapp.RokBotAvatarManager
+
+val LocalAvatarStyle = staticCompositionLocalOf { BotAvatarStyle.defaultStyle }
 
 @Composable
 fun CircleIconButton(
@@ -108,8 +123,16 @@ fun AgentAvatar(
     dimmed: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val colors = RokBotPalette
+    val context = LocalContext.current
+    val globalStyle = LocalAvatarStyle.current
+    val resolvedGlobal = remember(globalStyle) {
+        globalStyle
+    }
+    val effectiveStyle = BotAvatarStyle.fromId(
+        agent.avatarStyle?.takeIf { it.isNotBlank() } ?: resolvedGlobal.id.ifBlank { RokBotAvatarManager.getStyle(context) }
+    )
     val alpha = if (dimmed) 0.6f else 1f
+    val isActive = showRunningDot || agent.isRunning || agent.isComposingMessage
 
     Box(modifier = modifier.size(size)) {
         Box(
@@ -121,21 +144,27 @@ fun AgentAvatar(
             if (agent.isGroup && agent.memberIds.isNotEmpty()) {
                 val members = agent.memberIds.take(4).mapNotNull { id -> allAgents.find { it.id == id } }
                 if (members.size >= 2) {
-                    GroupAvatarMosaic(members = members, gatewayUrl = gatewayUrl)
+                    GroupAvatarMosaic(
+                        members = members,
+                        gatewayUrl = gatewayUrl,
+                        fallbackStyle = effectiveStyle
+                    )
                 } else {
-                    SingleAvatarCore(
-                        id = agent.id,
-                        name = agent.name,
+                    BotAvatarLeaf(
+                        agent = agent,
                         avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
-                        size = size
+                        style = effectiveStyle,
+                        size = size,
+                        isActive = isActive
                     )
                 }
             } else {
-                SingleAvatarCore(
-                    id = agent.id,
-                    name = agent.name,
+                BotAvatarLeaf(
+                    agent = agent,
                     avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
-                    size = size
+                    style = effectiveStyle,
+                    size = size,
+                    isActive = isActive
                 )
             }
         }
@@ -148,6 +177,56 @@ fun AgentAvatar(
             )
         }
     }
+}
+
+@Composable
+private fun BotAvatarLeaf(
+    agent: AgentSummary,
+    avatarUrl: String?,
+    style: BotAvatarStyle,
+    size: Dp,
+    isActive: Boolean
+) {
+    val baseColor = remember(agent.id, agent.avatarColor) {
+        parseAgentColor(agent.avatarColor) ?: AvatarHelpers.colorFor(agent.id)
+    }
+    val shapeKey = remember(agent.id, agent.avatarShape) {
+        resolveShapeKey(agent.id, agent.avatarShape)
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        RokBotLivingAvatar(
+            id = agent.id,
+            style = style,
+            shapeKey = shapeKey,
+            baseColor = baseColor,
+            size = size,
+            isActive = isActive,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+private fun parseAgentColor(raw: String?): Color? {
+    val cleaned = raw?.trim().orEmpty()
+    if (!cleaned.startsWith("#")) return null
+    return runCatching { Color(android.graphics.Color.parseColor(cleaned)) }.getOrNull()
+}
+
+private fun resolveShapeKey(id: String, rawShape: String?): String {
+    val clean = rawShape?.trim()?.lowercase().orEmpty()
+    if (clean in setOf("blob", "cloud", "hex", "hexagon", "heart", "star", "square")) {
+        return clean
+    }
+    val shapes = listOf("blob", "cloud", "hex", "heart")
+    return shapes[kotlin.math.abs(id.hashCode()) % shapes.size]
 }
 
 @Composable
@@ -187,7 +266,8 @@ fun SingleAvatarCore(
 @Composable
 private fun GroupAvatarMosaic(
     members: List<AgentSummary>,
-    gatewayUrl: String?
+    gatewayUrl: String?,
+    fallbackStyle: BotAvatarStyle
 ) {
     val colors = RokBotPalette
     Column(
@@ -198,22 +278,54 @@ private fun GroupAvatarMosaic(
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
                 val m = members.getOrNull(0)
-                if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                if (m != null) {
+                    BotAvatarLeaf(
+                        agent = m,
+                        avatarUrl = resolveAvatarUrl(m, gatewayUrl),
+                        style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
+                        size = 22.dp,
+                        isActive = false
+                    )
+                }
             }
             Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
                 val m = members.getOrNull(1)
-                if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                if (m != null) {
+                    BotAvatarLeaf(
+                        agent = m,
+                        avatarUrl = resolveAvatarUrl(m, gatewayUrl),
+                        style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
+                        size = 22.dp,
+                        isActive = false
+                    )
+                }
             }
         }
         if (members.size > 2) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
                     val m = members.getOrNull(2)
-                    if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                    if (m != null) {
+                        BotAvatarLeaf(
+                            agent = m,
+                            avatarUrl = resolveAvatarUrl(m, gatewayUrl),
+                            style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
+                            size = 22.dp,
+                            isActive = false
+                        )
+                    }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(0.5.dp)) {
                     val m = members.getOrNull(3)
-                    if (m != null) SingleAvatarCore(m.id, m.name, resolveAvatarUrl(m, gatewayUrl), 22.dp)
+                    if (m != null) {
+                        BotAvatarLeaf(
+                            agent = m,
+                            avatarUrl = resolveAvatarUrl(m, gatewayUrl),
+                            style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
+                            size = 22.dp,
+                            isActive = false
+                        )
+                    }
                 }
             }
         }
@@ -438,16 +550,70 @@ fun InsetToggleRow(
                 )
             }
         }
-        Switch(
+        RokBotSwitch(
             checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.accentText,
-                checkedTrackColor = colors.accent,
-                uncheckedThumbColor = colors.bgCard,
-                uncheckedTrackColor = colors.bgSurface2,
-                uncheckedBorderColor = colors.border
-            )
+            enabled = enabled,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+fun RokBotSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val colors = RokBotPalette
+    val haptics = LocalHapticFeedback.current
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) colors.switchTrackOn else colors.switchTrackOff,
+        animationSpec = tween(RokBotMotion.durBaseMs),
+        label = "switch_track"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) colors.switchThumbOn else colors.switchThumbOff,
+        animationSpec = tween(RokBotMotion.durBaseMs),
+        label = "switch_thumb"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 25.dp else 3.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "switch_offset"
+    )
+
+    val borderMod = if (!colors.isDark && !checked) {
+        Modifier.border(1.dp, colors.border, CircleShape)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .size(width = 50.dp, height = 28.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(CircleShape)
+            .background(trackColor)
+            .then(borderMod)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCheckedChange(next)
+                }
+            ),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(22.dp)
+                .shadow(elevation = 1.5.dp, shape = CircleShape)
+                .clip(CircleShape)
+                .background(thumbColor)
         )
     }
 }

@@ -1,5 +1,6 @@
 package dev.rokbot.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -16,6 +17,7 @@ import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -24,10 +26,13 @@ import android.util.Base64;
 import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.animation.OvershootInterpolator;
+import android.widget.Checkable;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -60,6 +65,10 @@ public final class UiChrome {
         public final int danger;
         public final int success;
         public final int warning;
+        public final int switchTrackOn;
+        public final int switchThumbOn;
+        public final int switchTrackOff;
+        public final int switchThumbOff;
 
         private Palette(boolean dark) {
             this.dark = dark;
@@ -83,6 +92,10 @@ public final class UiChrome {
                 this.danger = 0xFFF87171;
                 this.success = 0xFF4ADE80;
                 this.warning = 0xFFFBBF24;
+                this.switchTrackOn = 0xFFF5F5F7;
+                this.switchThumbOn = 0xFF141414;
+                this.switchTrackOff = 0xFF2C2C32;
+                this.switchThumbOff = 0xFFA1A1AA;
             } else {
                 this.bgPaper = 0xFFFCFCFC;
                 this.bgCard = 0xFFFFFFFF;
@@ -103,6 +116,10 @@ public final class UiChrome {
                 this.danger = 0xFFDC2626;
                 this.success = 0xFF16A34A;
                 this.warning = 0xFFD97706;
+                this.switchTrackOn = 0xFF141414;
+                this.switchThumbOn = 0xFFFFFFFF;
+                this.switchTrackOff = 0xFFE5E5EA;
+                this.switchThumbOff = 0xFFFFFFFF;
             }
         }
     }
@@ -159,7 +176,7 @@ public final class UiChrome {
         return "light".equals(v) || "dark".equals(v) || "auto".equals(v) ? v : null;
     }
 
-    static void setObservedAppearance(Context context, String mode) {
+    public static void setObservedAppearance(Context context, String mode) {
         if (context == null || mode == null || mode.equals(observedAppearance(context))) return;
         Storage.setStringPref(context, PREF_RN_APPEARANCE, mode);
     }
@@ -177,12 +194,36 @@ public final class UiChrome {
         return sp;
     }
 
+    /**
+     * Call BEFORE super.onCreate(savedInstanceState) in every Activity so the window theme
+     * (light #FCFCFC vs dark #141414) is resolved before the very first frame is drawn.
+     */
+    public static void applyThemeBeforeCreate(Activity activity) {
+        if (activity == null) return;
+        try {
+            boolean dark = isDark(activity);
+            activity.setTheme(dark ? dev.rokbot.app.R.style.Theme_RokBot_Dark : dev.rokbot.app.R.style.Theme_RokBot);
+            Window window = activity.getWindow();
+            if (window != null) {
+                int bg = dark ? 0xFF141414 : 0xFFFCFCFC;
+                window.setBackgroundDrawable(new ColorDrawable(bg));
+                window.getDecorView().setBackgroundColor(bg);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void prepareWindow(Activity activity) {
         if (activity == null) return;
         try {
+            Palette p = palette(activity);
             activity.requestWindowFeature(Window.FEATURE_NO_TITLE);
             if (activity.getActionBar() != null) {
                 activity.getActionBar().hide();
+            }
+            Window window = activity.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(new ColorDrawable(p.bgPaper));
+                window.getDecorView().setBackgroundColor(p.bgPaper);
             }
         } catch (Throwable ignored) {}
     }
@@ -702,5 +743,166 @@ public final class UiChrome {
 
     public static RectF safeRect(float w, float h) {
         return new RectF(0, 0, w, h);
+    }
+
+    /**
+     * Unified RokBot monochrome capsule switch (50x28dp) matching RokBotTokens & Compose RokBotSwitch.
+     */
+    public static RokBotSwitchView makeRokBotSwitch(Context ctx, Palette p) {
+        return new RokBotSwitchView(ctx, p);
+    }
+
+    public static final class RokBotSwitchView extends View implements Checkable {
+        public interface OnCheckedChangeListener {
+            void onCheckedChanged(RokBotSwitchView view, boolean isChecked);
+        }
+
+        private Palette mPalette;
+        private boolean mChecked = false;
+        private float mProgress = 0f;
+        private ValueAnimator mAnimator;
+        private OnCheckedChangeListener mListener;
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF mTrackRect = new RectF();
+
+        public RokBotSwitchView(Context context) {
+            this(context, palette(context));
+        }
+
+        public RokBotSwitchView(Context context, Palette p) {
+            super(context);
+            mPalette = p != null ? p : palette(context);
+            setClickable(true);
+            setFocusable(true);
+            setOnClickListener(v -> {
+                if (!isEnabled()) return;
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                setChecked(!mChecked, true, true);
+            });
+        }
+
+        public void setPalette(Palette p) {
+            if (p != null) {
+                mPalette = p;
+                invalidate();
+            }
+        }
+
+        @Override
+        public boolean isChecked() {
+            return mChecked;
+        }
+
+        @Override
+        public void setChecked(boolean checked) {
+            setChecked(checked, false, false);
+        }
+
+        public void setChecked(boolean checked, boolean animate) {
+            setChecked(checked, animate, false);
+        }
+
+        private void setChecked(boolean checked, boolean animate, boolean notifyListener) {
+            if (mChecked == checked) {
+                if (!animate) mProgress = checked ? 1f : 0f;
+                invalidate();
+                return;
+            }
+            mChecked = checked;
+            if (mAnimator != null) {
+                mAnimator.cancel();
+                mAnimator = null;
+            }
+            float target = checked ? 1f : 0f;
+            if (animate && isAttachedToWindow()) {
+                mAnimator = ValueAnimator.ofFloat(mProgress, target);
+                mAnimator.setDuration(220L);
+                mAnimator.setInterpolator(new OvershootInterpolator(1.05f));
+                mAnimator.addUpdateListener(a -> {
+                    mProgress = (Float) a.getAnimatedValue();
+                    invalidate();
+                });
+                mAnimator.start();
+            } else {
+                mProgress = target;
+                invalidate();
+            }
+            if (notifyListener && mListener != null) {
+                mListener.onCheckedChanged(this, mChecked);
+            }
+        }
+
+        @Override
+        public void toggle() {
+            setChecked(!mChecked, true, true);
+        }
+
+        public void setOnCheckedChangeListener(OnCheckedChangeListener listener) {
+            mListener = listener;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int w = dp(getContext(), 50);
+            int h = dp(getContext(), 28);
+            setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            float t = Math.max(0f, Math.min(1f, mProgress));
+            int trackColor = blendColor(mPalette.switchTrackOff, mPalette.switchTrackOn, t);
+            int thumbColor = blendColor(mPalette.switchThumbOff, mPalette.switchThumbOn, t);
+
+            float alphaMul = isEnabled() ? 1f : 0.45f;
+            float radius = h * 0.5f;
+            mTrackRect.set(0f, 0f, w, h);
+
+            mPaint.setStyle(Paint.Style.FILL);
+            mPaint.setColor(withAlpha(trackColor, alphaMul));
+            canvas.drawRoundRect(mTrackRect, radius, radius, mPaint);
+
+            if (!mPalette.dark && t < 0.5f) {
+                mPaint.setStyle(Paint.Style.STROKE);
+                mPaint.setStrokeWidth(Math.max(1f, dp(getContext(), 1)));
+                mPaint.setColor(withAlpha(mPalette.border, (1f - t * 2f) * alphaMul));
+                float inset = mPaint.getStrokeWidth() * 0.5f;
+                mTrackRect.set(inset, inset, w - inset, h - inset);
+                canvas.drawRoundRect(mTrackRect, radius, radius, mPaint);
+                mPaint.setStyle(Paint.Style.FILL);
+            }
+
+            float pad = dp(getContext(), 3f);
+            float thumbRadius = (h - pad * 2f) * 0.5f;
+            float minCx = pad + thumbRadius;
+            float maxCx = w - pad - thumbRadius;
+            float cx = minCx + (maxCx - minCx) * Math.max(0f, Math.min(1.04f, mProgress));
+            float cy = h * 0.5f;
+
+            // Subtle thumb shadow
+            mPaint.setColor(withAlpha(0x28000000, alphaMul));
+            canvas.drawCircle(cx, cy + dp(getContext(), 0.8f), thumbRadius, mPaint);
+
+            mPaint.setColor(withAlpha(thumbColor, alphaMul));
+            canvas.drawCircle(cx, cy, thumbRadius, mPaint);
+        }
+
+        private static int blendColor(int c0, int c1, float t) {
+            float inv = 1f - t;
+            int a = Math.round(Color.alpha(c0) * inv + Color.alpha(c1) * t);
+            int r = Math.round(Color.red(c0) * inv + Color.red(c1) * t);
+            int g = Math.round(Color.green(c0) * inv + Color.green(c1) * t);
+            int b = Math.round(Color.blue(c0) * inv + Color.blue(c1) * t);
+            return Color.argb(a, r, g, b);
+        }
+
+        private static int withAlpha(int color, float mul) {
+            int a = Math.max(0, Math.min(255, Math.round(Color.alpha(color) * mul)));
+            return (color & 0x00FFFFFF) | (a << 24);
+        }
     }
 }

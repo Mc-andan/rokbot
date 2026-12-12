@@ -14,7 +14,7 @@ import org.json.JSONObject;
  * so a cold start paints it immediately, then it is refreshed when the Host connection comes up,
  * when RN resumes, and after ProfileActivity saves.
  */
-final class HostProfile {
+public final class HostProfile {
     private static final String TAG = "RokBotProfile";
     private static final long REFRESH_THROTTLE_MS = 5000L;
 
@@ -69,13 +69,13 @@ final class HostProfile {
     }
 
     /** Host displayName, or null when no profile is known (callers keep their old fallback). */
-    static String displayName(Context context) {
+    public static String displayName(Context context) {
         JSONObject p = current(context);
         return p != null ? p.optString("displayName", "").trim() : null;
     }
 
     /** Host label for the second line of the account row (iOS RBProfileHostName). */
-    static String hostName(Context context) {
+    public static String hostName(Context context) {
         JSONObject p = current(context);
         if (p == null) return null;
         String v = p.optString("hostName", "").trim();
@@ -133,7 +133,7 @@ final class HostProfile {
     }
 
     /** Forget the in-memory profile (pairing changed); the cache is cleared by Storage itself. */
-    static void clear() {
+    public static void clear() {
         synchronized (LOCK) {
             sScope = null;
             sProfile = null;
@@ -147,7 +147,7 @@ final class HostProfile {
      * Re-fetch {@code /local/profile} in the background. {@code force=false} is throttled so the
      * per-Activity onResume hook does not hammer the Host.
      */
-    static void refresh(Context context, boolean force) {
+    public static void refresh(Context context, boolean force) {
         if (context == null) return;
         final Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         if (!Storage.isPaired(app)) return;

@@ -29,9 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -41,15 +44,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
-import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.m3.markdownColor
-import com.mikepenz.markdown.m3.markdownTypography
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
+import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.ZoomImageView
@@ -118,19 +120,21 @@ fun MessageBubbleView(
                     }
                 }
 
-                val displayContent = if (item.isStreaming) "${item.content} ▍" else item.content
-                if (displayContent.isNotBlank()) {
+                if (item.content.isNotBlank()) {
                     if (item.isUser) {
+                        val userAnnotated = remember(item.content, textColor, colors.blueAccent) {
+                            formatUserMentions(item.content, textColor, colors.blueAccent)
+                        }
                         Text(
-                            text = displayContent,
-                            color = textColor,
+                            text = userAnnotated,
                             fontSize = 16.sp,
                             lineHeight = 22.sp
                         )
                     } else {
-                        AssistantMarkdownContent(
-                            content = displayContent,
-                            textColor = textColor
+                        RokBotMarkdown(
+                            content = item.content,
+                            textColor = textColor,
+                            isStreaming = item.isStreaming
                         )
                     }
                 }
@@ -176,126 +180,73 @@ fun MessageBubbleView(
     }
 }
 
-@Composable
-private fun AssistantMarkdownContent(
-    content: String,
-    textColor: Color
-) {
-    val colors = RokBotPalette
-    val context = LocalContext.current
-    val segments = remember(content) { splitCodeBlocks(content) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (seg in segments) {
-            if (seg.isCode) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.bgSurface2,
-                    border = BorderStroke(RokBotSize.border, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = seg.lang.ifBlank { "code" },
-                                color = colors.textMuted,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    copyToClipboard(context, seg.text)
-                                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy code",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                        HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp)
-                        ) {
-                            Text(
-                                text = seg.text,
-                                color = colors.textPrimary,
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
-            } else if (seg.text.isNotBlank()) {
-                val hasTable = seg.text.contains("\n|") && seg.text.contains("|---")
-                val mdContent = @Composable {
-                    Markdown(
-                        content = seg.text,
-                        colors = markdownColor(
-                            text = textColor,
-                            codeBackground = colors.bgSurface2,
-                            inlineCodeBackground = colors.bgSurface2,
-                            dividerColor = colors.border
-                        ),
-                        typography = markdownTypography(
-                            paragraph = LocalTextStyle.current.copy(
-                                color = textColor,
-                                fontSize = 15.5.sp,
-                                lineHeight = 22.sp
-                            )
-                        )
-                    )
-                }
-                if (hasTable) {
-                    Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        Box(modifier = Modifier.widthIn(min = 280.dp, max = 900.dp)) {
-                            mdContent()
-                        }
-                    }
-                } else {
-                    mdContent()
-                }
+private fun formatUserMentions(
+    raw: String,
+    textColor: Color,
+    mentionTint: Color
+) = buildAnnotatedString {
+    val regex = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
+    var last = 0
+    for (m in regex.findAll(raw)) {
+        if (m.range.first > last) {
+            withStyle(SpanStyle(color = textColor)) {
+                append(raw.substring(last, m.range.first))
             }
+        }
+        withStyle(
+            SpanStyle(
+                color = if (textColor == Color.White) Color(0xFF93C5FD) else mentionTint,
+                fontWeight = FontWeight.SemiBold,
+                background = Color.White.copy(alpha = 0.12f)
+            )
+        ) {
+            append(" ${m.value} ")
+        }
+        last = m.range.last + 1
+    }
+    if (last < raw.length) {
+        withStyle(SpanStyle(color = textColor)) {
+            append(raw.substring(last))
         }
     }
 }
 
-private data class MarkdownSegment(
-    val isCode: Boolean,
-    val lang: String,
-    val text: String
-)
-
-private fun splitCodeBlocks(md: String): List<MarkdownSegment> {
-    val result = mutableListOf<MarkdownSegment>()
-    val regex = Regex("```([A-Za-z0-9_+.-]*)\\n([\\s\\S]*?)```")
-    var last = 0
-    for (m in regex.findAll(md)) {
-        if (m.range.first > last) {
-            result.add(MarkdownSegment(false, "", md.substring(last, m.range.first)))
+@Composable
+fun WorkingStepPill(
+    label: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    Surface(
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RokBotLivingAvatar(
+                id = "working_mini_orb",
+                style = BotAvatarStyle.orb,
+                shapeKey = "blob",
+                baseColor = colors.blueAccent,
+                size = 20.dp,
+                isActive = true
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = label?.takeIf { it.isNotBlank() } ?: tr("正在一点点推进…", "Working step by step…"),
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        result.add(MarkdownSegment(true, m.groupValues[1], m.groupValues[2].trimEnd('\n')))
-        last = m.range.last + 1
     }
-    if (last < md.length) {
-        result.add(MarkdownSegment(false, "", md.substring(last)))
-    }
-    if (result.isEmpty()) result.add(MarkdownSegment(false, "", md))
-    return result
 }
 
 @Composable
@@ -748,6 +699,7 @@ fun ApprovalCardView(
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         if (effectiveStatus != "pending") {
@@ -818,14 +770,15 @@ fun ApprovalCardView(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.bgSurface2,
+                        border = BorderStroke(RokBotSize.border, colors.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = item.detail,
-                            color = colors.blueAccent,
+                            color = colors.codeCommand,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(12.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
                 }
@@ -883,6 +836,7 @@ fun FormCardView(
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         if (item.resolved) {

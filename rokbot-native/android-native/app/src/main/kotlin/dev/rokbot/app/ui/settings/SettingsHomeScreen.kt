@@ -1,9 +1,11 @@
 package dev.rokbot.app.ui.settings
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -19,8 +21,11 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.BotAvatarStyle
+import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
@@ -38,14 +43,19 @@ fun SettingsHomeScreen(
     initialAnchor: String? = null,
     onClose: () -> Unit,
     onOpenSubpage: (SettingsSubpageRoute) -> Unit,
+    onOpenConnectors: () -> Unit,
+    onOpenAvatarStyle: () -> Unit,
+    onOpenPairing: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var notifFreq by remember { mutableStateOf("every-reply") }
+    var showNotifFreqSheet by remember { mutableStateOf(false) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var highlightedSection by remember(initialAnchor) { mutableStateOf(initialAnchor?.lowercase()) }
@@ -94,7 +104,10 @@ fun SettingsHomeScreen(
             // 1. Account & Usage
             InsetGroup(highlighted = highlightedSection == "account" || highlightedSection == "usage") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { NativeActivityLauncher.launchProfile(context) }
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
@@ -120,9 +133,7 @@ fun SettingsHomeScreen(
                             fontSize = 13.sp
                         )
                     }
-                    IconButton(onClick = { NativeActivityLauncher.launchProfile(context) }) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textMuted)
-                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textMuted)
                 }
                 InsetDivider()
                 InsetNavRow(
@@ -132,26 +143,27 @@ fun SettingsHomeScreen(
                 )
             }
 
-            // 2. Connect apps & Connectors
-            SectionLabel(tr("应用与连接器", "Integrations"))
-            InsetGroup(highlighted = highlightedSection == "plugins") {
+            // 2. Connect apps, Plugins Marketplace & Coding Workbench
+            SectionLabel(tr("应用与插件", "Integrations"))
+            InsetGroup(highlighted = highlightedSection == "plugins" || highlightedSection == "connectors") {
                 InsetNavRow(
                     title = tr("连接应用", "Connect apps"),
-                    subtitle = tr("搜索插件", "Search plugins"),
+                    subtitle = tr("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
+                    leadingIcon = Icons.Rounded.Hub,
+                    onClick = onOpenConnectors
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("插件市场", "Plugins Marketplace"),
+                    subtitle = tr("浏览、安装与管理本地插件", "Browse and manage plugins"),
                     leadingIcon = Icons.Rounded.Extension,
                     onClick = { NativeActivityLauncher.launchPlugins(context) }
                 )
                 InsetDivider()
                 InsetNavRow(
-                    title = tr("工作台", "Coding workbench"),
+                    title = tr("编程工作台", "Coding workbench"),
                     leadingIcon = Icons.Rounded.Code,
                     onClick = { NativeActivityLauncher.launchPluginWorkbench(context) }
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("连接器 (MCP)", "Connectors"),
-                    leadingIcon = Icons.Rounded.Hub,
-                    onClick = { onOpenSubpage(SettingsSubpageRoute.CONNECTORS) }
                 )
             }
 
@@ -263,17 +275,15 @@ fun SettingsHomeScreen(
                     }
                 )
                 InsetDivider()
-                val nextFreq = if (notifFreq == "every-reply") "task-complete" else "every-reply"
                 InsetNavRow(
                     title = tr("通知频率", "Frequency"),
-                    trailingText = if (notifFreq == "every-reply") tr("每条回复", "Every reply") else tr("仅任务完成", "Task complete only"),
+                    trailingText = when (notifFreq) {
+                        "task-complete" -> tr("仅任务完成", "Task complete only")
+                        "attention-only" -> tr("仅需处理", "Needs attention only")
+                        else -> tr("每条回复", "Every reply")
+                    },
                     leadingIcon = Icons.Rounded.FilterList,
-                    onClick = {
-                        scope.launch {
-                            runCatching { repository.api.updateNotificationSettings(nextFreq) }
-                                .onSuccess { notifFreq = it.frequency }
-                        }
-                    }
+                    onClick = { showNotifFreqSheet = true }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -322,10 +332,12 @@ fun SettingsHomeScreen(
                     onClick = { onOpenSubpage(SettingsSubpageRoute.HAPTICS) }
                 )
                 InsetDivider()
+                val curAvatarStyle = BotAvatarStyle.fromId(state.avatarStyle)
                 InsetNavRow(
-                    title = tr("头像风格", "Avatar style"),
+                    title = tr("Bot 图标样式", "Bot Icon Style"),
+                    trailingText = if (isZh) curAvatarStyle.nameZh else curAvatarStyle.nameEn,
                     leadingIcon = Icons.Rounded.Style,
-                    onClick = { NativeActivityLauncher.launchAvatarStyle(context) }
+                    onClick = onOpenAvatarStyle
                 )
             }
 
@@ -336,7 +348,7 @@ fun SettingsHomeScreen(
                     title = tr("连接", "Connection"),
                     subtitle = listOfNotNull(gatewayUrl, state.routeLabel).joinToString(" · "),
                     leadingIcon = Icons.Rounded.Link,
-                    onClick = { NativeActivityLauncher.launchPairing(context, fromModal = true) }
+                    onClick = onOpenPairing
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -369,6 +381,48 @@ fun SettingsHomeScreen(
             }
 
             Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (showNotifFreqSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotifFreqSheet = false },
+            containerColor = colors.bgHeader,
+            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(
+                    text = tr("通知频率", "Notification Frequency"),
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                InsetGroup {
+                    val options = listOf(
+                        Triple("every-reply", tr("每条回复", "Every reply"), tr("Bot 每次回复都提醒", "Notify on every Bot reply")),
+                        Triple("task-complete", tr("仅任务完成", "Task complete only"), tr("仅在长任务或回合完成时提醒", "Notify only when a task completes")),
+                        Triple("attention-only", tr("仅需处理", "Needs attention only"), tr("仅在需要你审批或回答时提醒", "Notify only for approvals or questions"))
+                    )
+                    options.forEachIndexed { idx, (key, label, sub) ->
+                        if (idx > 0) InsetDivider()
+                        InsetNavRow(
+                            title = label,
+                            subtitle = sub,
+                            trailingIcon = if (notifFreq == key) Icons.Rounded.Check else null,
+                            onClick = {
+                                showNotifFreqSheet = false
+                                notifFreq = key
+                                scope.launch {
+                                    runCatching { repository.api.updateNotificationSettings(key) }
+                                        .onSuccess { notifFreq = it.frequency }
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 

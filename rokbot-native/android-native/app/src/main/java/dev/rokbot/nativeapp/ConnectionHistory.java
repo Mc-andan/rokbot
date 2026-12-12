@@ -271,7 +271,7 @@ public final class ConnectionHistory {
         return freshIdGenerator.get();
     }
 
-    static String chooseClientDeviceIdForPairing(
+    public static String chooseClientDeviceIdForPairing(
             Context context, String rawAddress, boolean isTailcat, String username, boolean keepPrevious) {
         List<Entry> saved = load(context);
         String defaultCid = HostApiClient.clientDeviceId(context);
@@ -413,7 +413,7 @@ public final class ConnectionHistory {
      * Cheap when nothing changed: the token is compared by a salted hash, not decrypted.
      * {@code replaceKey}: entry the active pairing used to be stored under (Edit Connection).
      */
-    static synchronized Entry recordCurrent(Context context, String replaceKey) {
+    public static synchronized Entry recordCurrent(Context context, String replaceKey) {
         if (context == null || !Storage.isPaired(context)) return null;
         String token = Storage.getToken(context);
         if (token == null || token.isEmpty()) return null;
@@ -486,7 +486,7 @@ public final class ConnectionHistory {
         return e;
     }
 
-    static Entry recordCurrent(Context context) {
+    public static Entry recordCurrent(Context context) {
         return recordCurrent(context, null);
     }
 

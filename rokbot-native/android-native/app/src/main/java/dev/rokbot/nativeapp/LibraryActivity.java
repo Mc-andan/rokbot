@@ -49,6 +49,7 @@ public class LibraryActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         mAgentId = getIntent().getStringExtra(EXTRA_AGENT_ID);

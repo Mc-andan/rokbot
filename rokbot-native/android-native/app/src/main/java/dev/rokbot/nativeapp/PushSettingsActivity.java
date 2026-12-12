@@ -17,7 +17,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,7 +31,7 @@ public class PushSettingsActivity extends Activity {
     private EditText mSecondaryInput;
     private TextView mStatusView;
     private TextView mUnifiedPushPickBtn;
-    private Switch mTaskCapsuleSwitch;
+    private UiChrome.RokBotSwitchView mTaskCapsuleSwitch;
     private int mCurrentProviderPos = 0;
     private boolean mSkipNextSpinnerLoad = false;
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -42,6 +41,7 @@ public class PushSettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         buildUi();
@@ -176,14 +176,8 @@ public class PushSettingsActivity extends Activity {
         capCopy.addView(capSub);
         capsuleRow.addView(capCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        mTaskCapsuleSwitch = new Switch(this);
+        mTaskCapsuleSwitch = UiChrome.makeRokBotSwitch(this, p);
         mTaskCapsuleSwitch.setChecked(Storage.isTaskCapsuleEnabled(this));
-        int[][] swStates = new int[][] {
-                new int[] { android.R.attr.state_checked },
-                new int[] {}
-        };
-        mTaskCapsuleSwitch.setTrackTintList(new ColorStateList(swStates, new int[] { p.accent, p.border }));
-        mTaskCapsuleSwitch.setThumbTintList(new ColorStateList(swStates, new int[] { p.accentText, p.bgCard }));
         mTaskCapsuleSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             Storage.setTaskCapsuleEnabled(this, isChecked);
             TaskProgressOverlay.onTaskCapsulePreferenceChanged();

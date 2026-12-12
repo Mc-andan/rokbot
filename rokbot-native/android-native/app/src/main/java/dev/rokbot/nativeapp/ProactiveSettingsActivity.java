@@ -15,7 +15,6 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -52,6 +51,7 @@ public class ProactiveSettingsActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         Intent intent = getIntent();
@@ -220,7 +220,7 @@ public class ProactiveSettingsActivity extends Activity {
         mBody.addView(personaCard, cardLp);
 
         LinearLayout capsuleGroup = UiChrome.makeRowGroup(this, p);
-        Switch perBotCapsuleSw = makeSwitchRow(capsuleGroup,
+        UiChrome.RokBotSwitchView perBotCapsuleSw = makeSwitchRow(capsuleGroup,
                 zh ? "显示顶部任务进度胶囊" : "Show Task Progress Capsule",
                 zh ? "默认关闭；开启后在聊天顶栏显示悬浮任务胶囊，关闭后仍可从 Bot 详情查看任务"
                         : "Off by default; show floating task capsule in chat header; tasks remain accessible in Bot Details",
@@ -324,7 +324,7 @@ public class ProactiveSettingsActivity extends Activity {
         mBody.addView(cfgCard, cardLp);
     }
 
-    private Switch makeSwitchRow(LinearLayout group, String title, String subtitle, boolean checked, UiChrome.Palette p) {
+    private UiChrome.RokBotSwitchView makeSwitchRow(LinearLayout group, String title, String subtitle, boolean checked, UiChrome.Palette p) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -347,20 +347,8 @@ public class ProactiveSettingsActivity extends Activity {
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Switch sw = new Switch(this);
+        UiChrome.RokBotSwitchView sw = UiChrome.makeRokBotSwitch(this, p);
         sw.setChecked(checked);
-        int[][] states = new int[][] {
-                new int[] { android.R.attr.state_checked },
-                new int[] {}
-        };
-        sw.setTrackTintList(new ColorStateList(states, new int[] {
-                p.accent,
-                p.border
-        }));
-        sw.setThumbTintList(new ColorStateList(states, new int[] {
-                p.accentText,
-                p.bgCard
-        }));
         LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         swLp.leftMargin = UiChrome.dp(this, 10);
@@ -374,22 +362,22 @@ public class ProactiveSettingsActivity extends Activity {
         TaskProgressModel.ProactiveDefaults d = mBundle.defaults;
 
         LinearLayout switchGroup = UiChrome.makeRowGroup(this, p);
-        Switch enabledSw = makeSwitchRow(switchGroup,
+        UiChrome.RokBotSwitchView enabledSw = makeSwitchRow(switchGroup,
                 zh ? "启用全局主动互动" : "Enable Proactive Interactions",
                 zh ? "长任务阶段同步或空闲时按人设轻触达" : "Task milestone updates & persona check-ins",
                 d.enabled, p);
         switchGroup.addView(UiChrome.makeRowDivider(this, p));
-        Switch adaptSw = makeSwitchRow(switchGroup,
+        UiChrome.RokBotSwitchView adaptSw = makeSwitchRow(switchGroup,
                 zh ? "按 Bot 人设自动适配风格" : "Adapt Style to Bot Persona",
                 zh ? "自动识别简介/记忆特征并调整语气" : "Auto-detect tone & cadence from profile",
                 d.personaAdapt, p);
         switchGroup.addView(UiChrome.makeRowDivider(this, p));
-        Switch quietSw = makeSwitchRow(switchGroup,
+        UiChrome.RokBotSwitchView quietSw = makeSwitchRow(switchGroup,
                 zh ? "夜间免打扰时段" : "Enable Quiet Hours",
                 zh ? "非阻塞主动互动将在夜间静默延后" : "Pause non-blocking check-ins during quiet hours",
                 d.quietEnabled, p);
         switchGroup.addView(UiChrome.makeRowDivider(this, p));
-        Switch capsuleSw = makeSwitchRow(switchGroup,
+        UiChrome.RokBotSwitchView capsuleSw = makeSwitchRow(switchGroup,
                 zh ? "显示顶部任务进度胶囊" : "Show Task Progress Capsule",
                 zh ? "默认关闭；开启后在聊天顶栏显示悬浮任务胶囊，关闭后仍可从 Bot 详情查看任务"
                         : "Off by default; show floating task capsule in chat header; tasks remain accessible in Bot Details",

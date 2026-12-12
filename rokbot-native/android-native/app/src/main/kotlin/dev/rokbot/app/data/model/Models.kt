@@ -71,6 +71,7 @@ data class AgentSummary(
     val avatarVersion: Long? = null,
     val avatarShape: String = "circle",
     val avatarColor: String = "",
+    val avatarStyle: String? = null,
     val createdAt: Long = 0L,
     val createdAtMs: Long = 0L,
     val updatedAt: Long = 0L,
@@ -651,10 +652,64 @@ data class ConnectorInfo(
     val name: String = "",
     val description: String = "",
     val transport: String = "",
+    val kind: String = "",
+    val category: String = "",
     val url: String? = null,
     val connected: Boolean = false,
     val enabled: Boolean = true,
-    val status: String = ""
+    val installed: Boolean = false,
+    val status: String = "",
+    val tools: List<ConnectorToolItem> = emptyList(),
+    val accounts: List<ConnectorAccount> = emptyList(),
+    val customInstructions: String = "",
+    val requiresAuth: Boolean = false,
+    val oauthProvider: String? = null
+)
+
+@Serializable
+data class ConnectorToolItem(
+    val name: String = "",
+    val description: String = "",
+    val disabled: Boolean = false,
+    val permission: String = "ask" // allow | ask | deny
+)
+
+@Serializable
+data class ConnectorAccount(
+    val id: String = "",
+    val label: String = "",
+    val email: String? = null,
+    val status: String = "active"
+)
+
+@Serializable
+data class CuaDriverStatus(
+    val available: Boolean = false,
+    val installed: Boolean = false,
+    val enabled: Boolean = false,
+    val connected: Boolean = false,
+    val version: String = "",
+    val machineName: String = "",
+    val capabilities: List<String> = emptyList(),
+    val permissionMode: String = "ask"
+)
+
+@Serializable
+data class SkillItem(
+    val id: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val content: String = "",
+    val publishedByCurrentUser: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class SkillRevision(
+    val id: String = "",
+    val summary: String = "",
+    val content: String = "",
+    val createdAtMs: Long = 0L
 )
 
 @Serializable

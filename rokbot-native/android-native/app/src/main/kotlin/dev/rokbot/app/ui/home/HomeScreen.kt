@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -70,7 +76,9 @@ fun HomeScreen(
     repository: ChatRepository,
     gatewayUrl: String?,
     onOpenChat: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenConnectors: () -> Unit,
+    onOpenPairing: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -210,7 +218,7 @@ fun HomeScreen(
                 }
             }
 
-            // Bottom floating bar (QR/host switcher + Search pill)
+            // Bottom floating bar (Connectors 4-squares+ button + Search pill)
             HomeFloatingBottomBar(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -219,7 +227,7 @@ fun HomeScreen(
                         end = 16.dp,
                         bottom = innerPadding.calculateBottomPadding() + 14.dp
                     ),
-                onHostSwitchClick = { showAccountSwitcherSheet = true },
+                onConnectorsClick = onOpenConnectors,
                 onSearchClick = { showSearchSheet = true }
             )
         }
@@ -349,7 +357,7 @@ fun HomeScreen(
             onDismiss = { showAccountSwitcherSheet = false },
             onAddNewHost = {
                 showAccountSwitcherSheet = false
-                NativeActivityLauncher.launchPairing(context, fromModal = true)
+                onOpenPairing()
             },
             onSwitched = {
                 showAccountSwitcherSheet = false
@@ -882,7 +890,7 @@ private fun HomeEmptyState(onCreateBot: () -> Unit) {
 @Composable
 private fun HomeFloatingBottomBar(
     modifier: Modifier = Modifier,
-    onHostSwitchClick: () -> Unit,
+    onConnectorsClick: () -> Unit,
     onSearchClick: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -890,12 +898,65 @@ private fun HomeFloatingBottomBar(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CircleIconButton(
-            icon = Icons.Rounded.QrCodeScanner,
-            contentDescription = tr("切换或添加 Host", "Switch or add Host"),
-            size = 48.dp,
-            onClick = onHostSwitchClick
-        )
+        Surface(
+            onClick = onConnectorsClick,
+            shape = CircleShape,
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            shadowElevation = 3.dp,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(20.dp)) {
+                    val strokeW = 1.8.dp.toPx()
+                    val sq = size.minDimension * 0.36f
+                    val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                    val gap = size.minDimension * 0.56f
+                    // Top-left square
+                    drawRoundRect(
+                        color = colors.textPrimary,
+                        topLeft = Offset(size.width * 0.08f, size.height * 0.08f),
+                        size = Size(sq, sq),
+                        cornerRadius = r,
+                        style = Stroke(width = strokeW)
+                    )
+                    // Top-right square
+                    drawRoundRect(
+                        color = colors.textPrimary,
+                        topLeft = Offset(gap, size.height * 0.08f),
+                        size = Size(sq, sq),
+                        cornerRadius = r,
+                        style = Stroke(width = strokeW)
+                    )
+                    // Bottom-left square
+                    drawRoundRect(
+                        color = colors.textPrimary,
+                        topLeft = Offset(size.width * 0.08f, gap),
+                        size = Size(sq, sq),
+                        cornerRadius = r,
+                        style = Stroke(width = strokeW)
+                    )
+                    // Bottom-right +
+                    val cx = gap + sq / 2f
+                    val cy = gap + sq / 2f
+                    val arm = sq * 0.48f
+                    drawLine(
+                        color = colors.textPrimary,
+                        start = Offset(cx - arm, cy),
+                        end = Offset(cx + arm, cy),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = colors.textPrimary,
+                        start = Offset(cx, cy - arm),
+                        end = Offset(cx, cy + arm),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
         Spacer(Modifier.width(10.dp))
         Surface(
             onClick = onSearchClick,

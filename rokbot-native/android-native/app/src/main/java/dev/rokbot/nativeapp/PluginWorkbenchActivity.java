@@ -122,6 +122,7 @@ public class PluginWorkbenchActivity extends Activity {
         if (mDrawerMode) {
             prepareDrawerWindow();
         } else {
+            UiChrome.applyThemeBeforeCreate(this);
             UiChrome.prepareWindow(this);
         }
         super.onCreate(savedInstanceState);

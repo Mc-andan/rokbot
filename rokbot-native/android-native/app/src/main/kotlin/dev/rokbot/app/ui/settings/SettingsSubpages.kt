@@ -21,9 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.R
-import dev.rokbot.app.data.model.ConnectorInfo
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.connectors.ConnectorsScreen
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
@@ -431,38 +431,8 @@ fun ConnectorsSubpage(
     repository: ChatRepository,
     onBack: () -> Unit
 ) {
-    val colors = RokBotPalette
-    var connectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        loading = true
-        connectors = runCatching { repository.api.listConnectors() }.getOrDefault(emptyList())
-        loading = false
-    }
-
-    SubpageScaffold(title = tr("连接器 (MCP)", "Connectors"), onBack = onBack) {
-        if (loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        } else if (connectors.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(tr("暂无已配置的连接器", "No connectors configured"), color = colors.textMuted)
-            }
-        } else {
-            Spacer(Modifier.height(8.dp))
-            InsetGroup {
-                connectors.forEachIndexed { idx, c ->
-                    if (idx > 0) InsetDivider()
-                    InsetNavRow(
-                        title = c.name.ifBlank { c.id },
-                        subtitle = c.description.ifBlank { c.url ?: c.transport },
-                        trailingText = if (c.connected) tr("已连接", "Connected") else c.status,
-                        leadingIcon = Icons.Rounded.Hub,
-                        trailingIcon = null,
-                        onClick = {}
-                    )
-                }
-            }
-        }
-    }
+    ConnectorsScreen(
+        repository = repository,
+        onBack = onBack
+    )
 }

@@ -48,6 +48,7 @@ public class CanvasActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         canvasId = getIntent().getStringExtra(EXTRA_CANVAS_ID);

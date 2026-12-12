@@ -12,17 +12,16 @@ package dev.rokbot.nativeapp;
  *
  * <p>No android imports: unit-tested on a plain JVM (android/tests/avatar-style.test.mjs).
  */
-final class RokBotAvatarStyle {
-    static final String CHASSIS = "chassis";
-    static final String ANTENNA = "antenna";
-    static final String VISOR = "visor";
-    static final String PIXEL = "pixel";
-    static final String ORB = "orb";
-    static final String OFFICIAL = "official";
-    static final String[] IDS = { CHASSIS, ANTENNA, VISOR, PIXEL, ORB, OFFICIAL };
+public final class RokBotAvatarStyle {
+    public static final String ORB = "orb";
+    public static final String CHASSIS = "chassis";
+    public static final String ANTENNA = "antenna";
+    public static final String VISOR = "visor";
+    public static final String PIXEL = "pixel";
+    public static final String[] IDS = { ORB, CHASSIS, ANTENNA, VISOR, PIXEL };
 
-    static final String PREF_KEY = "avatarStyle";
-    static final String DEFAULT = CHASSIS;
+    public static final String PREF_KEY = "avatarStyle";
+    public static final String DEFAULT = ORB;
 
     /**
      * An overlay whose mark a full scan missed gives the official views back only after this many
@@ -42,14 +41,14 @@ final class RokBotAvatarStyle {
 
     private RokBotAvatarStyle() {}
 
-    static boolean isValid(String id) {
+    public static boolean isValid(String id) {
         if (id == null) return false;
         for (String known : IDS) if (known.equals(id)) return true;
         return false;
     }
 
     /** A stored value as a style: unknown / missing values are the default style, never "official". */
-    static String resolve(String stored) {
+    public static String resolve(String stored) {
         return isValid(stored) ? stored : DEFAULT;
     }
 
@@ -84,20 +83,8 @@ final class RokBotAvatarStyle {
         return true;
     }
 
-    static boolean isOfficial(String style) {
-        return OFFICIAL.equals(style);
-    }
-
-    /**
-     * Whether an overlay entry that the latest full scan did not match may restore its official
-     * views (make them VISIBLE again).
-     *
-     * @param styleOfficial the user picked "official" (or Bot styles are off: not paired)
-     * @param viewsStillShown the hidden official views are still attached under the overlay host
-     * @param misses consecutive full scans that missed this entry, this one included
-     */
-    static boolean shouldRelease(boolean styleOfficial, boolean viewsStillShown, int misses) {
-        return styleOfficial || !viewsStillShown || misses >= RELEASE_AFTER_MISSES;
+    static boolean shouldRelease(boolean forceRelease, boolean viewsStillShown, int misses) {
+        return forceRelease || !viewsStillShown || misses >= RELEASE_AFTER_MISSES;
     }
 
     /**

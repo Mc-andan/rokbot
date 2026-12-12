@@ -21,12 +21,11 @@ import java.util.Map;
  * LED squares are snapped to whole device pixels so every square keeps hard edges.
  */
 final class RokBotAvatarRenderer {
+    static final String STYLE_ORB = RokBotAvatarStyle.ORB;
     static final String STYLE_CHASSIS = RokBotAvatarStyle.CHASSIS;
     static final String STYLE_ANTENNA = RokBotAvatarStyle.ANTENNA;
     static final String STYLE_VISOR = RokBotAvatarStyle.VISOR;
     static final String STYLE_PIXEL = RokBotAvatarStyle.PIXEL;
-    static final String STYLE_ORB = RokBotAvatarStyle.ORB;
-    static final String STYLE_OFFICIAL = RokBotAvatarStyle.OFFICIAL;
 
     static final class StyleInfo {
         final String id;
@@ -49,12 +48,11 @@ final class RokBotAvatarRenderer {
     }
 
     static final StyleInfo[] STYLES = new StyleInfo[] {
-        new StyleInfo(STYLE_CHASSIS, "机甲灵偶", "RokBot Chassis", "全形状兼容 + 脉冲信号灯", "Shape-aware + beacon", 0xFF06B6D4, "blob"),
+        new StyleInfo(STYLE_ORB, "流体光球", "Fluid Orb", "官方灵动流体球 · 呼吸光晕 + 轨道粒子", "Official fluid orb · breathing glow + orbit", 0xFF06B6D4, "blob"),
+        new StyleInfo(STYLE_CHASSIS, "机甲灵偶", "RokBot Chassis", "全形状兼容 + 脉冲信号灯", "Shape-aware + beacon", 0xFF2563EB, "blob"),
         new StyleInfo(STYLE_ANTENNA, "双天线波波", "Twin Antenna", "弹性双天线 + 玻璃面罩", "Antennas + glass visor", 0xFF8B5CF6, "cloud"),
         new StyleInfo(STYLE_VISOR, "赛博护目镜", "Cyber Visor", "极客切角框 + 扫描灯带", "Cyber visor + scanner", 0xFFF97316, "hex"),
         new StyleInfo(STYLE_PIXEL, "像素精灵", "Pixel Sprite", "点阵 LED 屏 + 节奏灯条", "LED matrix + status bar", 0xFF10B981, "star"),
-        new StyleInfo(STYLE_ORB, "流体光球", "Fluid Orb", "呼吸微动 + 轨道卫星", "Breathing + satellite", 0xFFEC4899, "heart"),
-        new StyleInfo(STYLE_OFFICIAL, "官方原版", "Official", "保留官方动态流体球", "Original fluid orb", 0xFF3B82F6, "blob"),
     };
 
     static final class Palette {
@@ -229,13 +227,12 @@ final class RokBotAvatarRenderer {
                      boolean isActive, int baseColor, boolean isDark) {
         if (size <= 0f) return;
         if (shape == null) shape = RokBotAvatarShapes.path(null);
-        if (STYLE_OFFICIAL.equals(styleId)) {
-            drawOfficialStill(canvas, shape, size, baseColor);
-            return;
-        }
         Palette pal = paletteForColor(baseColor, isDark);
-        String style = isValidStyle(styleId) ? styleId : STYLE_CHASSIS;
+        String style = isValidStyle(styleId) ? styleId : STYLE_ORB;
         switch (style) {
+            case STYLE_CHASSIS:
+                drawChassis(canvas, shape, size, t, blink, isActive, pal, isDark);
+                break;
             case STYLE_ANTENNA:
                 drawAntenna(canvas, shape, size, t, blink, isActive, pal, isDark);
                 break;
@@ -246,11 +243,8 @@ final class RokBotAvatarRenderer {
                 drawPixel(canvas, shape, size, t, blink, isActive, pal, isDark);
                 break;
             case STYLE_ORB:
-                drawOrb(canvas, shape, size, t, blink, isActive, pal, isDark);
-                break;
-            case STYLE_CHASSIS:
             default:
-                drawChassis(canvas, shape, size, t, blink, isActive, pal, isDark);
+                drawOrb(canvas, shape, size, t, blink, isActive, pal, isDark);
                 break;
         }
     }

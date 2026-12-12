@@ -27,7 +27,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -91,6 +90,7 @@ public class PairingActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         Storage.init(this);
@@ -490,7 +490,7 @@ public class PairingActivity extends Activity {
         tcLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tcRow.addView(tcLabel);
 
-        Switch tcSwitch = new Switch(this);
+        UiChrome.RokBotSwitchView tcSwitch = UiChrome.makeRokBotSwitch(this, p);
         tcSwitch.setChecked(mTailcatMode);
         tcSwitch.setContentDescription("mode_tailcat_switch");
         tcSwitch.setOnCheckedChangeListener((btn, checked) -> {

@@ -17,7 +17,6 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,6 +46,7 @@ public class TaskProgressActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiChrome.applyThemeBeforeCreate(this);
         UiChrome.prepareWindow(this);
         super.onCreate(savedInstanceState);
         Intent intent = getIntent();
@@ -163,14 +163,8 @@ public class TaskProgressActivity extends Activity {
         capCopy.addView(capSub);
         capsuleRow.addView(capCopy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Switch capsuleSw = new Switch(this);
+        UiChrome.RokBotSwitchView capsuleSw = UiChrome.makeRokBotSwitch(this, p);
         capsuleSw.setChecked(Storage.isTaskCapsuleEnabled(this));
-        int[][] swStates = new int[][] {
-                new int[] { android.R.attr.state_checked },
-                new int[] {}
-        };
-        capsuleSw.setTrackTintList(new ColorStateList(swStates, new int[] { p.accent, p.border }));
-        capsuleSw.setThumbTintList(new ColorStateList(swStates, new int[] { p.accentText, p.bgCard }));
         capsuleSw.setOnCheckedChangeListener((buttonView, isChecked) -> {
             Storage.setTaskCapsuleEnabled(this, isChecked);
             TaskProgressOverlay.onTaskCapsulePreferenceChanged();

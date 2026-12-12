@@ -3,6 +3,7 @@ package dev.rokbot.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,18 +11,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material3.*
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -30,53 +24,61 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.ChatScreen
+import dev.rokbot.app.ui.components.LocalAvatarStyle
+import dev.rokbot.app.ui.connectors.ConnectorsScreen
+import dev.rokbot.app.ui.detail.AvatarStyleScreen
 import dev.rokbot.app.ui.detail.BotDetailScreen
 import dev.rokbot.app.ui.home.HomeScreen
+import dev.rokbot.app.ui.pairing.ConnectDeepLink
+import dev.rokbot.app.ui.pairing.PairingScreen
 import dev.rokbot.app.ui.settings.*
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotTheme
-import dev.rokbot.app.ui.theme.tr
-import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.Localize
-import dev.rokbot.nativeapp.PairingActivity
 import dev.rokbot.nativeapp.Storage
+import dev.rokbot.nativeapp.UiChrome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<Uri?>(null)
-    private var launchedInitialPairing = false
 
     private val repository: ChatRepository
         get() = (application as RokBotApp).repository
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        UiChrome.applyThemeBeforeCreate(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         handleIncomingIntent(intent)
 
-        if (!Storage.isPaired(this) && !isAboutDeepLink(intent?.data)) {
-            launchedInitialPairing = true
-            startActivity(Intent(this, PairingActivity::class.java))
-        }
-
         setContent {
             val homeState by repository.homeState.collectAsState()
             val context = LocalContext.current
+            val scope = rememberCoroutineScope()
             val isChinese = remember(homeState.language, homeState.isPaired) {
                 Localize.isChinese(context)
             }
             var resolvedGateway by remember { mutableStateOf(Storage.getGatewayUrl(context)) }
             val navController = rememberNavController()
             val deepLink by pendingDeepLink.collectAsState()
+            var prefillHost by remember { mutableStateOf<String?>(null) }
+            var prefillCode by remember { mutableStateOf<String?>(null) }
+            var pendingPostPairTab by remember { mutableStateOf<String?>(null) }
 
             LaunchedEffect(homeState.isPaired) {
                 if (homeState.isPaired) {
-                    resolvedGateway = repository.api.resolveGatewayUrl()
+                    resolvedGateway = repository.api.resolveGatewayUrl(forceRefresh = true)
                     repository.loadSnapshotThenRefresh()
+                    val tab = pendingPostPairTab
+                    if (tab != null) {
+                        pendingPostPairTab = null
+                        navigateToTab(navController, tab)
+                    }
                 } else {
                     resolvedGateway = null
                 }
@@ -84,36 +86,83 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 repository.authExpiredEvents.collect {
-                    NativeActivityLauncher.launchPairing(this@MainActivity, fromModal = false)
+                    if (homeState.isPaired) {
+                        navController.navigate("pairing?host=&code=") {
+                            launchSingleTop = true
+                        }
+                    }
                 }
             }
 
             LaunchedEffect(deepLink, homeState.isPaired) {
                 val uri = deepLink ?: return@LaunchedEffect
                 pendingDeepLink.value = null
+                val connectParams = ConnectDeepLink.parse(uri.toString())
+                if (connectParams != null) {
+                    connectParams.theme?.let { repository.setAppearance(it) }
+                    if (connectParams.autoPair && !connectParams.url.isNullOrBlank() && !connectParams.code.isNullOrBlank()) {
+                        pendingPostPairTab = connectParams.tab
+                        scope.launch {
+                            val res = repository.pairWithHost(
+                                rawHost = connectParams.url,
+                                pairingCode = connectParams.code,
+                                addConnection = Storage.isPaired(context)
+                            )
+                            res.onFailure { err ->
+                                pendingPostPairTab = null
+                                prefillHost = connectParams.url
+                                prefillCode = connectParams.code
+                                Toast.makeText(context, err.message ?: "Auto-pair failed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } else {
+                        prefillHost = connectParams.url
+                        prefillCode = connectParams.code
+                        if (homeState.isPaired) {
+                            val encodedHost = Uri.encode(connectParams.url.orEmpty())
+                            val encodedCode = Uri.encode(connectParams.code.orEmpty())
+                            navController.navigate("pairing?host=$encodedHost&code=$encodedCode")
+                        }
+                    }
+                    return@LaunchedEffect
+                }
                 dispatchDeepLink(uri, navController)
             }
 
-            CompositionLocalProvider(LocalIsChinese provides isChinese) {
+            CompositionLocalProvider(
+                LocalIsChinese provides isChinese,
+                LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle)
+            ) {
                 RokBotTheme(appearance = homeState.appearance) {
-                    if (!homeState.isPaired) {
-                        UnpairedLandingScreen(
-                            onPairNow = {
-                                NativeActivityLauncher.launchPairing(this@MainActivity, fromModal = false)
-                            },
-                            onAbout = {
-                                NativeActivityLauncher.launchAbout(this@MainActivity)
-                            }
-                        )
-                    } else {
-                        RokBotNavHost(
-                            navController = navController,
-                            repository = repository,
-                            gatewayUrl = resolvedGateway,
-                            onSignedOut = {
-                                NativeActivityLauncher.launchPairing(this@MainActivity, fromModal = false)
-                            }
-                        )
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = RokBotPalette.bgPaper
+                    ) {
+                        if (!homeState.isPaired) {
+                            PairingScreen(
+                                repository = repository,
+                                isModal = false,
+                                initialHost = prefillHost,
+                                initialCode = prefillCode,
+                                onPairedSuccess = {
+                                    prefillHost = null
+                                    prefillCode = null
+                                    repository.onPairingStateChanged()
+                                },
+                                onOpenAbout = {
+                                    NativeActivityLauncher.launchAbout(this@MainActivity)
+                                }
+                            )
+                        } else {
+                            RokBotNavHost(
+                                navController = navController,
+                                repository = repository,
+                                gatewayUrl = resolvedGateway,
+                                onSignedOut = {
+                                    repository.onPairingStateChanged()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -122,13 +171,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        repository.refreshPreferencesFromStorage()
         val pairedNow = Storage.isPaired(this)
         if (pairedNow != repository.homeState.value.isPaired) {
             repository.onPairingStateChanged()
         } else if (pairedNow) {
-            // Refresh if returning from CreateGroupActivity / PairingActivity / Settings Activities
-            val scope = kotlinx.coroutines.MainScope()
-            scope.launch { repository.refreshHomeFromHost() }
+            kotlinx.coroutines.MainScope().launch { repository.refreshHomeFromHost() }
         }
     }
 
@@ -149,6 +197,24 @@ class MainActivity : ComponentActivity() {
         return normalized.contains("/about")
     }
 
+    private fun navigateToTab(navController: NavHostController, tab: String) {
+        when (tab.lowercase()) {
+            "home" -> navController.navigate("home") {
+                popUpTo(navController.graph.startDestinationId) { inclusive = false }
+                launchSingleTop = true
+            }
+            "connectors" -> navController.navigate("connectors?agentId=") { launchSingleTop = true }
+            "avatar" -> navController.navigate("avatar-style?agentId=") { launchSingleTop = true }
+            "settings" -> navController.navigate("settings?anchor=") { launchSingleTop = true }
+            "chat" -> {
+                val firstAgent = repository.homeState.value.agents.firstOrNull()?.id
+                if (!firstAgent.isNullOrBlank()) {
+                    navController.navigate("chat/${Uri.encode(firstAgent)}") { launchSingleTop = true }
+                }
+            }
+        }
+    }
+
     private fun dispatchDeepLink(uri: Uri, navController: NavHostController) {
         val raw = uri.toString()
         val normalized = AppContextHolder.normalizeDeepLink(raw) ?: raw
@@ -158,8 +224,6 @@ class MainActivity : ComponentActivity() {
         if (!Storage.isPaired(this)) {
             if (isAboutDeepLink(parsed)) {
                 NativeActivityLauncher.launchAbout(this)
-            } else if (!launchedInitialPairing) {
-                NativeActivityLauncher.launchPairing(this, fromModal = false)
             }
             return
         }
@@ -178,38 +242,49 @@ class MainActivity : ComponentActivity() {
 
         if (host == "settings") {
             val anchor = parsed.pathSegments.firstOrNull()?.lowercase().orEmpty()
-            if (NativeActivityLauncher.launchSettingsDeepLink(this, normalized)) {
-                return
-            }
             when (anchor) {
+                "connectors" -> {
+                    navController.navigate("connectors?agentId=")
+                    return
+                }
+                "avatar-style" -> {
+                    navController.navigate("avatar-style?agentId=")
+                    return
+                }
+                "connection" -> {
+                    navController.navigate("pairing?host=&code=")
+                    return
+                }
                 "appearance", "theme" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.APPEARANCE.route}")
+                    return
                 }
                 "language" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.LANGUAGE.route}")
+                    return
                 }
                 "timezone" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.TIMEZONE.route}")
+                    return
                 }
                 "notification-sound", "sound" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.SOUND_PREVIEW.route}")
+                    return
                 }
                 "auto-review" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.AUTO_REVIEW.route}")
-                }
-                "connectors" -> {
-                    navController.navigate("settings?anchor=$anchor")
-                    navController.navigate("settings/sub/${SettingsSubpageRoute.CONNECTORS.route}")
-                }
-                else -> {
-                    navController.navigate("settings?anchor=$anchor")
+                    return
                 }
             }
+            if (NativeActivityLauncher.launchSettingsDeepLink(this, normalized)) {
+                return
+            }
+            navController.navigate("settings?anchor=$anchor")
         }
     }
 }
@@ -224,10 +299,10 @@ private fun RokBotNavHost(
     NavHost(
         navController = navController,
         startDestination = "home",
-        enterTransition = { slideInHorizontally { it / 4 } + fadeIn() },
-        exitTransition = { fadeOut() },
-        popEnterTransition = { fadeIn() },
-        popExitTransition = { slideOutHorizontally { it / 4 } + fadeOut() }
+        enterTransition = { slideInHorizontally { it / 4 } + fadeIn(initialAlpha = 0.96f) },
+        exitTransition = { fadeOut(targetAlpha = 0.96f) },
+        popEnterTransition = { fadeIn(initialAlpha = 0.96f) },
+        popExitTransition = { slideOutHorizontally { it / 4 } + fadeOut(targetAlpha = 0.96f) }
     ) {
         composable("home") {
             HomeScreen(
@@ -238,6 +313,12 @@ private fun RokBotNavHost(
                 },
                 onOpenSettings = {
                     navController.navigate("settings?anchor=")
+                },
+                onOpenConnectors = {
+                    navController.navigate("connectors?agentId=")
+                },
+                onOpenPairing = {
+                    navController.navigate("pairing?host=&code=")
                 }
             )
         }
@@ -273,6 +354,12 @@ private fun RokBotNavHost(
                         popUpTo("home") { inclusive = false }
                     }
                 },
+                onOpenAvatarStyle = { id ->
+                    navController.navigate("avatar-style?agentId=${Uri.encode(id)}")
+                },
+                onOpenToolsPermissions = { id ->
+                    navController.navigate("connectors?agentId=${Uri.encode(id)}")
+                },
                 onDeleted = {
                     navController.popBackStack("home", inclusive = false)
                 }
@@ -292,7 +379,63 @@ private fun RokBotNavHost(
                 onOpenSubpage = { sub ->
                     navController.navigate("settings/sub/${sub.route}")
                 },
+                onOpenConnectors = {
+                    navController.navigate("connectors?agentId=")
+                },
+                onOpenAvatarStyle = {
+                    navController.navigate("avatar-style?agentId=")
+                },
+                onOpenPairing = {
+                    navController.navigate("pairing?host=&code=")
+                },
                 onSignedOut = onSignedOut
+            )
+        }
+
+        composable(
+            route = "connectors?agentId={agentId}",
+            arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
+            ConnectorsScreen(
+                repository = repository,
+                initialAgentId = agentId,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = "avatar-style?agentId={agentId}",
+            arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
+            AvatarStyleScreen(
+                repository = repository,
+                agentId = agentId,
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = "pairing?host={host}&code={code}",
+            arguments = listOf(
+                navArgument("host") { type = NavType.StringType; defaultValue = "" },
+                navArgument("code") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val context = LocalContext.current
+            val host = Uri.decode(entry.arguments?.getString("host").orEmpty()).takeIf { it.isNotBlank() }
+            val code = Uri.decode(entry.arguments?.getString("code").orEmpty()).takeIf { it.isNotBlank() }
+            PairingScreen(
+                repository = repository,
+                isModal = true,
+                initialHost = host,
+                initialCode = code,
+                onPairedSuccess = {
+                    navController.popBackStack()
+                },
+                onBack = { navController.popBackStack() },
+                onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
             )
         }
 
@@ -310,59 +453,6 @@ private fun RokBotNavHost(
                 SettingsSubpageRoute.HAPTICS.route -> HapticsSubpage(repository, back)
                 SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository, back)
                 SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository, back)
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnpairedLandingScreen(
-    onPairNow: () -> Unit,
-    onAbout: () -> Unit
-) {
-    val colors = RokBotPalette
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.bgPaper) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = colors.bgSurface2,
-                modifier = Modifier.size(72.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Link,
-                        contentDescription = null,
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text("RokBot", color = colors.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = tr("配对你的 RokBot Host 开始使用", "Pair with your RokBot Host to get started"),
-                color = colors.textSecondary,
-                fontSize = 15.sp
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(
-                onClick = onPairNow,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)
-            ) {
-                Text(tr("配对 Host", "Pair Host"), fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(12.dp))
-            TextButton(onClick = onAbout) {
-                Text(tr("关于 RokBot", "About RokBot"), color = colors.textSecondary)
             }
         }
     }

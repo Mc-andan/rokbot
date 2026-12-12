@@ -47,6 +47,11 @@ public final class Localize {
         if (context == null) return;
         String norm = (LANG_ZH.equals(lang) || LANG_EN.equals(lang)) ? lang : LANG_AUTO;
         Storage.setStringPref(context, "interface_language", norm);
+        sObservedLanguage = LANG_AUTO.equals(norm) ? null : norm;
+    }
+
+    public static void clearObservedLanguage() {
+        sObservedLanguage = null;
     }
 
     public static boolean isChinese(Context context) {

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import 'katex/dist/katex.min.css';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -13,6 +14,57 @@ type ShikiHighlighter = {
   loadLanguage: (lang: string) => Promise<void>;
 };
 
+const LANG_ALIASES: Record<string, string> = {
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  py: 'python',
+  py3: 'python',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  fish: 'bash',
+  console: 'bash',
+  yml: 'yaml',
+  md: 'markdown',
+  rs: 'rust',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  rb: 'ruby',
+  cs: 'csharp',
+  'c#': 'csharp',
+  'c++': 'cpp',
+  cc: 'cpp',
+  hpp: 'cpp',
+  h: 'c',
+  objc: 'objective-c',
+  dockerfile: 'docker',
+  jsonc: 'json',
+  json5: 'json',
+  golang: 'go',
+  txt: 'text',
+  plaintext: 'text',
+};
+
+export function normalizeCodeLanguage(raw: string): string {
+  const cleaned = raw.toLowerCase().trim();
+  if (!cleaned) return 'text';
+  return LANG_ALIASES[cleaned] ?? cleaned;
+}
+
+/** Closes any unclosed fenced code block during live streaming so syntax highlighting stays clean. */
+export function normalizeStreamingMarkdown(content: string, streaming: boolean): string {
+  if (!streaming || !content) return content;
+  const fenceMatches = content.match(/(^|\n)```/g);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    return `${content}\n\`\`\``;
+  }
+  return content;
+}
+
 let highlighterPromise: Promise<ShikiHighlighter | null> | null = null;
 
 function getHighlighter(): Promise<ShikiHighlighter | null> {
@@ -22,7 +74,24 @@ function getHighlighter(): Promise<ShikiHighlighter | null> {
       .then((mod) =>
         mod.createHighlighter({
           themes: ['github-light', 'github-dark'],
-          langs: ['typescript', 'javascript', 'tsx', 'json', 'bash', 'python', 'markdown', 'css', 'html'],
+          langs: [
+            'typescript',
+            'javascript',
+            'tsx',
+            'jsx',
+            'json',
+            'bash',
+            'python',
+            'markdown',
+            'css',
+            'html',
+            'yaml',
+            'sql',
+            'go',
+            'rust',
+            'swift',
+            'kotlin',
+          ],
         }) as unknown as ShikiHighlighter,
       )
       .catch(() => null);
@@ -36,10 +105,11 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const normLang = normalizeCodeLanguage(language);
+
   useEffect(() => {
     let cancelled = false;
-    const normLang = language.toLowerCase().trim() || 'text';
-    if (normLang === 'text' || normLang === 'plaintext') {
+    if (normLang === 'text') {
       setHighlightedHtml(null);
       return;
     }
@@ -59,7 +129,7 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
     return () => {
       cancelled = true;
     };
-  }, [code, language, theme]);
+  }, [code, normLang, theme]);
 
   const handleCopy = async () => {
     try {
@@ -72,26 +142,35 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   };
 
   return (
-    <div className="my-2 rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--rok-border)] text-[11.5px] text-[var(--rok-text-muted)]">
-        <span className="font-mono uppercase">{language || 'code'}</span>
+    <div
+      data-testid="markdown-code-block"
+      className="my-2.5 rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-code-block)] overflow-hidden"
+    >
+      <div className="flex items-center justify-between px-3.5 py-2 bg-[var(--rok-bg-code-header)] border-b border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-secondary)]">
+        <span className="font-mono font-semibold uppercase tracking-wide">
+          {language || normLang || 'code'}
+        </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="flex items-center gap-1 hover:text-[var(--rok-text-primary)] cursor-pointer"
+          className="flex items-center gap-1.5 px-2 py-0.5 rounded-full hover:bg-[var(--rok-bg-card)] hover:text-[var(--rok-text-primary)] transition cursor-pointer"
           aria-label="Copy code"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span className="font-medium">{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
       {highlightedHtml ? (
         <div
-          className="p-3 overflow-x-auto text-[13px] leading-[1.45] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0"
+          className="p-3.5 overflow-x-auto text-[13px] leading-[1.5] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0"
           dangerouslySetInnerHTML={{ __html: highlightedHtml }}
         />
       ) : (
-        <pre className="p-3 overflow-x-auto text-[13px] leading-[1.45] m-0 font-mono">
+        <pre className="p-3.5 overflow-x-auto text-[13px] leading-[1.5] m-0 font-mono text-[var(--rok-text-primary)]">
           <code>{code}</code>
         </pre>
       )}
@@ -103,6 +182,11 @@ export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }>
   content,
   streaming = false,
 }) => {
+  const normalized = useMemo(
+    () => normalizeStreamingMarkdown(content, streaming),
+    [content, streaming],
+  );
+
   return (
     <div className="rok-prose">
       <ReactMarkdown
@@ -110,12 +194,14 @@ export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }>
         rehypePlugins={[rehypeKatex]}
         components={{
           table: ({ children }) => (
-            <div className="rok-table-wrap">
-              <table>{children}</table>
+            <div data-testid="markdown-table-card" className="rok-table-card">
+              <div className="rok-table-wrap">
+                <table>{children}</table>
+              </div>
             </div>
           ),
           code: ({ className, children, ...props }) => {
-            const match = /language-([\w-]+)/.exec(className || '');
+            const match = /language-([\w+#.-]+)/.exec(className || '');
             const text = String(children).replace(/\n$/, '');
             const isBlock = Boolean(match) || text.includes('\n');
             if (isBlock) {
@@ -135,7 +221,7 @@ export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }>
           ),
         }}
       >
-        {content}
+        {normalized}
       </ReactMarkdown>
       {streaming && (
         <span

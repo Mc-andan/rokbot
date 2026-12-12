@@ -6,6 +6,7 @@ export interface TrayAndMenuDeps {
   iconPath: string;
   onShowWindow: () => void;
   onMenuCommand: (cmd: DesktopMenuCommand) => void;
+  onCuaEmergencyStop?: () => void;
   onQuit: () => void;
 }
 
@@ -28,6 +29,14 @@ export function createTrayController(deps: TrayAndMenuDeps): Tray | null {
     { label: 'New Group', click: () => { deps.onShowWindow(); deps.onMenuCommand('new-group'); } },
     { label: 'Settings…', click: () => { deps.onShowWindow(); deps.onMenuCommand('settings'); } },
     { type: 'separator' },
+    {
+      label: 'CUA Emergency Stop (⌘⇧.)',
+      click: () => {
+        deps.onCuaEmergencyStop?.();
+        deps.onMenuCommand('cua-emergency-stop');
+      },
+    },
+    { type: 'separator' },
     { label: 'Quit RokBot', click: () => deps.onQuit() },
   ]);
 
@@ -40,6 +49,7 @@ export function createTrayController(deps: TrayAndMenuDeps): Tray | null {
 export function installApplicationMenu(
   onMenuCommand: (cmd: DesktopMenuCommand) => void,
   onQuit: () => void,
+  onCuaEmergencyStop?: () => void,
 ): void {
   const isMac = process.platform === 'darwin';
   const send = (cmd: DesktopMenuCommand) => () => {
@@ -105,6 +115,14 @@ export function installApplicationMenu(
         { label: 'Previous Conversation', accelerator: 'CmdOrCtrl+[', click: send('prev-chat') },
         { label: 'Next Conversation', accelerator: 'CmdOrCtrl+]', click: send('next-chat') },
         { label: 'Stop Run', accelerator: 'CmdOrCtrl+.', click: send('stop-run') },
+        {
+          label: 'CUA Emergency Stop',
+          accelerator: 'CmdOrCtrl+Shift+.',
+          click: () => {
+            onCuaEmergencyStop?.();
+            onMenuCommand('cua-emergency-stop');
+          },
+        },
         { type: 'separator' },
         { role: 'reload' },
         { role: 'toggleDevTools' },

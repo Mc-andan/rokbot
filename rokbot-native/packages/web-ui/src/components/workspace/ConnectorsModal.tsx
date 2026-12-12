@@ -1,0 +1,924 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertOctagon,
+  Camera,
+  CheckCircle2,
+  Cpu,
+  Download,
+  ExternalLink,
+  FileJson,
+  FolderGit2,
+  Layers,
+  Monitor,
+  Plug,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  TreePine,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type {
+  BotToolPermissions,
+  ConnectorAccount,
+  ConnectorCatalogItem,
+  ConnectorCategory,
+  InstalledConnector,
+  ToolPermissionLevel,
+} from '@rokbot/protocol';
+import { bi } from '@/lib/i18n';
+import { useRosterStore } from '@/stores/roster-store';
+import { useSessionStore } from '@/stores/session-store';
+import { useUiStore } from '@/stores/ui-store';
+import { api, type ComputerNodeInfo } from '@/transport';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+
+const CATEGORIES: Array<{ id: 'all' | ConnectorCategory; zh: string; en: string }> = [
+  { id: 'all', zh: '全部', en: 'All' },
+  { id: 'local', zh: '本地 MCP', en: 'Local MCP' },
+  { id: 'office', zh: '办公效率', en: 'Office' },
+  { id: 'comm', zh: '即时通讯', en: 'Messaging' },
+  { id: 'dev', zh: '研发协作', en: 'Developer' },
+  { id: 'data', zh: '数据分析', en: 'Data' },
+  { id: 'sales', zh: '销售增长', en: 'Sales' },
+  { id: 'finance', zh: '财务支付', en: 'Finance' },
+  { id: 'design', zh: '设计创意', en: 'Design' },
+];
+
+const FALLBACK_CATALOG: ConnectorCatalogItem[] = [
+  { id: 'mcp-filesystem', name: 'Filesystem MCP', description: '安全沙箱文件读写与检索', category: 'local', transport: 'stdio', authType: 'none', official: true },
+  { id: 'mcp-git', name: 'Git MCP', description: '仓库状态、差异与提交历史分析', category: 'local', transport: 'stdio', authType: 'none', official: true },
+  { id: 'mcp-sqlite', name: 'SQLite MCP', description: '只读 SQLite 表结构与查询', category: 'local', transport: 'stdio', authType: 'none', official: true },
+  { id: 'mcp-fetch', name: 'Web Fetch MCP', description: 'SSRF 防护网页抓取与正文提取', category: 'local', transport: 'http', authType: 'none', official: true },
+  { id: 'gmail', name: 'Gmail', description: '邮件检索、草稿与收件箱处理', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'google-calendar', name: 'Google Calendar', description: '日程创建、空档查询与会议提醒', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'google-drive', name: 'Google Drive', description: '云端文档浏览与权限检索', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'google-docs', name: 'Google Docs', description: '文档读取与协作批注', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'google-sheets', name: 'Google Sheets', description: '表格读写与统计分析', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'outlook-mail', name: 'Outlook Mail', description: '企业邮箱收发与检索', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'notion', name: 'Notion', description: '知识库页面、数据库与任务同步', category: 'office', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'slack', name: 'Slack', description: '频道消息、线程回复与通知', category: 'comm', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'discord', name: 'Discord', description: '社区服务器消息与 Webhook', category: 'comm', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'telegram', name: 'Telegram', description: 'Bot 频道消息推送与交互', category: 'comm', transport: 'oauth', authType: 'bearer', official: true },
+  { id: 'feishu', name: '飞书 / Lark', description: '飞书群消息、文档与审批流', category: 'comm', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'github', name: 'GitHub', description: '仓库 Issues、PR 审查与 Actions', category: 'dev', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'linear', name: 'Linear', description: '研发需求追踪与周期看板', category: 'dev', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'jira', name: 'Jira', description: '敏捷工单状态同步与检索', category: 'dev', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'sentry', name: 'Sentry', description: '线上错误堆栈追踪与告警诊断', category: 'dev', transport: 'oauth', authType: 'bearer', official: true },
+  { id: 'postgres', name: 'PostgreSQL', description: '只读 SQL 分析与 Schema 探查', category: 'data', transport: 'http', authType: 'header', official: true },
+  { id: 'duckdb', name: 'DuckDB', description: '本地列式分析与 Parquet 查询', category: 'data', transport: 'stdio', authType: 'none', official: true },
+  { id: 'hubspot', name: 'HubSpot', description: 'CRM 线索、联系人与商机同步', category: 'sales', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'salesforce', name: 'Salesforce', description: '企业客户记录与报表检索', category: 'sales', transport: 'oauth', authType: 'oauth', official: true },
+  { id: 'stripe', name: 'Stripe', description: '账单、订阅与结算流水核查', category: 'finance', transport: 'oauth', authType: 'bearer', official: true },
+  { id: 'figma', name: 'Figma', description: '设计稿组件读取与批注导出', category: 'design', transport: 'oauth', authType: 'oauth', official: true },
+];
+
+export const ConnectorsModal: React.FC = () => {
+  const open = useUiStore((s) => s.connectorsOpen);
+  const tab = useUiStore((s) => s.connectorsTab);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const closeConnectors = useUiStore((s) => s.closeConnectors);
+  const cuaStatus = useUiStore((s) => s.cuaStatus);
+  const setCuaStatus = useUiStore((s) => s.setCuaStatus);
+  const openLightbox = useUiStore((s) => s.openLightbox);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const lang = useSessionStore((s) => s.lang);
+  const agents = useRosterStore((s) => s.agents);
+  const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+
+  const [category, setCategory] = useState<'all' | ConnectorCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [catalog, setCatalog] = useState<ConnectorCatalogItem[]>(FALLBACK_CATALOG);
+  const [installed, setInstalled] = useState<InstalledConnector[]>([]);
+  const [accounts, setAccounts] = useState<ConnectorAccount[]>([]);
+  const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
+
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customKind, setCustomKind] = useState<'mcp-http' | 'mcp-stdio'>('mcp-http');
+  const [customUrl, setCustomUrl] = useState('');
+  const [customCmd, setCustomCmd] = useState('');
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importJson, setImportJson] = useState('');
+
+  const [cuaShotDataUrl, setCuaShotDataUrl] = useState<string | null>(null);
+  const [cuaUiTreePreview, setCuaUiTreePreview] = useState<string | null>(null);
+  const [cuaBusy, setCuaBusy] = useState(false);
+
+  const [permAgentId, setPermAgentId] = useState<string>(selectedAgentId ?? '');
+  const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(null);
+
+  const bridge = getDesktopBridge();
+
+  const loadAll = useCallback(async () => {
+    const [catRes, instRes, accRes, compRes] = await Promise.allSettled([
+      api.getConnectorsCatalog(),
+      api.listConnectors(),
+      api.listConnectorAccounts(),
+      api.getComputers(),
+    ]);
+    if (catRes.status === 'fulfilled' && catRes.value.length > 0) {
+      setCatalog(catRes.value);
+    }
+    if (instRes.status === 'fulfilled') setInstalled(instRes.value);
+    if (accRes.status === 'fulfilled') setAccounts(accRes.value);
+    if (compRes.status === 'fulfilled') setComputers(compRes.value.computers ?? []);
+    if (bridge?.cua) {
+      void bridge.cua.status().then(setCuaStatus).catch(() => undefined);
+    }
+  }, [bridge, setCuaStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadAll();
+  }, [open, loadAll]);
+
+  useEffect(() => {
+    if (!permAgentId && agents.length > 0) {
+      setPermAgentId(selectedAgentId || agents[0]!.id);
+    }
+  }, [agents, permAgentId, selectedAgentId]);
+
+  useEffect(() => {
+    if (!open || !permAgentId) return;
+    void api
+      .getBotToolPermissions(permAgentId)
+      .then(setBotPerms)
+      .catch(() =>
+        setBotPerms({
+          agentId: permAgentId,
+          defaultLevel: 'ask',
+          tools: {},
+          connectors: {},
+        }),
+      );
+  }, [open, permAgentId]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return catalog.filter((item) => {
+      if (category !== 'all' && item.category !== category) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q)
+      );
+    });
+  }, [catalog, category, searchQuery]);
+
+  if (!open) return null;
+
+  const cuaEnabled = cuaStatus ? cuaStatus.enabled : true;
+  const cuaComputer = computers.find((c) => c.connected);
+
+  const handleToggleCua = async (next: boolean) => {
+    try {
+      if (bridge?.cua) {
+        const snap = await bridge.cua.setEnabled(next);
+        setCuaStatus(snap);
+      } else if (cuaComputer) {
+        await api.togglePlugin('cua-driver', next, cuaComputer.id);
+      }
+      pushToast(
+        next ? bi('CUA 图形驱动已开启', 'CUA driver enabled', lang) : bi('CUA 图形驱动已关闭', 'CUA driver disabled', lang),
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Toggle failed', 'danger');
+    }
+  };
+
+  const handleTestScreenshot = async () => {
+    setCuaBusy(true);
+    try {
+      let res: Record<string, unknown>;
+      if (bridge?.cua) {
+        res = await bridge.cua.screenshot();
+      } else if (cuaComputer) {
+        res = await api.sendComputerCuaCommand(cuaComputer.id, 'cua_screenshot');
+      } else {
+        throw new Error(bi('当前未连接桌面端 CUA 节点', 'No desktop CUA node connected', lang));
+      }
+      const url =
+        (typeof res.dataUrl === 'string' && res.dataUrl) ||
+        (typeof res.screenshotBase64 === 'string'
+          ? `data:${String(res.mimeType ?? 'image/png')};base64,${res.screenshotBase64}`
+          : '');
+      if (url) {
+        setCuaShotDataUrl(url);
+        pushToast(bi('截屏成功', 'Screenshot captured', lang), 'success');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Screenshot failed', 'danger');
+    } finally {
+      setCuaBusy(false);
+    }
+  };
+
+  const handleInspectUiTree = async () => {
+    setCuaBusy(true);
+    try {
+      let res: Record<string, unknown>;
+      if (bridge?.cua) {
+        res = await bridge.cua.uiTree({ maxDepth: 3, maxNodes: 40 });
+      } else if (cuaComputer) {
+        res = await api.sendComputerCuaCommand(cuaComputer.id, 'cua_ui_tree', { maxDepth: 3 });
+      } else {
+        throw new Error(bi('当前未连接桌面端 CUA 节点', 'No desktop CUA node connected', lang));
+      }
+      setCuaUiTreePreview(JSON.stringify(res, null, 2));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'UI tree failed', 'danger');
+    } finally {
+      setCuaBusy(false);
+    }
+  };
+
+  const handleInstallCatalog = async (item: ConnectorCatalogItem) => {
+    try {
+      await api.installConnector({
+        catalogId: item.id,
+        name: item.name,
+        kind: item.transport === 'stdio' ? 'mcp-stdio' : item.authType === 'oauth' ? 'oauth' : 'mcp-http',
+        category: item.category,
+        url: item.endpointUrl,
+        command: item.command,
+        args: item.args,
+        enabled: true,
+      });
+      pushToast(bi(`已安装 ${item.name}`, `Installed ${item.name}`, lang), 'success');
+      await loadAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Install failed', 'danger');
+    }
+  };
+
+  const handleConnectOAuthAccount = async (connectorId: string, name: string) => {
+    try {
+      await api.connectConnectorAccount(connectorId, {
+        label: `${name} Account`,
+        mode: 'demo',
+      });
+      pushToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+      await loadAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Connect failed', 'danger');
+    }
+  };
+
+  const handleCreateCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customName.trim()) return;
+    try {
+      await api.installConnector({
+        name: customName.trim(),
+        kind: customKind,
+        category: 'custom',
+        ...(customKind === 'mcp-http' ? { url: customUrl.trim() } : { command: customCmd.trim() }),
+        enabled: true,
+      });
+      setCustomName('');
+      setCustomUrl('');
+      setCustomCmd('');
+      setCustomOpen(false);
+      await loadAll();
+      pushToast(bi('已添加自定义 MCP', 'Custom MCP added', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Create failed', 'danger');
+    }
+  };
+
+  const handleImportPackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const parsed = JSON.parse(importJson) as Record<string, unknown>;
+      await api.importRokBotApp(parsed);
+      setImportOpen(false);
+      setImportJson('');
+      await loadAll();
+      pushToast(bi('已导入 rokbot-app', 'rokbot-app imported', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Import failed', 'danger');
+    }
+  };
+
+  const handleUpdatePermission = async (
+    targetKind: 'connector' | 'tool',
+    key: string,
+    level: ToolPermissionLevel,
+  ) => {
+    if (!permAgentId || !botPerms) return;
+    const next: BotToolPermissions = {
+      ...botPerms,
+      connectors:
+        targetKind === 'connector' ? { ...botPerms.connectors, [key]: level } : botPerms.connectors,
+      tools: targetKind === 'tool' ? { ...botPerms.tools, [key]: level } : botPerms.tools,
+    };
+    setBotPerms(next);
+    try {
+      await api.updateBotToolPermissions(permAgentId, {
+        defaultLevel: next.defaultLevel,
+        connectors: next.connectors,
+        tools: next.tools,
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Update failed', 'danger');
+    }
+  };
+
+  return (
+    <div
+      data-testid="connectors-modal"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) closeConnectors();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-[860px] h-[92vh] sm:h-[680px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border)] rounded-t-[28px] sm:rounded-[22px] shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* Header */}
+        <div className="h-14 px-4 sm:px-5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <Plug className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <h2 className="text-[16px] font-bold">
+              {bi('连接应用与图形驱动', 'Connectors & Desktop CUA', lang)}
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen((o) => !o)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{bi('导入 rokbot-app', 'Import rokbot-app', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCustomOpen((o) => !o)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{bi('自定义 MCP', 'Custom MCP', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="connectors-close-btn"
+              onClick={closeConnectors}
+              className="rok-circle-btn !w-8 !h-8"
+              aria-label={bi('关闭', 'Close', lang)}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-tabs */}
+        <div className="px-4 sm:px-5 py-2 border-b border-[var(--rok-border)] flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar shrink-0">
+          {(
+            [
+              { id: 'catalog', zh: '应用与 MCP 目录', en: 'Catalog & MCP' },
+              { id: 'cua', zh: 'CUA 图形驱动', en: 'Desktop CUA' },
+              { id: 'accounts', zh: '已授权账号', en: 'Accounts' },
+              { id: 'permissions', zh: 'Bot 工具权限', en: 'Bot Permissions' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              data-testid={`connectors-tab-${t.id}`}
+              onClick={() => openConnectors(t.id)}
+              className={`h-8 px-3.5 rounded-full text-[12.5px] font-semibold shrink-0 cursor-pointer transition ${
+                tab === t.id
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+              }`}
+            >
+              {bi(t.zh, t.en, lang)}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Import rokbot-app drawer */}
+          {importOpen && (
+            <form
+              onSubmit={handleImportPackage}
+              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
+            >
+              <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                {bi('导入 rokbot-app 清单 JSON', 'Import rokbot-app JSON', lang)}
+              </div>
+              <textarea
+                rows={4}
+                value={importJson}
+                onChange={(e) => setImportJson(e.target.value)}
+                placeholder='{"id":"my-app","name":"My App","version":"1.0.0","connectors":["github"]}'
+                className="w-full p-2.5 rounded-xl bg-[var(--rok-bg-surface-2)] text-xs font-mono outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setImportOpen(false)} className="h-8 px-3 rounded-full text-xs">
+                  {bi('取消', 'Cancel', lang)}
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+                >
+                  {bi('导入', 'Import', lang)}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Custom MCP drawer */}
+          {customOpen && (
+            <form
+              onSubmit={handleCreateCustom}
+              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
+            >
+              <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                {bi('添加自定义 MCP 服务', 'Add Custom MCP Server', lang)}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder={bi('名称，如 Internal Docs', 'Name', lang)}
+                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                />
+                <select
+                  value={customKind}
+                  onChange={(e) => setCustomKind(e.target.value as 'mcp-http' | 'mcp-stdio')}
+                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                >
+                  <option value="mcp-http">HTTP / SSE MCP</option>
+                  <option value="mcp-stdio">Local Stdio MCP</option>
+                </select>
+              </div>
+              {customKind === 'mcp-http' ? (
+                <input
+                  type="url"
+                  required
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  placeholder="https://mcp.example.com/sse"
+                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                />
+              ) : (
+                <input
+                  type="text"
+                  required
+                  value={customCmd}
+                  onChange={(e) => setCustomCmd(e.target.value)}
+                  placeholder="npx -y @modelcontextprotocol/server-everything"
+                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm font-mono outline-none"
+                />
+              )}
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setCustomOpen(false)} className="h-8 px-3 rounded-full text-xs">
+                  {bi('取消', 'Cancel', lang)}
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+                >
+                  {bi('保存连接器', 'Save Connector', lang)}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Featured CUA Driver Card (shown in both 'catalog' and 'cua' tabs) */}
+          {(tab === 'catalog' || tab === 'cua') && (
+            <div
+              data-testid="connectors-cua-card"
+              className="p-4 rounded-[20px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-[12px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+                    <Monitor className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[15px] font-bold">
+                        {bi('CUA 图形驱动 (cua-driver)', 'CUA GUI Driver (cua-driver)', lang)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--rok-success)]/12 text-[var(--rok-success)]">
+                        {bi('默认已开启', 'Enabled by default', lang)}
+                      </span>
+                      {cuaStatus?.emergencyStopped && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]">
+                          {bi('紧急停止中', 'Emergency Stopped', lang)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[12.5px] text-[var(--rok-text-secondary)] mt-0.5">
+                      {bi(
+                        '原生桌面屏幕采集、辅助功能 UI 树、键鼠操作与剪贴板控制（CmdOrCtrl+Shift+. 一键急停）',
+                        'Native screen capture, accessibility UI tree, pointer/keyboard & clipboard control (CmdOrCtrl+Shift+. emergency stop)',
+                        lang,
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <RokBotSwitch
+                  checked={cuaEnabled}
+                  onChange={(next) => void handleToggleCua(next)}
+                  ariaLabel="Toggle CUA Driver"
+                  testId="cua-driver-switch"
+                />
+              </div>
+
+              {/* Permission badges + Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                  <button
+                    type="button"
+                    onClick={() => void bridge?.cua?.openPermissionSettings('screenRecording')}
+                    className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                      cuaStatus?.permissions.screenRecording === 'granted'
+                        ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                        : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {bi('屏幕录制', 'Screen Recording', lang)}:{' '}
+                      {cuaStatus?.permissions.screenRecording ?? 'granted'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void bridge?.cua?.openPermissionSettings('accessibility')}
+                    className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                      cuaStatus?.permissions.accessibility === 'granted'
+                        ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                        : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                    }`}
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>
+                      {bi('辅助功能', 'Accessibility', lang)}:{' '}
+                      {cuaStatus?.permissions.accessibility ?? 'granted'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="cua-test-screenshot-btn"
+                    disabled={cuaBusy}
+                    onClick={() => void handleTestScreenshot()}
+                    className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{bi('测试截屏', 'Test Screenshot', lang)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cua-ui-tree-btn"
+                    disabled={cuaBusy}
+                    onClick={() => void handleInspectUiTree()}
+                    className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
+                  >
+                    <TreePine className="w-3.5 h-3.5" />
+                    <span>{bi('UI 树', 'UI Tree', lang)}</span>
+                  </button>
+                  {bridge?.cua && (
+                    cuaStatus?.emergencyStopped ? (
+                      <button
+                        type="button"
+                        onClick={() => void bridge.cua!.resetEmergencyStop().then(setCuaStatus)}
+                        className="h-8 px-3 rounded-full bg-[var(--rok-success)] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {bi('恢复运行', 'Resume CUA', lang)}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="cua-emergency-stop-btn"
+                        onClick={() => void bridge.cua!.emergencyStop('ui').then(setCuaStatus)}
+                        className="h-8 px-3 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <AlertOctagon className="w-3.5 h-3.5" />
+                        <span>{bi('紧急停止', 'Emergency Stop', lang)}</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {cuaShotDataUrl && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => openLightbox([{ id: 'cua-shot', src: cuaShotDataUrl, name: 'cua-screenshot.png' }], 0)}
+                    className="block rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in"
+                  >
+                    <img src={cuaShotDataUrl} alt="CUA test screenshot" className="max-h-48 object-contain" />
+                  </button>
+                </div>
+              )}
+              {cuaUiTreePreview && (
+                <pre className="p-2.5 rounded-[12px] bg-[var(--rok-bg-code-block)] text-[11.5px] font-mono max-h-40 overflow-auto m-0">
+                  {cuaUiTreePreview}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {/* Catalog Tab */}
+          {tab === 'catalog' && (
+            <>
+              {/* Installed Connectors */}
+              {installed.length > 0 && (
+                <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
+                  <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                    {bi('已配置连接器', 'Installed Connectors', lang)} ({installed.length})
+                  </div>
+                  <div className="divide-y divide-[var(--rok-border-subtle)]">
+                    {installed.map((conn) => (
+                      <div key={conn.id} className="py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold truncate">{conn.name}</span>
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                              {conn.kind}
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                conn.status === 'connected'
+                                  ? 'text-[var(--rok-success)]'
+                                  : conn.status === 'error'
+                                    ? 'text-[var(--rok-danger)]'
+                                    : 'text-[var(--rok-text-muted)]'
+                              }`}
+                            >
+                              {conn.status}
+                            </span>
+                          </div>
+                          {conn.url && (
+                            <div className="text-xs text-[var(--rok-text-muted)] truncate">{conn.url}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void api
+                                .testConnector(conn.id)
+                                .then((r) =>
+                                  pushToast(
+                                    r.ok
+                                      ? bi(`${conn.name} 连接正常 (${r.toolCount ?? 0} 工具)`, `${conn.name} healthy`, lang)
+                                      : r.error || 'Failed',
+                                    r.ok ? 'success' : 'danger',
+                                  ),
+                                )
+                                .catch((err) =>
+                                  pushToast(err instanceof Error ? err.message : 'Test failed', 'danger'),
+                                )
+                            }
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer"
+                          >
+                            {bi('测试连接', 'Test', lang)}
+                          </button>
+                          <RokBotSwitch
+                            size="sm"
+                            checked={conn.enabled}
+                            onChange={(checked) =>
+                              void api.updateConnector(conn.id, { enabled: checked }).then(() => loadAll())
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void api.deleteConnector(conn.id).then(() => loadAll())}
+                            className="p-1 text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Search + 7 Category pills */}
+              <div className="space-y-2.5">
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={bi('搜索 25+ 官方应用与本地 MCP…', 'Search 25+ apps & local MCP…', lang)}
+                  className="w-full h-9 px-3.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-sm outline-none"
+                />
+                <div className="flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar pb-0.5">
+                  {CATEGORIES.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-testid={`connector-cat-${c.id}`}
+                      onClick={() => setCategory(c.id)}
+                      className={`h-7 px-3 rounded-full text-xs font-semibold shrink-0 cursor-pointer transition ${
+                        category === c.id
+                          ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+                      }`}
+                    >
+                      {bi(c.zh, c.en, lang)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Catalog grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {filteredCatalog.map((item) => {
+                  const isInstalled = installed.some(
+                    (c) => c.catalogId === item.id || c.id === item.id,
+                  );
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`connector-card-${item.id}`}
+                      className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[14px] font-semibold truncate">{item.name}</span>
+                          <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                            {item.category}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[var(--rok-text-secondary)] truncate mt-0.5">
+                          {item.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {item.authType === 'oauth' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectOAuthAccount(item.id, item.name)}
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                          >
+                            {bi('授权', 'Connect', lang)}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isInstalled}
+                          onClick={() => void handleInstallCatalog(item)}
+                          className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer ${
+                            isInstalled
+                              ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                              : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                          }`}
+                        >
+                          {isInstalled ? bi('已添加', 'Added', lang) : bi('添加', 'Add', lang)}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Accounts Tab */}
+          {tab === 'accounts' && (
+            <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                  {bi('OAuth 账号管理', 'OAuth Accounts', lang)} ({accounts.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadAll()}
+                  className="text-xs text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{bi('刷新', 'Refresh', lang)}</span>
+                </button>
+              </div>
+              {accounts.length === 0 ? (
+                <p className="text-xs text-[var(--rok-text-muted)]">
+                  {bi('尚未授权任何外部账号，可在目录中点击“授权”。', 'No OAuth accounts connected yet.', lang)}
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--rok-border-subtle)]">
+                  {accounts.map((acc) => (
+                    <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium truncate">
+                          {acc.label || acc.email || acc.connectorId}
+                        </div>
+                        <div className="text-xs text-[var(--rok-text-muted)]">
+                          {acc.connectorId} · {acc.status}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api.deleteConnectorAccount(acc.connectorId, acc.id).then(() => loadAll())
+                        }
+                        className="text-[var(--rok-danger)] text-xs font-semibold cursor-pointer"
+                      >
+                        {bi('断开', 'Disconnect', lang)}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Per-bot Allow/Ask/Deny Permissions Matrix Tab */}
+          {tab === 'permissions' && (
+            <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-semibold">
+                  {bi('选择 Bot 配置工具权限策略', 'Select Bot tool permissions', lang)}
+                </span>
+                <select
+                  value={permAgentId}
+                  onChange={(e) => setPermAgentId(e.target.value)}
+                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                >
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {botPerms && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between py-2 border-b border-[var(--rok-border-subtle)]">
+                    <span className="text-sm font-medium">{bi('默认策略', 'Default policy', lang)}</span>
+                    <select
+                      value={botPerms.defaultLevel}
+                      onChange={(e) => {
+                        const lvl = e.target.value as ToolPermissionLevel;
+                        setBotPerms({ ...botPerms, defaultLevel: lvl });
+                        void api.updateBotToolPermissions(permAgentId, { defaultLevel: lvl });
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
+                    >
+                      <option value="allow">{bi('自动允许', 'Allow', lang)}</option>
+                      <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
+                      <option value="deny">{bi('禁止调用', 'Deny', lang)}</option>
+                    </select>
+                  </div>
+
+                  {['cua-driver', ...installed.map((c) => c.id)].map((cid) => {
+                    const current = botPerms.connectors[cid] ?? botPerms.defaultLevel;
+                    return (
+                      <div key={cid} className="flex items-center justify-between py-1.5 text-sm">
+                        <span className="font-mono text-xs">{cid}</span>
+                        <div className="flex items-center gap-1 bg-[var(--rok-bg-surface-2)] p-0.5 rounded-full">
+                          {(['allow', 'ask', 'deny'] as ToolPermissionLevel[]).map((lvl) => (
+                            <button
+                              key={lvl}
+                              type="button"
+                              onClick={() => void handleUpdatePermission('connector', cid, lvl)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer ${
+                                current === lvl
+                                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                                  : 'text-[var(--rok-text-secondary)]'
+                              }`}
+                            >
+                              {lvl === 'allow'
+                                ? bi('允许', 'Allow', lang)
+                                : lvl === 'ask'
+                                  ? bi('询问', 'Ask', lang)
+                                  : bi('拒绝', 'Deny', lang)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

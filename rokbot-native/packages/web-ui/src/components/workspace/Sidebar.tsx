@@ -5,6 +5,7 @@ import {
   Bot,
   ChevronDown,
   EyeOff,
+  LayoutGrid,
   MailCheck,
   Pin,
   Plus,
@@ -14,7 +15,6 @@ import {
   Users,
 } from 'lucide-react';
 import type { AgentSummary } from '@rokbot/protocol';
-import appIconUrl from '@/assets/logo/rokbot-app-icon.svg';
 import { bi, formatListTime } from '@/lib/i18n';
 import {
   groupAgentsForSidebar,
@@ -24,7 +24,8 @@ import {
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { Avatar } from '@/components/common/Avatar';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 
 const GROUP_TITLES: Record<RosterGroupKey, { zh: string; en: string }> = {
   pending: { zh: '待处理', en: 'Needs attention' },
@@ -112,13 +113,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const deleteAgents = useRosterStore((s) => s.deleteAgents);
 
   const openSettings = useUiStore((s) => s.openSettings);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [newSheetOpen, setNewSheetOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
     null,
   );
@@ -143,137 +147,140 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length;
 
   const userName = profile.displayName || activeAccount?.user?.displayName || 'RokBot';
+  const userInitial = (userName.trim()[0] || 'R').toUpperCase();
 
   return (
     <aside
       data-testid="sidebar"
-      className="h-full flex flex-col bg-[var(--rok-bg-paper)] border-r border-[var(--rok-border)] select-none relative"
+      className="h-full flex flex-col bg-[var(--rok-bg-sidebar)] border-r border-[var(--rok-border-subtle)] select-none relative"
     >
-      {/* Top header */}
-      <div className="px-3.5 pt-3 pb-2 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          data-testid="sidebar-settings-btn"
-          onClick={() => openSettings('account')}
-          className="flex items-center gap-2.5 min-w-0 rounded-full pr-2 py-0.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
-          aria-label={bi('打开设置', 'Open settings', lang)}
-        >
-          <Avatar
-            id={activeAccount?.deviceId ?? 'me'}
-            name={userName}
-            avatarDataUrl={profile.avatarDataUrl}
-            size={40}
-          />
-          {!isCompact && (
-            <div className="min-w-0 text-left">
-              <div className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
-                {userName}
-              </div>
-              <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                {activeAccount?.label ?? 'RokBot'}
-              </div>
-            </div>
-          )}
-        </button>
+      {/* Compact brand + Search + `+` New dropdown + Notification bell */}
+      <div className="px-3.5 pt-3 pb-2 flex items-center justify-between gap-2 relative">
+        <div className="flex items-center gap-2 min-w-0">
+          <RokBotLivingLogo state={offline ? 'error' : 'idle'} size={28} />
+          <span className="text-[14px] font-bold tracking-tight truncate text-[var(--rok-text-primary)]">
+            RokBot
+          </span>
+        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             data-testid="sidebar-notifications-btn"
             onClick={() => setNotificationsOpen(true)}
             aria-label={bi('通知记录', 'Notifications', lang)}
-            className="rok-circle-btn"
+            className="rok-circle-btn !w-8 !h-8"
           >
             <Bell
-              className={`w-4 h-4 ${
+              className={`w-3.5 h-3.5 ${
                 unreadNotifCount > 0
-                  ? 'text-[var(--rok-warning)]'
+                  ? 'text-[var(--rok-blue-accent)]'
                   : 'text-[var(--rok-text-primary)]'
               }`}
             />
             {unreadNotifCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--rok-warning)] text-white text-[10px] font-bold flex items-center justify-center">
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--rok-blue-accent)] text-white text-[10px] font-bold flex items-center justify-center">
                 {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
               </span>
             )}
           </button>
 
-          {isCompact ? (
+          <button
+            type="button"
+            data-testid="sidebar-search-toggle-btn"
+            onClick={() => {
+              if (isCompact) {
+                setSearchOpen(true);
+              } else {
+                setFilterOpen((o) => !o);
+              }
+            }}
+            aria-label={bi('搜索', 'Search', lang)}
+            className={`rok-circle-btn !w-8 !h-8 ${
+              filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-blue-accent)]' : ''
+            }`}
+          >
+            <Search className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
+          </button>
+
+          <div className="relative">
             <button
               type="button"
               data-testid="sidebar-new-btn"
-              onClick={() => setNewSheetOpen(true)}
+              onClick={() => setNewMenuOpen((o) => !o)}
               aria-label={bi('新建', 'New', lang)}
-              className="rok-circle-btn"
+              aria-expanded={newMenuOpen}
+              className="rok-circle-btn !w-8 !h-8"
             >
               <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
             </button>
-          ) : (
+
+            {!isCompact && newMenuOpen && (
+              <div
+                data-testid="sidebar-new-dropdown"
+                className="absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+                onMouseLeave={() => setNewMenuOpen(false)}
+              >
+                <button
+                  type="button"
+                  data-testid="sidebar-new-bot-btn"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    setNewBotOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <Bot className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                  <span className="font-medium">{bi('新建 Bot', 'New Bot', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="sidebar-new-group-btn"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    setNewGroupOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <Users className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                  <span className="font-medium">{bi('新建群聊', 'New Group', lang)}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Inline filter bar (collapsible or visible when active) */}
+      {(filterOpen || sidebarFilter) && (
+        <div className="px-3 pb-2">
+          <div className="flex items-center gap-2 h-8 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
+            <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+            <input
+              type="search"
+              data-testid="sidebar-search-input"
+              value={sidebarFilter}
+              onChange={(e) => setSidebarFilter(e.target.value)}
+              placeholder={bi('筛选对话…', 'Filter chats…', lang)}
+              className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-[var(--rok-text-muted)]"
+            />
             <button
               type="button"
-              data-testid="sidebar-settings-gear"
-              onClick={() => openSettings('account')}
-              aria-label={bi('设置', 'Settings', lang)}
-              className="rok-circle-btn"
+              data-testid="sidebar-global-search-btn"
+              onClick={() => setSearchOpen(true)}
+              className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer"
             >
-              <Settings className="w-4 h-4 text-[var(--rok-text-primary)]" />
+              {bi('全文', 'All', lang)}
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Desktop New Bot & New Group side-by-side buttons */}
-      {!isCompact && (
-        <div className="px-3.5 pb-2 grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            data-testid="sidebar-new-bot-btn"
-            onClick={() => setNewBotOpen(true)}
-            className="h-9 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
-          >
-            <Bot className="w-3.5 h-3.5" />
-            <span className="truncate">{bi('新建 Bot', 'New Bot', lang)}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="sidebar-new-group-btn"
-            onClick={() => setNewGroupOpen(true)}
-            className="h-9 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] font-medium flex items-center justify-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span className="truncate">{bi('新建群组', 'New Group', lang)}</span>
-          </button>
+          </div>
         </div>
       )}
-
-      {/* Search bar */}
-      <div className="px-3.5 pb-2">
-        <div className="flex items-center gap-2 h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-          <Search className="w-4 h-4 text-[var(--rok-text-muted)] shrink-0" />
-          <input
-            type="search"
-            data-testid="sidebar-search-input"
-            value={sidebarFilter}
-            onChange={(e) => setSidebarFilter(e.target.value)}
-            placeholder={bi('筛选或搜索…', 'Filter or search…', lang)}
-            className="flex-1 min-w-0 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--rok-text-muted)]"
-          />
-          <button
-            type="button"
-            data-testid="sidebar-global-search-btn"
-            onClick={() => setSearchOpen(true)}
-            className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-          >
-            {bi('全文', 'All', lang)}
-          </button>
-        </div>
-      </div>
 
       {/* Offline / needsModel banners */}
       {(offline || snapshotStale) && (
         <div
           data-testid="sidebar-offline-banner"
-          className="mx-3.5 mb-2 px-3 py-1.5 rounded-[12px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/30 text-[12px] flex items-center justify-between"
+          className="mx-3 mb-2 px-3 py-1.5 rounded-[12px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/30 text-[12px] flex items-center justify-between"
         >
           <span className="text-[var(--rok-warning)] font-medium">
             {bi('未连接到 Host', 'Not connected to Host', lang)}
@@ -291,15 +298,15 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       {needsModel && (
         <div
           data-testid="sidebar-needs-model-banner"
-          className="mx-3.5 mb-2 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-2"
+          className="mx-3 mb-2 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-2"
         >
-          <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)]">
+          <span className="text-[12px] font-medium text-[var(--rok-text-primary)]">
             {bi('尚未配置模型', 'Model not configured', lang)}
           </span>
           <button
             type="button"
             onClick={() => openSettings('models')}
-            className="px-2.5 py-1 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold cursor-pointer"
+            className="px-2.5 py-1 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer"
           >
             {bi('去配置', 'Configure', lang)}
           </button>
@@ -307,14 +314,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* 4 collapsible groups */}
-      <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-4">
+      <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
         {totalVisible === 0 ? (
           <div
             data-testid="sidebar-empty"
-            className="flex flex-col items-center justify-center text-center py-14 px-6"
+            className="flex flex-col items-center justify-center text-center py-14 px-5"
           >
-            <img src={appIconUrl} alt="" className="w-14 h-14 opacity-80 mb-3 rounded-2xl" />
-            <p className="text-[15px] font-medium text-[var(--rok-text-secondary)] mb-3">
+            <RokBotLivingLogo state="idle" size={52} className="mb-3 opacity-85" />
+            <p className="text-[14.5px] font-medium text-[var(--rok-text-secondary)] mb-3">
               {sidebarFilter
                 ? bi('没有匹配的会话', 'No matching chats', lang)
                 : bi('还没有 Bot', 'No Bots yet', lang)}
@@ -323,7 +330,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               <button
                 type="button"
                 onClick={() => setNewBotOpen(true)}
-                className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold cursor-pointer"
+                className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer"
               >
                 {bi('新建 Bot', 'New Bot', lang)}
               </button>
@@ -343,7 +350,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   data-testid={`sidebar-group-toggle-${groupKey}`}
                   aria-expanded={!collapsed}
                   onClick={() => toggleSection(groupKey)}
-                  className="w-full flex items-center gap-1.5 px-2.5 pt-3 pb-1.5 text-left text-[13px] font-semibold text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                  className="w-full flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
                 >
                   <span>
                     {label}
@@ -410,45 +417,52 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                           onTouchMove={() => {
                             if (longPressTimer.current) clearTimeout(longPressTimer.current);
                           }}
-                          className={`min-h-[68px] px-2.5 py-2 rounded-[14px] flex items-center gap-3 cursor-pointer transition ${
+                          className={`min-h-[60px] px-2.5 py-2 rounded-[14px] flex items-center gap-2.5 cursor-pointer transition ${
                             isSelected
-                              ? 'bg-[var(--rok-bg-surface-2)]'
+                              ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
                               : 'hover:bg-[var(--rok-bg-surface-2)]/60'
                           }`}
                         >
-                          <Avatar
+                          <RokBotLivingAvatar
                             id={agent.id}
                             name={agent.name}
+                            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
                             avatarUrl={agent.avatarUrl}
                             avatarDataUrl={agent.avatarDataUrl}
                             isGroup={agent.isGroup}
                             memberAgents={members}
                             showRunningDot={groupKey === 'running'}
+                            showPendingDot={groupKey === 'pending'}
+                            thinking={groupKey === 'running'}
                             dimmed={offline}
-                            size={46}
+                            size={42}
                           />
 
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1 min-w-0">
-                                <span className="text-[15.5px] font-medium truncate text-[var(--rok-text-primary)]">
+                                <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
                                   {agent.name}
                                 </span>
                                 {isPinned && (
                                   <Pin className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
                                 )}
                               </div>
-                              <span className="text-[12px] text-[var(--rok-text-muted)] shrink-0">
+                              <span className="text-[11px] text-[var(--rok-text-muted)] shrink-0">
                                 {timeStr}
                               </span>
                             </div>
 
                             <div className="flex items-center justify-between gap-2 mt-0.5">
-                              <p className="text-[13.5px] text-[var(--rok-text-secondary)] truncate">
+                              <p className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
                                 {preview.prefix && (
                                   <span
                                     className={
-                                      preview.prefixDanger ? 'text-[var(--rok-danger)] font-medium' : ''
+                                      preview.prefixDanger
+                                        ? 'text-[var(--rok-danger)] font-medium'
+                                        : groupKey === 'pending'
+                                          ? 'text-[var(--rok-warning)] font-medium'
+                                          : ''
                                     }
                                   >
                                     {preview.prefix}
@@ -456,6 +470,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                                 )}
                                 {preview.text}
                               </p>
+                              {groupKey === 'pending' && (
+                                <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
+                              )}
                               {groupKey === 'unread' && (
                                 <span
                                   data-testid={`sidebar-unread-dot-${agent.id}`}
@@ -475,25 +492,54 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         )}
       </div>
 
-      {/* Compact mobile floating search pill */}
-      {isCompact && (
-        <div className="absolute bottom-3 left-3 right-3 flex items-center gap-2 pointer-events-none">
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="pointer-events-auto flex-1 h-12 px-4 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-md flex items-center gap-2.5 text-[15px] text-[var(--rok-text-secondary)] cursor-pointer"
-          >
-            <Search className="w-4 h-4 text-[var(--rok-text-muted)]" />
-            <span>{bi('搜索消息与文件', 'Search messages & files', lang)}</span>
-          </button>
-        </div>
-      )}
+      {/* Pinned bottom bar matching rokbot-web-desktop.png */}
+      <div className="px-3 py-2.5 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-sidebar)] flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-testid="sidebar-settings-btn"
+          onClick={() => openSettings('account')}
+          aria-label={bi('个人资料与账号', 'Account', lang)}
+          className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer overflow-hidden"
+        >
+          {profile.avatarDataUrl ? (
+            <img src={profile.avatarDataUrl} alt={userName} className="w-full h-full object-cover" />
+          ) : (
+            userInitial
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="sidebar-connectors-btn"
+          onClick={() => openConnectors('catalog')}
+          className="flex-1 h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs text-[13px] font-semibold text-[var(--rok-text-primary)] flex items-center justify-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+        >
+          <LayoutGrid className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
+          <span className="truncate">{bi('连接应用', 'Connectors', lang)}</span>
+          {cuaStatus?.enabled && !cuaStatus.emergencyStopped && (
+            <span
+              title="CUA Ready"
+              className="w-1.5 h-1.5 rounded-full bg-[var(--rok-success)] shrink-0"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="sidebar-settings-gear"
+          onClick={() => openSettings('account')}
+          aria-label={bi('设置', 'Settings', lang)}
+          className="rok-circle-btn !w-8 !h-8 shrink-0"
+        >
+          <Settings className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
+        </button>
+      </div>
 
       {/* Mobile New sheet */}
-      {newSheetOpen && (
+      {isCompact && newMenuOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/40 flex items-end"
-          onClick={() => setNewSheetOpen(false)}
+          onClick={() => setNewMenuOpen(false)}
         >
           <div
             className="w-full bg-[var(--rok-bg-card)] rounded-t-[28px] p-4 pb-8 space-y-2 border-t border-[var(--rok-border)]"
@@ -503,8 +549,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             <h3 className="text-[17px] font-bold px-2 mb-2">{bi('新建', 'New', lang)}</h3>
             <button
               type="button"
+              data-testid="sidebar-new-bot-btn"
               onClick={() => {
-                setNewSheetOpen(false);
+                setNewMenuOpen(false);
                 setNewBotOpen(true);
               }}
               className="w-full flex items-center gap-3 p-3 rounded-[16px] hover:bg-[var(--rok-bg-surface-2)] text-left"
@@ -521,8 +568,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             </button>
             <button
               type="button"
+              data-testid="sidebar-new-group-btn"
               onClick={() => {
-                setNewSheetOpen(false);
+                setNewMenuOpen(false);
                 setNewGroupOpen(true);
               }}
               className="w-full flex items-center gap-3 p-3 rounded-[16px] hover:bg-[var(--rok-bg-surface-2)] text-left"
@@ -531,7 +579,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <Users className="w-5 h-5" />
               </div>
               <div>
-                <div className="font-semibold text-[15px]">{bi('新建群组', 'New Group', lang)}</div>
+                <div className="font-semibold text-[15px]">{bi('新建群聊', 'New Group', lang)}</div>
                 <div className="text-[13px] text-[var(--rok-text-secondary)]">
                   {bi('拉多个 Bot 在同一群聊中协作', 'Bring several Bots into one group chat', lang)}
                 </div>

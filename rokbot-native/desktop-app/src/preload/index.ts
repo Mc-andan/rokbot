@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   DESKTOP_BRIDGE_VERSION,
+  type CuaDriverSnapshot,
   type DesktopAccount,
   type DesktopDeepLink,
   type DesktopMenuCommand,
@@ -32,6 +33,7 @@ const connListeners = new Set<(s: HostConnectionState) => void>();
 const focusListeners = new Set<(focused: boolean) => void>();
 const deepLinkListeners = new Set<(l: DesktopDeepLink) => void>();
 const menuListeners = new Set<(c: DesktopMenuCommand) => void>();
+const cuaStatusListeners = new Set<(s: CuaDriverSnapshot) => void>();
 
 // Play notification sounds via WebAudio in the renderer context using WAV bytes from main.
 let sharedAudioCtx: AudioContext | null = null;
@@ -81,6 +83,10 @@ ipcRenderer.on(IPC.NAV_DEEP_LINK, (_event, link: DesktopDeepLink) => {
 
 ipcRenderer.on(IPC.NAV_MENU_COMMAND, (_event, cmd: DesktopMenuCommand) => {
   for (const cb of menuListeners) cb(cmd);
+});
+
+ipcRenderer.on(IPC.CUA_STATUS_CHANGED, (_event, status: CuaDriverSnapshot) => {
+  for (const cb of cuaStatusListeners) cb(status);
 });
 
 ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, base64: string) => {
@@ -183,6 +189,21 @@ const bridge: RokBotDesktopBridge = {
     list: () => ipcRenderer.invoke(IPC.PLUGINS_LIST),
     callTool: (pluginId, tool, input) => ipcRenderer.invoke(IPC.PLUGINS_CALL_TOOL, pluginId, tool, input),
     runAction: (pluginId, actionId, payload) => ipcRenderer.invoke(IPC.PLUGINS_RUN_ACTION, pluginId, actionId, payload),
+  },
+
+  cua: {
+    status: () => ipcRenderer.invoke(IPC.CUA_STATUS),
+    setEnabled: (enabled) => ipcRenderer.invoke(IPC.CUA_SET_ENABLED, enabled),
+    displays: () => ipcRenderer.invoke(IPC.CUA_DISPLAYS),
+    permissions: () => ipcRenderer.invoke(IPC.CUA_PERMISSIONS),
+    openPermissionSettings: (kind) => ipcRenderer.invoke(IPC.CUA_OPEN_PERMISSION_SETTINGS, kind),
+    execute: (actionOrTool, args) => ipcRenderer.invoke(IPC.CUA_EXECUTE, actionOrTool, args),
+    screenshot: (opts) => ipcRenderer.invoke(IPC.CUA_SCREENSHOT, opts),
+    uiTree: (opts) => ipcRenderer.invoke(IPC.CUA_UI_TREE, opts),
+    actionLog: () => ipcRenderer.invoke(IPC.CUA_ACTION_LOG),
+    emergencyStop: (reason) => ipcRenderer.invoke(IPC.CUA_EMERGENCY_STOP, reason),
+    resetEmergencyStop: () => ipcRenderer.invoke(IPC.CUA_RESET_EMERGENCY_STOP),
+    onStatusChanged: (cb) => addListener(cuaStatusListeners, cb),
   },
 
   codex: {

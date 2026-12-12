@@ -37,11 +37,71 @@ import {
 } from '@rokbot/protocol';
 import { bi, formatExactClock } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
+import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { Avatar } from '@/components/common/Avatar';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from './MarkdownContent';
+
+function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
+  if (!result) return null;
+  const r = result as Record<string, unknown>;
+  const candidates = [r, r.output, r.result, r.metadata];
+  for (const c of candidates) {
+    if (!c || typeof c !== 'object') continue;
+    const obj = c as Record<string, unknown>;
+    if (typeof obj.dataUrl === 'string' && obj.dataUrl.startsWith('data:image/')) {
+      return obj.dataUrl;
+    }
+    if (typeof obj.screenshotBase64 === 'string' && obj.screenshotBase64.length > 16) {
+      return `data:${String(obj.mimeType ?? 'image/png')};base64,${obj.screenshotBase64}`;
+    }
+  }
+  return null;
+}
+
+const UserTextWithMentions: React.FC<{ text: string }> = ({ text }) => {
+  const agents = useRosterStore((s) => s.agents);
+  const byName = React.useMemo(() => {
+    const m = new Map<string, (typeof agents)[number]>();
+    for (const a of agents) {
+      m.set(a.name.toLowerCase(), a);
+    }
+    return m;
+  }, [agents]);
+
+  const parts = text.split(/(@[^\s@]+)/g);
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (part.startsWith('@') && part.length > 1) {
+          const matched = byName.get(part.slice(1).toLowerCase());
+          if (matched) {
+            return (
+              <span
+                key={idx}
+                data-testid={`mention-chip-${matched.id}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 mx-0.5 rounded-full bg-white/15 align-middle text-[13.5px] font-semibold"
+              >
+                <RokBotLivingAvatar
+                  id={matched.id}
+                  name={matched.name}
+                  avatarStyle={(matched as { avatarStyle?: string }).avatarStyle}
+                  avatarUrl={matched.avatarUrl}
+                  avatarDataUrl={matched.avatarDataUrl}
+                  size={16}
+                />
+                <span>{matched.name}</span>
+              </span>
+            );
+          }
+        }
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      })}
+    </>
+  );
+};
 
 export interface ToolGroupItem {
   kind: 'tool-group';
@@ -197,7 +257,8 @@ const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }
   return (
     <div
       data-testid={`approval-card-${entry.id}`}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] p-4 space-y-3"
+      style={{ boxShadow: '0 2px 12px var(--rok-shadow-ambient)' }}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-primary)]">
@@ -233,7 +294,7 @@ const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }
       </div>
 
       {(entry.detail || entry.command) && (
-        <pre className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono text-[var(--rok-success)] overflow-x-auto whitespace-pre-wrap break-all m-0">
+        <pre className="p-2.5 rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] text-[12.5px] font-mono text-[var(--rok-code-command)] overflow-x-auto whitespace-pre-wrap break-all m-0">
           {entry.detail || entry.command}
         </pre>
       )}
@@ -493,6 +554,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
+  const agents = useRosterStore((s) => s.agents);
   const multiSelectMode = useChatStore((s) => s.multiSelectMode);
   const selectedEntryIds = useChatStore((s) => s.selectedEntryIds);
   const toggleSelectEntry = useChatStore((s) => s.toggleSelectEntry);
@@ -556,31 +618,67 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 const name = call.name ?? call.toolName ?? call.title ?? 'tool';
                 const hasErr = result?.isError || call.status === 'error';
                 const isRun = !result && (call.status === 'running' || call.status === 'pending');
+                const shotUrl = extractToolScreenshotUrl(result);
                 return (
-                  <button
-                    key={call.id}
-                    type="button"
-                    data-testid={`tool-row-${call.id}`}
-                    onClick={() => onOpenToolDrawer(call, result)}
-                    className="w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
-                  >
-                    <span className="font-mono truncate">{name}</span>
-                    <span className="flex items-center gap-1 shrink-0 text-[11px] text-[var(--rok-text-muted)]">
-                      {isRun ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : hasErr ? (
-                        <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
-                      ) : (
-                        <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)]" />
-                      )}
-                      <ChevronRight className="w-3 h-3" />
-                    </span>
-                  </button>
+                  <div key={call.id}>
+                    <button
+                      type="button"
+                      data-testid={`tool-row-${call.id}`}
+                      onClick={() => onOpenToolDrawer(call, result)}
+                      className="w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
+                    >
+                      <span className="font-mono truncate">{name}</span>
+                      <span className="flex items-center gap-1 shrink-0 text-[11px] text-[var(--rok-text-muted)]">
+                        {isRun ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : hasErr ? (
+                          <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
+                        ) : (
+                          <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)]" />
+                        )}
+                        <ChevronRight className="w-3 h-3" />
+                      </span>
+                    </button>
+                    {shotUrl && (
+                      <div className="px-3 pb-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openLightbox([{ id: `tool-${call.id}`, src: shotUrl, name: `${name}.png` }], 0)
+                          }
+                          className="block rounded-[10px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in"
+                        >
+                          <img src={shotUrl} alt={name} className="max-h-44 object-contain" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
           )}
         </div>
+        {/* Always surface CUA screenshot thumbnail inline even when tool pill is collapsed */}
+        {!toolsExpanded &&
+          item.calls
+            .map(({ call, result }) => ({ call, url: extractToolScreenshotUrl(result) }))
+            .filter((x): x is { call: ToolCallTranscriptEntry; url: string } => Boolean(x.url))
+            .map(({ call, url }) => (
+              <button
+                key={`inline-${call.id}`}
+                type="button"
+                data-testid={`tool-screenshot-${call.id}`}
+                onClick={() =>
+                  openLightbox(
+                    [{ id: `tool-${call.id}`, src: url, name: `${call.name ?? 'screenshot'}.png` }],
+                    0,
+                  )
+                }
+                className="mt-1.5 block rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in"
+              >
+                <img src={url} alt={call.name ?? 'Screenshot'} className="max-h-52 object-contain" />
+              </button>
+            ))}
       </div>
     );
   }
@@ -939,14 +1037,26 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'
           }`}
         >
-          {!isUser && showAuthorHeader && senderLabel && (
-            <div className="flex items-center gap-1.5 mb-1 px-1">
-              <Avatar id={author?.id ?? senderLabel} name={senderLabel} size={18} />
-              <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
-                {senderLabel}
-              </span>
-            </div>
-          )}
+          {!isUser && showAuthorHeader && senderLabel && (() => {
+            const matchedAuthor = agents.find(
+              (a) => a.id === author?.id || a.name === senderLabel,
+            );
+            return (
+              <div className="flex items-center gap-1.5 mb-1 px-1">
+                <RokBotLivingAvatar
+                  id={author?.id ?? senderLabel}
+                  name={senderLabel}
+                  avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
+                  avatarUrl={matchedAuthor?.avatarUrl}
+                  avatarDataUrl={matchedAuthor?.avatarDataUrl}
+                  size={20}
+                />
+                <span className="text-[12px] font-semibold text-[var(--rok-blue-accent)]">
+                  {senderLabel}
+                </span>
+              </div>
+            );
+          })()}
 
           <div
             className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
@@ -1023,7 +1133,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             {textContent &&
               (isUser ? (
                 <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
-                  {textContent}
+                  <UserTextWithMentions text={textContent} />
                 </div>
               ) : (
                 <MarkdownContent content={textContent} streaming={isStreaming} />

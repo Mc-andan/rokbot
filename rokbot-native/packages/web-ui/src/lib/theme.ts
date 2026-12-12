@@ -16,6 +16,14 @@ export function readStoredAppearance(): AppearanceMode {
   return 'auto';
 }
 
+export function resolveEffectiveTheme(mode: AppearanceMode): 'light' | 'dark' {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'light';
+}
+
 export function applyAppearance(mode: AppearanceMode): void {
   try {
     localStorage.setItem(APPEARANCE_KEY, mode);
@@ -23,22 +31,18 @@ export function applyAppearance(mode: AppearanceMode): void {
     // ignore
   }
   if (typeof document !== 'undefined') {
+    const root = document.documentElement;
     if (mode === 'auto') {
-      document.documentElement.removeAttribute('data-theme');
+      root.removeAttribute('data-theme');
     } else {
-      document.documentElement.setAttribute('data-theme', mode);
+      root.setAttribute('data-theme', mode);
     }
+    const effective = resolveEffectiveTheme(mode);
+    root.style.colorScheme = effective;
+    root.style.backgroundColor = effective === 'dark' ? '#141414' : '#FCFCFC';
   }
   const bridge = getDesktopBridge();
   bridge?.window.setThemeSource?.(mode === 'auto' ? 'system' : mode);
-}
-
-export function resolveEffectiveTheme(mode: AppearanceMode): 'light' | 'dark' {
-  if (mode === 'light' || mode === 'dark') return mode;
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  }
-  return 'light';
 }
 
 export function readStoredLocale(): LocaleMode {

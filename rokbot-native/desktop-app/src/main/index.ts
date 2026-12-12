@@ -1,7 +1,10 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  desktopCapturer,
   dialog,
+  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -10,6 +13,7 @@ import {
   safeStorage,
   screen,
   shell,
+  systemPreferences,
   type Tray,
 } from 'electron';
 import fs from 'node:fs/promises';
@@ -26,6 +30,12 @@ import { IPC } from '../shared/ipc-channels.js';
 import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.js';
 import { probeCodexCli } from './codex-bridge.js';
 import { CredentialStore } from './credential-store.js';
+import {
+  CUA_PLUGIN_ID,
+  createElectronPlatformAdapter,
+  CuaDriver,
+  CuaHostRelay,
+} from './cua-driver.js';
 import { findDeepLinkInArgv, parseDeepLink } from './deep-link.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
 import { executeLocalCommand } from './local-exec.js';
@@ -167,6 +177,7 @@ async function main(): Promise<void> {
 
   const windowStateStore = new WindowStateStore(path.join(userDataDir, 'window-state.json'));
   const pluginHost = new PluginHost(path.join(userDataDir, 'plugins'));
+  const clientDeviceId = createClientDeviceId(userDataDir);
   const tailcat = new TailcatManager({
     binaryPath: process.env.ROKBOT_TAILCAT_BIN,
     stateDir: path.join(userDataDir, 'tailcat'),
@@ -175,7 +186,7 @@ async function main(): Promise<void> {
   const hostBridge = new HostBridge({
     store: credentialStore,
     platform: desktopPlatform(),
-    clientDeviceId: createClientDeviceId(userDataDir),
+    clientDeviceId,
     clientVersion: app.getVersion(),
     onConnectionChange: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -200,6 +211,33 @@ async function main(): Promise<void> {
   };
 
   await app.whenReady();
+
+  const cuaDriver = new CuaDriver({
+    platform: desktopPlatform(),
+    machineId: clientDeviceId,
+    version: app.getVersion(),
+    enabled: true,
+    adapter: createElectronPlatformAdapter({
+      platform: desktopPlatform(),
+      screen,
+      desktopCapturer,
+      systemPreferences,
+      clipboard,
+      shell,
+    }),
+    onStatusChange: (snap) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.CUA_STATUS_CHANGED, snap);
+      }
+    },
+  });
+
+  const cuaRelay = new CuaHostRelay({
+    driver: cuaDriver,
+    hostBridge,
+    store: credentialStore,
+    machineId: clientDeviceId,
+  });
 
   const webDistDir = await resolveWebDistDir();
 
@@ -323,6 +361,8 @@ async function main(): Promise<void> {
   ipcMain.handle(IPC.ACCOUNTS_PAIR, async (_event, req: DesktopPairRequest) => {
     const account = await hostBridge.pair(req);
     mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, account);
+    void cuaRelay.registerNow().catch(() => undefined);
+    cuaRelay.start();
     return account;
   });
 
@@ -330,6 +370,8 @@ async function main(): Promise<void> {
     const account = await credentialStore.switchActive(id);
     hostBridge.restartStreams();
     mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, account);
+    void cuaRelay.registerNow().catch(() => undefined);
+    cuaRelay.start();
     return account;
   });
 
@@ -337,6 +379,7 @@ async function main(): Promise<void> {
     const nextActive = await credentialStore.removeAccount(id);
     hostBridge.restartStreams();
     mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, nextActive);
+    if (!nextActive) cuaRelay.stop();
   });
 
   ipcMain.handle(IPC.HOST_REQUEST, (_event, req: HostRequest) => hostBridge.request(req));
@@ -399,6 +442,9 @@ async function main(): Promise<void> {
   ipcMain.on(IPC.WINDOW_SET_THEME_SOURCE, (_event, source: 'light' | 'dark' | 'system') => {
     if (source === 'light' || source === 'dark' || source === 'system') {
       nativeTheme.themeSource = source;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#141414' : '#FCFCFC');
+      }
     }
   });
 
@@ -420,13 +466,52 @@ async function main(): Promise<void> {
     executeLocalCommand(req, { userDataDir }),
   );
 
-  ipcMain.handle(IPC.PLUGINS_LIST, () => pluginHost.listPublic());
-  ipcMain.handle(IPC.PLUGINS_CALL_TOOL, (_event, pluginId: string, tool: string, input: unknown) =>
-    pluginHost.callTool(pluginId, tool, input),
+  ipcMain.handle(IPC.PLUGINS_LIST, () => [
+    cuaDriver.listPluginDescriptor(),
+    ...pluginHost.listPublic(),
+  ]);
+  ipcMain.handle(IPC.PLUGINS_CALL_TOOL, (_event, pluginId: string, tool: string, input: unknown) => {
+    if (pluginId === CUA_PLUGIN_ID) {
+      return cuaDriver.executeCommand(tool, (input && typeof input === 'object' ? input : {}) as Record<string, unknown>);
+    }
+    return pluginHost.callTool(pluginId, tool, input);
+  });
+  ipcMain.handle(IPC.PLUGINS_RUN_ACTION, (_event, pluginId: string, actionId: string, payload?: unknown) => {
+    if (pluginId === CUA_PLUGIN_ID) {
+      if (actionId === 'emergency-stop') return cuaDriver.emergencyStop('plugin-action');
+      if (actionId === 'reset-emergency-stop') return cuaDriver.resetEmergencyStop();
+      if (actionId === 'toggle') {
+        const next = Boolean((payload as { enabled?: boolean } | undefined)?.enabled);
+        return cuaDriver.setEnabled(next);
+      }
+      return cuaDriver.getStatus();
+    }
+    return pluginHost.runAction(pluginId, actionId, payload);
+  });
+
+  ipcMain.handle(IPC.CUA_STATUS, () => cuaDriver.getStatus());
+  ipcMain.handle(IPC.CUA_SET_ENABLED, async (_event, enabled: boolean) => {
+    const snap = await cuaDriver.setEnabled(enabled);
+    void cuaRelay.registerNow().catch(() => undefined);
+    return snap;
+  });
+  ipcMain.handle(IPC.CUA_DISPLAYS, () => cuaDriver.getDisplays());
+  ipcMain.handle(IPC.CUA_PERMISSIONS, () => cuaDriver.getPermissions());
+  ipcMain.handle(IPC.CUA_OPEN_PERMISSION_SETTINGS, (_event, kind: 'screenRecording' | 'accessibility') =>
+    cuaDriver.openPermissionSettings(kind),
   );
-  ipcMain.handle(IPC.PLUGINS_RUN_ACTION, (_event, pluginId: string, actionId: string, payload?: unknown) =>
-    pluginHost.runAction(pluginId, actionId, payload),
+  ipcMain.handle(IPC.CUA_EXECUTE, (_event, actionOrTool: string, args?: Record<string, unknown>) =>
+    cuaDriver.executeCommand(actionOrTool, args ?? {}),
   );
+  ipcMain.handle(IPC.CUA_SCREENSHOT, (_event, opts?: Record<string, unknown>) =>
+    cuaDriver.executeCommand('cua_screenshot', opts ?? {}),
+  );
+  ipcMain.handle(IPC.CUA_UI_TREE, (_event, opts?: Record<string, unknown>) =>
+    cuaDriver.executeCommand('cua_ui_tree', opts ?? {}),
+  );
+  ipcMain.handle(IPC.CUA_ACTION_LOG, () => cuaDriver.getActionLog());
+  ipcMain.handle(IPC.CUA_EMERGENCY_STOP, (_event, reason?: string) => cuaDriver.emergencyStop(reason));
+  ipcMain.handle(IPC.CUA_RESET_EMERGENCY_STOP, () => cuaDriver.resetEmergencyStop());
 
   ipcMain.handle(IPC.CODEX_STATUS, () => probeCodexCli());
 
@@ -445,6 +530,7 @@ async function main(): Promise<void> {
     minWidth: 520,
     minHeight: 480,
     show: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#141414' : '#FCFCFC',
     title: 'RokBot',
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
     webPreferences: {
@@ -454,6 +540,12 @@ async function main(): Promise<void> {
       sandbox: true,
       spellcheck: true,
     },
+  });
+
+  nativeTheme.on('updated', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#141414' : '#FCFCFC');
+    }
   });
 
   if (bounds.isMaximized) {
@@ -511,16 +603,28 @@ async function main(): Promise<void> {
     app.quit();
   };
 
+  const triggerCuaEmergencyStop = () => {
+    void cuaDriver.emergencyStop('shortcut-or-tray').then(() => {
+      emitMenuCommand('cua-emergency-stop');
+    });
+  };
+
   if (!isHeadlessSmoke) {
     tray = createTrayController({
       iconPath: resolveIconAsset(assetsDir, process.platform === 'darwin' ? 'rokbot-icon-32.png' : 'rokbot-icon-64.png'),
       onShowWindow: showAndFocusMainWindow,
       onMenuCommand: emitMenuCommand,
+      onCuaEmergencyStop: triggerCuaEmergencyStop,
       onQuit: quitApp,
     });
+    try {
+      globalShortcut.register('CmdOrCtrl+Shift+.', triggerCuaEmergencyStop);
+    } catch {
+      // ignore if shortcut already bound by OS
+    }
   }
 
-  installApplicationMenu(emitMenuCommand, quitApp);
+  installApplicationMenu(emitMenuCommand, quitApp, triggerCuaEmergencyStop);
 
   mainWindow.once('ready-to-show', () => {
     if (!isHeadlessSmoke) {
@@ -546,15 +650,29 @@ async function main(): Promise<void> {
     await mainWindow.loadURL('rokbot-app://app/index.html');
   }
 
+  if (!isHeadlessSmoke) {
+    void credentialStore.getActiveAccount().then((acc) => {
+      if (acc) {
+        void cuaRelay.registerNow().catch(() => undefined);
+        cuaRelay.start();
+      }
+    });
+  }
+
   app.on('activate', () => {
     showAndFocusMainWindow();
   });
 
   app.on('before-quit', () => {
     isQuitting = true;
+    cuaRelay.stop();
     hostBridge.stopAllStreams();
     void pluginHost.closeAll();
     void tailcat.stop();
+  });
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
   });
 
   app.on('window-all-closed', () => {

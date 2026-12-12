@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertOctagon,
   Bell,
+  ChevronDown,
   ChevronLeft,
   FolderDown,
   Layers,
+  Loader2,
   Monitor,
   MoreHorizontal,
+  PanelRight,
+  Phone,
   RotateCcw,
   Search,
+  Square,
   SquareCheck,
   Trash2,
   X,
@@ -19,7 +25,8 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { Avatar } from '@/components/common/Avatar';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
 import { ToolDetailDrawer } from './ToolDetailDrawer';
@@ -49,9 +56,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
+  const cuaStatus = useUiStore((s) => s.cuaStatus);
+  const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [capsuleOpen, setCapsuleOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
   const [drawerTool, setDrawerTool] = useState<{
@@ -168,7 +179,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
         </div>
       ) : (
-        <header className="h-14 px-3.5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2 relative">
+        <header className="h-14 px-3.5 border-b border-[var(--rok-border-subtle)] rok-glass flex items-center justify-between gap-2 relative z-20">
           <div className="flex items-center gap-2 min-w-0">
             {isCompact && (
               <button
@@ -192,23 +203,110 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   toggleRightPanel();
                 }
               }}
-              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-xs flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
             >
-              <Avatar
+              <RokBotLivingAvatar
                 id={agent.id}
                 name={agent.name}
+                avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
                 avatarUrl={agent.avatarUrl}
                 avatarDataUrl={agent.avatarDataUrl}
                 isGroup={agent.isGroup}
                 memberAgents={members}
                 showRunningDot={isRunning}
+                thinking={isRunning}
                 size={28}
               />
-              <span className="text-[15px] font-semibold truncate">{agent.name}</span>
+              <span className="text-[14.5px] font-semibold truncate">{agent.name}</span>
             </button>
+
+            {/* Floating Task Progress Capsule (web-task-capsule.webp) */}
+            {(isRunning || agent.activeProgress) && (
+              <div className="relative hidden sm:block">
+                <button
+                  type="button"
+                  data-testid="chat-task-capsule"
+                  onClick={() => setCapsuleOpen((o) => !o)}
+                  className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-xs flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer max-w-[230px]"
+                >
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+                  <span className="truncate font-medium">
+                    {(agent.activeProgress as { title?: string; summary?: string } | null | undefined)?.title ||
+                      (agent.activeProgress as { summary?: string } | null | undefined)?.summary ||
+                      bi('正在运行中…', 'Running…', lang)}
+                  </span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 transition-transform ${capsuleOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {capsuleOpen && (
+                  <div
+                    data-testid="chat-task-capsule-popover"
+                    className="absolute left-0 top-11 w-72 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[18px] shadow-xl p-3.5 z-40 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+                        {bi('任务实时进度', 'Live Task Progress', lang)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCapsuleOpen(false);
+                          void useChatStore.getState().interruptRun(agent.id);
+                        }}
+                        className="h-6 px-2.5 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                        <span>{bi('停止', 'Stop', lang)}</span>
+                      </button>
+                    </div>
+                    <p className="text-[12.5px] text-[var(--rok-text-secondary)] m-0">
+                      {(agent.activeProgress as { summary?: string } | null | undefined)?.summary ||
+                        bi('正在处理当前请求并推进子步骤…', 'Executing active run steps…', lang)}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live CUA Emergency Stop badge when CUA is actively running */}
+            {cuaStatus?.running && !cuaStatus.emergencyStopped && (
+              <button
+                type="button"
+                data-testid="chat-cua-emergency-badge"
+                onClick={() => {
+                  const bridge = getDesktopBridge();
+                  void bridge?.cua?.emergencyStop('chat-header').then(setCuaStatus);
+                }}
+                className="h-8 px-2.5 rounded-full bg-[var(--rok-danger)] text-white text-[11.5px] font-semibold flex items-center gap-1 shadow-xs animate-pulse cursor-pointer shrink-0"
+              >
+                <AlertOctagon className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">{bi('CUA 运行中 · 急停', 'CUA Running · Stop', lang)}</span>
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 relative">
+          <div className="flex items-center gap-1.5 shrink-0 relative">
+            <button
+              type="button"
+              data-testid="chat-search-btn"
+              onClick={() => setSearchOpen(true)}
+              aria-label={bi('搜索对话', 'Search', lang)}
+              className="rok-circle-btn !w-9 !h-9 hidden sm:inline-flex"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="chat-voice-btn"
+              onClick={() => setVoiceCallAgentId(agent.id)}
+              aria-label={bi('语音通话', 'Voice call', lang)}
+              className="rok-circle-btn !w-9 !h-9 hidden sm:inline-flex"
+            >
+              <Phone className="w-4 h-4" />
+            </button>
+
             {chatImages.length >= 2 && (
               <button
                 type="button"
@@ -222,6 +320,18 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 className="rok-circle-btn !w-9 !h-9"
               >
                 <FolderDown className="w-4 h-4" />
+              </button>
+            )}
+
+            {!isCompact && (
+              <button
+                type="button"
+                data-testid="chat-detail-toggle-btn"
+                onClick={toggleRightPanel}
+                aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
+                className="rok-circle-btn !w-9 !h-9"
+              >
+                <PanelRight className="w-4 h-4" />
               </button>
             )}
 
@@ -333,6 +443,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {/* Transcript */}
       <TranscriptList
         agentId={agent.id}
+        agentName={agent.name}
+        avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+        isRunning={isRunning}
         isGroup={agent.isGroup}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
       />

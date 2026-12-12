@@ -1,15 +1,21 @@
+import type { BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
   AgentSummary,
   ApprovalType,
   AutomationSummary,
+  BotToolPermissions,
   CanvasDetailResponse,
   CanvasListResponse,
   CanvasVisibility,
+  ConnectorAccount,
+  ConnectorCatalogItem,
+  ConnectorHealthResult,
   ConnectStatusResponse,
   ForeverBoxStatusResponse,
   HealthResponse,
   HostSettings,
   InlineCompletionResponse,
+  InstalledConnector,
   LibraryListResponse,
   LocalModelResponse,
   LocalStatusResponse,
@@ -19,11 +25,13 @@ import type {
   NotificationItem,
   PluginListResponse,
   QuickPhrase,
+  RokBotAppPackage,
   SearchAgentsResponse,
   SendPromptRequest,
   SendPromptResponse,
   SuggestionsResponse,
   SuggestionsSettings,
+  ToolPermissionLevel,
   TranscriptWindowRequest,
   TranscriptWindowResponse,
   UsageReportResponse,
@@ -130,9 +138,23 @@ export class RokBotApi {
 
   updateAgent(
     id: string,
-    profile: { name?: string; title?: string; description?: string },
+    profile: { name?: string; title?: string; description?: string; avatarStyle?: BotAvatarStyleId },
   ): Promise<AgentSummary> {
     return this.transport.rpc('updateAgent', { id, profile });
+  }
+
+  async setAgentAvatarStyle(id: string, avatarStyle: BotAvatarStyleId): Promise<AgentSummary> {
+    try {
+      const r = await this.transport.request<AgentSummary | { agent: AgentSummary }>({
+        method: 'PATCH',
+        path: `/local/agents/${encodeURIComponent(id)}`,
+        body: { avatarStyle },
+      });
+      const data = r.data as AgentSummary & { agent?: AgentSummary };
+      return data.agent ?? data;
+    } catch {
+      return this.transport.rpc<AgentSummary>('agents.setAvatarStyle', { id, avatarStyle });
+    }
   }
 
   duplicateAgent(id: string): Promise<{ agent: AgentSummary }> {
@@ -659,8 +681,169 @@ export class RokBotApi {
     return r.data;
   }
 
-  async listConnectors(): Promise<unknown> {
-    const r = await this.transport.request({ method: 'GET', path: '/local/connectors' });
+  async listConnectors(): Promise<InstalledConnector[]> {
+    const r = await this.transport.request<InstalledConnector[] | { connectors: InstalledConnector[] }>({
+      method: 'GET',
+      path: '/local/connectors',
+    });
+    return Array.isArray(r.data) ? r.data : (r.data?.connectors ?? []);
+  }
+
+  async getConnectorsCatalog(category?: string): Promise<ConnectorCatalogItem[]> {
+    const qs = category && category !== 'all' ? `?category=${encodeURIComponent(category)}` : '';
+    const r = await this.transport.request<ConnectorCatalogItem[] | { items: ConnectorCatalogItem[] }>({
+      method: 'GET',
+      path: `/local/connectors/catalog${qs}`,
+    });
+    return Array.isArray(r.data) ? r.data : (r.data?.items ?? []);
+  }
+
+  async installConnector(body: {
+    catalogId?: string;
+    name: string;
+    kind: string;
+    category?: string;
+    url?: string;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    config?: Record<string, unknown>;
+    enabled?: boolean;
+  }): Promise<InstalledConnector> {
+    const r = await this.transport.request<InstalledConnector | { connector: InstalledConnector }>({
+      method: 'POST',
+      path: '/local/connectors',
+      body,
+    });
+    const d = r.data as InstalledConnector & { connector?: InstalledConnector };
+    return d.connector ?? d;
+  }
+
+  async updateConnector(id: string, patch: Record<string, unknown>): Promise<InstalledConnector> {
+    const r = await this.transport.request<InstalledConnector>({
+      method: 'PATCH',
+      path: `/local/connectors/${encodeURIComponent(id)}`,
+      body: patch,
+    });
+    return r.data;
+  }
+
+  async deleteConnector(id: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/connectors/${encodeURIComponent(id)}`,
+    });
+  }
+
+  async testConnector(id: string): Promise<ConnectorHealthResult> {
+    const r = await this.transport.request<ConnectorHealthResult>({
+      method: 'POST',
+      path: `/local/connectors/${encodeURIComponent(id)}/test`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async importRokBotApp(pkg: RokBotAppPackage | Record<string, unknown>): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/connectors/import',
+      body: pkg,
+    });
+    return r.data;
+  }
+
+  async listConnectorAccounts(connectorId?: string): Promise<ConnectorAccount[]> {
+    const path = connectorId
+      ? `/local/connectors/${encodeURIComponent(connectorId)}/accounts`
+      : '/local/connectors/accounts';
+    const r = await this.transport.request<ConnectorAccount[] | { accounts: ConnectorAccount[] }>({
+      method: 'GET',
+      path,
+    });
+    return Array.isArray(r.data) ? r.data : (r.data?.accounts ?? []);
+  }
+
+  async connectConnectorAccount(
+    connectorId: string,
+    body: { label?: string; email?: string; token?: string; mode?: string },
+  ): Promise<ConnectorAccount> {
+    const r = await this.transport.request<ConnectorAccount>({
+      method: 'POST',
+      path: `/local/connectors/${encodeURIComponent(connectorId)}/accounts`,
+      body,
+    });
+    return r.data;
+  }
+
+  async deleteConnectorAccount(connectorId: string, accountId: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/connectors/${encodeURIComponent(connectorId)}/accounts/${encodeURIComponent(accountId)}`,
+    });
+  }
+
+  async getBotToolPermissions(agentId: string): Promise<BotToolPermissions> {
+    const r = await this.transport.request<BotToolPermissions>({
+      method: 'GET',
+      path: `/local/agents/${encodeURIComponent(agentId)}/tool-permissions`,
+    });
+    return r.data;
+  }
+
+  async updateBotToolPermissions(
+    agentId: string,
+    body: {
+      defaultLevel?: ToolPermissionLevel;
+      tools?: Record<string, ToolPermissionLevel>;
+      connectors?: Record<string, ToolPermissionLevel>;
+    },
+  ): Promise<BotToolPermissions> {
+    const r = await this.transport.request<BotToolPermissions>({
+      method: 'PUT',
+      path: `/local/agents/${encodeURIComponent(agentId)}/tool-permissions`,
+      body,
+    });
+    return r.data;
+  }
+
+  async sendComputerCuaCommand(
+    computerId: string,
+    action: string,
+    args: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/computers/${encodeURIComponent(computerId)}/cua`,
+      body: { action, args },
+      timeoutMs: 30_000,
+    });
+    return r.data;
+  }
+
+  async getBotProactive(agentId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'GET',
+      path: `/local/agents/${encodeURIComponent(agentId)}/proactive`,
+    });
+    return r.data;
+  }
+
+  async updateBotProactive(agentId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'PUT',
+      path: `/local/agents/${encodeURIComponent(agentId)}/proactive`,
+      body,
+    });
+    return r.data;
+  }
+
+  async testBotProactive(agentId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/agents/${encodeURIComponent(agentId)}/proactive/test`,
+      body: {},
+    });
     return r.data;
   }
 

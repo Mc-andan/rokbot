@@ -1,9 +1,24 @@
 import { create } from 'zustand';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { CuaDriverSnapshot } from '@/transport/desktop-bridge';
 
 export type AppRoute = 'login' | 'workspace';
 export type MobileView = 'list' | 'chat' | 'detail';
-export type RightPanelTab = 'detail' | 'computer' | 'canvas' | 'library' | 'context';
+export type RightPanelTab =
+  | 'detail'
+  | 'files'
+  | 'tools'
+  | 'skills'
+  | 'routines'
+  | 'notifications'
+  | 'memory'
+  | 'browser'
+  | 'computer'
+  | 'canvas'
+  | 'library'
+  | 'context';
+
+export type ConnectorsTab = 'catalog' | 'cua' | 'accounts' | 'permissions';
 
 export type SettingsAnchor =
   | 'account'
@@ -46,6 +61,9 @@ interface UiState {
   sidebarWidth: number;
   settingsOpen: boolean;
   settingsSection: SettingsAnchor;
+  connectorsOpen: boolean;
+  connectorsTab: ConnectorsTab;
+  cuaStatus: CuaDriverSnapshot | null;
   newBotOpen: boolean;
   newGroupOpen: boolean;
   searchOpen: boolean;
@@ -63,6 +81,9 @@ interface UiState {
   setSidebarWidth: (width: number) => void;
   openSettings: (section?: SettingsAnchor) => void;
   closeSettings: () => void;
+  openConnectors: (tab?: ConnectorsTab) => void;
+  closeConnectors: () => void;
+  setCuaStatus: (status: CuaDriverSnapshot | null) => void;
   setNewBotOpen: (open: boolean) => void;
   setNewGroupOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
@@ -80,9 +101,12 @@ export const useUiStore = create<UiState>((set) => ({
   mobileView: 'list',
   rightPanelOpen: true,
   rightPanelTab: 'detail',
-  sidebarWidth: 320,
+  sidebarWidth: 264,
   settingsOpen: false,
   settingsSection: 'account',
+  connectorsOpen: false,
+  connectorsTab: 'catalog',
+  cuaStatus: null,
   newBotOpen: false,
   newGroupOpen: false,
   searchOpen: false,
@@ -97,9 +121,12 @@ export const useUiStore = create<UiState>((set) => ({
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
-  setSidebarWidth: (width) => set({ sidebarWidth: Math.min(360, Math.max(280, width)) }),
+  setSidebarWidth: (width) => set({ sidebarWidth: Math.min(340, Math.max(240, width)) }),
   openSettings: (section = 'account') => set({ settingsOpen: true, settingsSection: section }),
   closeSettings: () => set({ settingsOpen: false }),
+  openConnectors: (tab = 'catalog') => set({ connectorsOpen: true, connectorsTab: tab }),
+  closeConnectors: () => set({ connectorsOpen: false }),
+  setCuaStatus: (cuaStatus) => set({ cuaStatus }),
   setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
   setNewGroupOpen: (newGroupOpen) => set({ newGroupOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),

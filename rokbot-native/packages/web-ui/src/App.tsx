@@ -1,8 +1,12 @@
 import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
+import { parseRokBotConnectUri } from '@rokbot/protocol';
+import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
+import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { LoginPage } from '@/components/login/LoginPage';
 import { WorkspacePage } from '@/components/workspace/WorkspacePage';
 
@@ -10,19 +14,76 @@ export const App: React.FC = () => {
   const initialized = useSessionStore((s) => s.initialized);
   const authenticated = useSessionStore((s) => s.authenticated);
   const initSession = useSessionStore((s) => s.initSession);
+  const setAppearance = useSessionStore((s) => s.setAppearance);
   const route = useUiStore((s) => s.route);
   const setRoute = useUiStore((s) => s.setRoute);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const openSettings = useUiStore((s) => s.openSettings);
+  const setCuaStatus = useUiStore((s) => s.setCuaStatus);
 
   useEffect(() => {
     void initSession().then((acc) => {
-      if (!acc) return;
       const p = window.location.pathname;
       const h = window.location.hash;
+      const params = new URLSearchParams(window.location.search);
+      const connectUri = params.get('connect') ? parseRokBotConnectUri(params.get('connect')!) : null;
+      if (connectUri?.theme) {
+        setAppearance(connectUri.theme);
+      }
+      if (params.get('connect') || (params.get('url') && params.get('code'))) {
+        setRoute('login');
+        return;
+      }
+      if (!acc) return;
       if (p.endsWith('/login') || h === '#/login') {
         setRoute('login');
+      } else if (params.get('tab') === 'connectors') {
+        openConnectors('catalog');
+      } else if (params.get('tab') === 'settings') {
+        openSettings('account');
       }
     });
-  }, [initSession, setRoute]);
+  }, [initSession, openConnectors, openSettings, setAppearance, setRoute]);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+
+    const unsubDeep = bridge.navigation.onDeepLink((link) => {
+      if (link.kind === 'connect') {
+        if (link.theme) setAppearance(link.theme);
+        if (link.auto && link.code) {
+          void useSessionStore
+            .getState()
+            .pair({ gatewayUrl: link.url, pairingKey: link.code })
+            .then(async () => {
+              await Promise.all([
+                useSessionStore.getState().refreshHostContext(),
+                useRosterStore.getState().loadAgents(),
+              ]);
+              if (link.tab === 'connectors') openConnectors('catalog');
+              else if (link.tab === 'settings') openSettings('account');
+            })
+            .catch(() => {
+              setRoute('login');
+            });
+        } else {
+          setRoute('login');
+        }
+      }
+    });
+
+    let unsubCua: (() => void) | undefined;
+    if (bridge.cua) {
+      void bridge.cua.status().then(setCuaStatus).catch(() => undefined);
+      unsubCua = bridge.cua.onStatusChanged((snap) => setCuaStatus(snap));
+    }
+
+    return () => {
+      unsubDeep();
+      unsubCua?.();
+    };
+  }, [openConnectors, openSettings, setAppearance, setCuaStatus, setRoute]);
 
   useEffect(() => {
     const syncFromUrl = () => {
@@ -44,8 +105,9 @@ export const App: React.FC = () => {
 
   if (!initialized) {
     return (
-      <div className="h-full w-full flex items-center justify-center bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]">
-        <Loader2 className="w-6 h-6 animate-spin" />
+      <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]">
+        <RokBotLivingLogo state="connecting" size={52} />
+        <Loader2 className="w-4 h-4 animate-spin opacity-60" />
       </div>
     );
   }

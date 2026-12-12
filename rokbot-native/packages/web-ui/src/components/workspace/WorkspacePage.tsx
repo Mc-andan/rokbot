@@ -14,6 +14,7 @@ import { LightboxModal } from '@/components/chat/LightboxModal';
 import { VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { SettingsModal } from '@/components/settings/SettingsModal';
+import { ConnectorsModal } from './ConnectorsModal';
 import { NewBotDialog } from './NewBotDialog';
 import { NewGroupDialog } from './NewGroupDialog';
 import { NotificationsDrawer } from './NotificationsDrawer';
@@ -123,7 +124,11 @@ export const WorkspacePage: React.FC = () => {
       else if (cmd === 'search') setSearchOpen(true);
       else if (cmd === 'settings') openSettings('account');
       else if (cmd === 'toggle-right-panel') toggleRightPanel();
-      else if (cmd === 'stop-run' && selectedAgentId) {
+      else if (cmd === 'cua-emergency-stop') {
+        useUiStore
+          .getState()
+          .pushToast(bi('CUA 已紧急停止', 'CUA emergency stop triggered', lang), 'warning');
+      } else if (cmd === 'stop-run' && selectedAgentId) {
         void useChatStore.getState().interruptRun(selectedAgentId);
       } else if (cmd === 'prev-chat' || cmd === 'next-chat') {
         const list = useRosterStore.getState().agents.filter((a) => !a.isHiddenFromSidebar);
@@ -272,7 +277,7 @@ export const WorkspacePage: React.FC = () => {
           </>
         ) : (
           <>
-            <div style={{ width: isExpanded ? sidebarWidth : 300 }} className="h-full shrink-0">
+            <div style={{ width: isExpanded ? sidebarWidth : 264 }} className="h-full shrink-0">
               <Sidebar />
             </div>
             {isExpanded && (
@@ -315,6 +320,7 @@ export const WorkspacePage: React.FC = () => {
       <SearchDialog />
       <NotificationsDrawer />
       <SettingsModal />
+      <ConnectorsModal />
       <VoiceCallOverlay />
       <LightboxModal />
     </div>

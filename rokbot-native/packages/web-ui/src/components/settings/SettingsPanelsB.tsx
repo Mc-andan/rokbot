@@ -14,12 +14,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import type { LocalToolPermission, PluginSummary, QuickPhrase, SuggestionsSettings } from '@rokbot/protocol';
-import appIconUrl from '@/assets/logo/rokbot-app-icon.svg';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type ComputerNodeInfo } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -59,23 +60,22 @@ export const AutoReviewSettingsPanel: React.FC = () => {
   return (
     <div data-testid="settings-panel-autoreview" className="space-y-4">
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <label className="flex items-center justify-between cursor-pointer">
+        <div className="flex items-center justify-between">
           <div>
             <div className="text-sm font-semibold">{bi('自动审查', 'Auto review', lang)}</div>
             <div className="text-xs text-[var(--rok-text-muted)]">
               {bi('由模型自动评估高风险工具与 Shell 调用', 'Model-assisted risk review for sensitive actions', lang)}
             </div>
           </div>
-          <input
-            type="checkbox"
+          <RokBotSwitch
             checked={ar.isEnabled}
-            onChange={(e) =>
+            onChange={(checked) =>
               void updateHostSettings({
-                autoReviewInstructions: { ...ar, isEnabled: e.target.checked },
+                autoReviewInstructions: { ...ar, isEnabled: checked },
               })
             }
           />
-        </label>
+        </div>
 
         <div className="flex items-center justify-between pt-2 border-t border-[var(--rok-border)]">
           <span className="text-sm font-medium">{bi('本地工具权限', 'Local tool permission', lang)}</span>
@@ -137,10 +137,15 @@ export const AutoReviewSettingsPanel: React.FC = () => {
 export const ConnectorsSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const closeSettings = useUiStore((s) => s.closeSettings);
+  const cuaStatus = useUiStore((s) => s.cuaStatus);
+  const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const [plugins, setPlugins] = useState<Array<{ machineId: string; plugin: PluginSummary }>>([]);
   const [marketQuery, setMarketQuery] = useState('');
   const [marketItems, setMarketItems] = useState<Array<Record<string, unknown>>>([]);
   const [connectors, setConnectors] = useState<unknown[]>([]);
+  const bridge = getDesktopBridge();
 
   const load = () => {
     void api
@@ -170,6 +175,48 @@ export const ConnectorsSettingsPanel: React.FC = () => {
 
   return (
     <div data-testid="settings-panel-connectors" className="space-y-4">
+      {/* Featured CUA Driver & Full Connectors Center launcher */}
+      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-bold flex items-center gap-2">
+              <span>{bi('CUA 图形驱动 (cua-driver)', 'CUA GUI Driver (cua-driver)', lang)}</span>
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                {bi('默认已开启', 'Default On', lang)}
+              </span>
+            </div>
+            <div className="text-xs text-[var(--rok-text-muted)] mt-0.5">
+              {bi(
+                '本地屏幕采集、UI 树与键鼠驱动，支持 CmdOrCtrl+Shift+. 一键急停',
+                'Native screen, UI tree & input driver with CmdOrCtrl+Shift+. emergency stop',
+                lang,
+              )}
+            </div>
+          </div>
+          <RokBotSwitch
+            checked={cuaStatus ? cuaStatus.enabled : true}
+            onChange={(checked) => {
+              if (bridge?.cua) {
+                void bridge.cua.setEnabled(checked).then(setCuaStatus);
+              }
+            }}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="settings-open-connectors-modal-btn"
+            onClick={() => {
+              closeSettings();
+              openConnectors('catalog');
+            }}
+            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+          >
+            {bi('打开连接应用中心 (25+ 应用 / CUA 调试)', 'Open Connectors Center', lang)}
+          </button>
+        </div>
+      </div>
+
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
         <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
           {bi('已安装插件', 'Installed Plugins', lang)} ({plugins.length})
@@ -189,11 +236,11 @@ export const ConnectorsSettingsPanel: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <input
-                    type="checkbox"
+                  <RokBotSwitch
+                    size="sm"
                     checked={plugin.enabled}
-                    onChange={(e) =>
-                      void api.togglePlugin(plugin.id, e.target.checked, machineId).then(load)
+                    onChange={(checked) =>
+                      void api.togglePlugin(plugin.id, checked, machineId).then(load)
                     }
                   />
                   <button
@@ -306,18 +353,17 @@ export const SuggestionsSettingsPanel: React.FC = () => {
             { key: 'completionEnabled' as const, zh: '行内补全提示', en: 'Inline completion' },
             { key: 'learningEnabled' as const, zh: '输入习惯学习', en: 'Habit learning' },
           ].map((row) => (
-            <label key={row.key} className="flex items-center justify-between cursor-pointer text-sm">
+            <div key={row.key} className="flex items-center justify-between text-sm">
               <span>{bi(row.zh, row.en, lang)}</span>
-              <input
-                type="checkbox"
+              <RokBotSwitch
                 checked={Boolean(settings[row.key])}
-                onChange={(e) =>
+                onChange={(checked) =>
                   void api
-                    .updateSuggestionsSettings({ [row.key]: e.target.checked })
+                    .updateSuggestionsSettings({ [row.key]: checked })
                     .then(setSettings)
                 }
               />
-            </label>
+            </div>
           ))}
         </div>
       )}
@@ -394,21 +440,20 @@ export const ProactiveSettingsPanel: React.FC = () => {
   return (
     <div data-testid="settings-panel-proactive" className="space-y-4">
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <label className="flex items-center justify-between cursor-pointer">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Sparkles className="w-4 h-4 text-[var(--rok-blue-accent)]" />
             <span>{bi('主动互动', 'Proactive interaction', lang)}</span>
           </div>
-          <input
-            type="checkbox"
+          <RokBotSwitch
             checked={Boolean(settings.enabled)}
-            onChange={(e) =>
+            onChange={(checked) =>
               void api
-                .updateProactiveSettings({ enabled: e.target.checked })
+                .updateProactiveSettings({ enabled: checked })
                 .then(setSettings)
             }
           />
-        </label>
+        </div>
         <p className="text-xs text-[var(--rok-text-muted)]">
           {bi('允许 Bot 在合适时机主动总结进展或发起提醒。', 'Allows Bots to proactively check in or summarize updates.', lang)}
         </p>
@@ -654,7 +699,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   return (
     <div data-testid="settings-panel-about" className="space-y-4">
       <div className="p-6 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex flex-col items-center text-center">
-        <img src={appIconUrl} alt="RokBot" className="w-16 h-16 rounded-2xl mb-3" />
+        <RokBotLivingLogo state="idle" size={64} className="mb-3" />
         <div className="text-[18px] font-bold">RokBot</div>
         <div className="text-xs text-[var(--rok-text-muted)] mt-1">
           Web UI 0.1.0 {desktopVersion ? `· Desktop ${desktopVersion}` : ''}{' '}

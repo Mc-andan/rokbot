@@ -103,7 +103,16 @@ export interface HostConnectionState {
 
 export type DesktopDeepLink =
   | { kind: 'agent'; agentId: string }
-  | { kind: 'settings'; anchor: string; query: Record<string, string> };
+  | { kind: 'settings'; anchor: string; query: Record<string, string> }
+  | {
+      kind: 'connect';
+      url: string;
+      code?: string;
+      token?: string;
+      auto?: boolean;
+      tab?: string;
+      theme?: 'light' | 'dark';
+    };
 
 export type DesktopMenuCommand =
   | 'new-bot'
@@ -112,6 +121,7 @@ export type DesktopMenuCommand =
   | 'prev-chat'
   | 'next-chat'
   | 'stop-run'
+  | 'cua-emergency-stop'
   | 'settings'
   | 'toggle-right-panel';
 
@@ -121,6 +131,68 @@ export interface DesktopUpdateInfo {
   latestVersion?: string;
   notes?: string;
   downloadUrl?: string;
+}
+
+export interface CuaDisplayDescriptor {
+  id: string;
+  name?: string;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  x: number;
+  y: number;
+  isPrimary: boolean;
+}
+
+export interface CuaPermissionsDescriptor {
+  accessibility: 'granted' | 'denied' | 'not-determined' | 'unsupported';
+  screenRecording: 'granted' | 'denied' | 'not-determined' | 'unsupported';
+  canPrompt: boolean;
+}
+
+export interface CuaActionLogEntry {
+  id: string;
+  action: string;
+  timestampMs: number;
+  ok: boolean;
+  durationMs: number;
+  summary?: string;
+  error?: string | null;
+}
+
+export interface CuaDriverSnapshot {
+  pluginId: 'cua-driver';
+  enabled: boolean;
+  available: boolean;
+  running: boolean;
+  emergencyStopped: boolean;
+  platform: DesktopPlatform;
+  machineId: string;
+  version: string;
+  capabilities: string[];
+  permissions: CuaPermissionsDescriptor;
+  displays: CuaDisplayDescriptor[];
+  actionLogCount: number;
+  updatedAtMs: number;
+}
+
+export interface DesktopCuaBridge {
+  status(): Promise<CuaDriverSnapshot>;
+  setEnabled(enabled: boolean): Promise<CuaDriverSnapshot>;
+  displays(): Promise<CuaDisplayDescriptor[]>;
+  permissions(): Promise<CuaPermissionsDescriptor>;
+  openPermissionSettings(kind: 'screenRecording' | 'accessibility'): Promise<boolean>;
+  execute(actionOrTool: string, args?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  screenshot(opts?: {
+    displayId?: string;
+    format?: 'png' | 'jpeg';
+    quality?: number;
+  }): Promise<Record<string, unknown>>;
+  uiTree(opts?: { maxDepth?: number; maxNodes?: number }): Promise<Record<string, unknown>>;
+  actionLog(): Promise<CuaActionLogEntry[]>;
+  emergencyStop(reason?: string): Promise<CuaDriverSnapshot>;
+  resetEmergencyStop(): Promise<CuaDriverSnapshot>;
+  onStatusChanged(cb: (status: CuaDriverSnapshot) => void): Unsub;
 }
 
 export interface RokBotDesktopBridge {
@@ -201,6 +273,8 @@ export interface RokBotDesktopBridge {
     callTool(pluginId: string, tool: string, input: unknown): Promise<unknown>;
     runAction(pluginId: string, actionId: string, payload?: unknown): Promise<unknown>;
   };
+
+  cua?: DesktopCuaBridge;
 
   codex: {
     status(): Promise<{ available: boolean; path?: string; version?: string }>;

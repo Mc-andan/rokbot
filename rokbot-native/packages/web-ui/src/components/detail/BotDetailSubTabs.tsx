@@ -25,6 +25,7 @@ import { bi, formatBytes } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type ContextOverviewItem } from '@/transport';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 
 function bytesToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -157,12 +158,12 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                   >
                     <Play className="w-3.5 h-3.5" />
                   </button>
-                  <input
-                    type="checkbox"
+                  <RokBotSwitch
+                    size="sm"
                     checked={a.enabled}
-                    onChange={(e) =>
+                    onChange={(checked) =>
                       void api
-                        .setAgentAutomationEnabled(agentId, a.id, e.target.checked)
+                        .setAgentAutomationEnabled(agentId, a.id, checked)
                         .then(load)
                     }
                   />

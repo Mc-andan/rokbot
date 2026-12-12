@@ -1,29 +1,42 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  Brain,
   ChevronLeft,
-  ChevronRight,
   Clock,
   Copy,
   FileCode2,
   FolderOpen,
-  Layers,
-  Monitor,
+  Globe,
   Palette,
+  Plug,
   Sparkles,
   Trash2,
   Upload,
   Users,
+  Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
-import type { ModelProfile } from '@rokbot/protocol';
+import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
+import type {
+  BotToolPermissions,
+  InstalledConnector,
+  ModelProfile,
+  ToolPermissionLevel,
+  WorkflowSummary,
+} from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { Avatar } from '@/components/common/Avatar';
+import {
+  RokBotLivingAvatar,
+  resolveAvatarStyle,
+} from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import {
   CanvasSubTab,
   ComputerSubTab,
@@ -57,6 +70,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const setTab = useUiStore((s) => s.setRightPanelTab);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const setMobileView = useUiStore((s) => s.setMobileView);
+  const openConnectors = useUiStore((s) => s.openConnectors);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
@@ -74,6 +88,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [botProfileId, setBotProfileId] = useState('');
   const [memberAddOpen, setMemberAddOpen] = useState(false);
+
+  const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(null);
+  const [connectors, setConnectors] = useState<InstalledConnector[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  const [proactiveCfg, setProactiveCfg] = useState<Record<string, unknown>>({});
 
   useEffect(() => {
     if (!agent) return;
@@ -94,11 +113,44 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       .catch(() => undefined);
   }, [agent]);
 
+  useEffect(() => {
+    if (!agent) return;
+    if (tab === 'tools') {
+      void api
+        .getBotToolPermissions(agent.id)
+        .then(setBotPerms)
+        .catch(() =>
+          setBotPerms({ agentId: agent.id, defaultLevel: 'ask', tools: {}, connectors: {} }),
+        );
+      void api.listConnectors().then(setConnectors).catch(() => setConnectors([]));
+    } else if (tab === 'skills') {
+      void api.getAgentWorkflows(agent.id).then(setWorkflows).catch(() => setWorkflows([]));
+    } else if (tab === 'notifications') {
+      void api.getBotProactive(agent.id).then(setProactiveCfg).catch(() => setProactiveCfg({}));
+    }
+  }, [agent, tab]);
+
   if (!agent) return null;
 
   const members = agent.isGroup
     ? agents.filter((a) => (agent.memberIds ?? []).includes(a.id))
     : [];
+
+  const currentAvatarStyle = resolveAvatarStyle(
+    (agent as { avatarStyle?: string }).avatarStyle,
+  );
+
+  const handleStyleChange = async (styleId: BotAvatarStyleId) => {
+    // Optimistically update in roster store
+    upsertAgent({ ...agent, avatarStyle: styleId } as typeof agent);
+    try {
+      const updated = await api.setAgentAvatarStyle(agent.id, styleId);
+      upsertAgent({ ...updated, avatarStyle: styleId } as typeof agent);
+      pushToast(bi('外观样式已更新', 'Appearance style updated', lang), 'success');
+    } catch {
+      // Keep local preview if older host endpoint is unavailable
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,23 +234,33 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
+  const normalizedTab: RightPanelTab =
+    tab === 'library'
+      ? 'files'
+      : tab === 'context'
+        ? 'memory'
+        : tab === 'computer' || tab === 'canvas'
+          ? 'browser'
+          : tab;
+
   const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode }> = [
     { id: 'detail', label: bi('概览', 'Info', lang), icon: <FileCode2 className="w-3.5 h-3.5" /> },
-    ...(!agent.isGroup
-      ? [{ id: 'computer' as RightPanelTab, label: bi('电脑', 'Computer', lang), icon: <Monitor className="w-3.5 h-3.5" /> }]
-      : []),
-    { id: 'library', label: bi('资料', 'Library', lang), icon: <FolderOpen className="w-3.5 h-3.5" /> },
-    { id: 'context', label: bi('上下文', 'Context', lang), icon: <Layers className="w-3.5 h-3.5" /> },
-    { id: 'canvas', label: bi('画布', 'Canvas', lang), icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'files', label: bi('文件', 'Files', lang), icon: <FolderOpen className="w-3.5 h-3.5" /> },
+    { id: 'tools', label: bi('工具与权限', 'Tools', lang), icon: <Wrench className="w-3.5 h-3.5" /> },
+    { id: 'skills', label: bi('技能', 'Skills', lang), icon: <Wand2 className="w-3.5 h-3.5" /> },
+    { id: 'routines', label: bi('定时任务', 'Routines', lang), icon: <Clock className="w-3.5 h-3.5" /> },
+    { id: 'notifications', label: bi('通知', 'Notify', lang), icon: <Bell className="w-3.5 h-3.5" /> },
+    { id: 'memory', label: bi('记忆', 'Memory', lang), icon: <Brain className="w-3.5 h-3.5" /> },
+    { id: 'browser', label: bi('浏览器', 'Browser', lang), icon: <Globe className="w-3.5 h-3.5" /> },
   ];
 
   return (
     <aside
       data-testid="bot-detail-panel"
-      className="h-full flex flex-col bg-[var(--rok-bg-paper)] border-l border-[var(--rok-border)]"
+      className="h-full flex flex-col bg-[var(--rok-bg-paper)] border-l border-[var(--rok-border-subtle)] overflow-hidden"
     >
       {/* Top bar */}
-      <div className="h-14 px-3.5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between">
+      <div className="h-14 px-3.5 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-header)] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           {isCompact && (
             <button
@@ -226,28 +288,31 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         )}
       </div>
 
-      {/* Sub-navigation pills */}
-      <div className="px-3 py-2 border-b border-[var(--rok-border)] flex flex-wrap items-center gap-1.5">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            data-testid={`detail-tab-${t.id}`}
-            onClick={() => setTab(t.id)}
-            className={`h-7 px-2.5 rounded-full text-[12px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ${
-              tab === t.id
-                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-            }`}
-          >
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
-        ))}
+      {/* Horizontal segmented tabs — scroll cleanly with ZERO clipping */}
+      <div className="px-3 py-2 border-b border-[var(--rok-border-subtle)] flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar shrink-0">
+        {tabs.map((t) => {
+          const active = normalizedTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              data-testid={`detail-tab-${t.id}`}
+              onClick={() => setTab(t.id)}
+              className={`h-7 px-2.5 rounded-full text-[12px] font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer transition ${
+                active
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {tab === 'detail' && (
+        {normalizedTab === 'detail' && (
           <>
             {/* Hero */}
             <div className="flex flex-col items-center text-center pt-1">
@@ -257,20 +322,21 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 className="relative group cursor-pointer"
                 title={bi('更换或 AI 生成头像', 'Change or AI generate avatar', lang)}
               >
-                <Avatar
+                <RokBotLivingAvatar
                   id={agent.id}
                   name={agent.name}
+                  avatarStyle={currentAvatarStyle}
                   avatarUrl={agent.avatarUrl}
                   avatarDataUrl={agent.avatarDataUrl}
                   isGroup={agent.isGroup}
                   memberAgents={members}
-                  size={88}
+                  size={80}
                 />
                 <span className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow flex items-center justify-center">
                   <Sparkles className="w-3.5 h-3.5" />
                 </span>
               </button>
-              <h2 className="text-[20px] font-bold mt-3">{agent.name}</h2>
+              <h2 className="text-[19px] font-bold mt-3">{agent.name}</h2>
               {agent.title && (
                 <p className="text-[13px] text-[var(--rok-text-secondary)] mt-0.5">{agent.title}</p>
               )}
@@ -293,9 +359,57 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </div>
             </div>
 
+            {/* Live 5-style Appearance Picker (orb #1 default) */}
+            {!agent.isGroup && (
+              <div
+                data-testid="detail-avatar-style-picker"
+                className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-bold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5" />
+                    {bi('外观样式', 'Appearance Style', lang)}
+                  </span>
+                  <span className="text-[11px] text-[var(--rok-text-muted)]">
+                    {bi('流体光球 · 官方默认', 'Fluid Orb Default', lang)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {BOT_AVATAR_STYLES.map((st) => {
+                    const selected = currentAvatarStyle === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        data-testid={`avatar-style-${st.id}`}
+                        onClick={() => void handleStyleChange(st.id)}
+                        title={lang === 'zh' ? `${st.nameZh} · ${st.subtitleZh}` : `${st.nameEn} · ${st.subtitleEn}`}
+                        className={`p-1.5 rounded-[12px] flex flex-col items-center gap-1 transition cursor-pointer border ${
+                          selected
+                            ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8'
+                            : 'border-transparent hover:bg-[var(--rok-bg-surface-2)]'
+                        }`}
+                      >
+                        <RokBotLivingAvatar
+                          id={agent.id}
+                          name={agent.name}
+                          avatarStyle={st.id}
+                          avatarColor={st.accent}
+                          size={32}
+                        />
+                        <span className="text-[10px] font-medium truncate w-full text-center">
+                          {lang === 'zh' ? st.nameZh : st.nameEn}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Group members card */}
             {agent.isGroup && (
-              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
+              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-[14px] font-semibold">
                     <Users className="w-4 h-4" />
@@ -312,29 +426,35 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 <div className="space-y-2">
                   {members.map((m) => (
                     <div key={m.id} className="flex items-center gap-2.5">
-                      <Avatar id={m.id} name={m.name} avatarUrl={m.avatarUrl} size={32} />
+                      <RokBotLivingAvatar
+                        id={m.id}
+                        name={m.name}
+                        avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                        avatarUrl={m.avatarUrl}
+                        size={30}
+                      />
                       <span className="text-[13.5px] font-medium truncate flex-1">{m.name}</span>
                     </div>
                   ))}
                 </div>
                 {memberAddOpen && (
-                  <div className="pt-2 border-t border-[var(--rok-border)] space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-1.5 max-h-40 overflow-y-auto">
                     {agents
                       .filter((a) => !a.isGroup)
                       .map((candidate) => {
                         const checked = (agent.memberIds ?? []).includes(candidate.id);
                         return (
-                          <label
+                          <div
                             key={candidate.id}
-                            className="flex items-center justify-between text-[13px] py-1 cursor-pointer"
+                            className="flex items-center justify-between text-[13px] py-1"
                           >
                             <span>{candidate.name}</span>
-                            <input
-                              type="checkbox"
+                            <RokBotSwitch
+                              size="sm"
                               checked={checked}
                               onChange={() => void handleGroupMemberToggle(candidate.id)}
                             />
-                          </label>
+                          </div>
                         );
                       })}
                   </div>
@@ -342,56 +462,29 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </div>
             )}
 
-            {/* Quick navigation card */}
-            <div className="rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] divide-y divide-[var(--rok-border)] overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setTab('library')}
-                className="w-full px-4 py-3 flex items-center justify-between hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 text-[14.5px]">
-                  <FolderOpen className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span>{bi('资料库', 'Library', lang)}</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
-              </button>
-              {!agent.isGroup && (
-                <button
-                  type="button"
-                  onClick={() => setTab('computer')}
-                  className="w-full px-4 py-3 flex items-center justify-between hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5 text-[14.5px]">
-                    <Monitor className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                    <span>{bi('电脑 (noVNC)', 'Computer (noVNC)', lang)}</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setTab('context')}
-                className="w-full px-4 py-3 flex items-center justify-between hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 text-[14.5px]">
-                  <Layers className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span>{bi('上下文用量', 'Context', lang)}</span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
-              </button>
-            </div>
+            {/* Persona / Instructions */}
+            {agent.description && (
+              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1">
+                <div className="text-[11.5px] font-bold text-[var(--rok-text-muted)] uppercase">
+                  {bi('简介与人设', 'Bio & Instructions', lang)}
+                </div>
+                <p className="text-[13.5px] text-[var(--rok-text-primary)] whitespace-pre-wrap">
+                  {agent.description}
+                </p>
+              </div>
+            )}
 
             {/* Per-bot model route */}
             {!agent.isGroup && profiles.length > 0 && (
-              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2">
-                <label className="block text-[13px] font-semibold text-[var(--rok-text-secondary)]">
+              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)]">
                   {bi('专属模型路由', 'Model Route', lang)}
                 </label>
                 <select
                   data-testid="detail-model-select"
                   value={botProfileId}
                   onChange={(e) => void handleRouteChange(e.target.value)}
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
+                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13px] outline-none"
                 >
                   <option value="">{bi('跟随默认路由', 'Follow default route', lang)}</option>
                   {profiles.map((p) => (
@@ -403,42 +496,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </div>
             )}
 
-            {/* Persona / Instructions */}
-            {agent.description && (
-              <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-1">
-                <div className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
-                  {bi('指令与人设', 'Instructions', lang)}
-                </div>
-                <p className="text-[13.5px] text-[var(--rok-text-primary)] whitespace-pre-wrap">
-                  {agent.description}
-                </p>
-              </div>
-            )}
-
-            {/* Routines & Skills */}
-            <div className="p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-              <div className="flex items-center gap-2 text-[14px] font-semibold mb-3">
-                <Clock className="w-4 h-4" />
-                <span>{bi('例行任务与技能', 'Routines & Skills', lang)}</span>
-              </div>
-              <RoutinesSubTab agentId={agent.id} />
-            </div>
-
-            {/* Notifications & Danger zone */}
-            <div className="rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] divide-y divide-[var(--rok-border)]">
-              <label className="px-4 py-3 flex items-center justify-between cursor-pointer">
-                <span className="flex items-center gap-2.5 text-[14.5px]">
-                  <Bell className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span>{bi('通知', 'Notifications', lang)}</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={agent.notifyOnUpdatesEnabled}
-                  onChange={(e) =>
-                    void api.setAgentNotifyOnUpdates(agent.id, e.target.checked).then(() => loadAgents())
-                  }
-                />
-              </label>
+            {/* Quick actions */}
+            <div className="rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]">
               <button
                 type="button"
                 onClick={() =>
@@ -447,7 +506,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     pushToast(bi('已复制 Bot', 'Bot duplicated', lang), 'success');
                   })
                 }
-                className="w-full px-4 py-3 flex items-center gap-2.5 text-[14.5px] hover:bg-[var(--rok-bg-surface-2)]/50 text-left cursor-pointer"
+                className="w-full px-4 py-3 flex items-center gap-2.5 text-[14px] hover:bg-[var(--rok-bg-surface-2)]/50 text-left cursor-pointer"
               >
                 <Copy className="w-4 h-4 text-[var(--rok-text-secondary)]" />
                 <span>{bi('复制 Bot', 'Duplicate', lang)}</span>
@@ -455,7 +514,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               <button
                 type="button"
                 onClick={() => void deleteAgents([agent.id])}
-                className="w-full px-4 py-3 flex items-center gap-2.5 text-[14.5px] text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left cursor-pointer"
+                className="w-full px-4 py-3 flex items-center gap-2.5 text-[14px] text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
                 <span>{bi('删除', 'Delete', lang)}</span>
@@ -464,10 +523,147 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           </>
         )}
 
-        {tab === 'computer' && <ComputerSubTab agentId={agent.id} />}
-        {tab === 'library' && <LibrarySubTab agentId={agent.id} />}
-        {tab === 'context' && <ContextSubTab agentId={agent.id} />}
-        {tab === 'canvas' && <CanvasSubTab agentId={agent.id} />}
+        {normalizedTab === 'files' && <LibrarySubTab agentId={agent.id} />}
+
+        {normalizedTab === 'tools' && (
+          <div data-testid="detail-tools-tab" className="space-y-3">
+            <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[13.5px] font-semibold">
+                  {bi('连接器与桌面 CUA', 'Connectors & CUA', lang)}
+                </div>
+                <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                  {bi('管理应用授权与图形驱动', 'Manage apps & GUI driver', lang)}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="detail-open-connectors-btn"
+                onClick={() => openConnectors('permissions')}
+                className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plug className="w-3.5 h-3.5" />
+                <span>{bi('管理应用', 'Manage', lang)}</span>
+              </button>
+            </div>
+
+            {botPerms && (
+              <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+                <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                  {bi('工具执行权限策略', 'Tool Permission Matrix', lang)}
+                </div>
+                {['cua-driver', ...connectors.map((c) => c.id)].map((cid) => {
+                  const lvl = botPerms.connectors[cid] ?? botPerms.defaultLevel;
+                  return (
+                    <div key={cid} className="flex items-center justify-between gap-2 py-1">
+                      <span className="text-xs font-mono truncate">{cid}</span>
+                      <select
+                        value={lvl}
+                        onChange={(e) => {
+                          const nextLvl = e.target.value as ToolPermissionLevel;
+                          const next = {
+                            ...botPerms,
+                            connectors: { ...botPerms.connectors, [cid]: nextLvl },
+                          };
+                          setBotPerms(next);
+                          void api.updateBotToolPermissions(agent.id, {
+                            defaultLevel: next.defaultLevel,
+                            connectors: next.connectors,
+                          });
+                        }}
+                        className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
+                      >
+                        <option value="allow">{bi('允许', 'Allow', lang)}</option>
+                        <option value="ask">{bi('询问', 'Ask', lang)}</option>
+                        <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {normalizedTab === 'skills' && (
+          <div data-testid="detail-skills-tab" className="space-y-3">
+            <h3 className="text-[12.5px] font-bold text-[var(--rok-text-secondary)] uppercase">
+              {bi('已绑定技能与工作流', 'Bound Skills & Workflows', lang)}
+            </h3>
+            {workflows.length === 0 ? (
+              <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs text-[var(--rok-text-muted)]">
+                {bi('暂无已绑定技能', 'No skills bound yet', lang)}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {workflows.map((w) => (
+                  <div
+                    key={w.id}
+                    className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between text-[13.5px]"
+                  >
+                    <span className="font-medium truncate">{w.name}</span>
+                    {w.publishedByCurrentUser && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
+                        {bi('已发布', 'Published', lang)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {normalizedTab === 'routines' && <RoutinesSubTab agentId={agent.id} />}
+
+        {normalizedTab === 'notifications' && (
+          <div data-testid="detail-notifications-tab" className="space-y-3">
+            <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium">{bi('推送更新通知', 'Notify on updates', lang)}</span>
+                <RokBotSwitch
+                  checked={agent.notifyOnUpdatesEnabled}
+                  onChange={(checked) =>
+                    void api.setAgentNotifyOnUpdates(agent.id, checked).then(() => loadAgents())
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--rok-border-subtle)]">
+                <span className="text-sm font-medium">{bi('主动互动模式', 'Proactive outreach', lang)}</span>
+                <RokBotSwitch
+                  checked={Boolean(proactiveCfg.enabled)}
+                  onChange={(checked) =>
+                    void api
+                      .updateBotProactive(agent.id, { ...proactiveCfg, enabled: checked })
+                      .then(setProactiveCfg)
+                      .catch(() => setProactiveCfg({ ...proactiveCfg, enabled: checked }))
+                  }
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void api
+                    .testBotProactive(agent.id)
+                    .then(() => pushToast(bi('已触发测试互动', 'Proactive test triggered', lang), 'success'))
+                    .catch((err) => pushToast(err instanceof Error ? err.message : 'Failed', 'danger'))
+                }
+                className="w-full h-8 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+              >
+                {bi('立即测试主动互动', 'Test proactive outreach', lang)}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {normalizedTab === 'memory' && <ContextSubTab agentId={agent.id} />}
+
+        {normalizedTab === 'browser' && (
+          <div className="space-y-4">
+            <ComputerSubTab agentId={agent.id} />
+            <CanvasSubTab agentId={agent.id} />
+          </div>
+        )}
       </div>
 
       {/* Edit name / title / persona modal */}

@@ -20,6 +20,19 @@ describe('deep-link parser', () => {
       anchor: 'computers',
       query: { agentId: 'main' },
     });
+
+    expect(
+      parseDeepLink(
+        'rokbot-local://connect?url=http%3A%2F%2F127.0.0.1%3A18990&code=HNJD3D&auto=1&tab=connectors&theme=dark',
+      ),
+    ).toEqual({
+      kind: 'connect',
+      url: 'http://127.0.0.1:18990',
+      code: 'HNJD3D',
+      auto: true,
+      tab: 'connectors',
+      theme: 'dark',
+    });
   });
 
   it('rejects malformed or unsupported deep links', () => {

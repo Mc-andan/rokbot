@@ -148,4 +148,38 @@ describe('HostBridge', () => {
     expect(seenLastIds[0]).toBeUndefined();
     expect(seenLastIds[1]).toBe('evt-1');
   });
+
+  it('throws a real Error instance with status and body on failed RPC calls', async () => {
+    const store = await makeStore();
+    await store.upsertAccount({
+      gatewayUrl: 'http://127.0.0.1:18990',
+      deviceId: 'dev-1',
+      clientDeviceId: 'cli-1',
+      token: 'B'.repeat(43),
+      label: 'Local',
+    });
+
+    const bridge = new HostBridge({
+      store,
+      platform: 'darwin',
+      clientDeviceId: 'cli-1',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Forbidden tool call' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    let caught: unknown;
+    try {
+      await bridge.rpc('sendPrompt', {});
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('Forbidden tool call');
+    expect((caught as { status: number }).status).toBe(403);
+    expect((caught as { body: { error: string } }).body).toEqual({ error: 'Forbidden tool call' });
+  });
 });

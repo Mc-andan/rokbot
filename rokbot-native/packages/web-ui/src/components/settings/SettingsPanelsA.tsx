@@ -24,6 +24,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { Avatar } from '@/components/common/Avatar';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 
 const SCENARIOS: Array<{ key: ScenarioKey; zh: string; en: string }> = [
   { key: 'suggestions', zh: '输入框建议', en: 'Input suggestions' },
@@ -804,21 +805,20 @@ export const AppearanceSettingsPanel: React.FC = () => {
 
       {/* Timezone */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <label className="flex items-center justify-between cursor-pointer">
+        <div className="flex items-center justify-between">
           <span className="text-sm font-medium">
             {bi('自动设置时区', 'Set time zone automatically', lang)}
           </span>
-          <input
-            type="checkbox"
+          <RokBotSwitch
             checked={autoTz}
-            onChange={(e) =>
+            onChange={(checked) =>
               void updateHostSettings({
-                userTimeZoneOverride: !e.target.checked,
+                userTimeZoneOverride: !checked,
                 userTimeZone: localTz,
               })
             }
           />
-        </label>
+        </div>
         <select
           disabled={autoTz}
           value={hostSettings.userTimeZone || localTz}
@@ -890,28 +890,26 @@ export const AppearanceSettingsPanel: React.FC = () => {
 
       {/* Haptics & Notification frequency */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <label className="flex items-center justify-between cursor-pointer">
+        <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
-          <input
-            type="checkbox"
+          <RokBotSwitch
             checked={hapticsEnabled}
-            onChange={(e) => {
-              setHapticsEnabled(e.target.checked);
-              if (e.target.checked) triggerHaptic();
+            onChange={(checked) => {
+              setHapticsEnabled(checked);
+              if (checked) triggerHaptic();
             }}
           />
-        </label>
+        </div>
 
-        <label className="flex items-center justify-between cursor-pointer">
+        <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{bi('启用通知', 'Notifications enabled', lang)}</span>
-          <input
-            type="checkbox"
+          <RokBotSwitch
             checked={hostSettings.notifications?.isEnabled ?? false}
-            onChange={(e) =>
-              void updateHostSettings({ notifications: { isEnabled: e.target.checked } })
+            onChange={(checked) =>
+              void updateHostSettings({ notifications: { isEnabled: checked } })
             }
           />
-        </label>
+        </div>
 
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{bi('通知频率', 'Frequency', lang)}</span>

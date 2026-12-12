@@ -20,6 +20,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import type { AgentDraft } from '@/storage/local-cache';
 import { api } from '@/transport';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -409,9 +410,19 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 setDraftText(agent.id, updated);
                 textareaRef.current?.focus();
               }}
-              className="w-full px-3.5 py-2 text-left text-[13.5px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between cursor-pointer"
+              className="w-full px-3.5 py-2 text-left text-[13.5px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between gap-2 cursor-pointer"
             >
-              <span className="font-medium">@{m.name}</span>
+              <span className="flex items-center gap-2 font-medium min-w-0">
+                <RokBotLivingAvatar
+                  id={m.id}
+                  name={m.name}
+                  avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                  avatarUrl={m.avatarUrl}
+                  avatarDataUrl={m.avatarDataUrl}
+                  size={20}
+                />
+                <span className="truncate">@{m.name}</span>
+              </span>
               {m.title && (
                 <span className="text-[12px] text-[var(--rok-text-muted)] truncate ml-2">
                   {m.title}

@@ -44,5 +44,18 @@ export const IPC = {
   PLUGINS_CALL_TOOL: 'rokbot:plugins:call-tool',
   PLUGINS_RUN_ACTION: 'rokbot:plugins:run-action',
 
+  CUA_STATUS: 'rokbot:cua:status',
+  CUA_SET_ENABLED: 'rokbot:cua:set-enabled',
+  CUA_DISPLAYS: 'rokbot:cua:displays',
+  CUA_PERMISSIONS: 'rokbot:cua:permissions',
+  CUA_OPEN_PERMISSION_SETTINGS: 'rokbot:cua:open-permission-settings',
+  CUA_EXECUTE: 'rokbot:cua:execute',
+  CUA_SCREENSHOT: 'rokbot:cua:screenshot',
+  CUA_UI_TREE: 'rokbot:cua:ui-tree',
+  CUA_ACTION_LOG: 'rokbot:cua:action-log',
+  CUA_EMERGENCY_STOP: 'rokbot:cua:emergency-stop',
+  CUA_RESET_EMERGENCY_STOP: 'rokbot:cua:reset-emergency-stop',
+  CUA_STATUS_CHANGED: 'rokbot:cua:status-changed',
+
   CODEX_STATUS: 'rokbot:codex:status',
 } as const;

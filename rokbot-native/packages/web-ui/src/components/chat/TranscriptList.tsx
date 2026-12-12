@@ -12,6 +12,7 @@ import { useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
 import type { LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
 
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
@@ -21,12 +22,18 @@ const EMPTY_OPTIMISTIC: never[] = [];
 
 interface TranscriptListProps {
   agentId: string;
+  agentName?: string;
+  avatarStyle?: string;
+  isRunning?: boolean;
   isGroup: boolean;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
 }
 
 export const TranscriptList: React.FC<TranscriptListProps> = ({
   agentId,
+  agentName = 'RokBot',
+  avatarStyle,
+  isRunning = false,
   isGroup,
   onOpenToolDrawer,
 }) => {
@@ -228,6 +235,24 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                     </div>
                   </div>
                 ))}
+
+                {isRunning && (
+                  <div
+                    data-testid="chat-progress-indicator"
+                    className="px-3 sm:px-5 pt-1 flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]"
+                  >
+                    <RokBotLivingAvatar
+                      id={agentId}
+                      name={agentName}
+                      avatarStyle={avatarStyle}
+                      size={22}
+                      thinking
+                    />
+                    <span className="animate-pulse">
+                      {bi('正在一点点推进…', 'Making steady progress…', lang)}
+                    </span>
+                  </div>
+                )}
               </div>
             ),
           }}

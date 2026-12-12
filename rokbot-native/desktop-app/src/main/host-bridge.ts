@@ -44,7 +44,19 @@ export function normalizePairingKey(raw: string): string {
   return raw.toUpperCase().replace(/[\s-]+/g, '');
 }
 
-export function buildRpcError(status: number, body: unknown, fallbackMessage: string): HostRpcError {
+export class HostBridgeError extends Error implements HostRpcError {
+  readonly status: number;
+  readonly body?: unknown;
+
+  constructor(status: number, message: string, body?: unknown) {
+    super(message);
+    this.name = 'HostBridgeError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function buildRpcError(status: number, body: unknown, fallbackMessage: string): HostBridgeError {
   let message = fallbackMessage;
   if (body && typeof body === 'object') {
     const obj = body as Record<string, unknown>;
@@ -59,7 +71,7 @@ export function buildRpcError(status: number, body: unknown, fallbackMessage: st
       message = obj.message;
     }
   }
-  return { status, message, body };
+  return new HostBridgeError(status, message, body);
 }
 
 function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {

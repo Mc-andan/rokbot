@@ -1,3 +1,4 @@
+import { parseRokBotConnectUri } from '@rokbot/protocol';
 import type { DesktopDeepLink } from '../shared/desktop-bridge.js';
 
 const LEGACY_ANCHOR_ALIASES: Record<string, string> = {
@@ -29,14 +30,19 @@ function parseQuery(url: URL): Record<string, string> {
 }
 
 /**
- * Parses `rokbot-local://agent/<id>`, `rokbot-local://settings/<anchor>?...`,
- * and legacy `grokbot://app/v1/settings?id=...` / `sand://app/v1/settings?id=...` URLs.
+ * Parses `rokbot-local://connect?...`, `rokbot-local://agent/<id>`,
+ * `rokbot-local://settings/<anchor>?...`, and legacy `grokbot://` / `sand://` URLs.
  */
 export function parseDeepLink(raw: string): DesktopDeepLink | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return null;
   if (/(?:^|[\\/])\.\.(?:[\\/?#]|$)/.test(trimmed) || trimmed.includes('\\')) return null;
+
+  const connect = parseRokBotConnectUri(trimmed);
+  if (connect) {
+    return { kind: 'connect', ...connect };
+  }
 
   let parsed: URL;
   try {

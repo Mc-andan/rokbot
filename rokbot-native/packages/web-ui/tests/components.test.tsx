@@ -5,9 +5,19 @@ import type { AgentSummary, ModelRoutingConfig, UsageReportResponse } from '@rok
 import { GOLDEN_MODEL_ROUTING, GOLDEN_USAGE_REPORT } from '@rokbot/protocol/fixtures';
 import { Composer } from '@/components/chat/Composer';
 import { LightboxModal } from '@/components/chat/LightboxModal';
+import {
+  MarkdownContent,
+  normalizeCodeLanguage,
+  normalizeStreamingMarkdown,
+} from '@/components/chat/MarkdownContent';
 import { TranscriptEntryCard } from '@/components/chat/TranscriptEntryCard';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { LoginPage } from '@/components/login/LoginPage';
 import { SettingsModal } from '@/components/settings/SettingsModal';
+import { ConnectorsModal } from '@/components/workspace/ConnectorsModal';
 import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
 import { useChatStore } from '@/stores/chat-store';
@@ -301,5 +311,117 @@ describe('UI components', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(useUiStore.getState().lightbox).toBeNull();
     readImgSpy.mockRestore();
+  });
+
+  it('renders RokBotSwitch, RokBotLivingLogo, and RokBotLivingAvatar (orb #1 default + 2x2 group)', async () => {
+    const onChange = vi.fn();
+    render(
+      <>
+        <RokBotSwitch checked={false} onChange={onChange} testId="unit-switch" />
+        <RokBotLivingLogo state="thinking" size={48} />
+        <RokBotLivingAvatar id="b1" name="OrbBot" size={40} />
+        <RokBotLivingAvatar
+          id="g1"
+          name="Team"
+          isGroup
+          memberAgents={[makeAgent('m1', 'A'), makeAgent('m2', 'B'), makeAgent('m3', 'C')]}
+          size={40}
+        />
+      </>,
+    );
+
+    const sw = screen.getByTestId('unit-switch');
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    await userEvent.click(sw);
+    expect(onChange).toHaveBeenCalledWith(true);
+
+    expect(screen.getByTestId('rokbot-living-logo')).toHaveAttribute('data-logo-state', 'thinking');
+    expect(screen.getByTestId('living-avatar-orb')).toBeInTheDocument();
+    expect(screen.getByTestId('group-avatar-g1')).toBeInTheDocument();
+  });
+
+  it('renders MarkdownContent elevated GFM table card, code block aliases, and streaming fence guard', () => {
+    expect(normalizeCodeLanguage('ts')).toBe('typescript');
+    expect(normalizeCodeLanguage('py')).toBe('python');
+    expect(normalizeStreamingMarkdown('```ts\nconst x = 1', true)).toBe('```ts\nconst x = 1\n```');
+
+    render(
+      <MarkdownContent
+        content={
+          '| Item | Status |\n| --- | --- |\n| Disk | 61% |\n\n```ts\nconst ok = true;\n```'
+        }
+      />,
+    );
+
+    expect(screen.getByTestId('markdown-table-card')).toBeInTheDocument();
+    expect(screen.getByTestId('markdown-code-block')).toBeInTheDocument();
+  });
+
+  it('renders BotDetailPanel 5-style Appearance Picker (orb default) and 7 tabs', async () => {
+    const bot = makeAgent('bot-1', 'Coder');
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-1' });
+    useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
+
+    const modelSpy = vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    const styleSpy = vi.spyOn(api, 'setAgentAvatarStyle').mockResolvedValue({
+      ...bot,
+      avatarStyle: 'antenna',
+    } as AgentSummary);
+
+    render(<BotDetailPanel />);
+
+    expect(screen.getByTestId('detail-avatar-style-picker')).toBeInTheDocument();
+    expect(screen.getByTestId('avatar-style-orb')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-files')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-tools')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-skills')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-routines')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-notifications')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-memory')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-browser')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('avatar-style-antenna'));
+    await waitFor(() => expect(styleSpy).toHaveBeenCalledWith('bot-1', 'antenna'));
+
+    modelSpy.mockRestore();
+    styleSpy.mockRestore();
+  });
+
+  it('renders ConnectorsModal with default-enabled CUA card and category filters', async () => {
+    const bot = makeAgent('bot-1', 'Coder');
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-1' });
+    useUiStore.setState({ connectorsOpen: true, connectorsTab: 'catalog' });
+
+    const catSpy = vi.spyOn(api, 'getConnectorsCatalog').mockResolvedValue([]);
+    const listSpy = vi.spyOn(api, 'listConnectors').mockResolvedValue([]);
+    const accSpy = vi.spyOn(api, 'listConnectorAccounts').mockResolvedValue([]);
+    const compSpy = vi.spyOn(api, 'getComputers').mockResolvedValue({ available: true, computers: [] });
+    const permSpy = vi.spyOn(api, 'getBotToolPermissions').mockResolvedValue({
+      agentId: 'bot-1',
+      defaultLevel: 'ask',
+      tools: {},
+      connectors: {},
+    });
+
+    render(<ConnectorsModal />);
+
+    expect(screen.getByTestId('connectors-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('connectors-cua-card')).toBeInTheDocument();
+    expect(screen.getByTestId('cua-driver-switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('connector-card-mcp-filesystem')).toBeInTheDocument();
+    expect(screen.getByTestId('connector-cat-office')).toBeInTheDocument();
+
+    catSpy.mockRestore();
+    listSpy.mockRestore();
+    accSpy.mockRestore();
+    compSpy.mockRestore();
+    permSpy.mockRestore();
   });
 });

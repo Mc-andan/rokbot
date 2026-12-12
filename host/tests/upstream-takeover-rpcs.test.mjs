@@ -101,14 +101,22 @@ async function startHarness(t) {
       return res.end(JSON.stringify({ workflows: workflowsByAgent.get(body.id) ?? [] }));
     }
     if (method === 'createAgentWorkflow') {
+      if (body.spec?.trigger === undefined) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: 'createAgentWorkflow: args.spec.trigger: must be object | null, got undefined' }));
+      }
       const list = workflowsByAgent.get(body.id) ?? [];
-      const wf = { id: body.spec.name, name: body.spec.name, description: body.spec.description ?? '', body: body.spec.body ?? '', updatedAtMs: Date.now() };
+      const wf = { id: body.spec.name, name: body.spec.name, description: body.spec.description ?? '', body: body.spec.body ?? '', trigger: body.spec.trigger, updatedAtMs: Date.now() };
       workflowsByAgent.set(body.id, [...list.filter(w => w.name !== wf.name), wf]);
       return res.end(JSON.stringify({ workflow: wf }));
     }
     if (method === 'updateAgentWorkflow') {
+      if (body.spec?.trigger === undefined) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: 'updateAgentWorkflow: args.spec.trigger: must be object | null, got undefined' }));
+      }
       const list = workflowsByAgent.get(body.id) ?? [];
-      const wf = { id: body.workflowId, name: body.spec.name, description: body.spec.description ?? '', body: body.spec.body ?? '', updatedAtMs: Date.now() };
+      const wf = { id: body.workflowId, name: body.spec.name, description: body.spec.description ?? '', body: body.spec.body ?? '', trigger: body.spec.trigger, updatedAtMs: Date.now() };
       workflowsByAgent.set(body.id, [...list.filter(w => w.name !== body.spec.name), wf]);
       return res.end(JSON.stringify({ workflow: wf }));
     }

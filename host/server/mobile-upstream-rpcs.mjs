@@ -291,7 +291,7 @@ export class MobileUpstreamRpcs {
       check(content.length > 0 && content.length <= 256 * 1024, 400, 'Invalid skill content');
       const created = await this.hostCall('createAgentWorkflow', {
         id: agentId,
-        spec: { name, description, body: content },
+        spec: { name, description, body: content, trigger: null },
       });
       await this.skillRevisions.recordRevision({
         agentId,
@@ -316,7 +316,7 @@ export class MobileUpstreamRpcs {
       const updated = await this.hostCall('updateAgentWorkflow', {
         id: agentId,
         workflowId: current.id ?? name,
-        spec: { name: current.name ?? name, description, body: content },
+        spec: { name: current.name ?? name, description, body: content, trigger: current.trigger ?? null },
       });
       await this.skillRevisions.recordRevision({
         agentId,
@@ -378,12 +378,12 @@ export class MobileUpstreamRpcs {
         saved = await this.hostCall('updateAgentWorkflow', {
           id: agentId,
           workflowId: current.id ?? name,
-          spec: { name, description: targetDesc, body: targetBody },
+          spec: { name, description: targetDesc, body: targetBody, trigger: current.trigger ?? null },
         });
       } else {
         saved = await this.hostCall('createAgentWorkflow', {
           id: agentId,
-          spec: { name, description: targetDesc, body: targetBody },
+          spec: { name, description: targetDesc, body: targetBody, trigger: null },
         });
       }
       await this.skillRevisions.recordRevision({

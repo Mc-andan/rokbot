@@ -1,0 +1,151 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { CredentialStore, type SafeCipher } from '../src/main/credential-store.js';
+import { HostBridge } from '../src/main/host-bridge.js';
+
+const tempDirs: string[] = [];
+async function makeStore(): Promise<CredentialStore> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rokbot-hostbridge-'));
+  tempDirs.push(dir);
+  const cipher: SafeCipher = {
+    isEncryptionAvailable: () => false,
+    encryptString: (s) => Buffer.from(s, 'utf8'),
+    decryptString: (b) => b.toString('utf8'),
+  };
+  return new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher });
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    await fs.rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('HostBridge', () => {
+  it('normalises pairingKey, pairs, injects Bearer token on rpc/request, and resolves rokbot-host:// assets', async () => {
+    const store = await makeStore();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calls.push({ url, init });
+
+      if (url.endsWith('/connect/pair')) {
+        return new Response(
+          JSON.stringify({
+            deviceId: 'dev-uuid-1',
+            token: 'A'.repeat(43),
+            gatewayUrl: 'http://127.0.0.1:18990',
+            user: { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url.endsWith('/api/listAgents')) {
+        return new Response(JSON.stringify([{ id: 'main', name: 'Main' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: 'unexpected' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const bridge = new HostBridge({
+      store,
+      platform: 'darwin',
+      clientDeviceId: 'desktop-test-id',
+      fetchImpl: mockFetch,
+    });
+
+    const account = await bridge.pair({
+      gatewayUrl: 'http://127.0.0.1:18990/',
+      pairingKey: 'ab-cd 23',
+    });
+
+    expect(account.gatewayUrl).toBe('http://127.0.0.1:18990');
+    const pairBody = JSON.parse(String(calls[0]!.init?.body));
+    expect(pairBody.pairingKey).toBe('ABCD23');
+    expect(pairBody.platform).toBe('desktop');
+    expect(pairBody.clientKind).toBe('mac');
+
+    const agents = await bridge.rpc<Array<{ id: string }>>('listAgents');
+    expect(agents).toEqual([{ id: 'main', name: 'Main' }]);
+
+    const rpcHeaders = calls[1]!.init?.headers as Record<string, string>;
+    expect(rpcHeaders.Authorization).toBe(`Bearer ${'A'.repeat(43)}`);
+    expect(rpcHeaders['x-sand-slim-avatars']).toBe('1');
+
+    const resolved = await bridge.resolveAssetRequest(`rokbot-host://${account.id}/avatars/main?v=2`);
+    expect(resolved).toEqual({
+      targetUrl: 'http://127.0.0.1:18990/avatars/main?v=2',
+      token: 'A'.repeat(43),
+    });
+  });
+
+  it('streams SSE events and sends Last-Event-ID on reconnect', async () => {
+    const store = await makeStore();
+    await store.upsertAccount({
+      gatewayUrl: 'http://127.0.0.1:18990',
+      deviceId: 'dev-1',
+      clientDeviceId: 'cli-1',
+      token: 'B'.repeat(43),
+      label: 'Local',
+    });
+
+    let attempt = 0;
+    const seenLastIds: Array<string | undefined> = [];
+    const received: unknown[] = [];
+
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seenLastIds.push(headers['Last-Event-ID']);
+      attempt += 1;
+      const encoder = new TextEncoder();
+
+      if (attempt === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('retry: 10\nid: evt-1\ndata: {"channel":"agents","payload":{"ok":1}}\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('id: evt-2\ndata: {"channel":"transcript","payload":{"ok":2}}\n\n'));
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    };
+
+    const bridge = new HostBridge({
+      store,
+      platform: 'linux',
+      clientDeviceId: 'cli-1',
+      fetchImpl: mockFetch,
+      sleepFn: async () => {},
+      onEvent: (_stream, ev) => {
+        received.push(ev);
+        if (received.length >= 2) {
+          bridge.stopAllStreams();
+        }
+      },
+    });
+
+    bridge.ensureStream('events', ['agents', 'transcript']);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(received).toHaveLength(2);
+    expect(seenLastIds[0]).toBeUndefined();
+    expect(seenLastIds[1]).toBe('evt-1');
+  });
+});

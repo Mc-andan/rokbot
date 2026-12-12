@@ -1,0 +1,227 @@
+/**
+ * RokBot desktop bridge — the contract between the shared web UI (renderer)
+ * and the Electron shell (preload + main process). Owner of the shape: web-ui;
+ * implementer: desktop-shell.
+ *
+ * The Electron preload MUST expose an object implementing `RokBotDesktopBridge`
+ * as `window.rokbot` (contextBridge.exposeInMainWorld('rokbot', …)).
+ *
+ * Rules
+ * - Bearer tokens live ONLY in the main process (safeStorage / OS keychain).
+ *   Every Host call goes through `host.request` / `host.rpc` / `host.events`;
+ *   main resolves Host-relative paths against the active account's gatewayUrl
+ *   and adds `Authorization: Bearer …` + `x-sand-slim-avatars: 1`.
+ * - `host.events` is owned by main: SSE parsing, Last-Event-ID resume,
+ *   exponential backoff (1 s → 30 s, full jitter), 45 s silence watchdog,
+ *   immediate reconnect on network change / resume.
+ * - Callbacks cross the bridge; every `on*` / `events` returns an `Unsub`.
+ * - The UI is loaded from `rokbot-app://app/index.html` (privileged standard
+ *   scheme, so localStorage works). The UI uses relative asset URLs and hash
+ *   routing when not served under `/web/`.
+ *
+ * Version 1. Breaking changes bump `version`; the UI refuses unknown versions.
+ */
+
+export const DESKTOP_BRIDGE_VERSION = 1 as const;
+
+export type Unsub = () => void;
+export type DesktopPlatform = 'darwin' | 'win32' | 'linux';
+export type SoundName =
+  | 'ping-1-open-blip'
+  | 'ping-2-tick'
+  | 'ping-3-double-tick'
+  | 'ping-4-chime-a'
+  | 'ping-5-chime-b';
+
+export interface DesktopAccount {
+  /** Stable local id, e.g. sha256(gatewayUrl + deviceId)[:16]. */
+  id: string;
+  gatewayUrl: string;
+  deviceId: string;
+  /** Account switcher label (defaults to Host hostname or user displayName). */
+  label: string;
+  user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
+  /** Paired with the admin password (may edit model config without step-up). */
+  adminTrusted?: boolean;
+  active: boolean;
+  pairedAt: number;
+}
+
+export interface DesktopPairRequest {
+  /** Host origin typed by the user, e.g. `http://127.0.0.1:18990`. */
+  gatewayUrl: string;
+  /** Exactly one of pairingKey / password. Main upper-cases and strips spaces/dashes from pairingKey. */
+  pairingKey?: string;
+  password?: string;
+  username?: string;
+  deviceName?: string;
+}
+
+export interface HostRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** Host-relative path incl. query, e.g. `/local/usage?period=7d`. */
+  path: string;
+  /** JSON-serialised by main when not a string; strings are sent as-is. */
+  body?: unknown;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  /** How main should return the body. Default 'auto' (json when content-type is JSON, else text). */
+  responseType?: 'auto' | 'json' | 'text' | 'base64';
+}
+
+export interface HostResponse {
+  status: number;
+  headers: Record<string, string>;
+  /** Parsed JSON, text, or a base64 string (see bodyEncoding). */
+  body: unknown;
+  bodyEncoding: 'json' | 'text' | 'base64';
+}
+
+/** Error shape thrown by `host.rpc` (and by accounts.pair). */
+export interface HostRpcError {
+  status: number;
+  message: string;
+  body?: unknown;
+}
+
+export interface HostEvent {
+  /** SSE `id:` */
+  id?: string;
+  /** For the `events` stream: payload.channel. */
+  channel?: string;
+  /** SSE `event:` (e.g. `notification` on the notifications stream). */
+  event?: string;
+  /** `events`: the envelope's `payload`; `notifications`: the Notification object. */
+  payload: unknown;
+}
+
+export interface HostConnectionState {
+  stream: 'events' | 'notifications';
+  state: 'connecting' | 'open' | 'closed';
+  retryInMs?: number;
+}
+
+export type DesktopDeepLink =
+  | { kind: 'agent'; agentId: string }
+  | { kind: 'settings'; anchor: string; query: Record<string, string> };
+
+export type DesktopMenuCommand =
+  | 'new-bot'
+  | 'new-group'
+  | 'search'
+  | 'prev-chat'
+  | 'next-chat'
+  | 'stop-run'
+  | 'settings'
+  | 'toggle-right-panel';
+
+export interface DesktopUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  notes?: string;
+  downloadUrl?: string;
+}
+
+export interface RokBotDesktopBridge {
+  readonly version: typeof DESKTOP_BRIDGE_VERSION;
+  readonly platform: DesktopPlatform;
+
+  app: {
+    info(): Promise<{ version: string; platform: string; arch: string; locale: string }>;
+    checkForUpdates(): Promise<DesktopUpdateInfo>;
+    /** Optional: download + restart into the new version. */
+    installUpdate?(): Promise<void>;
+    openExternal(url: string): Promise<void>;
+  };
+
+  accounts: {
+    list(): Promise<DesktopAccount[]>;
+    active(): Promise<DesktopAccount | null>;
+    /** POST /connect/pair in main (platform:"desktop", clientKind mac|windows|linux); stores token; becomes active. Rejects with HostRpcError. */
+    pair(req: DesktopPairRequest): Promise<DesktopAccount>;
+    switchTo(id: string): Promise<DesktopAccount>;
+    /** Forget locally (token wiped). The UI calls /local/device/revoke itself first if the user asked to revoke. */
+    remove(id: string): Promise<void>;
+    onChanged(cb: (active: DesktopAccount | null) => void): Unsub;
+  };
+
+  host: {
+    request(req: HostRequest): Promise<HostResponse>;
+    /** POST /api/<method> with args (default {}); resolves the raw JSON result; throws HostRpcError on non-2xx. */
+    rpc<T = unknown>(method: string, args?: unknown): Promise<T>;
+    /** Subscribe to a main-owned SSE stream. `channels` narrows `/events?channels=`; omit for all. */
+    events(stream: 'events' | 'notifications', cb: (e: HostEvent) => void, opts?: { channels?: string[] }): Unsub;
+    onConnection(cb: (s: HostConnectionState) => void): Unsub;
+    /**
+     * A URL the renderer can put in <img>/<iframe>/<audio>/<a download> for a Host-relative path
+     * (`/avatars/<id>?v=N`, `vncUrl`, `/local/files/content?…`). Main may use an auth-injecting custom
+     * protocol (e.g. `rokbot-host://<accountId>/…`) or return a ticketed absolute URL.
+     */
+    assetUrl(path: string): string;
+  };
+
+  notify: {
+    show(n: { title: string; body?: string; agentId?: string; sound?: SoundName | null; silent?: boolean }): Promise<void>;
+    playSound(name: SoundName): Promise<void>;
+    setBadge(count: number): Promise<void>;
+  };
+
+  window: {
+    minimize(): void;
+    toggleMaximize(): void;
+    close(): void;
+    onFocus(cb: (focused: boolean) => void): Unsub;
+    /** Sync the native title bar / vibrancy with the in-app appearance. */
+    setThemeSource?(source: 'light' | 'dark' | 'system'): void;
+  };
+
+  navigation: {
+    onDeepLink(cb: (l: DesktopDeepLink) => void): Unsub;
+    onMenuCommand(cb: (c: DesktopMenuCommand) => void): Unsub;
+  };
+
+  files: {
+    /** Native save dialog for generated content (ZIP of images, exports). Resolves to the saved path or null. */
+    save(req: { defaultName: string; dataBase64: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
+  };
+
+  exec: {
+    run(r: { command: string; args?: string[]; cwd?: string; timeoutMs?: number }): Promise<{
+      exitCode: number | null;
+      stdout: string;
+      stderr: string;
+      timedOut: boolean;
+      truncated: boolean;
+    }>;
+  };
+
+  plugins: {
+    list(): Promise<unknown[]>;
+    callTool(pluginId: string, tool: string, input: unknown): Promise<unknown>;
+    runAction(pluginId: string, actionId: string, payload?: unknown): Promise<unknown>;
+  };
+
+  codex: {
+    status(): Promise<{ available: boolean; path?: string; version?: string }>;
+  };
+
+  canvas: {
+    /** e.g. `rokbot-canvas://<agentId>/<canvasId>` */
+    urlFor(agentId: string, canvasId: string): string;
+  };
+}
+
+declare global {
+  interface Window {
+    rokbot?: RokBotDesktopBridge;
+  }
+}
+
+/** The desktop bridge when running inside the Electron shell with a compatible version, else null. */
+export function getDesktopBridge(): RokBotDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const b = window.rokbot;
+  if (!b || typeof b !== 'object' || b.version !== DESKTOP_BRIDGE_VERSION) return null;
+  return b;
+}

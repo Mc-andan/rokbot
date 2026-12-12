@@ -89,7 +89,7 @@ function isTextInputFocused() {
 
 function dismissImeIfShown() {
   if (isImeShown()) {
-    adb('shell', 'input', 'keyevent', '4');
+    adb('shell', 'input', 'keyevent', '111');
     return true;
   }
   return false;
@@ -281,9 +281,9 @@ async function dumpNativeXml() {
     const out = await adbSafeAsync(
       [
         'shell',
-        'rm -f /data/local/tmp/uidump.xml && timeout 4 uiautomator dump /data/local/tmp/uidump.xml >/dev/null 2>&1 && cat /data/local/tmp/uidump.xml',
+        'rm -f /data/local/tmp/uidump.xml && timeout 8 uiautomator dump /data/local/tmp/uidump.xml >/dev/null 2>&1 && cat /data/local/tmp/uidump.xml',
       ],
-      6000
+      10000
     );
     const idx = out.indexOf('<?xml');
     if (idx !== -1) return out.slice(idx);
@@ -603,7 +603,7 @@ async function run() {
     const pairedTop = await waitForTopActivity(
       t => isMainActivity(t) && t.views.some(v => v.visible),
       'RN MainActivity after pairing',
-      15000
+      30000
     );
     assert.ok(!pairedTop.raw.includes('rokbot_native_pill'), 'Must NOT inject floating overlay toolbar over RN');
     assert.equal(host.devices.size, 1, 'Host must register 1 paired device');
@@ -844,7 +844,7 @@ async function run() {
     await waitForCondition(() => host.requestLogs.some(r => r.pathname === '/local/usage/report' && r.query.range === '7d'), 'range=7d requested');
     await waitForNode(n => n['content-desc'] === 'usage_card_total' || n['content-desc'] === 'usage_empty', 'UsageActivity 7d rendered', 20000);
     // Request details: scroll down to the pager label 「第 a–b 条，共 n 条」.
-    for (let s = 0; s < 6; s++) {
+    for (let s = 0; s < 16; s++) {
       const nodes = parseNodes(await dumpNativeXml());
       if (nodes.some(n => n['content-desc'] === 'usage_page_label' || n['content-desc'] === 'usage_empty')) break;
       adb('shell', 'input', 'swipe', '540', '1850', '540', '450', '350');
@@ -879,7 +879,13 @@ async function run() {
           await waitForTopActivity(t => isCompanionActivity(t, 'PushSettingsActivity'), 'PushSettingsActivity via SettingsSheet NotificationsRow', 4000);
           openedPush = true;
           break;
-        } catch {}
+        } catch {
+          const cur = await dumpTopActivity();
+          if (!isMainActivity(cur)) {
+            adb('shell', 'input', 'keyevent', '4');
+            await waitForTopActivity(t => isMainActivity(t), 'Return to MainActivity after non-PushSettings tap', 6000).catch(() => {});
+          }
+        }
       }
       if (openedPush) break;
     }

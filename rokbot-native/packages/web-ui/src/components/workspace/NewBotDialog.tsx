@@ -203,7 +203,7 @@ export const NewBotDialog: React.FC = () => {
                     : 'border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
                 }`}
               >
-                <svg width="22" height="22" viewBox="0 0 1 1" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 100 100" aria-hidden="true">
                   <path d={sh.path} fill={avatarColor} />
                 </svg>
                 <span className="text-[12px] text-[var(--rok-text-secondary)]">

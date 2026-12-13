@@ -119,10 +119,11 @@ describe('UI components', () => {
     useRosterStore.setState({
       agents: bots,
       selectedAgentId: 'bot-1',
+      listArrangement: 'lastMessage',
       collapsedSections: { pending: false, running: false, unread: false, read: false, custom: {} },
       draftPreviews: { 'bot-4': 'unsent note' },
     });
-    useUiStore.setState({ newGroupOpen: true });
+    useUiStore.setState({ newGroupOpen: true, notificationsOpen: false, toasts: [] });
 
     render(
       <>
@@ -131,6 +132,9 @@ describe('UI components', () => {
       </>,
     );
 
+    const bellBtn = screen.getByTestId('sidebar-notifications-btn');
+    expect(bellBtn).toHaveAttribute('data-arrangement', 'lastMessage');
+    expect(bellBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('sidebar-group-pending')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-group-running')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-group-unread')).toBeInTheDocument();
@@ -140,6 +144,36 @@ describe('UI components', () => {
     // Collapse read section -> shows count badge
     await userEvent.click(screen.getByTestId('sidebar-group-toggle-read'));
     expect(screen.getByTestId('sidebar-group-toggle-read')).toHaveTextContent('已读 · 4');
+
+    // Single click on Bell toggles flat ('official') arrangement & persists in localStorage
+    await userEvent.click(bellBtn);
+    expect(bellBtn).toHaveAttribute('data-arrangement', 'official');
+    expect(bellBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(localStorage.getItem('rokbot.listArrangement')).toBe('official');
+    expect(screen.getByTestId('sidebar-flat-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-group-pending')).not.toBeInTheDocument();
+    expect(useUiStore.getState().toasts.some((t) => t.message === '会话列表：默认排序')).toBe(true);
+
+    // Single click again restores grouped ('lastMessage') arrangement
+    await userEvent.click(bellBtn);
+    expect(bellBtn).toHaveAttribute('data-arrangement', 'lastMessage');
+    expect(localStorage.getItem('rokbot.listArrangement')).toBe('lastMessage');
+    expect(screen.getByTestId('sidebar-group-pending')).toBeInTheDocument();
+    expect(
+      useUiStore
+        .getState()
+        .toasts.some((t) => t.message === '会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序'),
+    ).toBe(true);
+
+    // Right-click on Bell opens NotificationsDrawer
+    fireEvent.contextMenu(bellBtn);
+    expect(useUiStore.getState().notificationsOpen).toBe(true);
+    useUiStore.setState({ notificationsOpen: false });
+
+    // Shift+click on Bell also opens NotificationsDrawer without toggling arrangement
+    fireEvent.click(bellBtn, { shiftKey: true });
+    expect(useUiStore.getState().notificationsOpen).toBe(true);
+    expect(bellBtn).toHaveAttribute('data-arrangement', 'lastMessage');
 
     // Try selecting 7 bots in NewGroupDialog -> capped at 6/6
     for (let i = 1; i <= 7; i += 1) {
@@ -241,6 +275,17 @@ describe('UI components', () => {
     // Typing `/` shows plugin slash menu
     fireEvent.change(input, { target: { value: '/git' } });
     expect(screen.getByTestId('composer-slash-menu')).toBeInTheDocument();
+
+    // Idle + empty -> shows BOTH mic dictation button and solid voice-call waveform button
+    fireEvent.change(input, { target: { value: '' } });
+    const idleBot = makeAgent('bot-idle', 'IdleBot', { isRunning: false });
+    useUiStore.setState({ voiceCallAgentId: null });
+    render(<Composer agent={idleBot} />);
+    expect(screen.getByTestId('composer-mic-btn')).toBeInTheDocument();
+    const waveBtn = screen.getByTestId('composer-voice-wave-btn');
+    expect(waveBtn).toBeInTheDocument();
+    await userEvent.click(waveBtn);
+    expect(useUiStore.getState().voiceCallAgentId).toBe('bot-idle');
 
     sugSpy.mockRestore();
     plugSpy.mockRestore();
@@ -346,7 +391,11 @@ describe('UI components', () => {
     expect(onChange).toHaveBeenCalledWith(true);
 
     expect(screen.getByTestId('rokbot-living-logo')).toHaveAttribute('data-logo-state', 'thinking');
-    expect(screen.getByTestId('living-avatar-orb')).toBeInTheDocument();
+    const orbAvatar = screen.getByTestId('living-avatar-orb');
+    expect(orbAvatar).toBeInTheDocument();
+    expect(orbAvatar).toHaveAttribute('data-avatar-shape', 'blob');
+    expect(orbAvatar.querySelector('svg')).toHaveAttribute('viewBox', '0 0 100 100');
+    expect(orbAvatar.innerHTML).toContain('rotate(-24)');
     expect(screen.getByTestId('group-avatar-g1')).toBeInTheDocument();
   });
 

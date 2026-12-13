@@ -90,6 +90,8 @@ const UserTextWithMentions: React.FC<{ text: string }> = ({ text }) => {
                   id={matched.id}
                   name={matched.name}
                   avatarStyle={(matched as { avatarStyle?: string }).avatarStyle}
+                  avatarShape={(matched as { avatarShape?: string }).avatarShape}
+                  avatarColor={(matched as { avatarColor?: string }).avatarColor}
                   avatarUrl={matched.avatarUrl}
                   avatarDataUrl={matched.avatarDataUrl}
                   size={16}
@@ -1155,6 +1157,8 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                   id={author?.id ?? senderLabel}
                   name={senderLabel}
                   avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
+                  avatarShape={(matchedAuthor as { avatarShape?: string } | undefined)?.avatarShape}
+                  avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
                   avatarUrl={matchedAuthor?.avatarUrl}
                   avatarDataUrl={matchedAuthor?.avatarDataUrl}
                   size={20}

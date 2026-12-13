@@ -91,6 +91,24 @@ export const ADMIN_SVG_JS = `
     );
   }
 
+  var SHAPES = {
+    blob: 'M95.81 49.91L95.59 54.41L94.93 58.86L93.84 63.24L92.32 67.48L90.39 71.55L88.08 75.41L85.39 79.03L82.37 82.37L79.03 85.39L75.41 88.08L71.55 90.39L67.48 92.32L63.24 93.84L58.86 94.93L54.41 95.59L49.91 95.81L45.41 95.59L40.96 94.93L36.59 93.84L32.34 92.32L28.27 90.39L24.41 88.08L20.79 85.39L17.45 82.37L14.43 79.03L11.75 75.41L9.43 71.55L7.5 67.48L5.98 63.24L4.89 58.86L4.23 54.41L4.01 49.91L4.23 45.41L4.89 40.96L5.98 36.59L7.5 32.34L9.43 28.27L11.75 24.41L14.43 20.79L17.45 17.45L20.79 14.43L24.41 11.75L28.27 9.43L32.34 7.5L36.59 5.98L40.96 4.89L45.41 4.23L49.91 4.01L54.41 4.23L58.86 4.89L63.24 5.98L67.48 7.5L71.55 9.43L75.41 11.75L79.03 14.43L82.37 17.45L85.39 20.79L88.08 24.41L90.39 28.27L92.32 32.34L93.84 36.59L94.93 40.96L95.59 45.41L95.81 49.91Z',
+    cloud: 'M99.81 49.91L99.64 53.17L98.75 57.64L98 60.13L96.84 62.49L94.39 66.32L93.22 67.85L92.32 68.8L87.93 72.53L85.85 73.92L79.83 76.85L76.45 77.88L74.78 79.81L73.64 80.84L70.52 83.54L68.39 85.03L63.23 87.51L61.77 88.1L59.76 88.7L57.7 89.07L53.55 89.47L50.43 89.51L48.88 89.35L46.33 88.86L41.94 87.41L40.75 88.08L38.32 89.05L36.47 89.51L33.3 90.01L30.74 90.11L28.84 89.97L26.97 89.64L24.54 88.97L21.65 87.76L18.93 86.19L16.42 84.29L14.17 82.1L12.2 79.64L10.56 76.96L9.29 74.08L8.74 72.27L8.25 69.78L7.92 66.66L7.88 64.8L8.06 62.91L8.63 60.39L10.21 56.2L10.75 55.07L10.86 54.53L9.8 51.49L9.24 48.85L8.86 42.31L8.92 40.64L9.33 37.89L11.25 31.47L11.93 29.93L12.77 28.47L14.93 25.19L15.9 23.81L17.78 21.73L22.04 18.13L24.35 16.59L29.84 14.07L32.4 13.2L33.99 12.86L39.27 12.2L41.88 12.11L44.97 12.41L50.39 13.57L53.37 12.24L54.93 11.77L58.69 11.1L61.47 10.9L64.22 11.11L66.39 11.57L69.01 12.43L71.5 13.62L72.93 14.46L74.74 15.74L76.82 17.56L77.98 18.74L80.02 21.34L81.42 23.71L82.11 25.21L82.77 26.04L85.68 27.34L88.34 29.05L92.2 32.39L94.37 34.82L96.19 37.51L97.84 41.03L99.39 46.67L99.81 49.91Z',
+    hex: 'M1.65 43.87L1.93 41.52L2.26 40.39L3.55 37.19L4.17 36.11L21.59 14.29L27.84 7.26L29.73 5.73L32.79 4.11L33.86 3.68L36.19 3.18L38.76 3.19L41.57 3.71L72.81 11.94L75.45 13.07L76.66 13.78L78.92 15.5L79.85 16.42L81.52 18.53L83.08 21.25L96.53 49.46L97.59 52.16L97.92 53.46L98.11 54.72L98.1 57.14L97.56 59.43L96.75 61.53L96.27 62.63L94.9 64.75L78.24 85.53L71.98 92.56L70.1 94.09L67.03 95.71L65.96 96.15L63.63 96.64L61.06 96.63L58.25 96.12L27.01 87.88L25.66 87.36L23.16 86.04L20.91 84.32L19.97 83.4L18.31 81.29L16.75 78.58L3.97 51.78L2.7 49L2.24 47.66L1.71 45.1L1.65 43.87Z',
+    heart: 'M86.86 49.91L76.3 75.62L75.3 77.37L72.65 81.21L71.57 82.32L67.94 85.3L66.61 86.13L65.18 86.77L61.25 88.21L59.73 88.56L57.11 88.76L52.96 88.61L51.42 88.39L49.91 88L47.01 86.8L16.39 71.68L13.83 70.12L10.9 67.9L8.66 65.75L6.25 62.85L4.53 60.18L3.11 57.32L1.39 53.09L0.53 49.91L0.1 46.65L0.15 43.36L0.66 38.76L1.43 35.55L2.71 32.5L5.05 28.51L6.54 26.36L8.29 24.41L12.35 21.08L14.95 19.25L16.63 18.32L18.39 17.56L23.65 15.69L26.58 14.99L29.56 14.66L35.21 14.42L37.93 14.62L40.05 14.96L42.98 12.49L45.3 10.91L47.29 9.87L51 8.35L53.81 7.46L56.13 7.01L59.08 6.75L62.07 6.82L65.62 7.32L70.3 8.57L73.69 9.95L76.38 11.4L79.41 13.48L82.17 15.92L84.61 18.67L86.04 20.66L86.99 22.22L88.58 25.52L89.93 29.52L90.61 33.05L90.76 36.05L90.65 37.85L90.12 40.81L88.92 44.78L86.86 49.91Z',
+    star: 'M20.98 20.87L20.98 16.41L21.15 15.17L22.58 11.79L23.16 10.82L28.96 4.35L29.86 3.7L32.67 2.3L33.77 2L34.95 1.88L36.17 1.95L37.41 2.2L40.59 3.28L41.76 3.91L42.88 4.74L43.94 5.78L51.92 14.78L52.98 15.81L54.15 16.66L55.39 17.31L56.68 17.75L57.98 17.98L59.53 17.87L60.73 17.39L69.95 12.56L71.16 12.08L72.4 11.84L73.67 11.83L74.93 12.03L76.17 12.42L77.36 12.98L78.48 13.71L79.51 14.56L80.43 15.54L81.21 16.62L81.83 17.77L82.28 18.99L82.52 20.26L82.54 21.55L82.31 22.85L79.5 33.02L79.34 33.98L79.36 34.73L79.63 36.01L80.11 37.26L80.8 38.46L81.67 39.57L82.72 40.56L83.92 41.42L94.17 47.59L95.38 48.44L96.41 49.39L97.24 50.43L97.9 51.53L99.26 54.46L99.57 55.67L99.69 56.86L99.62 58.02L99.36 59.12L98.66 60.97L98.21 62L97.58 62.91L92.54 68.57L91.73 69.35L88.58 71.31L87.42 71.72L82.99 72.49L78.01 72.81L78.84 78.95L78.84 83.41L78.68 84.65L77.24 88.03L76.66 89L70.86 95.47L69.97 96.12L67.15 97.52L66.05 97.82L64.88 97.94L63.66 97.88L62.41 97.62L59.23 96.54L58.06 95.92L56.94 95.08L55.88 94.04L47.91 85.04L46.85 84.01L45.68 83.17L44.43 82.52L43.14 82.07L41.84 81.84L40.29 81.95L39.09 82.43L29.87 87.26L28.66 87.75L27.42 87.99L26.15 88L24.9 87.8L23.66 87.4L22.47 86.84L21.34 86.12L20.31 85.26L19.39 84.28L18.61 83.2L17.99 82.05L17.54 80.83L17.3 79.56L17.28 78.27L17.51 76.98L20.32 66.81L20.48 65.84L20.46 65.09L20.19 63.81L19.71 62.56L19.02 61.37L18.15 60.25L17.1 59.26L15.9 58.41L5.66 52.23L4.44 51.39L3.42 50.43L2.58 49.39L1.06 46.55L0.56 45.36L0.25 44.15L0.14 42.96L0.2 41.8L0.46 40.7L1.61 37.83L2.24 36.92L7.28 31.25L8.1 30.48L11.24 28.52L12.4 28.1L16.83 27.34L21.81 27.01L20.98 20.87Z',
+    tile: 'M0.1 32.08L0.32 30.38L0.89 28.47L1.58 26.99L2.1 26.34L7.22 20.72L8.83 19.72L11.88 18.27L62.24 4.54L64.36 4.32L65.37 4.36L67.27 4.75L68.17 5.1L69.84 6.09L70.62 6.74L72.07 8.34L73.37 10.35L98.27 62.47L99.19 64.76L99.48 65.81L99.72 67.75L99.49 69.44L98.64 72.12L97.72 73.48L92.61 79.1L90.98 80.1L87.95 81.55L37.58 95.29L35.46 95.5L34.45 95.46L32.55 95.07L31.66 94.72L29.98 93.73L28.46 92.33L27.08 90.53L25.86 88.32L1.55 37.36L1.03 36.18L0.34 34.01L0.1 32.08Z'
+  };
+
+  var SHAPE_ALIASES = {
+    blob: 'blob', circle: 'blob', pebble: 'blob',
+    cloud: 'cloud', clover: 'cloud',
+    hex: 'hex', hexagon: 'hex',
+    heart: 'heart',
+    star: 'star', sparkle: 'star', flower: 'star',
+    tile: 'tile', square: 'tile', squircle: 'tile', rounded: 'tile', tablet: 'tile'
+  };
+
   var STYLE_ACCENTS = {
     orb: '#06B6D4',
     chassis: '#2563EB',
@@ -110,6 +128,7 @@ export const ADMIN_SVG_JS = `
     green: '#10B981',
     emerald: '#10B981',
     pink: '#EC4899',
+    magenta: '#FF309B',
     indigo: '#4F46E5',
     red: '#EF4444'
   };
@@ -122,87 +141,134 @@ export const ADMIN_SVG_JS = `
     return STYLE_ACCENTS[style];
   }
 
-  function botAvatar(style, accent, size) {
+  function resolveShapeId(raw) {
+    if (!raw) return 'blob';
+    var key = String(raw).trim().toLowerCase();
+    return SHAPE_ALIASES[key] || 'blob';
+  }
+
+  function parseHexRgb(hex) {
+    var clean = String(hex || '').replace('#', '');
+    if (clean.length !== 6) return [6, 182, 212];
+    var n = parseInt(clean, 16);
+    if (isNaN(n)) return [6, 182, 212];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function mixHex(baseHex, targetHex, amount) {
+    var b = parseHexRgb(baseHex);
+    var t = parseHexRgb(targetHex);
+    var f = Math.max(0, Math.min(1, amount));
+    var r = Math.round(b[0] + (t[0] - b[0]) * f);
+    var g = Math.round(b[1] + (t[1] - b[1]) * f);
+    var bl = Math.round(b[2] + (t[2] - b[2]) * f);
+    return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
+  }
+
+  function botAvatar(style, accent, size, shape) {
     style = style || 'orb';
     if (!STYLE_ACCENTS[style]) style = 'orb';
     accent = resolveAccent(style, accent);
     size = size || 54;
+    var shapeId = resolveShapeId(shape);
+    var shapePath = SHAPES[shapeId] || SHAPES.blob;
     var uid = nextUid('av');
+    var topColor = mixHex(accent, '#FFFFFF', 0.24);
+    var botColor = mixHex(accent, '#0A0F1C', 0.34);
+    var highlight = mixHex(accent, '#FFFFFF', 0.56);
+
+    var defs =
+      '<defs>' +
+      '<clipPath id="' + uid + '-clip"><path d="' + shapePath + '"/></clipPath>' +
+      '<linearGradient id="' + uid + '-body" x1="50" y1="8" x2="50" y2="92" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="' + topColor + '"/>' +
+      '<stop offset="52%" stop-color="' + accent + '"/>' +
+      '<stop offset="100%" stop-color="' + botColor + '"/>' +
+      '</linearGradient>' +
+      '<radialGradient id="' + uid + '-gloss" cx="36%" cy="30%" r="48%">' +
+      '<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>' +
+      '<stop offset="55%" stop-color="' + highlight + '" stop-opacity="0.14"/>' +
+      '<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>' +
+      '</radialGradient>' +
+      '</defs>';
+
+    var body =
+      '<path d="' + shapePath + '" fill="url(#' + uid + '-body)"/>' +
+      '<g clip-path="url(#' + uid + '-clip)">' +
+      '<ellipse cx="36" cy="30" rx="36" ry="28" transform="rotate(-18 36 30)" fill="url(#' + uid + '-gloss)"/>' +
+      '<path d="' + shapePath + '" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="2.4" stroke-linejoin="round"/>' +
+      '</g>';
 
     if (style === 'orb') {
       return (
-        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="orb" class="rok-living-logo" aria-hidden="true">' +
-        '<defs>' +
-        '<radialGradient id="' + uid + '-sphere" cx="35%" cy="28%" r="74%">' +
-        '<stop offset="0%" stop-color="#CCFBF1"/>' +
-        '<stop offset="28%" stop-color="#22D3EE"/>' +
-        '<stop offset="68%" stop-color="' + accent + '"/>' +
-        '<stop offset="100%" stop-color="#0B3B49"/>' +
-        '</radialGradient>' +
-        '<radialGradient id="' + uid + '-core" cx="52%" cy="56%" r="48%">' +
-        '<stop offset="0%" stop-color="#A5F3FC" stop-opacity="0.55"/>' +
-        '<stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>' +
-        '</radialGradient>' +
-        '</defs>' +
-        '<circle cx="60" cy="60" r="54" fill="none" stroke="' + accent + '" stroke-opacity="0.26" stroke-width="2" stroke-dasharray="18 10" class="rok-logo-breathe"/>' +
-        '<circle cx="60" cy="60" r="46" fill="url(#' + uid + '-sphere)" stroke="#083344" stroke-opacity="0.22" stroke-width="1.5"/>' +
-        '<circle cx="60" cy="60" r="42" fill="url(#' + uid + '-core)"/>' +
-        '<ellipse cx="44" cy="34" rx="17" ry="8.5" transform="rotate(-24 44 34)" fill="#FFFFFF" fill-opacity="0.46"/>' +
-        '<path d="M 32 82 A 36 36 0 0 0 88 82" fill="none" stroke="#67E8F9" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>' +
-        '<rect x="40" y="49" width="11" height="23" rx="5.5" transform="rotate(-22 45 60)" fill="#0F172A"/>' +
-        '<rect x="65" y="45" width="11" height="19" rx="5.5" transform="rotate(-22 70 54)" fill="#0F172A"/>' +
-        '<circle cx="97" cy="26" r="5.5" fill="#38BDF8" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.2" class="rok-beacon"/>' +
+        '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="orb" data-avatar-shape="' + shapeId + '" class="rok-living-logo" aria-hidden="true">' +
+        defs +
+        '<g class="rok-logo-breathe">' +
+        body +
+        '<g transform="translate(40.5 52) rotate(-24)"><rect x="-4.6" y="-11" width="9.2" height="22" rx="4.6" fill="#FFFFFF"/></g>' +
+        '<g transform="translate(59.5 48) rotate(-24)"><rect x="-4.6" y="-9" width="9.2" height="18" rx="4.6" fill="#FFFFFF"/></g>' +
+        '<circle cx="84" cy="24" r="6.2" fill="' + highlight + '" fill-opacity="0.34"/>' +
+        '<circle cx="84" cy="24" r="3.8" fill="' + highlight + '" class="rok-beacon"/>' +
+        '</g>' +
         '</svg>'
       );
     }
 
     if (style === 'chassis') {
       return (
-        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="chassis" aria-hidden="true">' +
-        '<path d="M36 22 C48 22 60 21 68 21 C78 21 84 12 94 12 C102 12 108 18 107 26 C106 32 111 40 112 52 C113 76 106 98 82 104 C66 108 46 108 32 104 C14 98 10 78 10 56 C10 34 18 22 36 22 Z" fill="#1E2430" stroke="' + accent + '" stroke-width="3"/>' +
-        '<rect x="37" y="48" width="13" height="28" rx="6.5" transform="rotate(-24 43 62)" fill="#F8FAFC"/>' +
-        '<rect x="65" y="44" width="13" height="22" rx="6.5" transform="rotate(-24 71 55)" fill="#F8FAFC"/>' +
-        '<circle cx="91" cy="24" r="6" fill="' + accent + '" class="rok-beacon"/>' +
+        '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="chassis" data-avatar-shape="' + shapeId + '" aria-hidden="true">' +
+        defs +
+        body +
+        '<circle cx="74" cy="22" r="4.4" fill="' + highlight + '" class="rok-beacon"/>' +
+        '<g transform="translate(40 54) rotate(-26)"><rect x="-5.1" y="-11.75" width="10.2" height="23.5" rx="5.1" fill="#FFFFFF"/></g>' +
+        '<g transform="translate(60 49) rotate(-26)"><rect x="-5.1" y="-9.5" width="10.2" height="19" rx="5.1" fill="#FFFFFF"/></g>' +
         '</svg>'
       );
     }
 
     if (style === 'antenna') {
       return (
-        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="antenna" aria-hidden="true">' +
-        '<line x1="42" y1="30" x2="32" y2="12" stroke="' + accent + '" stroke-width="4" stroke-linecap="round"/>' +
-        '<line x1="78" y1="30" x2="88" y2="12" stroke="' + accent + '" stroke-width="4" stroke-linecap="round"/>' +
-        '<circle cx="32" cy="11" r="5" fill="#C4B5FD" class="rok-beacon"/>' +
-        '<circle cx="88" cy="11" r="5" fill="#C4B5FD" class="rok-beacon"/>' +
-        '<rect x="20" y="28" width="80" height="72" rx="30" fill="#1F1B2E" stroke="' + accent + '" stroke-width="3"/>' +
-        '<rect x="30" y="44" width="60" height="36" rx="16" fill="#0F172A"/>' +
-        '<circle cx="47" cy="62" r="6.5" fill="#A78BFA"/>' +
-        '<circle cx="73" cy="62" r="6.5" fill="#A78BFA"/>' +
+        '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="antenna" data-avatar-shape="' + shapeId + '" aria-hidden="true">' +
+        defs +
+        '<path d="M36 27 Q34 17 30 9" fill="none" stroke="' + accent + '" stroke-width="4" stroke-linecap="round"/>' +
+        '<path d="M64 27 Q66 17 70 9" fill="none" stroke="' + accent + '" stroke-width="4" stroke-linecap="round"/>' +
+        '<circle cx="30" cy="9" r="4.4" fill="' + highlight + '" class="rok-beacon"/>' +
+        '<circle cx="70" cy="9" r="4.4" fill="' + highlight + '" class="rok-beacon"/>' +
+        '<g transform="translate(8 15) scale(0.84)">' + body + '</g>' +
+        '<rect x="28" y="44" width="44" height="24" rx="11" fill="#0F172A"/>' +
+        '<ellipse cx="40.8" cy="56" rx="4" ry="5.8" fill="#FFFFFF"/>' +
+        '<ellipse cx="59.2" cy="56" rx="4" ry="5.8" fill="#FFFFFF"/>' +
+        '<circle cx="39.8" cy="54.2" r="1.3" fill="' + highlight + '"/>' +
+        '<circle cx="58.2" cy="54.2" r="1.3" fill="' + highlight + '"/>' +
         '</svg>'
       );
     }
 
     if (style === 'visor') {
       return (
-        '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="visor" aria-hidden="true">' +
-        '<polygon points="34,18 86,18 106,42 106,82 86,104 34,104 14,82 14,42" fill="#1C1917" stroke="' + accent + '" stroke-width="3"/>' +
-        '<rect x="24" y="45" width="72" height="28" rx="10" fill="#0C0A09" stroke="#FB923C" stroke-opacity="0.5" stroke-width="1.5"/>' +
-        '<rect x="44" y="53" width="32" height="12" rx="6" fill="' + accent + '" class="rok-scan-bar"/>' +
+        '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="visor" data-avatar-shape="' + shapeId + '" aria-hidden="true">' +
+        defs +
+        body +
+        '<rect x="25" y="41" width="50" height="22" rx="6.5" fill="#090D16" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>' +
+        '<rect x="36" y="46.8" width="7" height="10.4" rx="2.6" fill="' + highlight + '" class="rok-scan-bar"/>' +
+        '<rect x="57" y="46.8" width="7" height="10.4" rx="2.6" fill="' + highlight + '" class="rok-scan-bar"/>' +
         '</svg>'
       );
     }
 
     // pixel
     return (
-      '<svg viewBox="0 0 120 120" width="' + size + '" height="' + size + '" data-avatar-style="pixel" aria-hidden="true">' +
-      '<rect x="18" y="18" width="84" height="84" rx="20" fill="#064E3B" stroke="' + accent + '" stroke-width="3"/>' +
-      '<rect x="34" y="42" width="12" height="12" rx="2" fill="#34D399"/>' +
-      '<rect x="34" y="56" width="12" height="12" rx="2" fill="#6EE7B7"/>' +
-      '<rect x="74" y="42" width="12" height="12" rx="2" fill="#34D399"/>' +
-      '<rect x="74" y="56" width="12" height="12" rx="2" fill="#6EE7B7"/>' +
-      '<rect x="44" y="80" width="8" height="8" rx="1.5" fill="#A7F3D0"/>' +
-      '<rect x="56" y="76" width="8" height="12" rx="1.5" fill="#34D399" class="rok-beacon"/>' +
-      '<rect x="68" y="80" width="8" height="8" rx="1.5" fill="#A7F3D0"/>' +
+      '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="pixel" data-avatar-shape="' + shapeId + '" aria-hidden="true">' +
+      defs +
+      body +
+      '<rect x="38.5" y="32.5" width="5.6" height="2.8" rx="1" fill="' + highlight + '"/>' +
+      '<rect x="47.2" y="32.5" width="5.6" height="2.8" rx="1" fill="#FFFFFF" class="rok-beacon"/>' +
+      '<rect x="55.9" y="32.5" width="5.6" height="2.8" rx="1" fill="' + highlight + '"/>' +
+      '<rect x="29.5" y="39" width="41" height="32" rx="6" fill="#0B101B"/>' +
+      '<rect x="39" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC"/>' +
+      '<rect x="39" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC"/>' +
+      '<rect x="53.4" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC"/>' +
+      '<rect x="53.4" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC"/>' +
       '</svg>'
     );
   }

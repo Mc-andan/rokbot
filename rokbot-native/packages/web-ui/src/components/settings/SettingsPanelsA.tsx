@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   Check,
   KeyRound,
   LogOut,
@@ -739,6 +740,8 @@ export const AppearanceSettingsPanel: React.FC = () => {
   const setHapticsEnabled = useSessionStore((s) => s.setHapticsEnabled);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pushToast = useUiStore((s) => s.pushToast);
+  const closeSettings = useUiStore((s) => s.closeSettings);
+  const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
 
   const [frequency, setFrequency] = useState<'every-reply' | 'task-complete'>('every-reply');
 
@@ -927,19 +930,34 @@ export const AppearanceSettingsPanel: React.FC = () => {
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() =>
-            void api
-              .testPush()
-              .then(() => pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success'))
-              .catch(() => pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger'))
-          }
-          className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-        >
-          <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
-          {bi('发送测试推送', 'Send test push', lang)}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="settings-open-notifications-btn"
+            onClick={() => {
+              closeSettings();
+              setNotificationsOpen(true);
+            }}
+            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5 inline mr-1" />
+            {bi('通知中心', 'Notifications Center', lang)}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void api
+                .testPush()
+                .then(() => pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success'))
+                .catch(() => pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger'))
+            }
+            className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
+            {bi('发送测试推送', 'Send test push', lang)}
+          </button>
+        </div>
       </div>
     </div>
   );

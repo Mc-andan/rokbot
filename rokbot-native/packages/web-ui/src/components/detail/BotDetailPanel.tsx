@@ -326,6 +326,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   id={agent.id}
                   name={agent.name}
                   avatarStyle={currentAvatarStyle}
+                  avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                  avatarColor={(agent as { avatarColor?: string }).avatarColor}
                   avatarUrl={agent.avatarUrl}
                   avatarDataUrl={agent.avatarDataUrl}
                   isGroup={agent.isGroup}
@@ -394,6 +396,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           id={agent.id}
                           name={agent.name}
                           avatarStyle={st.id}
+                          avatarShape={(agent as { avatarShape?: string }).avatarShape}
                           avatarColor={st.accent}
                           size={34}
                         />
@@ -430,6 +433,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         id={m.id}
                         name={m.name}
                         avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                        avatarShape={(m as { avatarShape?: string }).avatarShape}
+                        avatarColor={(m as { avatarColor?: string }).avatarColor}
                         avatarUrl={m.avatarUrl}
                         size={30}
                       />

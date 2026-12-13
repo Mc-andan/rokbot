@@ -6,6 +6,33 @@ import { useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
 export type RosterGroupKey = 'pending' | 'running' | 'unread' | 'read';
+export type ListArrangement = 'lastMessage' | 'official';
+
+export const LIST_ARRANGEMENT_STORAGE_KEY = 'rokbot.listArrangement';
+
+export function readStoredListArrangement(): ListArrangement {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(LIST_ARRANGEMENT_STORAGE_KEY);
+      if (saved === 'official' || saved === 'lastMessage') {
+        return saved;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'lastMessage';
+}
+
+function writeStoredListArrangement(mode: ListArrangement): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LIST_ARRANGEMENT_STORAGE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /**
  * Classifies an agent into one of the 4 sidebar groups per UX_SPEC §3.2 (first match wins):
@@ -89,6 +116,24 @@ export function groupAgentsForSidebar(
   };
 }
 
+export function flatAgentsForSidebar(
+  agents: readonly AgentSummary[],
+  pinnedIds: readonly string[],
+  filterQuery = '',
+): AgentSummary[] {
+  const q = filterQuery.trim().toLowerCase();
+  const visible = agents.filter((a) => {
+    if (a.isHiddenFromSidebar) return false;
+    if (!q) return true;
+    return (
+      a.name.toLowerCase().includes(q) ||
+      (a.title ?? '').toLowerCase().includes(q) ||
+      (a.lastMessagePreview ?? '').toLowerCase().includes(q)
+    );
+  });
+  return sortAgentsWithinGroup(visible, pinnedIds);
+}
+
 interface RosterState {
   agents: AgentSummary[];
   selectedAgentId: string | null;
@@ -98,6 +143,7 @@ interface RosterState {
   offline: boolean;
   snapshotStale: boolean;
   sidebarFilter: string;
+  listArrangement: ListArrangement;
 
   hydrateFromCache: () => void;
   loadAgents: () => Promise<void>;
@@ -107,6 +153,8 @@ interface RosterState {
   selectAgent: (id: string | null) => void;
   toggleSection: (key: RosterGroupKey) => void;
   setSidebarFilter: (q: string) => void;
+  setListArrangement: (mode: ListArrangement) => void;
+  toggleListArrangement: () => ListArrangement;
   refreshDraftPreviews: () => void;
   togglePin: (agentId: string) => Promise<void>;
   createBot: (body: {
@@ -156,6 +204,7 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   offline: false,
   snapshotStale: false,
   sidebarFilter: '',
+  listArrangement: readStoredListArrangement(),
 
   hydrateFromCache: () => {
     const cache = useSessionStore.getState().cache;
@@ -256,6 +305,18 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   },
 
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
+
+  setListArrangement: (listArrangement) => {
+    writeStoredListArrangement(listArrangement);
+    set({ listArrangement });
+  },
+
+  toggleListArrangement: () => {
+    const next: ListArrangement = get().listArrangement === 'lastMessage' ? 'official' : 'lastMessage';
+    writeStoredListArrangement(next);
+    set({ listArrangement: next });
+    return next;
+  },
 
   refreshDraftPreviews: () => {
     const cache = useSessionStore.getState().cache;

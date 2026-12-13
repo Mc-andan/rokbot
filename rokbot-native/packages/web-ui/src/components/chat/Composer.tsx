@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  AudioLines,
   FilePlus,
   Image as ImageIcon,
   Loader2,
@@ -417,6 +418,8 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                   id={m.id}
                   name={m.name}
                   avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                  avatarShape={(m as { avatarShape?: string }).avatarShape}
+                  avatarColor={(m as { avatarColor?: string }).avatarColor}
                   avatarUrl={m.avatarUrl}
                   avatarDataUrl={m.avatarDataUrl}
                   size={20}
@@ -637,19 +640,32 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             <Square className="w-3.5 h-3.5 fill-current" />
           </button>
         ) : (
-          <button
-            type="button"
-            data-testid="composer-mic-btn"
-            onClick={() => void toggleDictation()}
-            aria-label={bi('语音输入', 'Dictate', lang)}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
-              dictating
-                ? 'bg-[var(--rok-danger)] text-white animate-pulse'
-                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80'
-            }`}
-          >
-            {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="composer-mic-btn"
+              onClick={() => void toggleDictation()}
+              aria-label={bi('语音输入', 'Dictate', lang)}
+              title={bi('语音输入', 'Voice dictation', lang)}
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+                dictating
+                  ? 'bg-[var(--rok-danger)] text-white animate-pulse'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80'
+              }`}
+            >
+              {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              data-testid="composer-voice-wave-btn"
+              onClick={() => setVoiceCallAgentId(agent.id)}
+              aria-label={bi('语音通话', 'Voice call', lang)}
+              title={bi('语音通话', 'Start voice call', lang)}
+              className="w-9 h-9 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 transition cursor-pointer shrink-0"
+            >
+              <AudioLines className="w-4 h-4" />
+            </button>
+          </div>
         )}
       </div>
     </div>

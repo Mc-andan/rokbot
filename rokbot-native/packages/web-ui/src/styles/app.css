@@ -102,10 +102,28 @@ body,
 
 @keyframes rok-orb-breathe {
   0%, 100% {
-    transform: scale(1) rotate(0deg);
+    transform: scale(1) rotate(-1.5deg);
   }
   50% {
-    transform: scale(1.045) rotate(8deg);
+    transform: scale(1.036) rotate(1.5deg);
+  }
+}
+
+@keyframes rok-orb-breathe-idle {
+  0%, 100% {
+    transform: scale(1) rotate(-1deg);
+  }
+  50% {
+    transform: scale(1.022) rotate(1deg);
+  }
+}
+
+@keyframes rok-eye-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.14);
   }
 }
 
@@ -120,31 +138,47 @@ body,
 
 @keyframes rok-beacon-pulse {
   0%, 100% {
-    opacity: 0.55;
+    opacity: 0.65;
     transform: scale(0.92);
   }
   50% {
     opacity: 1;
-    transform: scale(1.18);
+    transform: scale(1.16);
   }
 }
 
 .rok-living-breathe {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-orb-breathe 2.6s ease-in-out infinite;
+}
+
+.rok-living-breathe-idle {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-orb-breathe-idle 4.2s ease-in-out infinite;
+}
+
+.rok-living-blink {
+  transform-box: fill-box;
   transform-origin: center;
-  animation: rok-orb-breathe 3.6s ease-in-out infinite;
+  animation: rok-eye-blink 4.4s ease-in-out infinite;
 }
 
 .rok-living-orbit {
-  transform-origin: center;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
   animation: rok-orbit-spin 6.4s linear infinite;
 }
 
 .rok-living-orbit-fast {
-  transform-origin: center;
-  animation: rok-orbit-spin 1.8s linear infinite;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-orbit-spin 2.2s linear infinite;
 }
 
 .rok-living-beacon {
+  transform-box: fill-box;
   transform-origin: center;
   animation: rok-beacon-pulse 1.9s ease-in-out infinite;
 }
@@ -154,6 +188,8 @@ body,
   .rok-running-pulse,
   .rok-chip-in,
   .rok-living-breathe,
+  .rok-living-breathe-idle,
+  .rok-living-blink,
   .rok-living-orbit,
   .rok-living-orbit-fast,
   .rok-living-beacon {

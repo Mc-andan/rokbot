@@ -17,6 +17,8 @@ import {
 import type { AgentSummary } from '@rokbot/protocol';
 import { bi, formatListTime } from '@/lib/i18n';
 import {
+  classifyAgentGroup,
+  flatAgentsForSidebar,
   groupAgentsForSidebar,
   useRosterStore,
   type RosterGroupKey,
@@ -97,8 +99,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const unreadNotifCount = useSessionStore((s) => s.unreadNotificationCount);
   const needsModel = useSessionStore((s) => s.needsModel);
-  const notifMuted = hostSettings.notifications?.isEnabled === false;
-  const setNotificationsEnabled = useSessionStore((s) => s.setNotificationsEnabled);
 
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
@@ -108,6 +108,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const snapshotStale = useRosterStore((s) => s.snapshotStale);
   const sidebarFilter = useRosterStore((s) => s.sidebarFilter);
   const setSidebarFilter = useRosterStore((s) => s.setSidebarFilter);
+  const listArrangement = useRosterStore((s) => s.listArrangement);
+  const toggleListArrangement = useRosterStore((s) => s.toggleListArrangement);
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const toggleSection = useRosterStore((s) => s.toggleSection);
   const togglePin = useRosterStore((s) => s.togglePin);
@@ -122,18 +124,20 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
   const pushToast = useUiStore((s) => s.pushToast);
-  const toggleNotifMute = () => {
-    const nextEnabled = notifMuted; // muted -> enable, active -> mute
-    void setNotificationsEnabled(nextEnabled)
-      .then(() =>
-        pushToast(
-          nextEnabled
-            ? bi('通知已开启', 'Notifications on', lang)
-            : bi('通知已静音', 'Notifications muted', lang),
-          'info',
-        ),
-      )
-      .catch((err) => pushToast(err instanceof Error ? err.message : 'Update failed', 'danger'));
+
+  const isGrouped = listArrangement === 'lastMessage';
+  const handleToggleArrangement = () => {
+    const next = toggleListArrangement();
+    pushToast(
+      next === 'lastMessage'
+        ? bi(
+            '会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序',
+            'Chat list: Needs attention → In progress → Unread → Read, sorted by last message',
+            lang,
+          )
+        : bi('会话列表：默认排序', 'Chat list: Default sort', lang),
+      'info',
+    );
   };
 
   const [newMenuOpen, setNewMenuOpen] = useState(false);
@@ -158,8 +162,136 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     [agents, pinnedIds, sidebarFilter],
   );
 
-  const totalVisible =
-    grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length;
+  const flatAgents = useMemo(
+    () => flatAgentsForSidebar(agents, pinnedIds, sidebarFilter),
+    [agents, pinnedIds, sidebarFilter],
+  );
+
+  const totalVisible = isGrouped
+    ? grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length
+    : flatAgents.length;
+
+  const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => {
+    const isSelected = agent.id === selectedAgentId;
+    const isPinned = pinnedIds.includes(agent.id);
+    const members = agent.isGroup
+      ? (agent.memberIds ?? [])
+          .map((id) => agentMap.get(id))
+          .filter((x): x is AgentSummary => Boolean(x))
+      : [];
+    const preview = renderPreviewText(
+      agent,
+      groupKey,
+      draftPreviews[agent.id],
+      agentMap,
+      lang,
+    );
+    const timeStr = formatListTime(
+      agent.lastMessageAt ?? agent.lastActivityAt ?? agent.updatedAtMs,
+      lang,
+      userTimeZone,
+    );
+
+    return (
+      <div
+        key={agent.id}
+        data-testid={`sidebar-agent-${agent.id}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => selectAgent(agent.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectAgent(agent.id);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAgent({ agent, x: e.clientX, y: e.clientY });
+        }}
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const { clientX, clientY } = touch;
+          longPressTimer.current = setTimeout(() => {
+            setMenuAgent({ agent, x: clientX, y: clientY });
+          }, 450);
+        }}
+        onTouchEnd={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        onTouchMove={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        className={`min-h-[60px] px-2.5 py-2 rounded-[14px] flex items-center gap-2.5 cursor-pointer transition ${
+          isSelected
+            ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
+            : 'hover:bg-[var(--rok-bg-surface-2)]/60'
+        }`}
+      >
+        <RokBotLivingAvatar
+          id={agent.id}
+          name={agent.name}
+          avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+          avatarShape={(agent as { avatarShape?: string }).avatarShape}
+          avatarColor={(agent as { avatarColor?: string }).avatarColor}
+          avatarUrl={agent.avatarUrl}
+          avatarDataUrl={agent.avatarDataUrl}
+          isGroup={agent.isGroup}
+          memberAgents={members}
+          showRunningDot={groupKey === 'running'}
+          showPendingDot={groupKey === 'pending'}
+          thinking={groupKey === 'running'}
+          dimmed={offline}
+          size={42}
+        />
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
+                {agent.name}
+              </span>
+              {isPinned && (
+                <Pin className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
+              )}
+            </div>
+            <span className="text-[11px] text-[var(--rok-text-muted)] shrink-0">
+              {timeStr}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 mt-0.5">
+            <p className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
+              {preview.prefix && (
+                <span
+                  className={
+                    preview.prefixDanger
+                      ? 'text-[var(--rok-danger)] font-medium'
+                      : groupKey === 'pending'
+                        ? 'text-[var(--rok-warning)] font-medium'
+                        : ''
+                  }
+                >
+                  {preview.prefix}
+                </span>
+              )}
+              {preview.text}
+            </p>
+            {groupKey === 'pending' && (
+              <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
+            )}
+            {groupKey === 'unread' && (
+              <span
+                data-testid={`sidebar-unread-dot-${agent.id}`}
+                className="w-2 h-2 rounded-full bg-[var(--rok-blue-accent)] shrink-0"
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const userName = profile.displayName || activeAccount?.user?.displayName || 'RokBot';
   const userInitial = (userName.trim()[0] || 'R').toUpperCase();
@@ -182,48 +314,45 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           <button
             type="button"
             data-testid="sidebar-notifications-btn"
-            data-notif-state={notifMuted ? 'muted' : unreadNotifCount > 0 ? 'unread' : 'active'}
+            data-arrangement={listArrangement}
+            aria-pressed={isGrouped}
             onClick={(e) => {
               if (e.shiftKey) {
                 e.preventDefault();
-                toggleNotifMute();
+                setNotificationsOpen(true);
                 return;
               }
-              setNotificationsOpen(true);
+              handleToggleArrangement();
             }}
             onContextMenu={(e) => {
               e.preventDefault();
-              toggleNotifMute();
+              setNotificationsOpen(true);
             }}
             aria-label={
-              notifMuted
-                ? bi('通知记录（已静音）', 'Notifications (muted)', lang)
-                : bi('通知记录', 'Notifications', lang)
+              isGrouped
+                ? bi('会话列表：按状态分组（点击切回默认，右键打开通知中心）', 'Chat list: grouped by status (click for default, right-click for notifications)', lang)
+                : bi('会话列表：默认排序（点击按状态分组，右键打开通知中心）', 'Chat list: default sort (click to group by status, right-click for notifications)', lang)
             }
-            title={bi(
-              notifMuted ? '已静音 · Shift/右键 取消静音' : 'Shift/右键 静音通知',
-              notifMuted ? 'Muted · Shift/right-click to unmute' : 'Shift/right-click to mute',
-              lang,
-            )}
-            className="rok-circle-btn !w-8 !h-8 relative"
+            title={
+              isGrouped
+                ? bi('按状态分组 · 点击切回默认 · 右键/Shift 打开通知中心', 'Grouped by status · Click for default · Right-click/Shift for Notifications', lang)
+                : bi('默认排序 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default sort · Click to group by status · Right-click/Shift for Notifications', lang)
+            }
+            className={`rok-circle-btn !w-8 !h-8 relative transition-colors ${
+              isGrouped
+                ? '!bg-[#DBEAFE] dark:!bg-[#1E3A8A]/45 !border-[#BFDBFE] dark:!border-[#2563EB]/40'
+                : ''
+            }`}
           >
-            {notifMuted ? (
-              <BellOff className="w-3.5 h-3.5 text-[var(--rok-text-muted)]" />
-            ) : (
-              <Bell
-                className={`w-3.5 h-3.5 ${
-                  unreadNotifCount > 0
-                    ? 'text-[var(--rok-blue-accent)]'
-                    : 'text-[var(--rok-text-primary)]'
-                }`}
-              />
-            )}
+            <Bell
+              className={`w-3.5 h-3.5 ${
+                isGrouped
+                  ? 'text-[#1084FE] dark:text-[#60A5FA] fill-current'
+                  : 'text-[var(--rok-text-primary)]'
+              }`}
+            />
             {unreadNotifCount > 0 && (
-              <span
-                className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center ${
-                  notifMuted ? 'bg-[var(--rok-text-muted)]' : 'bg-[var(--rok-blue-accent)]'
-                }`}
-              >
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center bg-[var(--rok-blue-accent)]">
                 {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
               </span>
             )}
@@ -380,7 +509,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               </button>
             )}
           </div>
-        ) : (
+        ) : isGrouped ? (
           (['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
             const items = grouped[groupKey];
             if (items.length === 0) return null;
@@ -409,132 +538,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
                 {!collapsed && (
                   <div className="space-y-0.5">
-                    {items.map((agent) => {
-                      const isSelected = agent.id === selectedAgentId;
-                      const isPinned = pinnedIds.includes(agent.id);
-                      const members = agent.isGroup
-                        ? (agent.memberIds ?? [])
-                            .map((id) => agentMap.get(id))
-                            .filter((x): x is AgentSummary => Boolean(x))
-                        : [];
-                      const preview = renderPreviewText(
-                        agent,
-                        groupKey,
-                        draftPreviews[agent.id],
-                        agentMap,
-                        lang,
-                      );
-                      const timeStr = formatListTime(
-                        agent.lastMessageAt ?? agent.lastActivityAt ?? agent.updatedAtMs,
-                        lang,
-                        userTimeZone,
-                      );
-
-                      return (
-                        <div
-                          key={agent.id}
-                          data-testid={`sidebar-agent-${agent.id}`}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => selectAgent(agent.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              selectAgent(agent.id);
-                            }
-                          }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setMenuAgent({ agent, x: e.clientX, y: e.clientY });
-                          }}
-                          onTouchStart={(e) => {
-                            const touch = e.touches[0];
-                            if (!touch) return;
-                            const { clientX, clientY } = touch;
-                            longPressTimer.current = setTimeout(() => {
-                              setMenuAgent({ agent, x: clientX, y: clientY });
-                            }, 450);
-                          }}
-                          onTouchEnd={() => {
-                            if (longPressTimer.current) clearTimeout(longPressTimer.current);
-                          }}
-                          onTouchMove={() => {
-                            if (longPressTimer.current) clearTimeout(longPressTimer.current);
-                          }}
-                          className={`min-h-[60px] px-2.5 py-2 rounded-[14px] flex items-center gap-2.5 cursor-pointer transition ${
-                            isSelected
-                              ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
-                              : 'hover:bg-[var(--rok-bg-surface-2)]/60'
-                          }`}
-                        >
-                          <RokBotLivingAvatar
-                            id={agent.id}
-                            name={agent.name}
-                            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-                avatarShape={(agent as { avatarShape?: string }).avatarShape}
-                avatarColor={(agent as { avatarColor?: string }).avatarColor}
-                            avatarUrl={agent.avatarUrl}
-                            avatarDataUrl={agent.avatarDataUrl}
-                            isGroup={agent.isGroup}
-                            memberAgents={members}
-                            showRunningDot={groupKey === 'running'}
-                            showPendingDot={groupKey === 'pending'}
-                            thinking={groupKey === 'running'}
-                            dimmed={offline}
-                            size={42}
-                          />
-
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1 min-w-0">
-                                <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
-                                  {agent.name}
-                                </span>
-                                {isPinned && (
-                                  <Pin className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
-                                )}
-                              </div>
-                              <span className="text-[11px] text-[var(--rok-text-muted)] shrink-0">
-                                {timeStr}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 mt-0.5">
-                              <p className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
-                                {preview.prefix && (
-                                  <span
-                                    className={
-                                      preview.prefixDanger
-                                        ? 'text-[var(--rok-danger)] font-medium'
-                                        : groupKey === 'pending'
-                                          ? 'text-[var(--rok-warning)] font-medium'
-                                          : ''
-                                    }
-                                  >
-                                    {preview.prefix}
-                                  </span>
-                                )}
-                                {preview.text}
-                              </p>
-                              {groupKey === 'pending' && (
-                                <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
-                              )}
-                              {groupKey === 'unread' && (
-                                <span
-                                  data-testid={`sidebar-unread-dot-${agent.id}`}
-                                  className="w-2 h-2 rounded-full bg-[var(--rok-blue-accent)] shrink-0"
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {items.map((agent) => renderAgentRow(agent, groupKey))}
                   </div>
                 )}
               </section>
             );
           })
+        ) : (
+          <div data-testid="sidebar-flat-list" className="space-y-0.5 pt-1">
+            {flatAgents.map((agent) => renderAgentRow(agent, classifyAgentGroup(agent)))}
+          </div>
         )}
       </div>
 

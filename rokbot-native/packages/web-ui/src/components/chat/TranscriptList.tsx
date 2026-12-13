@@ -279,15 +279,30 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               unreadDividerEntryId && entryId === unreadDividerEntryId,
             );
 
-            // Group author header: show on first bubble of a run by same author
+            // Group author header: show speaker attribution on every member reply bubble in group chats
             let showAuthorHeader = false;
             if (isGroup && item.kind === 'entry') {
-              const curAuthor = (item.entry as { author?: { id: string } }).author?.id;
-              const prevAuthor =
-                prev?.kind === 'entry'
-                  ? (prev.entry as { author?: { id: string } }).author?.id
-                  : undefined;
-              showAuthorHeader = Boolean(curAuthor && curAuthor !== prevAuthor);
+              const raw = item.entry as {
+                role?: string;
+                author?: { id?: string; name?: string };
+                authorId?: string;
+                senderId?: string;
+                senderName?: string;
+                authorName?: string;
+              };
+              const isUserEntry =
+                item.entry.kind === 'user-attachment' ||
+                (item.entry.kind === 'message' && raw.role === 'user');
+              if (!isUserEntry) {
+                const speakerKey =
+                  raw.author?.id ||
+                  raw.authorId ||
+                  raw.senderId ||
+                  raw.author?.name ||
+                  raw.senderName ||
+                  raw.authorName;
+                showAuthorHeader = Boolean(speakerKey);
+              }
             }
 
             return (
@@ -314,6 +329,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   item={item}
                   allEntries={entries}
                   allImages={allImages}
+                  isGroup={isGroup}
                   showAuthorHeader={showAuthorHeader}
                   onOpenToolDrawer={onOpenToolDrawer}
                   onJumpToEntry={(targetId) => {

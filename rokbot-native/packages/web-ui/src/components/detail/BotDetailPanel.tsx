@@ -10,6 +10,7 @@ import {
   Globe,
   Palette,
   Plug,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
@@ -20,12 +21,14 @@ import {
 } from 'lucide-react';
 import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
+  AgentSummary,
   BotToolPermissions,
   InstalledConnector,
   ModelProfile,
   ToolPermissionLevel,
   WorkflowSummary,
 } from '@rokbot/protocol';
+import { AVATAR_SHAPES, AVATAR_SWATCHES } from '@/lib/avatar-shapes';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -45,6 +48,37 @@ import {
   RoutinesSubTab,
 } from './BotDetailSubTabs';
 
+const AI_AVATAR_PRESETS: ReadonlyArray<{ id: string; zh: string; en: string; promptZh: string; promptEn: string }> = [
+  {
+    id: 'cyber-engineer',
+    zh: '赛博工程师',
+    en: 'Cyber Engineer',
+    promptZh: '赛博朋克风格的友善机器人工程师头像，干净极简插画',
+    promptEn: 'Friendly cyberpunk robot engineer avatar, clean minimal illustration',
+  },
+  {
+    id: 'starry-cat',
+    zh: '星空猫咪',
+    en: 'Starry Cat',
+    promptZh: '星空主题的可爱猫咪助手头像，柔和发光质感',
+    promptEn: 'Cute starry night cat assistant avatar, soft glowing palette',
+  },
+  {
+    id: 'warm-shiba',
+    zh: '温暖柴犬',
+    en: 'Warm Shiba',
+    promptZh: '温暖治愈的微笑柴犬头像，现代扁平插画风格',
+    promptEn: 'Warm smiling shiba inu avatar, modern flat vector illustration',
+  },
+  {
+    id: 'minimal-geo',
+    zh: '极简几何',
+    en: 'Minimal Geo',
+    promptZh: '极简几何流体美学头像，高级渐变配色',
+    promptEn: 'Minimal geometric fluid aesthetic avatar, crisp gradient colors',
+  },
+];
+
 function fileToBase64Png(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -56,6 +90,48 @@ function fileToBase64Png(file: File): Promise<string> {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+async function fileToResizedPngBase64(file: File, targetSize = 256): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return fileToBase64Png(file);
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = setTimeout(() => reject(new Error('decode-timeout')), 2000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('decode-error'));
+      };
+      el.src = objectUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = targetSize;
+    canvas.height = targetSize;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fileToBase64Png(file);
+    const iw = img.naturalWidth || img.width || targetSize;
+    const ih = img.naturalHeight || img.height || targetSize;
+    const scale = Math.max(targetSize / iw, targetSize / ih);
+    const sw = targetSize / scale;
+    const sh = targetSize / scale;
+    const sx = (iw - sw) / 2;
+    const sy = (ih - sh) / 2;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
+    const dataUrl = canvas.toDataURL('image/png');
+    const comma = dataUrl.indexOf(',');
+    return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  } catch {
+    return fileToBase64Png(file);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
@@ -83,6 +159,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const [avatarPrompt, setAvatarPrompt] = useState('');
   const [avatarGenerating, setAvatarGenerating] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [generatedPreview, setGeneratedPreview] = useState<string | null>(null);
 
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
@@ -140,6 +217,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     (agent as { avatarStyle?: string }).avatarStyle,
   );
 
+  const currentAvatarShape = (agent as { avatarShape?: string }).avatarShape ?? 'blob';
+  const currentAvatarColor = (agent as { avatarColor?: string }).avatarColor ?? AVATAR_SWATCHES[0];
+  const hasCustomAvatarImage = Boolean(agent.avatarUrl || agent.avatarDataUrl);
+
   const handleStyleChange = async (styleId: BotAvatarStyleId) => {
     // Optimistically update in roster store
     upsertAgent({ ...agent, avatarStyle: styleId } as typeof agent);
@@ -149,6 +230,62 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       pushToast(bi('外观样式已更新', 'Appearance style updated', lang), 'success');
     } catch {
       // Keep local preview if older host endpoint is unavailable
+    }
+  };
+
+  const handleShapeChange = async (shapeId: string) => {
+    upsertAgent({ ...agent, avatarShape: shapeId } as typeof agent);
+    try {
+      const updated = await api.updateAgent(agent.id, { avatarShape: shapeId });
+      upsertAgent({ ...updated, avatarShape: shapeId } as typeof agent);
+      pushToast(bi('头像轮廓已更新', 'Avatar shape updated', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('更新失败', 'Update failed', lang), 'danger');
+    }
+  };
+
+  const handleColorChange = async (colorHex: string) => {
+    upsertAgent({ ...agent, avatarColor: colorHex } as typeof agent);
+    try {
+      const updated = await api.updateAgent(agent.id, { avatarColor: colorHex });
+      upsertAgent({ ...updated, avatarColor: colorHex } as typeof agent);
+      pushToast(bi('头像配色已更新', 'Avatar color updated', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('更新失败', 'Update failed', lang), 'danger');
+    }
+  };
+
+  const handleUploadAvatarFile = async (file: File) => {
+    setAvatarUploading(true);
+    try {
+      const b64 = await fileToResizedPngBase64(file, 256);
+      const updated = await api.setAgentAvatarBytes(agent.id, b64);
+      upsertAgent(updated);
+      setGeneratedPreview(null);
+      pushToast(bi('头像已更新', 'Avatar updated', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('上传头像失败', 'Avatar upload failed', lang), 'danger');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  const handleClearCustomAvatar = async () => {
+    setAvatarUploading(true);
+    try {
+      const updated = await api.setAgentAvatarBytes(agent.id, '');
+      upsertAgent({
+        ...agent,
+        ...updated,
+        avatarUrl: null,
+        avatarDataUrl: null,
+      });
+      setGeneratedPreview(null);
+      pushToast(bi('已恢复默认灵动头像', 'Restored default living avatar', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('清除头像失败', 'Clear avatar failed', lang), 'danger');
+    } finally {
+      setAvatarUploading(false);
     }
   };
 
@@ -190,8 +327,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     try {
       const updated = await api.setAgentAvatarBytes(agent.id, b64);
       upsertAgent(updated);
-      setAvatarModalOpen(false);
       setGeneratedPreview(null);
+      setAvatarModalOpen(false);
+      pushToast(bi('AI 头像已应用', 'AI avatar applied', lang), 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
     }
@@ -225,10 +363,20 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       return;
     }
     const next = exists ? current.filter((x) => x !== memberId) : [...current, memberId];
-    if (next.length === 0) return;
+    if (next.length === 0) {
+      pushToast(bi('群聊至少需要保留 1 个成员', 'Group requires at least 1 member', lang), 'warning');
+      return;
+    }
     try {
       const res = await api.setGroupMembers(agent.id, next);
-      upsertAgent(res.agent);
+      const updated = (res && 'agent' in res ? res.agent : res) as AgentSummary;
+      upsertAgent(updated ?? { ...agent, memberIds: next });
+      pushToast(
+        exists
+          ? bi('已移除群成员', 'Removed group member', lang)
+          : bi('已添加群成员', 'Added group member', lang),
+        'success',
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Update failed', 'danger');
     }
@@ -353,10 +501,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 </button>
                 <button
                   type="button"
+                  data-testid="detail-avatar-studio-btn"
                   onClick={() => setAvatarModalOpen(true)}
                   className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium cursor-pointer"
                 >
-                  {bi('AI 头像', 'AI Avatar', lang)}
+                  {bi('设置头像', 'Avatar Studio', lang)}
                 </button>
               </div>
             </div>
@@ -443,7 +592,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   ))}
                 </div>
                 {memberAddOpen && (
-                  <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-1.5 max-h-40 overflow-y-auto">
+                  <div
+                    data-testid="group-member-manager"
+                    className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-1.5 max-h-44 overflow-y-auto"
+                  >
                     {agents
                       .filter((a) => !a.isGroup)
                       .map((candidate) => {
@@ -451,11 +603,24 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         return (
                           <div
                             key={candidate.id}
-                            className="flex items-center justify-between text-[13px] py-1"
+                            className="flex items-center justify-between gap-2 text-[13px] py-1"
                           >
-                            <span>{candidate.name}</span>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <RokBotLivingAvatar
+                                id={candidate.id}
+                                name={candidate.name}
+                                avatarStyle={(candidate as { avatarStyle?: string }).avatarStyle}
+                                avatarShape={(candidate as { avatarShape?: string }).avatarShape}
+                                avatarColor={(candidate as { avatarColor?: string }).avatarColor}
+                                avatarUrl={candidate.avatarUrl}
+                                avatarDataUrl={candidate.avatarDataUrl}
+                                size={24}
+                              />
+                              <span className="truncate">{candidate.name}</span>
+                            </div>
                             <RokBotSwitch
                               size="sm"
+                              testId={`group-member-toggle-${candidate.id}`}
                               checked={checked}
                               onChange={() => void handleGroupMemberToggle(candidate.id)}
                             />
@@ -730,63 +895,213 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         </form>
       </Modal>
 
-      {/* Avatar upload / AI generate modal */}
+      {/* Full Avatar Studio Modal: Shape/Color/Style + Upload + AI Generate + Clear */}
       <Modal
         open={avatarModalOpen}
         onClose={() => setAvatarModalOpen(false)}
-        title={bi('设置头像', 'Change Avatar', lang)}
+        title={bi('设置头像', 'Avatar Studio', lang)}
+        testId="avatar-studio-modal"
       >
-        <div className="p-4 space-y-4">
-          <div className="flex items-center gap-3">
-            <label className="flex-1 h-10 px-4 rounded-full bg-[var(--rok-bg-surface-2)] flex items-center justify-center gap-2 text-sm font-medium cursor-pointer">
+        <div className="p-4 space-y-4 max-h-[76vh] overflow-y-auto">
+          {/* Live Hero Preview */}
+          <div className="flex items-center gap-4 p-3.5 rounded-[18px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)]">
+            <RokBotLivingAvatar
+              id={agent.id}
+              name={agent.name}
+              avatarStyle={currentAvatarStyle}
+              avatarShape={currentAvatarShape}
+              avatarColor={currentAvatarColor}
+              avatarUrl={agent.avatarUrl}
+              avatarDataUrl={agent.avatarDataUrl}
+              isGroup={agent.isGroup}
+              memberAgents={members}
+              size={64}
+              thinking
+            />
+            <div className="flex-1 min-w-0">
+              <div className="text-[14.5px] font-semibold truncate">{agent.name}</div>
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {hasCustomAvatarImage
+                  ? bi('当前使用自定义图片头像', 'Using custom photo avatar', lang)
+                  : bi('当前使用灵动有机轮廓头像', 'Using organic living Bot avatar', lang)}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="avatar-studio-clear-btn"
+              disabled={avatarUploading}
+              onClick={() => void handleClearCustomAvatar()}
+              title={bi('清除自定义头像并恢复默认灵动头像', 'Clear custom avatar & restore living Bot', lang)}
+              className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{bi('恢复默认', 'Reset', lang)}</span>
+            </button>
+          </div>
+
+          {/* 1. Custom Organic Shape, Vibrant Color & Style */}
+          {!agent.isGroup && (
+            <div data-testid="avatar-studio-custom" className="space-y-3">
+              <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+                {bi('自定义轮廓与配色', 'Custom Shape & Color', lang)}
+              </div>
+
+              {/* 6 Organic Shapes */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {AVATAR_SHAPES.map((sh) => {
+                  const selected = currentAvatarShape.toLowerCase() === sh.id;
+                  return (
+                    <button
+                      key={sh.id}
+                      type="button"
+                      data-testid={`avatar-studio-shape-${sh.id}`}
+                      aria-pressed={selected}
+                      onClick={() => void handleShapeChange(sh.id)}
+                      className={`h-10 px-2.5 rounded-[12px] border flex items-center gap-1.5 cursor-pointer transition ${
+                        selected
+                          ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold'
+                          : 'border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
+                      }`}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 100 100" aria-hidden="true">
+                        <path d={sh.path} fill={currentAvatarColor} />
+                      </svg>
+                      <span className="text-[12px] truncate">
+                        {lang === 'zh' ? sh.zh : sh.en}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 7 Vibrant Swatches */}
+              <div className="flex items-center gap-2.5 flex-wrap pt-0.5">
+                {AVATAR_SWATCHES.map((c) => {
+                  const selected = currentAvatarColor.toLowerCase() === c.toLowerCase();
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      data-testid={`avatar-studio-color-${c.slice(1)}`}
+                      aria-pressed={selected}
+                      aria-label={c}
+                      onClick={() => void handleColorChange(c)}
+                      className={`w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110 ${
+                        selected
+                          ? 'ring-2 ring-offset-2 ring-[var(--rok-text-primary)] ring-offset-[var(--rok-bg-card)]'
+                          : ''
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* 5 Living Styles */}
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {BOT_AVATAR_STYLES.map((st) => {
+                  const selected = currentAvatarStyle === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      data-testid={`avatar-studio-style-${st.id}`}
+                      aria-pressed={selected}
+                      onClick={() => void handleStyleChange(st.id)}
+                      className={`h-7 px-2.5 rounded-full text-[12px] font-medium border cursor-pointer transition ${
+                        selected
+                          ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-transparent'
+                          : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
+                      }`}
+                    >
+                      {lang === 'zh' ? st.nameZh : st.nameEn}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 2. Upload Local Image (256x256 PNG) */}
+          <div className="border-t border-[var(--rok-border-subtle)] pt-3 space-y-2">
+            <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+              {bi('上传本地图片', 'Upload Local Image', lang)}
+            </div>
+            <label className="w-full h-10 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:opacity-90 flex items-center justify-center gap-2 text-sm font-medium cursor-pointer transition">
               <Upload className="w-4 h-4" />
-              <span>{bi('上传本地图片', 'Upload image', lang)}</span>
+              <span>
+                {avatarUploading
+                  ? bi('处理中…', 'Uploading…', lang)
+                  : bi('选择图片（自动裁切 256×256 PNG）', 'Choose image (256×256 PNG)', lang)}
+              </span>
               <input
+                data-testid="avatar-studio-upload-input"
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={async (e) => {
+                onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (!f) return;
-                  const b64 = await fileToBase64Png(f);
-                  const updated = await api.setAgentAvatarBytes(agent.id, b64);
-                  upsertAgent(updated);
-                  setAvatarModalOpen(false);
+                  e.target.value = '';
+                  if (f) void handleUploadAvatarFile(f);
                 }}
               />
             </label>
           </div>
 
-          <div className="border-t border-[var(--rok-border)] pt-3 space-y-2.5">
+          {/* 3. AI Auto-Generate Avatar with 4 Presets */}
+          <div
+            data-testid="avatar-studio-ai"
+            className="border-t border-[var(--rok-border-subtle)] pt-3 space-y-2.5"
+          >
             <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-              {bi('AI 生成头像', 'AI Avatar Generator', lang)}
+              {bi('AI 自动生成头像', 'AI Avatar Generator', lang)}
             </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {AI_AVATAR_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`avatar-preset-${preset.id}`}
+                  onClick={() => setAvatarPrompt(lang === 'zh' ? preset.promptZh : preset.promptEn)}
+                  className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/70 hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium cursor-pointer transition"
+                >
+                  {lang === 'zh' ? preset.zh : preset.en}
+                </button>
+              ))}
+            </div>
+
             <div className="flex gap-2">
               <input
                 type="text"
+                data-testid="avatar-studio-prompt-input"
                 value={avatarPrompt}
                 onChange={(e) => setAvatarPrompt(e.target.value)}
-                placeholder={bi('描述头像风格，例如：赛博猫咪工程师', 'Describe avatar style…', lang)}
-                className="flex-1 h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                placeholder={bi('描述头像风格，例如：赛博工程师', 'Describe avatar style…', lang)}
+                className="flex-1 h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-sm outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
               />
               <button
                 type="button"
+                data-testid="avatar-studio-generate-btn"
                 disabled={avatarGenerating || !avatarPrompt.trim()}
                 onClick={() => void handleGenerateAvatar()}
-                className="h-10 px-4 rounded-[12px] bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold cursor-pointer disabled:opacity-50"
+                className="h-10 px-4 rounded-[12px] bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold cursor-pointer disabled:opacity-50 shrink-0"
               >
                 {avatarGenerating ? '…' : bi('生成', 'Generate', lang)}
               </button>
             </div>
+
             {generatedPreview && (
               <div className="flex flex-col items-center gap-3 pt-2">
                 <img
+                  data-testid="avatar-studio-preview-img"
                   src={generatedPreview}
                   alt="Generated avatar"
-                  className="w-28 h-28 rounded-full object-cover border border-[var(--rok-border)]"
+                  className="w-32 h-32 rounded-[24px] object-cover border border-[var(--rok-border)] shadow-sm"
                 />
                 <button
                   type="button"
+                  data-testid="avatar-studio-apply-btn"
                   onClick={() => void handleApplyGeneratedAvatar()}
                   className="h-9 px-5 rounded-full bg-[var(--rok-blue-accent)] text-white text-sm font-semibold cursor-pointer"
                 >

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary } from '@rokbot/protocol';
-import { classifyAgentGroup, groupAgentsForSidebar } from '@/stores/roster-store';
+import {
+  buildOfficialBotSections,
+  classifyAgentGroup,
+  groupAgentsForSidebar,
+  readStoredListArrangement,
+} from '@/stores/roster-store';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { api, TransportError } from '@/transport';
@@ -76,6 +81,28 @@ describe('stores (roster, chat, outbox)', () => {
     expect(grouped.running.map((a) => a.id)).toEqual(['a2']);
     expect(grouped.unread.map((a) => a.id)).toEqual(['a3']);
     expect(grouped.read.map((a) => a.id)).toEqual(['a5', 'a4']);
+  });
+
+  it('defaults listArrangement to official BOT grouping and builds pinned + custom + others sections', () => {
+    localStorage.clear();
+    expect(readStoredListArrangement()).toBe('official');
+
+    const a1 = makeAgent('a1', { name: 'Alpha', lastMessageAt: 500 });
+    const a2 = makeAgent('a2', { name: 'Beta', lastMessageAt: 400 });
+    const a3 = makeAgent('a3', { name: 'Gamma', lastMessageAt: 300 });
+    const a4 = makeAgent('a4', { name: 'Delta', lastMessageAt: 200 });
+    const hidden = makeAgent('a5', { name: 'Hidden', isHiddenFromSidebar: true });
+
+    const sections = buildOfficialBotSections(
+      [a1, a2, a3, a4, hidden],
+      ['a1'],
+      [{ id: 'sec-eng', name: '研发组', agentIds: ['a2', 'a3'] }],
+    );
+
+    expect(sections.pinned.map((a) => a.id)).toEqual(['a1']);
+    expect(sections.custom).toHaveLength(1);
+    expect(sections.custom[0]!.items.map((a) => a.id)).toEqual(['a2', 'a3']);
+    expect(sections.others.map((a) => a.id)).toEqual(['a4']);
   });
 
   it('batches 16ms streaming deltas and reconciles optimistic messages by clientNonce', async () => {

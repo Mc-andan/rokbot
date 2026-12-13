@@ -4,7 +4,7 @@ import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { Avatar } from '@/components/common/Avatar';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 
 const MAX_GROUP_BOTS = 6;
@@ -104,9 +104,12 @@ export const NewGroupDialog: React.FC = () => {
                     onClick={() => toggleId(bot.id)}
                     className="w-full px-3 py-2.5 flex items-center gap-3 hover:bg-[var(--rok-bg-surface-2)]/60 text-left cursor-pointer"
                   >
-                    <Avatar
+                    <RokBotLivingAvatar
                       id={bot.id}
                       name={bot.name}
+                      avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
+                      avatarShape={(bot as { avatarShape?: string }).avatarShape}
+                      avatarColor={(bot as { avatarColor?: string }).avatarColor}
                       avatarUrl={bot.avatarUrl}
                       avatarDataUrl={bot.avatarDataUrl}
                       size={36}

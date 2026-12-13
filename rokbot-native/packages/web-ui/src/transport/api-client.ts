@@ -139,7 +139,14 @@ export class RokBotApi {
 
   updateAgent(
     id: string,
-    profile: { name?: string; title?: string; description?: string; avatarStyle?: BotAvatarStyleId },
+    profile: {
+      name?: string;
+      title?: string;
+      description?: string;
+      avatarShape?: string;
+      avatarColor?: string;
+      avatarStyle?: BotAvatarStyleId;
+    },
   ): Promise<AgentSummary> {
     return this.transport.rpc('updateAgent', { id, profile });
   }

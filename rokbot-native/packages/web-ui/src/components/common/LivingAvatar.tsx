@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import {
   avatarColorFor,
   DEFAULT_BOT_AVATAR_STYLE,
@@ -301,6 +301,10 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl, avatarDataUrl]);
 
   const resolvedSrc = !imgFailed
     ? avatarDataUrl || (avatarUrl ? api.transport.assetUrl(avatarUrl) : '')

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, ModelRoutingConfig, UsageReportResponse } from '@rokbot/protocol';
 import { GOLDEN_MODEL_ROUTING, GOLDEN_USAGE_REPORT } from '@rokbot/protocol/fixtures';
+import { ChatPane } from '@/components/chat/ChatPane';
 import { Composer } from '@/components/chat/Composer';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import {
@@ -145,14 +146,14 @@ describe('UI components', () => {
     await userEvent.click(screen.getByTestId('sidebar-group-toggle-read'));
     expect(screen.getByTestId('sidebar-group-toggle-read')).toHaveTextContent('已读 · 4');
 
-    // Single click on Bell toggles flat ('official') arrangement & persists in localStorage
+    // Single click on Bell toggles BOT grouping ('official') arrangement & persists in localStorage
     await userEvent.click(bellBtn);
     expect(bellBtn).toHaveAttribute('data-arrangement', 'official');
     expect(bellBtn).toHaveAttribute('aria-pressed', 'false');
     expect(localStorage.getItem('rokbot.listArrangement')).toBe('official');
-    expect(screen.getByTestId('sidebar-flat-list')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-official-groups')).toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-group-pending')).not.toBeInTheDocument();
-    expect(useUiStore.getState().toasts.some((t) => t.message === '会话列表：默认排序')).toBe(true);
+    expect(useUiStore.getState().toasts.some((t) => t.message === '会话列表：默认 BOT 分组')).toBe(true);
 
     // Single click again restores grouped ('lastMessage') arrangement
     await userEvent.click(bellBtn);
@@ -483,5 +484,337 @@ describe('UI components', () => {
     accSpy.mockRestore();
     compSpy.mockRestore();
     permSpy.mockRestore();
+  });
+
+  it('supports custom BOT sidebarSections create, rename, move-to-group, and delete in official mode', async () => {
+    const bots = [
+      makeAgent('bot-1', '研发助手'),
+      makeAgent('bot-2', '运维值班'),
+      makeAgent('bot-3', '设计搭档'),
+    ];
+    const updateSettingsSpy = vi.fn().mockImplementation(async (patch) => {
+      const cur = useSessionStore.getState().hostSettings;
+      useSessionStore.setState({ hostSettings: { ...cur, ...patch } });
+    });
+
+    useSessionStore.setState({
+      hostSettings: {
+        pinnedAgentIds: ['bot-1'],
+        sidebarSections: [{ id: 'sec-1', name: '核心团队', agentIds: ['bot-2'] }],
+        notifications: { isEnabled: false },
+      },
+      updateHostSettings: updateSettingsSpy,
+    });
+    useRosterStore.setState({
+      agents: bots,
+      selectedAgentId: 'bot-1',
+      listArrangement: 'official',
+      collapsedSections: { pending: false, running: false, unread: false, read: false, custom: {} },
+    });
+
+    render(<Sidebar />);
+
+    expect(screen.getByTestId('sidebar-official-groups')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-section-pinned')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-section-sec-1')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-section-others')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-section-count-sec-1')).toHaveTextContent('1');
+
+    // Open + menu -> 新建分组 modal -> create new section
+    await userEvent.click(screen.getByTestId('sidebar-new-btn'));
+    await userEvent.click(screen.getByTestId('sidebar-new-section-btn'));
+    expect(screen.getByTestId('new-section-modal')).toBeInTheDocument();
+    await userEvent.type(screen.getByTestId('new-section-name-input'), '日常协作');
+    await userEvent.click(screen.getByTestId('new-section-bot-bot-3'));
+    await userEvent.click(screen.getByTestId('new-section-submit-btn'));
+
+    await waitFor(() => expect(updateSettingsSpy).toHaveBeenCalled());
+    const latestSections = useSessionStore.getState().hostSettings.sidebarSections ?? [];
+    expect(latestSections.some((s) => s.name === '日常协作' && s.agentIds.includes('bot-3'))).toBe(true);
+
+    // Context menu -> Move to Group on bot-3
+    fireEvent.contextMenu(screen.getByTestId('sidebar-agent-bot-3'));
+    await userEvent.click(screen.getByTestId('sidebar-menu-move-group'));
+    await userEvent.click(screen.getByTestId('sidebar-move-to-section-sec-1'));
+    await waitFor(() => {
+      const sec1 = (useSessionStore.getState().hostSettings.sidebarSections ?? []).find(
+        (s) => s.id === 'sec-1',
+      );
+      expect(sec1?.agentIds).toContain('bot-3');
+    });
+
+    // Inline rename sec-1
+    await userEvent.click(screen.getByTestId('sidebar-section-rename-sec-1'));
+    const renameInput = screen.getByTestId('sidebar-section-rename-input-sec-1');
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, '核心研发{enter}');
+    await waitFor(() => {
+      const sec1 = (useSessionStore.getState().hostSettings.sidebarSections ?? []).find(
+        (s) => s.id === 'sec-1',
+      );
+      expect(sec1?.name).toBe('核心研发');
+    });
+
+    // Delete sec-1
+    await userEvent.click(screen.getByTestId('sidebar-section-delete-sec-1'));
+    await waitFor(() => {
+      const remaining = useSessionStore.getState().hostSettings.sidebarSections ?? [];
+      expect(remaining.some((s) => s.id === 'sec-1')).toBe(false);
+    });
+  });
+
+  it('renders Group Chat member attribution and Composer quick @Member strip', async () => {
+    const m1 = makeAgent('m1', '研发助手', { avatarShape: 'hex', avatarColor: '#2563EB' });
+    const m2 = makeAgent('m2', '运维助手', { avatarShape: 'cloud', avatarColor: '#7C3AED' });
+    const grp = makeAgent('grp-1', '发布协作群', { isGroup: true, memberIds: ['m1', 'm2'] });
+
+    useRosterStore.setState({ agents: [grp, m1, m2], selectedAgentId: 'grp-1' });
+    useChatStore.setState({ draftByAgent: {} });
+
+    const sugSpy = vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: false,
+      aiEnabled: false,
+      quickPhrases: [],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      completionCandidates: [],
+      learningEnabled: false,
+      localCompletionEnabled: false,
+      suggestions: [],
+      items: [],
+      source: 'disabled',
+      cached: false,
+      lang: 'zh',
+      agentId: 'grp-1',
+      requestId: 'r1',
+      historyId: 'h1',
+    });
+    const plugSpy = vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+
+    render(
+      <>
+        <TranscriptEntryCard
+          agentId="grp-1"
+          isGroup
+          allEntries={[]}
+          allImages={[]}
+          showAuthorHeader
+          onOpenToolDrawer={() => {}}
+          item={{
+            kind: 'entry',
+            entry: {
+              id: 'msg-g1',
+              kind: 'message',
+              role: 'assistant',
+              content: '桌面端与网页端已升至 1.7.0',
+              author: { id: 'm1', name: '研发助手' },
+              timestampMs: Date.now(),
+            } as unknown as import('@rokbot/protocol').TolerantTranscriptEntry,
+          }}
+        />
+        <Composer agent={grp} />
+      </>,
+    );
+
+    expect(screen.getByTestId('group-speaker-avatar-m1')).toBeInTheDocument();
+    expect(screen.getByTestId('group-speaker-header')).toHaveTextContent('研发助手');
+    expect(screen.getByTestId('composer-group-mention-strip')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('quick-mention-m2'));
+    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('@运维助手 ');
+
+    sugSpy.mockRestore();
+    plugSpy.mockRestore();
+  });
+
+  it('renders floating VoiceCallOverlay inside ChatPane without hiding chat or composer, and opens settings/transcript', async () => {
+    const bot = makeAgent('bot-v1', '研发助手');
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-v1' });
+    useUiStore.setState({ voiceCallAgentId: 'bot-v1' });
+    useChatStore.setState({
+      entriesByAgent: { 'bot-v1': [] },
+      draftByAgent: {},
+      openChat: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const optsSpy = vi.spyOn(api, 'getVoiceOptions').mockResolvedValue({
+      voices: [
+        { id: 'gentle-female', name: '温柔女声' },
+        { id: 'calm-narrator', name: '沉稳解说' },
+      ],
+      speeds: [0.75, 1.0, 1.25, 1.5],
+      defaults: { voiceId: '', speed: 1.0 },
+    });
+    const prefSpy = vi.spyOn(api, 'updateVoicePreference').mockResolvedValue(undefined);
+    const sentFrames: string[] = [];
+    const origWs = globalThis.WebSocket;
+    class FakeWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onopen?.(), 0);
+      }
+      send(data: string) {
+        sentFrames.push(data);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWebSocket;
+    const sessSpy = vi.spyOn(api, 'createVoiceSession').mockResolvedValue({
+      websocketUrl: 'ws://127.0.0.1:18081/local/voice/ws',
+      clientSecret: 'sec-123',
+      expiresAt: Date.now() + 60_000,
+    } as unknown as import('@rokbot/protocol').VoiceSessionResponse);
+    const sugSpy = vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: false,
+      aiEnabled: false,
+      quickPhrases: [],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      completionCandidates: [],
+      learningEnabled: false,
+      localCompletionEnabled: false,
+      suggestions: [],
+      items: [],
+      source: 'disabled',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-v1',
+      requestId: 'r1',
+      historyId: 'h1',
+    });
+    const plugSpy = vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+
+    render(<ChatPane />);
+
+    const overlay = screen.getByTestId('voice-call-overlay');
+    expect(overlay).toBeInTheDocument();
+    // Must be floating pointer-events-none overlay (NEVER opaque fixed inset-0)
+    expect(overlay.className).toContain('pointer-events-none');
+    expect(overlay.className).not.toContain('inset-0');
+    // Chat transcript & Composer remain visible and interactive underneath!
+    expect(screen.getByTestId('transcript-list')).toBeInTheDocument();
+    expect(screen.getByTestId('composer-input')).toBeInTheDocument();
+
+    // Open Call Settings drawer
+    await userEvent.click(screen.getByTestId('voice-call-settings-btn'));
+    expect(screen.getByTestId('voice-call-settings-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-pill-auto')).toHaveTextContent('自动 (按 Bot 匹配)');
+    await userEvent.click(screen.getByTestId('voice-speed-reset-btn'));
+    expect(prefSpy).toHaveBeenCalled();
+
+    // Open Live Transcript & send text over active Voice WebSocket
+    await userEvent.click(screen.getByTestId('voice-call-transcript-btn'));
+    await userEvent.type(screen.getByTestId('voice-call-send-input'), '发版进度如何');
+    await userEvent.click(screen.getByTestId('voice-call-send-btn'));
+    await waitFor(() => {
+      expect(
+        sentFrames.some((f) => f.includes('conversation.item.create') && f.includes('发版进度如何')),
+      ).toBe(true);
+    });
+
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
+    optsSpy.mockRestore();
+    prefSpy.mockRestore();
+    sessSpy.mockRestore();
+    sugSpy.mockRestore();
+    plugSpy.mockRestore();
+  });
+
+  it('resets LivingAvatar imgFailed when avatarUrl/avatarDataUrl changes and supports all 4 Avatar Studio flows', async () => {
+    // 1. LivingAvatar resets imgFailed when new avatarDataUrl/avatarUrl arrives
+    const { rerender } = render(
+      <RokBotLivingAvatar
+        id="av-1"
+        name="Ava"
+        avatarUrl="/avatars/broken.png"
+        size={48}
+      />,
+    );
+    const brokenImg = screen.getByAltText('Ava');
+    fireEvent.error(brokenImg);
+    // Falls back to living SVG when image fails
+    expect(screen.queryByAltText('Ava')).not.toBeInTheDocument();
+
+    // Updating avatarDataUrl resets imgFailed so new image renders immediately
+    rerender(
+      <RokBotLivingAvatar
+        id="av-1"
+        name="Ava"
+        avatarDataUrl="data:image/png;base64,iVBORw0KGgo="
+        size={48}
+      />,
+    );
+    expect(screen.getByAltText('Ava')).toBeInTheDocument();
+
+    // 2. Full Avatar Studio modal flows in BotDetailPanel
+    const bot = makeAgent('bot-av', 'AvatarBot', {
+      avatarUrl: '/avatars/bot-av.png',
+      avatarShape: 'blob',
+      avatarColor: '#2563EB',
+    });
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-av' });
+    useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
+
+    const modelSpy = vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    const updateAgentSpy = vi
+      .spyOn(api, 'updateAgent')
+      .mockImplementation(async (_id, patch) => ({ ...bot, ...patch }) as AgentSummary);
+    const genSpy = vi.spyOn(api, 'generateAvatar').mockResolvedValue({
+      imageBase64: 'iVBORw0KGgo=',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    const setBytesSpy = vi
+      .spyOn(api, 'setAgentAvatarBytes')
+      .mockImplementation(async (_id, b64) => ({
+        ...bot,
+        avatarUrl: b64 ? '/avatars/bot-av.png?v=2' : null,
+        avatarDataUrl: b64 ? `data:image/png;base64,${b64}` : null,
+      }));
+
+    render(<BotDetailPanel />);
+    await userEvent.click(screen.getByTestId('detail-avatar-studio-btn'));
+    expect(screen.getByTestId('avatar-studio-modal')).toBeInTheDocument();
+
+    // Flow 1: Custom organic shape & color
+    await userEvent.click(screen.getByTestId('avatar-studio-shape-hex'));
+    await waitFor(() => expect(updateAgentSpy).toHaveBeenCalledWith('bot-av', { avatarShape: 'hex' }));
+    await userEvent.click(screen.getByTestId('avatar-studio-color-7C3AED'));
+    await waitFor(() =>
+      expect(updateAgentSpy).toHaveBeenCalledWith('bot-av', { avatarColor: '#7C3AED' }),
+    );
+
+    // Flow 3: AI generate with preset chip + apply
+    await userEvent.click(screen.getByTestId('avatar-preset-cyber-engineer'));
+    expect((screen.getByTestId('avatar-studio-prompt-input') as HTMLInputElement).value).toContain(
+      '赛博',
+    );
+    await userEvent.click(screen.getByTestId('avatar-studio-generate-btn'));
+    await waitFor(() => expect(screen.getByTestId('avatar-studio-preview-img')).toBeInTheDocument());
+    await userEvent.click(screen.getByTestId('avatar-studio-apply-btn'));
+    await waitFor(() => expect(setBytesSpy).toHaveBeenCalledWith('bot-av', 'iVBORw0KGgo='));
+
+    // Flow 4: Reopen and Clear custom avatar -> restores living Bot
+    await userEvent.click(screen.getByTestId('detail-avatar-studio-btn'));
+    await userEvent.click(screen.getByTestId('avatar-studio-clear-btn'));
+    await waitFor(() => expect(setBytesSpy).toHaveBeenCalledWith('bot-av', ''));
+
+    modelSpy.mockRestore();
+    updateAgentSpy.mockRestore();
+    genSpy.mockRestore();
+    setBytesSpy.mockRestore();
   });
 });

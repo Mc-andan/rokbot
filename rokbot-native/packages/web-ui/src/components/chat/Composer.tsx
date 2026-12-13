@@ -202,14 +202,34 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     return draft.text.toLowerCase();
   }, [draft.text]);
 
+  const groupMembers = useMemo(() => {
+    if (!agent.isGroup || !agent.memberIds?.length) return [];
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    return agent.memberIds
+      .map((id) => byId.get(id))
+      .filter((a): a is AgentSummary => Boolean(a));
+  }, [agent.isGroup, agent.memberIds, agents]);
+
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
-    const pool =
-      agent.isGroup && agent.memberIds?.length
-        ? agents.filter((a) => agent.memberIds.includes(a.id))
-        : agents.filter((a) => !a.isGroup);
-    return pool.filter((a) => a.name.toLowerCase().includes(mentionQuery)).slice(0, 6);
-  }, [mentionQuery, agent, agents]);
+    const matches = (a: AgentSummary) => a.name.toLowerCase().includes(mentionQuery);
+    if (agent.isGroup && groupMembers.length > 0) {
+      const memberSet = new Set(groupMembers.map((m) => m.id));
+      const matchedMembers = groupMembers.filter(matches);
+      const otherBots = mentionQuery
+        ? agents.filter((a) => !a.isGroup && !memberSet.has(a.id) && matches(a))
+        : [];
+      return [...matchedMembers, ...otherBots].slice(0, 6);
+    }
+    return agents.filter((a) => !a.isGroup && matches(a)).slice(0, 6);
+  }, [mentionQuery, agent.isGroup, groupMembers, agents]);
+
+  const insertQuickMention = (memberName: string) => {
+    const cur = draft.text;
+    const prefix = cur.length > 0 && !/\s$/.test(cur) ? `${cur} ` : cur;
+    setDraftText(agent.id, `${prefix}@${memberName} `);
+    textareaRef.current?.focus();
+  };
 
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return [];
@@ -393,6 +413,39 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Quick @Member strip for Group Chats */}
+      {agent.isGroup && groupMembers.length > 0 && (
+        <div
+          data-testid="composer-group-mention-strip"
+          className="mb-2 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar"
+        >
+          <span className="text-[11px] font-semibold text-[var(--rok-text-muted)] shrink-0 pr-0.5">
+            {bi('快速 @', 'Mention', lang)}
+          </span>
+          {groupMembers.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              data-testid={`quick-mention-${m.id}`}
+              onClick={() => insertQuickMention(m.name)}
+              className="h-[26px] pl-1.5 pr-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium flex items-center gap-1.5 shrink-0 transition cursor-pointer"
+            >
+              <RokBotLivingAvatar
+                id={m.id}
+                name={m.name}
+                avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                avatarShape={(m as { avatarShape?: string }).avatarShape}
+                avatarColor={(m as { avatarColor?: string }).avatarColor}
+                avatarUrl={m.avatarUrl}
+                avatarDataUrl={m.avatarDataUrl}
+                size={16}
+              />
+              <span className="truncate max-w-[110px]">@{m.name}</span>
+            </button>
+          ))}
         </div>
       )}
 

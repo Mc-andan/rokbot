@@ -3,22 +3,28 @@ import {
   Bell,
   BellOff,
   Bot,
+  Check,
   ChevronDown,
+  ChevronRight,
   EyeOff,
+  FolderInput,
+  FolderPlus,
   LayoutGrid,
   MailCheck,
+  Pencil,
   Pin,
   Plus,
   Search,
   Settings,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
-import type { AgentSummary } from '@rokbot/protocol';
+import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
 import { bi, formatListTime } from '@/lib/i18n';
 import {
+  buildOfficialBotSections,
   classifyAgentGroup,
-  flatAgentsForSidebar,
   groupAgentsForSidebar,
   useRosterStore,
   type RosterGroupKey,
@@ -28,6 +34,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { Modal } from '@/components/common/Modal';
 
 const GROUP_TITLES: Record<RosterGroupKey, { zh: string; en: string }> = {
   pending: { zh: '待处理', en: 'Needs attention' },
@@ -97,6 +104,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const profile = useSessionStore((s) => s.profile);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const hostSettings = useSessionStore((s) => s.hostSettings);
+  const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const unreadNotifCount = useSessionStore((s) => s.unreadNotificationCount);
   const needsModel = useSessionStore((s) => s.needsModel);
 
@@ -109,9 +117,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const sidebarFilter = useRosterStore((s) => s.sidebarFilter);
   const setSidebarFilter = useRosterStore((s) => s.setSidebarFilter);
   const listArrangement = useRosterStore((s) => s.listArrangement);
+  const setListArrangement = useRosterStore((s) => s.setListArrangement);
   const toggleListArrangement = useRosterStore((s) => s.toggleListArrangement);
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const toggleSection = useRosterStore((s) => s.toggleSection);
+  const toggleCustomSection = useRosterStore((s) => s.toggleCustomSection);
   const togglePin = useRosterStore((s) => s.togglePin);
   const loadAgents = useRosterStore((s) => s.loadAgents);
   const deleteAgents = useRosterStore((s) => s.deleteAgents);
@@ -135,7 +145,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             'Chat list: Needs attention → In progress → Unread → Read, sorted by last message',
             lang,
           )
-        : bi('会话列表：默认排序', 'Chat list: Default sort', lang),
+        : bi('会话列表：默认 BOT 分组', 'Chat list: Default Bot groups', lang),
       'info',
     );
   };
@@ -145,10 +155,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
     null,
   );
+  const [moveGroupOpen, setMoveGroupOpen] = useState(false);
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
+  const [newSectionOpen, setNewSectionOpen] = useState(false);
+  const [newSectionName, setNewSectionName] = useState('');
+  const [newSectionAgentIds, setNewSectionAgentIds] = useState<string[]>([]);
+  const [savingSection, setSavingSection] = useState(false);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editingSectionName, setEditingSectionName] = useState('');
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
+  const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
   const userTimeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
 
   const agentMap = useMemo(() => {
@@ -162,14 +180,118 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     [agents, pinnedIds, sidebarFilter],
   );
 
-  const flatAgents = useMemo(
-    () => flatAgentsForSidebar(agents, pinnedIds, sidebarFilter),
-    [agents, pinnedIds, sidebarFilter],
+  const officialSections = useMemo(
+    () => buildOfficialBotSections(agents, pinnedIds, sidebarSections, sidebarFilter),
+    [agents, pinnedIds, sidebarSections, sidebarFilter],
   );
 
   const totalVisible = isGrouped
     ? grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length
-    : flatAgents.length;
+    : officialSections.pinned.length +
+      officialSections.custom.reduce((sum, s) => sum + s.items.length, 0) +
+      officialSections.others.length;
+
+  const openNewSectionModal = (initialAgentIds: string[] = []) => {
+    setNewSectionName('');
+    setNewSectionAgentIds(initialAgentIds);
+    setNewSectionOpen(true);
+  };
+
+  const handleCreateSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newSectionName.trim();
+    if (!title) return;
+    setSavingSection(true);
+    try {
+      const nextSection: SidebarSection = {
+        id: `sec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name: title,
+        title,
+        agentIds: newSectionAgentIds,
+        collapsed: false,
+      };
+      const nextSections = [...sidebarSections, nextSection];
+      await updateHostSettings({ sidebarSections: nextSections });
+      if (listArrangement !== 'official') {
+        setListArrangement('official');
+      }
+      setNewSectionOpen(false);
+      setNewSectionName('');
+      setNewSectionAgentIds([]);
+      pushToast(bi(`已创建分组「${title}」`, `Created section "${title}"`, lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('创建分组失败', 'Failed to create section', lang), 'danger');
+    } finally {
+      setSavingSection(false);
+    }
+  };
+
+  const handleRenameSection = async (sectionId: string) => {
+    const title = editingSectionName.trim();
+    setEditingSectionId(null);
+    if (!title) return;
+    const nextSections = sidebarSections.map((s) =>
+      s.id === sectionId ? { ...s, name: title, title } : s,
+    );
+    try {
+      await updateHostSettings({ sidebarSections: nextSections });
+      pushToast(bi('分组已重命名', 'Section renamed', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('重命名失败', 'Rename failed', lang), 'danger');
+    }
+  };
+
+  const handleDeleteSection = async (section: SidebarSection) => {
+    const nextSections = sidebarSections.filter((s) => s.id !== section.id);
+    try {
+      await updateHostSettings({ sidebarSections: nextSections });
+      pushToast(
+        bi(`已删除分组「${section.name || section.title || ''}」`, `Deleted section`, lang),
+        'info',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('删除失败', 'Delete failed', lang), 'danger');
+    }
+  };
+
+  const handleToggleAgentInSection = async (agentId: string, sectionId: string) => {
+    const target = sidebarSections.find((s) => s.id === sectionId);
+    if (!target) return;
+    const exists = (target.agentIds ?? []).includes(agentId);
+    const nextSections = sidebarSections.map((s) => {
+      if (s.id !== sectionId) return s;
+      const cur = s.agentIds ?? [];
+      return {
+        ...s,
+        agentIds: exists ? cur.filter((id) => id !== agentId) : [...cur, agentId],
+      };
+    });
+    try {
+      await updateHostSettings({ sidebarSections: nextSections });
+      const secName = target.name || target.title || '';
+      pushToast(
+        exists
+          ? bi(`已从「${secName}」移除`, `Removed from "${secName}"`, lang)
+          : bi(`已移入「${secName}」`, `Moved to "${secName}"`, lang),
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('更新分组失败', 'Failed to update section', lang), 'danger');
+    }
+  };
+
+  const handleRemoveAgentFromAllSections = async (agentId: string) => {
+    const nextSections = sidebarSections.map((s) => ({
+      ...s,
+      agentIds: (s.agentIds ?? []).filter((id) => id !== agentId),
+    }));
+    try {
+      await updateHostSettings({ sidebarSections: nextSections });
+      pushToast(bi('已移回「其他 Bot」', 'Moved back to All Bots', lang), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('更新分组失败', 'Failed to update section', lang), 'danger');
+    }
+  };
 
   const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => {
     const isSelected = agent.id === selectedAgentId;
@@ -207,6 +329,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         }}
         onContextMenu={(e) => {
           e.preventDefault();
+          setMoveGroupOpen(false);
           setMenuAgent({ agent, x: e.clientX, y: e.clientY });
         }}
         onTouchStart={(e) => {
@@ -214,6 +337,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           if (!touch) return;
           const { clientX, clientY } = touch;
           longPressTimer.current = setTimeout(() => {
+            setMoveGroupOpen(false);
             setMenuAgent({ agent, x: clientX, y: clientY });
           }, 450);
         }}
@@ -330,13 +454,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             }}
             aria-label={
               isGrouped
-                ? bi('会话列表：按状态分组（点击切回默认，右键打开通知中心）', 'Chat list: grouped by status (click for default, right-click for notifications)', lang)
-                : bi('会话列表：默认排序（点击按状态分组，右键打开通知中心）', 'Chat list: default sort (click to group by status, right-click for notifications)', lang)
+                ? bi('会话列表：按状态分组（点击切回 BOT 分组，右键打开通知中心）', 'Chat list: grouped by status (click for Bot groups, right-click for notifications)', lang)
+                : bi('会话列表：默认 BOT 分组（点击按状态分组，右键打开通知中心）', 'Chat list: default Bot groups (click to group by status, right-click for notifications)', lang)
             }
             title={
               isGrouped
-                ? bi('按状态分组 · 点击切回默认 · 右键/Shift 打开通知中心', 'Grouped by status · Click for default · Right-click/Shift for Notifications', lang)
-                : bi('默认排序 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default sort · Click to group by status · Right-click/Shift for Notifications', lang)
+                ? bi('按状态分组 · 点击切回 BOT 分组 · 右键/Shift 打开通知中心', 'Grouped by status · Click for Bot groups · Right-click/Shift for Notifications', lang)
+                : bi('默认 BOT 分组 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default Bot groups · Click to group by status · Right-click/Shift for Notifications', lang)
             }
             className={`rok-circle-btn !w-8 !h-8 relative transition-colors ${
               isGrouped
@@ -416,7 +540,20 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <Users className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span className="font-medium">{bi('新建群聊', 'New Group', lang)}</span>
+                  <span className="font-medium">{bi('新建群组', 'New Group', lang)}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
+                <button
+                  type="button"
+                  data-testid="sidebar-new-section-btn"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    openNewSectionModal();
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <FolderPlus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                  <span className="font-medium">{bi('新建分组', 'New Section', lang)}</span>
                 </button>
               </div>
             )}
@@ -486,9 +623,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
       )}
 
-      {/* 4 collapsible groups */}
+      {/* Sidebar list: 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
       <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
-        {totalVisible === 0 ? (
+        {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
             data-testid="sidebar-empty"
             className="flex flex-col items-center justify-center text-center py-14 px-5"
@@ -545,8 +682,201 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             );
           })
         ) : (
-          <div data-testid="sidebar-flat-list" className="space-y-0.5 pt-1">
-            {flatAgents.map((agent) => renderAgentRow(agent, classifyAgentGroup(agent)))}
+          <div data-testid="sidebar-official-groups" className="space-y-1 pt-0.5">
+            {/* Pinned section */}
+            {officialSections.pinned.length > 0 && (() => {
+              const pinnedCollapsed = Boolean(collapsedSections.custom?.['__pinned__']);
+              return (
+                <section data-testid="sidebar-section-pinned" className="mb-1">
+                  <button
+                    type="button"
+                    data-testid="sidebar-section-toggle-pinned"
+                    aria-expanded={!pinnedCollapsed}
+                    onClick={() => toggleCustomSection('__pinned__')}
+                    className="w-full flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <Pin className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{bi('置顶', 'Pinned', lang)}</span>
+                      <span className="text-[11px] font-mono px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                        {officialSections.pinned.length}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        pinnedCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {!pinnedCollapsed && (
+                    <div className="space-y-0.5">
+                      {officialSections.pinned.map((agent) =>
+                        renderAgentRow(agent, classifyAgentGroup(agent)),
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
+
+            {/* Custom Bot Sections from hostSettings.sidebarSections */}
+            {officialSections.custom.map(({ section, items }) => {
+              if (sidebarFilter && items.length === 0) return null;
+              const secCollapsed =
+                collapsedSections.custom?.[section.id] ?? Boolean(section.collapsed);
+              const secLabel = section.name || section.title || bi('未命名分组', 'Untitled', lang);
+              const isEditing = editingSectionId === section.id;
+
+              return (
+                <section
+                  key={section.id}
+                  data-testid={`sidebar-section-${section.id}`}
+                  className="mb-1"
+                >
+                  <div className="group/sec flex items-center justify-between gap-1 px-2.5 pt-2 pb-1">
+                    {isEditing ? (
+                      <form
+                        className="flex-1 flex items-center gap-1 min-w-0"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleRenameSection(section.id);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          data-testid={`sidebar-section-rename-input-${section.id}`}
+                          value={editingSectionName}
+                          onChange={(e) => setEditingSectionName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setEditingSectionId(null);
+                          }}
+                          autoFocus
+                          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--rok-bg-card)] border border-[var(--rok-blue-accent)] text-[12px] text-[var(--rok-text-primary)] outline-none"
+                        />
+                        <button
+                          type="submit"
+                          aria-label={bi('保存', 'Save', lang)}
+                          className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-blue-accent)] cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSectionId(null)}
+                          aria-label={bi('取消', 'Cancel', lang)}
+                          className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`sidebar-section-toggle-${section.id}`}
+                          aria-expanded={!secCollapsed}
+                          onClick={() => toggleCustomSection(section.id)}
+                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                              secCollapsed ? '-rotate-90' : ''
+                            }`}
+                          />
+                          <span className="truncate">{secLabel}</span>
+                          <span
+                            data-testid={`sidebar-section-count-${section.id}`}
+                            className="text-[11px] font-mono px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0"
+                          >
+                            {items.length}
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-0.5 opacity-70 sm:opacity-0 sm:group-hover/sec:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`sidebar-section-rename-${section.id}`}
+                            onClick={() => {
+                              setEditingSectionId(section.id);
+                              setEditingSectionName(secLabel);
+                            }}
+                            title={bi('重命名分组', 'Rename section', lang)}
+                            aria-label={bi('重命名分组', 'Rename section', lang)}
+                            className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`sidebar-section-delete-${section.id}`}
+                            onClick={() => void handleDeleteSection(section)}
+                            title={bi('删除分组', 'Delete section', lang)}
+                            aria-label={bi('删除分组', 'Delete section', lang)}
+                            className="w-5 h-5 rounded hover:bg-[var(--rok-danger)]/10 flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {!secCollapsed && (
+                    <div className="space-y-0.5">
+                      {items.length > 0 ? (
+                        items.map((agent) =>
+                          renderAgentRow(agent, classifyAgentGroup(agent)),
+                        )
+                      ) : (
+                        <div className="px-3 py-2 text-[11.5px] text-[var(--rok-text-muted)]">
+                          {bi('右键 Bot 选择「移入分组」添加到此处', 'Right-click a Bot to move here', lang)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+
+            {/* Other / Ungrouped Bots section */}
+            {officialSections.others.length > 0 && (() => {
+              const othersCollapsed = Boolean(collapsedSections.custom?.['__others__']);
+              const hasTopSections =
+                officialSections.pinned.length > 0 || officialSections.custom.length > 0;
+              return (
+                <section data-testid="sidebar-section-others" className="mb-1">
+                  <button
+                    type="button"
+                    data-testid="sidebar-section-toggle-others"
+                    aria-expanded={!othersCollapsed}
+                    onClick={() => toggleCustomSection('__others__')}
+                    className="w-full flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">
+                        {hasTopSections
+                          ? bi('其他 Bot', 'All Bots', lang)
+                          : bi('全部 Bot', 'All Bots', lang)}
+                      </span>
+                      <span className="text-[11px] font-mono px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                        {officialSections.others.length}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        othersCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {!othersCollapsed && (
+                    <div className="space-y-0.5">
+                      {officialSections.others.map((agent) =>
+                        renderAgentRow(agent, classifyAgentGroup(agent)),
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -638,9 +968,28 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <Users className="w-5 h-5" />
               </div>
               <div>
-                <div className="font-semibold text-[15px]">{bi('新建群聊', 'New Group', lang)}</div>
+                <div className="font-semibold text-[15px]">{bi('新建群组', 'New Group', lang)}</div>
                 <div className="text-[13px] text-[var(--rok-text-secondary)]">
                   {bi('拉多个 Bot 在同一群聊中协作', 'Bring several Bots into one group chat', lang)}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-new-section-btn"
+              onClick={() => {
+                setNewMenuOpen(false);
+                openNewSectionModal();
+              }}
+              className="w-full flex items-center gap-3 p-3 rounded-[16px] hover:bg-[var(--rok-bg-surface-2)] text-left"
+            >
+              <div className="w-11 h-11 rounded-full border border-[var(--rok-border)] flex items-center justify-center">
+                <FolderPlus className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-[15px]">{bi('新建分组', 'New Section', lang)}</div>
+                <div className="text-[13px] text-[var(--rok-text-secondary)]">
+                  {bi('创建自定义 Bot 侧栏分组', 'Organize Bots into custom sidebar sections', lang)}
                 </div>
               </div>
             </button>
@@ -672,7 +1021,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 void togglePin(menuAgent.agent.id);
                 setMenuAgent(null);
               }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
             >
               <Pin className="w-4 h-4" />
               <span>
@@ -681,6 +1030,77 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   : bi('置顶', 'Pin', lang)}
               </span>
             </button>
+            <button
+              type="button"
+              data-testid="sidebar-menu-move-group"
+              onClick={() => setMoveGroupOpen((o) => !o)}
+              className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <FolderInput className="w-4 h-4" />
+                <span>{bi('移入分组', 'Move to Group', lang)}</span>
+              </span>
+              <ChevronRight
+                className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${
+                  moveGroupOpen ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+            {moveGroupOpen && (
+              <div
+                data-testid="sidebar-menu-move-group-list"
+                className="mx-2 my-1 py-1 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
+              >
+                {sidebarSections.map((sec) => {
+                  const inSec = (sec.agentIds ?? []).includes(menuAgent.agent.id);
+                  const secLabel = sec.name || sec.title || bi('未命名分组', 'Untitled', lang);
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      data-testid={`sidebar-move-to-section-${sec.id}`}
+                      onClick={() => {
+                        void handleToggleAgentInSection(menuAgent.agent.id, sec.id);
+                        setMenuAgent(null);
+                        setMoveGroupOpen(false);
+                      }}
+                      className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                    >
+                      <span className="truncate">{secLabel}</span>
+                      {inSec && <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />}
+                    </button>
+                  );
+                })}
+                {sidebarSections.some((s) => (s.agentIds ?? []).includes(menuAgent.agent.id)) && (
+                  <button
+                    type="button"
+                    data-testid="sidebar-move-to-others"
+                    onClick={() => {
+                      void handleRemoveAgentFromAllSections(menuAgent.agent.id);
+                      setMenuAgent(null);
+                      setMoveGroupOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-left text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
+                  >
+                    {bi('移回其他 Bot', 'Move to All Bots', lang)}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="sidebar-move-new-section"
+                  onClick={() => {
+                    const targetId = menuAgent.agent.id;
+                    setMenuAgent(null);
+                    setMoveGroupOpen(false);
+                    openNewSectionModal([targetId]);
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center gap-1.5 text-[var(--rok-blue-accent)] font-medium hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{bi('新建分组…', 'New Section…', lang)}</span>
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -797,6 +1217,122 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </div>
         </div>
       )}
+      {/* New Custom Bot Section Modal */}
+      <Modal
+        open={newSectionOpen}
+        onClose={() => setNewSectionOpen(false)}
+        title={bi('新建分组', 'New Section', lang)}
+        testId="new-section-modal"
+      >
+        <form onSubmit={handleCreateSection} className="p-4 space-y-4">
+          <div>
+            <label className="block text-[13px] font-semibold text-[var(--rok-text-secondary)] mb-1">
+              {bi('分组名称 *', 'Section name *', lang)}
+            </label>
+            <input
+              data-testid="new-section-name-input"
+              type="text"
+              required
+              value={newSectionName}
+              onChange={(e) => setNewSectionName(e.target.value)}
+              placeholder={bi('例如：研发助手、日常协作', 'e.g. Engineering, Daily Ops', lang)}
+              className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[13px] font-semibold text-[var(--rok-text-secondary)]">
+                {bi('选择包含的 Bot（可选）', 'Select Bots to include (optional)', lang)}
+              </span>
+              <span className="text-[12px] font-mono text-[var(--rok-text-muted)]">
+                {newSectionAgentIds.length}
+              </span>
+            </div>
+            <div className="max-h-56 overflow-y-auto border border-[var(--rok-border)] rounded-[14px] divide-y divide-[var(--rok-border)]">
+              {agents.filter((a) => !a.isHiddenFromSidebar).length === 0 ? (
+                <div className="p-4 text-center text-[13px] text-[var(--rok-text-muted)]">
+                  {bi('暂无可添加的 Bot', 'No Bots available', lang)}
+                </div>
+              ) : (
+                agents
+                  .filter((a) => !a.isHiddenFromSidebar)
+                  .map((bot) => {
+                    const checked = newSectionAgentIds.includes(bot.id);
+                    const members = bot.isGroup
+                      ? (bot.memberIds ?? [])
+                          .map((id) => agentMap.get(id))
+                          .filter((x): x is AgentSummary => Boolean(x))
+                      : [];
+                    return (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        data-testid={`new-section-bot-${bot.id}`}
+                        onClick={() =>
+                          setNewSectionAgentIds((prev) =>
+                            prev.includes(bot.id)
+                              ? prev.filter((id) => id !== bot.id)
+                              : [...prev, bot.id],
+                          )
+                        }
+                        className="w-full px-3 py-2.5 flex items-center gap-3 hover:bg-[var(--rok-bg-surface-2)]/60 text-left cursor-pointer"
+                      >
+                        <RokBotLivingAvatar
+                          id={bot.id}
+                          name={bot.name}
+                          avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
+                          avatarShape={(bot as { avatarShape?: string }).avatarShape}
+                          avatarColor={(bot as { avatarColor?: string }).avatarColor}
+                          avatarUrl={bot.avatarUrl}
+                          avatarDataUrl={bot.avatarDataUrl}
+                          isGroup={bot.isGroup}
+                          memberAgents={members}
+                          size={32}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-[13.5px] font-medium truncate">{bot.name}</div>
+                          {bot.title && (
+                            <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                              {bot.title}
+                            </div>
+                          )}
+                        </div>
+                        <div
+                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                            checked
+                              ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                              : 'border-[var(--rok-border)]'
+                          }`}
+                        >
+                          {checked && <Check className="w-3.5 h-3.5" />}
+                        </div>
+                      </button>
+                    );
+                  })
+              )}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setNewSectionOpen(false)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="submit"
+              data-testid="new-section-submit-btn"
+              disabled={savingSection || !newSectionName.trim()}
+              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              {savingSection ? bi('保存中…', 'Saving…', lang) : bi('创建分组', 'Create Section', lang)}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </aside>
   );
 };

@@ -11,7 +11,6 @@ import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
-import { VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { SettingsModal } from '@/components/settings/SettingsModal';
 import { ConnectorsModal } from './ConnectorsModal';
@@ -321,7 +320,6 @@ export const WorkspacePage: React.FC = () => {
       <NotificationsDrawer />
       <SettingsModal />
       <ConnectorsModal />
-      <VoiceCallOverlay />
       <LightboxModal />
     </div>
   );

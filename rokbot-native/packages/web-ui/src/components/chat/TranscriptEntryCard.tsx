@@ -123,6 +123,7 @@ interface EntryCardProps {
   item: RenderRowItem;
   allEntries: TolerantTranscriptEntry[];
   allImages: LightboxImageItem[];
+  isGroup?: boolean;
   showAuthorHeader: boolean;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
@@ -552,6 +553,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   item,
   allEntries,
   allImages,
+  isGroup = false,
   showAuthorHeader,
   onOpenToolDrawer,
   onJumpToEntry,
@@ -918,8 +920,27 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
       '')
     : '';
 
-  const author = (entry as { author?: { id: string; name: string } }).author;
-  const senderLabel = author?.name || (entry as { senderName?: string }).senderName;
+  const rawAuthor = entry as {
+    author?: { id?: string; name?: string };
+    authorId?: string;
+    senderId?: string;
+    senderName?: string;
+    authorName?: string;
+  };
+  const authorId = rawAuthor.author?.id || rawAuthor.authorId || rawAuthor.senderId;
+  const matchedAuthor = agents.find(
+    (a) =>
+      (authorId && a.id === authorId) ||
+      (rawAuthor.author?.name && a.name === rawAuthor.author.name) ||
+      (rawAuthor.senderName && a.name === rawAuthor.senderName) ||
+      (rawAuthor.authorName && a.name === rawAuthor.authorName),
+  );
+  const senderLabel =
+    rawAuthor.author?.name ||
+    rawAuthor.senderName ||
+    rawAuthor.authorName ||
+    matchedAuthor?.name;
+  const showGroupSpeaker = !isUser && Boolean(showAuthorHeader || isGroup) && Boolean(senderLabel);
 
   const handleCopy = async () => {
     try {
@@ -1142,33 +1163,39 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           </div>
         )}
 
+        {showGroupSpeaker && senderLabel && (
+          <div
+            data-testid={`group-speaker-avatar-${matchedAuthor?.id ?? authorId ?? senderLabel}`}
+            className="self-end mb-1 shrink-0"
+          >
+            <RokBotLivingAvatar
+              id={matchedAuthor?.id ?? authorId ?? senderLabel}
+              name={senderLabel}
+              avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
+              avatarShape={(matchedAuthor as { avatarShape?: string } | undefined)?.avatarShape}
+              avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
+              avatarUrl={matchedAuthor?.avatarUrl}
+              avatarDataUrl={matchedAuthor?.avatarDataUrl}
+              size={24}
+            />
+          </div>
+        )}
+
         <div
           className={`flex flex-col min-w-0 ${
             isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'
           }`}
         >
-          {!isUser && showAuthorHeader && senderLabel && (() => {
-            const matchedAuthor = agents.find(
-              (a) => a.id === author?.id || a.name === senderLabel,
-            );
-            return (
-              <div className="flex items-center gap-1.5 mb-1 px-1">
-                <RokBotLivingAvatar
-                  id={author?.id ?? senderLabel}
-                  name={senderLabel}
-                  avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
-                  avatarShape={(matchedAuthor as { avatarShape?: string } | undefined)?.avatarShape}
-                  avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
-                  avatarUrl={matchedAuthor?.avatarUrl}
-                  avatarDataUrl={matchedAuthor?.avatarDataUrl}
-                  size={20}
-                />
-                <span className="text-[12px] font-semibold text-[var(--rok-blue-accent)]">
-                  {senderLabel}
-                </span>
-              </div>
-            );
-          })()}
+          {showGroupSpeaker && senderLabel && (
+            <div
+              data-testid="group-speaker-header"
+              className="flex items-center gap-1.5 mb-1 px-1"
+            >
+              <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                {senderLabel}
+              </span>
+            </div>
+          )}
 
           <div
             className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${

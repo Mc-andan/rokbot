@@ -31,6 +31,7 @@ import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
 import { ToolDetailDrawer } from './ToolDetailDrawer';
 import { TranscriptList } from './TranscriptList';
+import { VoiceCallOverlay } from './VoiceCallOverlay';
 
 const EMPTY_ENTRIES: never[] = [];
 
@@ -220,6 +221,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 size={28}
               />
               <span className="text-[14.5px] font-semibold truncate">{agent.name}</span>
+              {agent.isGroup && members.length > 0 && (
+                <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
+                  {members.length}
+                </span>
+              )}
             </button>
 
             {/* Floating Task Progress Capsule (web-task-capsule.webp) */}
@@ -441,6 +447,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           )}
         </header>
       )}
+
+      {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
+      <VoiceCallOverlay />
 
       {/* Transcript */}
       <TranscriptList

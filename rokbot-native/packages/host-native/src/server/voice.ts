@@ -18,6 +18,136 @@ export interface NormalizedVoicePreference {
   id: string;
   voiceId: string;
   speed: number;
+  language?: string;
+}
+
+const LEGACY_VOICE_ALIAS: Record<string, string> = {
+  'gentle-female': 'zh-CN-XiaoxiaoNeural',
+  'calm-narrator': 'zh-CN-YunxiNeural',
+  'crisp-studio': 'nova',
+};
+
+function resolveTtsEndpointUrl(): string | null {
+  const raw = process.env.ROKBOT_TTS_URL?.trim();
+  if (raw !== undefined && raw.length > 0) {
+    const lower = raw.toLowerCase();
+    if (lower === 'off' || lower === 'disabled' || lower === 'none' || lower === '0' || lower === 'false') {
+      return null;
+    }
+    return raw;
+  }
+  if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') {
+    return null;
+  }
+  return 'http://host.docker.internal:5050/v1/audio/speech';
+}
+
+function resolveTtsVoiceId(voice: string | undefined, text: string): string {
+  const trimmed = voice?.trim() ?? '';
+  if (!trimmed || trimmed.toLowerCase() === 'auto') {
+    return /[\u4e00-\u9fff]/.test(text) ? 'zh-CN-XiaoxiaoNeural' : 'alloy';
+  }
+  return LEGACY_VOICE_ALIAS[trimmed] ?? trimmed;
+}
+
+export function isValidMp3Buffer(buf: Buffer): boolean {
+  if (buf.length < 4) return false;
+  // ID3v2 header
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return true;
+  // MPEG ADTS / layer III frame sync (11 set bits)
+  if (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0) return true;
+  return false;
+}
+
+export function estimateMp3DurationMs(buf: Buffer, text: string, speed = 1.0): number {
+  if (buf.length > 0) {
+    // rokbot-tts emits ~48kbps mono MP3 (~6000 bytes/sec)
+    return Math.max(250, Math.round((buf.length / 6000) * 1000));
+  }
+  const cleanLen = Math.max(1, text.trim().length);
+  return Math.max(250, Math.round((cleanLen * 90) / Math.max(0.5, speed)));
+}
+
+/**
+ * Synthesize real speech audio via `rokbot-tts` (POST /v1/audio/speech, MP3).
+ * Falls back to local audible demo WAV only when `ROKBOT_TTS_URL` is disabled or unreachable.
+ */
+export async function synthesizeSpeechAudio(opts: {
+  text: string;
+  voice?: string;
+  speed?: number;
+}): Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }> {
+  const inputText = opts.text.trim() || ' ';
+  const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
+  const resolvedSpeed =
+    typeof opts.speed === 'number' && Number.isFinite(opts.speed)
+      ? Math.round(Math.max(0.5, Math.min(2.0, opts.speed)) * 100) / 100
+      : 1.0;
+
+  const ttsUrl = resolveTtsEndpointUrl();
+  if (ttsUrl) {
+    const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
+    try {
+      const resp = await fetch(ttsUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: 'tts-1',
+          input: inputText,
+          voice: resolvedVoice,
+          speed: resolvedSpeed,
+          response_format: 'mp3',
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const rawCt = (resp.headers.get('content-type') ?? '').toLowerCase();
+        if (buf.length > 0 && !rawCt.includes('application/json') && !rawCt.includes('text/')) {
+          const contentType = rawCt.includes('wav')
+            ? 'audio/wav'
+            : rawCt.includes('audio/')
+              ? rawCt.split(';')[0]!.trim()
+              : 'audio/mpeg';
+          return { buffer: buf, contentType, isFallback: false };
+        }
+      }
+    } catch {
+      // Fall through to deterministic local WAV synthesis when rokbot-tts is unreachable
+    }
+  }
+
+  const { wav } = synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed });
+  return { buffer: wav, contentType: 'audio/wav', isFallback: true };
+}
+
+export async function fetchTtsVoices(): Promise<Array<{ id: string; name: string; language?: string }>> {
+  const ttsUrl = resolveTtsEndpointUrl();
+  if (!ttsUrl) return [];
+  const voicesUrl = ttsUrl.replace(/\/v1\/audio\/speech\/?$/, '/v1/voices');
+  const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
+  try {
+    const resp = await fetch(voicesUrl, {
+      method: 'GET',
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { voices?: Array<{ name?: string; language?: string }> };
+    if (!Array.isArray(data.voices)) return [];
+    return data.voices
+      .filter((v) => typeof v?.name === 'string' && v.name.trim().length > 0)
+      .map((v) => ({
+        id: v.name!.trim(),
+        name: v.name!.trim(),
+        ...(typeof v.language === 'string' && v.language.trim() ? { language: v.language.trim() } : {}),
+      }));
+  } catch {
+    return [];
+  }
 }
 
 export interface VoiceCallTurnRecord {
@@ -73,7 +203,16 @@ export function normalizeVoicePreference(
     'alloy';
   const speedRaw = typeof obj.speed === 'number' && Number.isFinite(obj.speed) ? obj.speed : (fallback.speed ?? 1.0);
   const speed = Math.round(Math.max(0.5, Math.min(2.0, speedRaw)) * 100) / 100;
-  return { id: idRaw, voiceId: idRaw, speed };
+  const languageRaw =
+    (typeof obj.language === 'string' && obj.language.trim()) ||
+    (typeof fallback.language === 'string' && fallback.language.trim()) ||
+    undefined;
+  return {
+    id: idRaw,
+    voiceId: idRaw,
+    speed,
+    ...(languageRaw ? { language: languageRaw } : {}),
+  };
 }
 
 export function encodePcm16ToWav(pcm: Buffer, sampleRate = SAMPLE_RATE, channels = 1): Buffer {
@@ -283,6 +422,7 @@ export class VoiceGateway {
             callId: active.callId,
             voice: voice.voiceId,
             speed: voice.speed,
+            ...(voice.language ? { language: voice.language } : {}),
           },
         }),
       );
@@ -329,23 +469,70 @@ export class VoiceGateway {
 
   /* -------------------------- Disk Audio Cache -------------------------- */
 
-  private turnCachePath(agentId: string, speaker: 'user' | 'assistant', text: string): string {
+  private turnCachePath(agentId: string, speaker: 'user' | 'assistant', text: string, ext: 'mp3' | 'wav' = 'wav'): string {
     const safeAgent = agentId.replace(/[^A-Za-z0-9_.-]/g, '_');
     const hash = sha256Hex(`${speaker}\0${normalizeCacheText(text)}`);
-    return path.join(this.db.voiceCacheDir, safeAgent, `${hash}.wav`);
+    return path.join(this.db.voiceCacheDir, safeAgent, `${hash}.${ext}`);
+  }
+
+  cacheTurnAudio(
+    agentId: string,
+    speaker: 'user' | 'assistant',
+    text: string,
+    buf: Buffer,
+    mimeType = 'audio/mpeg',
+  ): boolean {
+    if (!text.trim() || buf.length === 0) return false;
+    const isMp3 = mimeType.toLowerCase().includes('mpeg') || mimeType.toLowerCase().includes('mp3');
+    if (isMp3 && isValidMp3Buffer(buf)) {
+      const filePath = this.turnCachePath(agentId, speaker, text, 'mp3');
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, buf);
+      this.pruneCacheIfNeeded();
+      return true;
+    }
+    return this.cacheTurnWav(agentId, speaker, text, buf);
   }
 
   cacheTurnWav(agentId: string, speaker: 'user' | 'assistant', text: string, wav: Buffer): boolean {
     if (!text.trim() || !isValidWavBuffer(wav)) return false;
-    const filePath = this.turnCachePath(agentId, speaker, text);
+    const filePath = this.turnCachePath(agentId, speaker, text, 'wav');
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, wav);
     this.pruneCacheIfNeeded();
     return true;
   }
 
+  readCachedTurnAudio(
+    agentId: string,
+    speaker: 'user' | 'assistant',
+    text: string,
+  ): { buffer: Buffer; mimeType: 'audio/mpeg' | 'audio/wav' } | null {
+    for (const ext of ['mp3', 'wav'] as const) {
+      const filePath = this.turnCachePath(agentId, speaker, text, ext);
+      if (!fs.existsSync(filePath)) continue;
+      try {
+        const stat = fs.statSync(filePath);
+        if (Date.now() - stat.mtimeMs > VOICE_CACHE_TTL_MS) {
+          fs.unlinkSync(filePath);
+          continue;
+        }
+        const buf = fs.readFileSync(filePath);
+        if (ext === 'mp3' && isValidMp3Buffer(buf)) {
+          return { buffer: buf, mimeType: 'audio/mpeg' };
+        }
+        if (ext === 'wav' && isValidWavBuffer(buf)) {
+          return { buffer: buf, mimeType: 'audio/wav' };
+        }
+      } catch {
+        // try next format
+      }
+    }
+    return null;
+  }
+
   readCachedTurnWav(agentId: string, speaker: 'user' | 'assistant', text: string): Buffer | null {
-    const filePath = this.turnCachePath(agentId, speaker, text);
+    const filePath = this.turnCachePath(agentId, speaker, text, 'wav');
     if (!fs.existsSync(filePath)) return null;
     try {
       const stat = fs.statSync(filePath);
@@ -403,7 +590,7 @@ export class VoiceGateway {
     ok: true;
     audioBase64: string;
     audio: string;
-    mimeType: 'audio/wav';
+    mimeType: 'audio/mpeg' | 'audio/wav';
     source: 'cache' | 'tts';
     durationMs: number;
   } {
@@ -411,16 +598,20 @@ export class VoiceGateway {
     if (!trimmed) {
       throw new HttpError(400, 'text is required');
     }
-    const cached = this.readCachedTurnWav(params.agentId, params.speaker, trimmed);
+    const cached = this.readCachedTurnAudio(params.agentId, params.speaker, trimmed);
     if (cached) {
-      const b64 = cached.toString('base64');
+      const b64 = cached.buffer.toString('base64');
+      const durationMs =
+        cached.mimeType === 'audio/mpeg'
+          ? estimateMp3DurationMs(cached.buffer, trimmed)
+          : estimateWavDurationMs(cached.buffer);
       return {
         ok: true,
         audioBase64: b64,
         audio: b64,
-        mimeType: 'audio/wav',
+        mimeType: cached.mimeType,
         source: 'cache',
-        durationMs: estimateWavDurationMs(cached),
+        durationMs,
       };
     }
 
@@ -442,6 +633,74 @@ export class VoiceGateway {
       audioBase64: b64,
       audio: b64,
       mimeType: 'audio/wav',
+      source: 'tts',
+      durationMs,
+    };
+  }
+
+  async replayTurnAsync(params: {
+    agentId: string;
+    speaker: 'user' | 'assistant';
+    text: string;
+    voice?: unknown;
+    callId?: string;
+  }): Promise<{
+    ok: true;
+    audioBase64: string;
+    audio: string;
+    mimeType: 'audio/mpeg' | 'audio/wav';
+    source: 'cache' | 'tts';
+    durationMs: number;
+  }> {
+    const trimmed = params.text.trim();
+    if (!trimmed) {
+      throw new HttpError(400, 'text is required');
+    }
+    const cached = this.readCachedTurnAudio(params.agentId, params.speaker, trimmed);
+    if (cached) {
+      const b64 = cached.buffer.toString('base64');
+      const durationMs =
+        cached.mimeType === 'audio/mpeg'
+          ? estimateMp3DurationMs(cached.buffer, trimmed)
+          : estimateWavDurationMs(cached.buffer);
+      return {
+        ok: true,
+        audioBase64: b64,
+        audio: b64,
+        mimeType: cached.mimeType,
+        source: 'cache',
+        durationMs,
+      };
+    }
+
+    if (params.speaker === 'user') {
+      throw new HttpError(404, 'Audio cache expired', undefined, {
+        ok: false,
+        error: 'Audio cache expired',
+        code: 'cache_expired',
+      });
+    }
+
+    const agent = this.db.getAgentRecord(params.agentId);
+    const resolvedVoice = normalizeVoicePreference(params.voice, normalizeVoicePreference(agent?.voice));
+    const synth = await synthesizeSpeechAudio({
+      text: trimmed,
+      voice: resolvedVoice.voiceId,
+      speed: resolvedVoice.speed,
+    });
+    const mimeType: 'audio/mpeg' | 'audio/wav' =
+      synth.contentType.includes('mpeg') || synth.contentType.includes('mp3') ? 'audio/mpeg' : 'audio/wav';
+    this.cacheTurnAudio(params.agentId, 'assistant', trimmed, synth.buffer, mimeType);
+    const durationMs =
+      mimeType === 'audio/mpeg'
+        ? estimateMp3DurationMs(synth.buffer, trimmed, resolvedVoice.speed)
+        : estimateWavDurationMs(synth.buffer);
+    const b64 = synth.buffer.toString('base64');
+    return {
+      ok: true,
+      audioBase64: b64,
+      audio: b64,
+      mimeType,
       source: 'tts',
       durationMs,
     };
@@ -769,6 +1028,7 @@ export class VoiceGateway {
         callId,
         voice: activeCall.voice.voiceId,
         speed: activeCall.voice.speed,
+        ...(activeCall.voice.language ? { language: activeCall.voice.language } : {}),
         audio: {
           input: { format: { type: 'audio/pcm', rate: SAMPLE_RATE } },
           output: { format: { type: 'audio/pcm', rate: SAMPLE_RATE } },
@@ -782,6 +1042,7 @@ export class VoiceGateway {
     let userPcmBuffers: Buffer[] = [];
     const callTurns: VoiceCallTurnRecord[] = [];
     let closedHandled = false;
+    let turnQueue: Promise<void> = Promise.resolve();
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
@@ -800,14 +1061,25 @@ export class VoiceGateway {
       const type = String(msg.type ?? '');
       if (type === 'session.update') {
         const sObj = msg.session && typeof msg.session === 'object' ? (msg.session as Record<string, unknown>) : {};
-        if (sObj.voice !== undefined || sObj.speed !== undefined) {
+        if (sObj.voice !== undefined || sObj.speed !== undefined || sObj.language !== undefined) {
           activeCall.voice = normalizeVoicePreference(
-            { voiceId: typeof sObj.voice === 'string' ? sObj.voice : undefined, speed: sObj.speed },
+            {
+              voiceId: typeof sObj.voice === 'string' ? sObj.voice : undefined,
+              speed: sObj.speed,
+              language: typeof sObj.language === 'string' ? sObj.language : undefined,
+            },
             activeCall.voice,
           );
         }
         sendEvent('session.updated', {
-          session: { ...sObj, id: callId, callId, voice: activeCall.voice.voiceId, speed: activeCall.voice.speed },
+          session: {
+            ...sObj,
+            id: callId,
+            callId,
+            voice: activeCall.voice.voiceId,
+            speed: activeCall.voice.speed,
+            ...(activeCall.voice.language ? { language: activeCall.voice.language } : {}),
+          },
         });
       } else if (type === 'input_audio_buffer.append') {
         if (speechChunks === 0) {
@@ -831,14 +1103,18 @@ export class VoiceGateway {
         speechChunks = 0;
         userPcmBuffers = [];
         const userText = this.extractVoiceText(msg) || '语音对话输入';
-        this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, userPcm, callTurns);
+        turnQueue = turnQueue.then(() =>
+          this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, userPcm, callTurns),
+        );
       } else if (type === 'conversation.item.create') {
         const item = msg.item && typeof msg.item === 'object' ? (msg.item as Record<string, unknown>) : null;
         const role = typeof item?.role === 'string' ? item.role : 'user';
         if (role !== 'user') return;
         const itemId = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : `item-${uuid().slice(0, 8)}`;
         const userText = this.extractVoiceText(msg) || '语音对话输入';
-        this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, null, callTurns);
+        turnQueue = turnQueue.then(() =>
+          this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, null, callTurns),
+        );
       } else if (type === 'response.cancel') {
         sendEvent('response.cancelled', {});
       } else if (type === 'session.close') {
@@ -932,7 +1208,7 @@ export class VoiceGateway {
     return `${botName} heard you: "${trimmed.slice(0, 80)}". I've logged this turn in our conversation — let me know what you'd like to do next.`;
   }
 
-  private processVoiceTurn(
+  private async processVoiceTurn(
     session: PendingVoiceSession,
     activeCall: ActiveAgentCall,
     sendEvent: (type: string, payload?: Record<string, unknown>) => void,
@@ -940,7 +1216,7 @@ export class VoiceGateway {
     userText: string,
     userPcm: Buffer | null,
     callTurns: VoiceCallTurnRecord[],
-  ): void {
+  ): Promise<void> {
     const now = Date.now();
     const agent = this.db.getAgentRecord(session.agentId);
     const botName = agent?.name ?? 'RokBot';
@@ -967,8 +1243,12 @@ export class VoiceGateway {
     );
 
     const replyText = this.buildVoiceReply(botName, userText);
-    const { wav: botWav, pcm: botPcm } = synthesizeDemoWav(replyText, activeCall.voice);
-    const botCached = this.cacheTurnWav(session.agentId, 'assistant', replyText, botWav);
+    const botTurnRecord: VoiceCallTurnRecord = {
+      speaker: 'assistant',
+      text: replyText,
+      timestampMs: now + 5,
+      hasCachedAudio: false,
+    };
 
     const botEntry = this.db.appendTranscriptEntry(session.agentId, {
       kind: 'send-message',
@@ -980,7 +1260,7 @@ export class VoiceGateway {
 
     callTurns.push(
       { speaker: 'user', text: userText, timestampMs: now, hasCachedAudio: userCached },
-      { speaker: 'assistant', text: replyText, timestampMs: now + 5, hasCachedAudio: botCached },
+      botTurnRecord,
     );
 
     const updated = this.db.updateAgentFields(session.agentId, {
@@ -1003,12 +1283,44 @@ export class VoiceGateway {
     sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: userText });
 
     const respId = `resp-${uuid().slice(0, 8)}`;
+    const outItemId = `out-${respId}`;
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
-    sendEvent('response.output_item.added', { item: { id: `out-${respId}`, role: 'assistant' } });
+    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
     sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
-    // Send real synthesized PCM audio slice (first 2400 bytes = 50ms)
-    const pcmDelta = botPcm.subarray(0, Math.min(botPcm.length, 2400)).toString('base64');
-    sendEvent('response.audio.delta', { response_id: respId, delta: pcmDelta });
+
+    const synth = await synthesizeSpeechAudio({
+      text: replyText,
+      voice: activeCall.voice.voiceId,
+      speed: activeCall.voice.speed,
+    });
+
+    if (!synth.isFallback && synth.contentType.includes('mpeg')) {
+      botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
+        session.agentId,
+        'assistant',
+        replyText,
+        synth.buffer,
+        synth.contentType,
+      );
+      sendEvent('response.audio.mp3', {
+        response_id: respId,
+        item_id: outItemId,
+        audio: synth.buffer.toString('base64'),
+        mimeType: synth.contentType,
+      });
+      // Emit silent PCM delta frame to preserve Realtime event ordering without playing a chime over real speech
+      sendEvent('response.audio.delta', {
+        response_id: respId,
+        item_id: outItemId,
+        delta: Buffer.alloc(480).toString('base64'),
+      });
+    } else {
+      const { wav: botWav, pcm: botPcm } = synthesizeDemoWav(replyText, activeCall.voice);
+      botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, botWav);
+      const pcmDelta = botPcm.subarray(0, Math.min(botPcm.length, 2400)).toString('base64');
+      sendEvent('response.audio.delta', { response_id: respId, item_id: outItemId, delta: pcmDelta });
+    }
+
     sendEvent('response.audio.done', { response_id: respId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });
   }

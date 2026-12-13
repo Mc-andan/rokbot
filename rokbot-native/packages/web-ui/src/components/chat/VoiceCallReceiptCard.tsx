@@ -3,6 +3,8 @@ import { ChevronDown, Loader2, Phone, Play, Square } from 'lucide-react';
 import type { TolerantTranscriptEntry, VoicePreference } from '@rokbot/protocol';
 import { bi, formatExactClock } from '@/lib/i18n';
 import {
+  getActiveVoiceReplayKey,
+  stopActiveVoiceReplay,
   toggleVoiceTurnReplay,
   type VoiceReplayState,
 } from '@/lib/voice-replay';
@@ -168,10 +170,13 @@ export const VoiceCallReceiptCard: React.FC<{
   const receipt = normalizeVoiceCallReceipt(entry);
   const [expanded, setExpanded] = useState(receipt.turns.length > 0);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
+  const [playingFullCall, setPlayingFullCall] = useState(false);
+  const fullCallSeqRef = useRef<{ active: boolean; idx: number }>({ active: false, idx: -1 });
   const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   useEffect(() => {
     return () => {
+      fullCallSeqRef.current = { active: false, idx: -1 };
       for (const t of Object.values(errorTimersRef.current)) {
         clearTimeout(t);
       }
@@ -180,13 +185,23 @@ export const VoiceCallReceiptCard: React.FC<{
 
   const botVoicePref = (agent as { voice?: VoicePreference } | undefined)?.voice;
 
-  const handleToggleReplay = (turn: VoiceReceiptTurn, idx: number) => {
+  const playTurnAt = (idx: number, sequential: boolean) => {
+    const turn = receipt.turns[idx];
+    if (!turn) {
+      fullCallSeqRef.current = { active: false, idx: -1 };
+      setPlayingFullCall(false);
+      return;
+    }
     const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
     if (errorTimersRef.current[turnKey]) {
       clearTimeout(errorTimersRef.current[turnKey]);
       delete errorTimersRef.current[turnKey];
     }
 
+    fullCallSeqRef.current = sequential ? { active: true, idx } : { active: false, idx: -1 };
+    setPlayingFullCall(sequential);
+
+    let sawPlayingOrLoading = false;
     void toggleVoiceTurnReplay({
       turnKey,
       agentId,
@@ -195,6 +210,9 @@ export const VoiceCallReceiptCard: React.FC<{
       voice: botVoicePref,
       callId: receipt.callId,
       onUpdate: (update) => {
+        if (update.state === 'loading' || update.state === 'playing') {
+          sawPlayingOrLoading = true;
+        }
         if (update.state === 'error') {
           const tooltip =
             update.errorCode === 404
@@ -211,14 +229,56 @@ export const VoiceCallReceiptCard: React.FC<{
             }));
             delete errorTimersRef.current[turnKey];
           }, 3000);
+          if (fullCallSeqRef.current.active && fullCallSeqRef.current.idx === idx) {
+            if (idx + 1 < receipt.turns.length) {
+              setTimeout(() => {
+                if (fullCallSeqRef.current.active && fullCallSeqRef.current.idx === idx) {
+                  playTurnAt(idx + 1, true);
+                }
+              }, 300);
+            } else {
+              fullCallSeqRef.current = { active: false, idx: -1 };
+              setPlayingFullCall(false);
+            }
+          }
         } else {
           setTurnStates((prev) => ({
             ...prev,
             [turnKey]: { state: update.state },
           }));
+          if (
+            update.state === 'idle' &&
+            sawPlayingOrLoading &&
+            fullCallSeqRef.current.active &&
+            fullCallSeqRef.current.idx === idx
+          ) {
+            if (idx + 1 < receipt.turns.length && getActiveVoiceReplayKey() === null) {
+              playTurnAt(idx + 1, true);
+            } else if (idx + 1 >= receipt.turns.length) {
+              fullCallSeqRef.current = { active: false, idx: -1 };
+              setPlayingFullCall(false);
+            }
+          }
         }
       },
     });
+  };
+
+  const handleToggleReplay = (turn: VoiceReceiptTurn, idx: number) => {
+    void turn;
+    playTurnAt(idx, false);
+  };
+
+  const handleToggleFullCall = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (playingFullCall) {
+      fullCallSeqRef.current = { active: false, idx: -1 };
+      setPlayingFullCall(false);
+      stopActiveVoiceReplay();
+      return;
+    }
+    setExpanded(true);
+    playTurnAt(0, true);
   };
 
   const durationText = formatDurationMMSS(receipt.durationMs);
@@ -263,11 +323,41 @@ export const VoiceCallReceiptCard: React.FC<{
           </div>
         </div>
         {receipt.turns.length > 0 && (
-          <ChevronDown
-            className={`w-4 h-4 text-[var(--rok-text-muted)] shrink-0 transition-transform ${
-              expanded ? 'rotate-180' : ''
-            }`}
-          />
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              role="button"
+              tabIndex={0}
+              data-testid={`voice-call-play-all-${receipt.id}`}
+              onClick={handleToggleFullCall}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  handleToggleFullCall(e as unknown as React.MouseEvent);
+                }
+              }}
+              className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 border transition cursor-pointer ${
+                playingFullCall
+                  ? 'border-[var(--rok-danger)]/50 bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+                  : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
+              }`}
+            >
+              {playingFullCall ? (
+                <>
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  {bi('停止', 'Stop', lang)}
+                </>
+              ) : (
+                <>
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  {bi('播放全程', 'Play All', lang)}
+                </>
+              )}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--rok-text-muted)] shrink-0 transition-transform ${
+                expanded ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
         )}
       </button>
 

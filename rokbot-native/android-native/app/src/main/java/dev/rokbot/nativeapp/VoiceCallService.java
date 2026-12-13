@@ -71,7 +71,13 @@ public class VoiceCallService extends Service {
             if (listener != null) {
                 try { listener.onEndCall(); } catch (Throwable ignored) {}
             }
-            stopForeground(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                @SuppressWarnings("deprecation")
+                boolean unused = true;
+                stopForeground(true);
+            }
             stopSelf();
             return START_NOT_STICKY;
         }

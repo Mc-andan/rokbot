@@ -240,23 +240,44 @@ fun VoiceCallTranscriptSheet(
                     callId = receipt.callId.takeIf { it.isNotBlank() }
                 )
                 if (requestSeqRef.intValue != seq) return@launch
-                val b64 = resp.resolvedAudioBase64
-                if (b64.isNullOrBlank()) {
+                var audioBytes: ByteArray? = resp.resolvedAudioBase64?.let { Base64.decode(it, Base64.DEFAULT) }
+                var resolvedMime = resp.mimeType
+
+                // Prefer real rokbot-tts MP3 synthesis for assistant turns if replay returned fallback WAV
+                if (speaker == "assistant" && !resolvedMime.contains("mpeg", ignoreCase = true) && !resolvedMime.contains("mp3", ignoreCase = true)) {
+                    runCatching {
+                        repository.api.synthesizeSpeech(
+                            text = turn.text,
+                            voiceId = pref?.resolvedId,
+                            agentId = agentId
+                        )
+                    }.onSuccess { (speechBytes, speechMime) ->
+                        if (speechBytes.isNotEmpty() && (speechMime.contains("mpeg", ignoreCase = true) || speechMime.contains("mp3", ignoreCase = true))) {
+                            audioBytes = speechBytes
+                            resolvedMime = speechMime
+                        }
+                    }
+                }
+                if (requestSeqRef.intValue != seq) return@launch
+                val finalBytes = audioBytes
+                if (finalBytes == null || finalBytes.isEmpty()) {
                     throw IllegalStateException(if (isZh) "音频内容为空" else "Empty replay audio")
                 }
 
-                val ext = if (resp.mimeType.contains("mpeg", ignoreCase = true) || resp.mimeType.contains("mp3", ignoreCase = true)) {
+                val ext = if (resolvedMime.contains("mpeg", ignoreCase = true) || resolvedMime.contains("mp3", ignoreCase = true)) {
                     "mp3"
                 } else {
                     "wav"
                 }
                 val file = withContext(Dispatchers.IO) {
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
                     File(context.cacheDir, "voice_replay_${receipt.callId.hashCode()}_${idx}_${System.currentTimeMillis()}.$ext").also { f ->
-                        FileOutputStream(f).use { it.write(bytes) }
+                        FileOutputStream(f).use { it.write(finalBytes) }
                     }
                 }
-                if (requestSeqRef.intValue != seq) return@launch
+                if (requestSeqRef.intValue != seq) {
+                    runCatching { file.delete() }
+                    return@launch
+                }
 
                 val mp = withContext(Dispatchers.IO) {
                     MediaPlayer().apply {
@@ -266,11 +287,13 @@ fun VoiceCallTranscriptSheet(
                 }
                 if (requestSeqRef.intValue != seq) {
                     runCatching { mp.release() }
+                    runCatching { file.delete() }
                     return@launch
                 }
 
                 mp.setOnCompletionListener { finished ->
                     runCatching { finished.release() }
+                    runCatching { file.delete() }
                     if (playerRef.value === finished) playerRef.value = null
                     if (requestSeqRef.intValue != seq) return@setOnCompletionListener
                     if (playingFullCall && idx + 1 < receipt.turns.size) {
@@ -283,6 +306,7 @@ fun VoiceCallTranscriptSheet(
                 }
                 mp.setOnErrorListener { failed, _, _ ->
                     runCatching { failed.release() }
+                    runCatching { file.delete() }
                     if (playerRef.value === failed) playerRef.value = null
                     activeTurnIdx = -1
                     activeState = TurnReplayState.IDLE

@@ -57,6 +57,8 @@ services:
       ROKBOT_BOX_DESKTOP_VNC_URL: http://box-native:6080
       ROKBOT_BOX_VNC_URL: http://box-native:6081
       ROKBOT_BOX_TOKEN: ${BOXD_TOKEN:-rokbot-native-mbp-box-token-2026-0123456789abcdef}
+      ROKBOT_TTS_URL: ${ROKBOT_TTS_URL:-http://host.docker.internal:5050/v1/audio/speech}
+      ROKBOT_TTS_API_KEY: ${ROKBOT_TTS_API_KEY:-}
     volumes:
       - host-data:/data
     restart: unless-stopped

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ChevronDown,
   Download,
@@ -7,16 +7,16 @@ import {
   EyeOff,
   FileText,
   Globe,
+  Hand,
   HardDrive,
   Lock,
-  Maximize2,
-  Minimize2,
   Monitor,
   Play,
   Plug,
   Plus,
   RefreshCw,
   Trash2,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import type {
@@ -30,10 +30,12 @@ import type {
   WorkflowSummary,
 } from '@rokbot/protocol';
 import { bi, formatBytes } from '@/lib/i18n';
+import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type ContextOverviewItem } from '@/transport';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
 
 function bytesToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -423,70 +425,33 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
 export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
+  const agent = useRosterStore((s) => s.agents.find((a) => a.id === agentId) ?? null);
+  const openComputerModal = useUiStore((s) => s.openComputerModal);
+  const bumpForeverBoxRevision = useUiStore((s) => s.bumpForeverBoxRevision);
   const pushToast = useUiStore((s) => s.pushToast);
+
   const [box, setBox] = useState<ForeverBoxStatusResponse | null>(null);
   const [vncSrc, setVncSrc] = useState<string>('');
   const [starting, setStarting] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const vncContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const loadStatus = useCallback(() => {
-    setRefreshing(true);
-    void api
-      .getForeverBoxStatus(agentId)
-      .then((res) => setBox(res))
-      .catch(() => setBox(null))
-      .finally(() => setRefreshing(false));
-  }, [agentId]);
+  const handleStatusChange = useCallback(
+    (nextBox: ForeverBoxStatusResponse | null, resolvedUrl: string) => {
+      setBox(nextBox);
+      setVncSrc(resolvedUrl);
+    },
+    [],
+  );
 
-  useEffect(() => {
-    setBox(null);
-    setVncSrc('');
-    loadStatus();
-  }, [agentId, loadStatus]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const rawUrl = box?.state === 'running' ? box.vncUrl : null;
-    if (!rawUrl) {
-      setVncSrc('');
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const resolvePromise = api.transport.resolveVncUrl
-      ? api.transport.resolveVncUrl(rawUrl)
-      : Promise.resolve(api.transport.assetUrl(rawUrl));
-
-    void resolvePromise
-      .then((resolved) => {
-        if (!cancelled) setVncSrc(resolved || '');
-      })
-      .catch(() => {
-        if (!cancelled) setVncSrc(api.transport.assetUrl(rawUrl));
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [box?.state, box?.vncUrl]);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const onFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === vncContainerRef.current));
-    };
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
-  }, []);
+  const handleRefresh = () => {
+    bumpForeverBoxRevision(agentId);
+  };
 
   const handleStart = async () => {
     setStarting(true);
     try {
       const res = await api.ensureForeverBox(agentId);
       setBox(res);
+      bumpForeverBoxRevision(agentId);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to start computer', 'danger');
     } finally {
@@ -498,7 +463,7 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     try {
       await api.handBackForeverBox(agentId);
       pushToast(bi('已交还给 Bot', 'Handed back to Bot', lang), 'success');
-      loadStatus();
+      bumpForeverBoxRevision(agentId);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to hand back computer', 'danger');
     }
@@ -507,20 +472,6 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const handlePopOut = () => {
     if (!vncSrc) return;
     window.open(vncSrc, '_blank', 'noopener,noreferrer');
-  };
-
-  const handleToggleFullscreen = async () => {
-    const el = vncContainerRef.current;
-    if (!el || typeof document === 'undefined') return;
-    try {
-      if (document.fullscreenElement === el) {
-        await document.exitFullscreen?.();
-      } else {
-        await el.requestFullscreen?.();
-      }
-    } catch {
-      // ignore if fullscreen is unsupported
-    }
   };
 
   const isRunning = box?.state === 'running';
@@ -554,102 +505,84 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                     : bi('空闲', 'Idle', lang)}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {isLiveVnc && (
-            <>
-              <button
-                type="button"
-                data-testid="computer-popout-btn"
-                onClick={handlePopOut}
-                title={bi('在新窗口打开', 'Open in new window', lang)}
-                aria-label={bi('在新窗口打开', 'Open in new window', lang)}
-                className="h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium flex items-center gap-1 cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{bi('在新窗口打开', 'Pop out', lang)}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="computer-fullscreen-btn"
-                onClick={() => void handleToggleFullscreen()}
-                title={isFullscreen ? bi('退出全屏', 'Exit fullscreen', lang) : bi('全屏', 'Fullscreen', lang)}
-                aria-label={isFullscreen ? bi('退出全屏', 'Exit fullscreen', lang) : bi('全屏', 'Fullscreen', lang)}
-                className="w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            data-testid="computer-refresh-btn"
-            onClick={loadStatus}
-            className="w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center cursor-pointer"
-            aria-label="Refresh"
-            title={bi('刷新状态', 'Refresh status', lang)}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-          {isRunning ? (
+
+        <button
+          type="button"
+          data-testid="computer-refresh-btn"
+          onClick={handleRefresh}
+          className="w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center cursor-pointer shrink-0"
+          aria-label={bi('刷新状态', 'Refresh status', lang)}
+          title={bi('刷新状态', 'Refresh status', lang)}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <BotScreenPreviewCard
+        agentId={agentId}
+        agentName={agent?.name ?? 'Bot'}
+        onStatusChange={handleStatusChange}
+      />
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button
+          type="button"
+          data-testid="computer-open-modal-btn"
+          onClick={() => openComputerModal(agentId, { initialInteractive: false })}
+          className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Monitor className="w-3.5 h-3.5" />
+          <span>{bi('打开独立云电脑', 'Open Cloud Computer', lang)}</span>
+        </button>
+
+        {isRunning ? (
+          <>
+            <button
+              type="button"
+              data-testid="computer-tab-takeover-btn"
+              onClick={() => openComputerModal(agentId, { initialInteractive: true })}
+              className="h-8 px-3 rounded-full bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] hover:bg-[var(--rok-blue-accent)]/25 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span>{bi('接管控制', 'Take Control', lang)}</span>
+            </button>
+
             <button
               type="button"
               data-testid="computer-handback-btn"
               onClick={() => void handleHandBack()}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold cursor-pointer"
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              {bi('交还控制权', 'Hand back', lang)}
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>{bi('交还给 Bot', 'Hand back to Bot', lang)}</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="computer-open-vnc-btn"
-              disabled={starting}
-              onClick={() => void handleStart()}
-              className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {starting ? bi('启动中…', 'Starting…', lang) : bi('连接桌面', 'Open VNC', lang)}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {isLiveVnc ? (
-        <div
-          ref={vncContainerRef}
-          className="rounded-[14px] overflow-hidden border border-[var(--rok-border)] bg-black aspect-[16/10] min-h-[340px]"
-        >
-          <iframe
-            data-testid="novnc-iframe"
-            title="Bot Computer VNC"
-            src={vncSrc}
-            className="w-full h-full border-0"
-            allow="clipboard-read; clipboard-write"
-          />
-        </div>
-      ) : (
-        <div
-          data-testid="computer-launch-card"
-          className="p-6 rounded-[14px] border border-dashed border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-center space-y-3"
-        >
-          <Monitor className="w-8 h-8 mx-auto text-[var(--rok-text-muted)] opacity-60" />
-          <p className="text-[13px] text-[var(--rok-text-muted)]">
-            {box?.state === 'starting'
-              ? bi('云端桌面正在启动，请稍候或点击刷新…', 'Cloud desktop is starting, please wait or refresh…', lang)
-              : box?.state === 'stopped'
-                ? bi('云端桌面已休眠，点击「连接桌面」立即唤醒并接入实时画面', 'Desktop is stopped. Click "Open VNC" to wake and connect.', lang)
-                : bi('点击「连接桌面」启动或接入 Bot 的实时图形桌面', 'Click "Open VNC" to view and control the Bot computer', lang)}
-          </p>
+          </>
+        ) : (
           <button
             type="button"
-            data-testid="computer-open-vnc-card-btn"
+            data-testid="computer-open-vnc-btn"
             disabled={starting}
             onClick={() => void handleStart()}
-            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
+            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            {starting ? bi('启动中…', 'Starting…', lang) : bi('连接桌面', 'Open VNC', lang)}
+            <Play className="w-3.5 h-3.5" />
+            <span>{starting ? bi('启动中…', 'Starting…', lang) : bi('启动云电脑', 'Start Computer', lang)}</span>
           </button>
-        </div>
-      )}
+        )}
+
+        {isLiveVnc && (
+          <button
+            type="button"
+            data-testid="computer-popout-btn"
+            onClick={handlePopOut}
+            title={bi('在新窗口打开', 'Open in new window', lang)}
+            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{bi('在新窗口打开', 'Open in new window', lang)}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 };
@@ -677,7 +610,10 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   };
 
   return (
-    <div data-testid="detail-canvas-tab" className="space-y-3">
+    <div data-testid="detail-canvas-tab" className="space-y-3 pt-2 border-t border-[var(--rok-border-subtle)]">
+      <div className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
+        {bi('Canvas 画布', 'Canvas', lang)}
+      </div>
       {canvases.length === 0 ? (
         <div className="py-6 text-center text-[13px] text-[var(--rok-text-muted)]">
           {bi('暂无 Canvas 画布', 'No canvases yet', lang)}

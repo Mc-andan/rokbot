@@ -434,6 +434,11 @@ describe('UI components', () => {
       ...bot,
       avatarStyle: 'antenna',
     } as AgentSummary);
+    const boxSpy = vi.spyOn(api, 'getForeverBoxStatus').mockResolvedValue({
+      agentId: 'bot-1',
+      state: 'stopped',
+      vncUrl: null,
+    });
 
     render(<BotDetailPanel />);
 
@@ -445,13 +450,15 @@ describe('UI components', () => {
     expect(screen.getByTestId('detail-tab-routines')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-notifications')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-memory')).toBeInTheDocument();
-    expect(screen.getByTestId('detail-tab-browser')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-computer')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-computer')).toHaveTextContent('电脑');
 
     await userEvent.click(screen.getByTestId('avatar-style-antenna'));
     await waitFor(() => expect(styleSpy).toHaveBeenCalledWith('bot-1', 'antenna'));
 
     modelSpy.mockRestore();
     styleSpy.mockRestore();
+    boxSpy.mockRestore();
   });
 
   it('renders ConnectorsModal with default-enabled CUA card and category filters', async () => {

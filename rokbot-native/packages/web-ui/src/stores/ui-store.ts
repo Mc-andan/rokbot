@@ -53,6 +53,12 @@ export interface LightboxState {
   index: number;
 }
 
+export interface ComputerModalState {
+  agentId: string;
+  initialInteractive?: boolean;
+  windowIndex?: number;
+}
+
 interface UiState {
   route: AppRoute;
   mobileView: MobileView;
@@ -80,6 +86,8 @@ interface UiState {
   pendingJumpEntryId: string | null;
   botColorInChatEnabled: boolean;
   lightbox: LightboxState | null;
+  computerModal: ComputerModalState | null;
+  foreverBoxRevisionByAgent: Record<string, number>;
   toolDrawerEntry: TolerantTranscriptEntry | null;
   toasts: ToastItem[];
 
@@ -104,6 +112,12 @@ interface UiState {
   setBotColorInChatEnabled: (enabled: boolean) => void;
   openLightbox: (images: LightboxImageItem[], index?: number) => void;
   closeLightbox: () => void;
+  openComputerModal: (
+    agentId: string,
+    opts?: { initialInteractive?: boolean; windowIndex?: number },
+  ) => void;
+  closeComputerModal: () => void;
+  bumpForeverBoxRevision: (agentId: string) => void;
   setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
@@ -138,6 +152,8 @@ export const useUiStore = create<UiState>((set) => ({
   pendingJumpEntryId: null,
   botColorInChatEnabled: readStoredBotColorInChat(),
   lightbox: null,
+  computerModal: null,
+  foreverBoxRevisionByAgent: {},
   toolDrawerEntry: null,
   toasts: [],
 
@@ -169,6 +185,24 @@ export const useUiStore = create<UiState>((set) => ({
   },
   openLightbox: (images, index = 0) => set({ lightbox: { images, index } }),
   closeLightbox: () => set({ lightbox: null }),
+  openComputerModal: (agentId, opts) =>
+    set({
+      computerModal: {
+        agentId,
+        ...(opts?.initialInteractive !== undefined
+          ? { initialInteractive: opts.initialInteractive }
+          : {}),
+        ...(opts?.windowIndex !== undefined ? { windowIndex: opts.windowIndex } : {}),
+      },
+    }),
+  closeComputerModal: () => set({ computerModal: null }),
+  bumpForeverBoxRevision: (agentId) =>
+    set((s) => ({
+      foreverBoxRevisionByAgent: {
+        ...s.foreverBoxRevisionByAgent,
+        [agentId]: (s.foreverBoxRevisionByAgent[agentId] ?? 0) + 1,
+      },
+    })),
   setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),
   pushToast: (message, tone = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

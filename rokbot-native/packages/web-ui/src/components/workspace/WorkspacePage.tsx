@@ -11,6 +11,7 @@ import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
+import { CloudComputerModal } from '@/components/computer/CloudComputerModal';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { SettingsModal } from '@/components/settings/SettingsModal';
 import { ConnectorsModal } from './ConnectorsModal';
@@ -341,6 +342,7 @@ export const WorkspacePage: React.FC = () => {
       <SettingsModal />
       <ConnectorsModal />
       <LightboxModal />
+      <CloudComputerModal />
     </div>
   );
 };

@@ -8,8 +8,8 @@ import {
   Copy,
   FileCode2,
   FolderOpen,
-  Globe,
   Loader2,
+  Monitor,
   Palette,
   RotateCcw,
   Trash2,
@@ -37,6 +37,7 @@ import {
 } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
 import {
   BotToolsSubTab,
   CanvasSubTab,
@@ -464,8 +465,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       ? 'files'
       : tab === 'context'
         ? 'memory'
-        : tab === 'computer' || tab === 'canvas'
-          ? 'browser'
+        : tab === 'browser' || tab === 'canvas'
+          ? 'computer'
           : tab;
 
   const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ReactNode }> = [
@@ -476,7 +477,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     { id: 'routines', label: bi('定时任务', 'Routines', lang), icon: <Clock className="w-3.5 h-3.5" /> },
     { id: 'notifications', label: bi('通知', 'Notify', lang), icon: <Bell className="w-3.5 h-3.5" /> },
     { id: 'memory', label: bi('记忆', 'Memory', lang), icon: <Brain className="w-3.5 h-3.5" /> },
-    { id: 'browser', label: bi('浏览器', 'Browser', lang), icon: <Globe className="w-3.5 h-3.5" /> },
+    { id: 'computer', label: bi('电脑', 'Computer', lang), icon: <Monitor className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -539,6 +540,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {normalizedTab === 'detail' && (
           <>
+            {/* Live Bot Screen Preview Card matching rokbot-client-live-vnc.png */}
+            {!agent.isGroup && (
+              <BotScreenPreviewCard agentId={agent.id} agentName={agent.name} compact />
+            )}
+
             {/* Hero — Tap-Avatar-to-Edit with clean Camera badge & loading spinner overlay */}
             <div className="flex flex-col items-center text-center pt-1">
               <button
@@ -852,7 +858,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
         {normalizedTab === 'memory' && <ContextSubTab agentId={agent.id} />}
 
-        {normalizedTab === 'browser' && (
+        {normalizedTab === 'computer' && (
           <div className="space-y-4">
             <ComputerSubTab agentId={agent.id} />
             <CanvasSubTab agentId={agent.id} />

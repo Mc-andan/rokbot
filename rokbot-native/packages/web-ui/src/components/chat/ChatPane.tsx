@@ -59,6 +59,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
+  const openComputerModal = useUiStore((s) => s.openComputerModal);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -125,7 +126,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !e.shiftKey && !e.altKey) {
         const ui = useUiStore.getState();
-        if (ui.settingsOpen || ui.connectorsOpen || ui.searchOpen || ui.newBotOpen || ui.newGroupOpen) {
+        if (
+          ui.settingsOpen ||
+          ui.connectorsOpen ||
+          ui.searchOpen ||
+          ui.newBotOpen ||
+          ui.newGroupOpen ||
+          ui.computerModal
+        ) {
           return;
         }
         e.preventDefault();
@@ -452,6 +460,19 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               <Phone className="w-4 h-4" />
             </button>
 
+            {!agent.isGroup && (
+              <button
+                type="button"
+                data-testid="chat-open-computer-btn"
+                onClick={() => openComputerModal(agent.id, { initialInteractive: false })}
+                title={bi('独立云电脑', 'Cloud Computer', lang)}
+                aria-label={bi('独立云电脑', 'Cloud Computer', lang)}
+                className="rok-circle-btn !w-9 !h-9"
+              >
+                <Monitor className="w-4 h-4" />
+              </button>
+            )}
+
             {chatImages.length >= 2 && (
               <button
                 type="button"
@@ -509,9 +530,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 {!agent.isGroup && (
                   <button
                     type="button"
+                    data-testid="chat-menu-computer-btn"
                     onClick={() => {
                       setMenuOpen(false);
-                      openDetailTab('computer');
+                      openComputerModal(agent.id, { initialInteractive: false });
                     }}
                     className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
                   >
@@ -611,7 +633,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         isGroup={agent.isGroup}
         highlightQuery={findOpen ? findQuery.trim() : ''}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
-        onOpenDetailTab={openDetailTab}
+        onOpenDetailTab={(tab) => {
+          if (tab === 'computer') {
+            openComputerModal(agent.id, { initialInteractive: true });
+          } else {
+            openDetailTab(tab);
+          }
+        }}
       />
 
       {/* Composer */}

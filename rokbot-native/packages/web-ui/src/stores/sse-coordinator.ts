@@ -195,6 +195,13 @@ export function startRealtimeSync(): Unsub {
           });
           break;
         }
+        case 'forever-box': {
+          const agentId = env.payload?.agentId;
+          if (typeof agentId === 'string' && agentId) {
+            useUiStore.getState().bumpForeverBoxRevision(agentId);
+          }
+          break;
+        }
         default:
           break;
       }

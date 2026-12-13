@@ -905,8 +905,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const openLightbox = useUiStore((s) => s.openLightbox);
-  const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
-  const setMobileView = useUiStore((s) => s.setMobileView);
+  const openComputerModal = useUiStore((s) => s.openComputerModal);
   const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
   const pushToast = useUiStore((s) => s.pushToast);
 
@@ -1089,8 +1088,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
       if (onOpenDetailTab) {
         onOpenDetailTab('computer');
       } else {
-        setRightPanelTab('computer');
-        setMobileView('detail');
+        openComputerModal(agentId, { initialInteractive: true });
       }
     };
     return (

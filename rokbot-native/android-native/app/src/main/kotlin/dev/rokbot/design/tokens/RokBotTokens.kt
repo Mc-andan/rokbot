@@ -216,7 +216,7 @@ object RokBotRadius {
 object RokBotSize {
     val circleButton: Dp = 40.dp
     val rowMin: Dp = 52.dp
-    val listAvatar: Dp = 48.dp
+    val listAvatar: Dp = 56.dp
     val detailAvatar: Dp = 96.dp
     val statusDot: Dp = 12.dp
     val statusDotRing: Dp = 2.dp

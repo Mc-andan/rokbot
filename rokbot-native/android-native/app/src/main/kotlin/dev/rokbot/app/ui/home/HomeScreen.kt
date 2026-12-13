@@ -432,8 +432,8 @@ fun HomeScreen(
                         onSwitchAccount = { showAccountSwitcherSheet = true }
                     )
 
-                    // Unread / Attention filter pills (appears unobtrusively when unreads/attention/notifications exist or filter active)
-                    AnimatedVisibility(visible = unreadCount > 0 || pendingCount > 0 || isFiltered || state.unreadNotificationCount > 0) {
+                    // Unread / Attention filter pills (auto-hidden when activeFilter == "all" and unreadNotificationCount == 0)
+                    AnimatedVisibility(visible = isFiltered || state.unreadNotificationCount > 0) {
                         UnreadFilterBar(
                             activeFilter = state.unreadFilter,
                             unreadCount = unreadCount,
@@ -732,12 +732,13 @@ fun HomeScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(innerPadding.calculateBottomPadding() + 90.dp)
+                        .height(innerPadding.calculateBottomPadding() + 96.dp)
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    colors.bgPaper.copy(alpha = 0.88f),
+                                    colors.bgPaper.copy(alpha = 0.72f),
+                                    colors.bgPaper.copy(alpha = 0.96f),
                                     colors.bgPaper
                                 )
                             )
@@ -749,8 +750,8 @@ fun HomeScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(
-                            start = 16.dp,
-                            end = 16.dp,
+                            start = 18.dp,
+                            end = 18.dp,
                             bottom = innerPadding.calculateBottomPadding() + 14.dp
                         ),
                     onConnectorsClick = onOpenConnectors,
@@ -1267,7 +1268,7 @@ private fun HomeTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // User Avatar with crisp 1dp outer border ring + optional update dot + Account accessibility label
@@ -1320,48 +1321,7 @@ private fun HomeTopBar(
             }
         }
 
-        Spacer(Modifier.width(8.dp))
-
-        // Subtle connection / host status pill inside a single weight(1f) slot so Bell and + sit flush at the right margin
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Surface(
-                onClick = onAvatarLongClick,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgCard,
-                border = BorderStroke(RokBotSize.border, colors.border)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val dotColor = when (state.connectionState) {
-                        StreamConnectionState.CONNECTED -> colors.success
-                        StreamConnectionState.CONNECTING, StreamConnectionState.RECONNECTING -> colors.warning
-                        else -> colors.textMuted
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = state.routeLabel?.uppercase() ?: "RokBot",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.weight(1f))
 
         if (failedSendsCount > 0) {
             CircleIconButton(
@@ -1951,8 +1911,8 @@ private fun HomeAgentRow(
                     },
                     onLongClick = onLongPress
                 )
-                .defaultMinSize(minHeight = 76.dp)
-                .padding(horizontal = 20.dp, vertical = 11.dp),
+                .defaultMinSize(minHeight = 78.dp)
+                .padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AgentAvatar(
@@ -2039,7 +1999,7 @@ private fun HomeAgentRow(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(colors.blueAccent)
                         )
@@ -2340,7 +2300,7 @@ private fun HomeFloatingBottomBar(
                 }
             }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Surface(
             onClick = onSearchClick,
             shape = RoundedCornerShape(RokBotRadius.pill),

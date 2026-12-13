@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -326,10 +327,12 @@ fun MessageLongPressOverlay(
                             )
                         }
                     }
+                    val bubbleScrollState = rememberScrollState()
                     Box(
                         Modifier
                             .layoutId("bubble")
-                            .clipToBounds()
+                            .clip(RoundedCornerShape(18.dp))
+                            .heightIn(max = 360.dp)
                             .graphicsLayer {
                                 scaleX = liftScale
                                 scaleY = liftScale
@@ -340,7 +343,29 @@ fun MessageLongPressOverlay(
                                 indication = null
                             ) { /* swallow taps on lifted preview */ }
                     ) {
-                        preview()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(bubbleScrollState)
+                        ) {
+                            preview()
+                        }
+                        if (bubbleScrollState.maxValue > 0 && bubbleScrollState.value < bubbleScrollState.maxValue) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(28.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                scrimColor.copy(alpha = 0.65f)
+                                            )
+                                        )
+                                    )
+                            )
+                        }
                     }
                     Box(
                         Modifier
@@ -377,6 +402,7 @@ fun MessageLongPressOverlay(
                 val cardP = measurables.first { it.layoutId == "card" }.measure(cardConstraints)
 
                 val bubbleW = localBounds.width.toInt().coerceIn(1, width)
+                val maxBubbleClampPx = with(density) { 360.dp.roundToPx() }
                 val availableForBubble = (height - safeTopPx - safeBottomPx - emojiP.height - cardP.height - gapPx * 2)
                     .coerceAtLeast(with(density) { 68.dp.roundToPx() })
                 val bubbleP = measurables.first { it.layoutId == "bubble" }.measure(
@@ -384,7 +410,7 @@ fun MessageLongPressOverlay(
                         minWidth = bubbleW,
                         maxWidth = bubbleW,
                         minHeight = 0,
-                        maxHeight = minOf(localBounds.height.toInt().coerceAtLeast(1), availableForBubble)
+                        maxHeight = minOf(localBounds.height.toInt().coerceAtLeast(1), availableForBubble, maxBubbleClampPx)
                     )
                 )
 

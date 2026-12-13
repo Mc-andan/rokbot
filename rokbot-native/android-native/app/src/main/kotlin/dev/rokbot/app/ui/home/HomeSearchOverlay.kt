@@ -1075,8 +1075,8 @@ private fun SearchAgentResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .defaultMinSize(minHeight = 76.dp)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .defaultMinSize(minHeight = 78.dp)
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AgentAvatar(
@@ -1179,8 +1179,8 @@ private fun SearchMessageResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .defaultMinSize(minHeight = 76.dp)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .defaultMinSize(minHeight = 78.dp)
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (agent != null) {
@@ -1279,8 +1279,8 @@ private fun SearchFileResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .defaultMinSize(minHeight = 76.dp)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .defaultMinSize(minHeight = 78.dp)
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HomeRowTile(icon = icon)
@@ -1354,8 +1354,8 @@ private fun SearchRoutineResultRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .defaultMinSize(minHeight = 76.dp)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .defaultMinSize(minHeight = 78.dp)
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HomeRowTile(icon = Icons.Rounded.Schedule)

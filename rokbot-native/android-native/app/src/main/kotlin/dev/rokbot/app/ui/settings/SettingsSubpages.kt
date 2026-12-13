@@ -128,7 +128,8 @@ private fun SubpageScaffold(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = RokBotPalette
-    Scaffold(containerColor = colors.bgPaper) { innerPadding ->
+    val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
+    Scaffold(containerColor = pageBg) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

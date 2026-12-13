@@ -160,7 +160,28 @@ fun WelcomeScreen(
             .background(canvasBg)
             .clipToBounds()
     ) {
-        // Layer 1: Multi-scale drifting RokBot mascot tiles framing outer perimeter
+        // Layer 1 (behind tiles): Subtle center breathing ambient halo without opaque dark stops so tile corners never clip
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(320.dp)
+                .graphicsLayer {
+                    scaleX = haloPulse.value
+                    scaleY = haloPulse.value
+                }
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.14f else 0.10f),
+                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.04f else 0.03f),
+                            Color.Transparent
+                        )
+                    ),
+                    CircleShape
+                )
+        )
+
+        // Layer 2: Multi-scale drifting RokBot mascot tiles framing outer perimeter
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val widthPx = with(density) { maxWidth.toPx() }
             val heightPx = with(density) { maxHeight.toPx() }
@@ -190,27 +211,6 @@ fun WelcomeScreen(
                 )
             }
         }
-
-        // Layer 2: Subtle center breathing ambient halo so typography reads effortlessly
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(320.dp)
-                .graphicsLayer {
-                    scaleX = haloPulse.value
-                    scaleY = haloPulse.value
-                }
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.14f else 0.10f),
-                            canvasBg.copy(alpha = 0.90f),
-                            Color.Transparent
-                        )
-                    ),
-                    CircleShape
-                )
-        )
 
         // Layer 3: Foreground UI (top-right utility pills, dead-center editorial brand, bottom CTA + footer)
         Column(

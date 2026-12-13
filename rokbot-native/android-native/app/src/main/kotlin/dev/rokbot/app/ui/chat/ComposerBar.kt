@@ -5,8 +5,10 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.MediaStore
@@ -26,6 +28,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -52,8 +55,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -131,14 +136,23 @@ data class ComposerAttachmentItem(
     val committedPath: String? = null,
     val error: String? = null
 ) {
-    val isImageOrVideo: Boolean
+    val isVideo: Boolean
         get() {
             val mime = mimeType?.lowercase(Locale.US).orEmpty()
-            if (mime.startsWith("image/") || mime.startsWith("video/")) return true
+            if (mime.startsWith("video/")) return true
+            val lower = name.lowercase(Locale.US)
+            return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") ||
+                lower.endsWith(".mkv") || lower.endsWith(".avi") || lower.endsWith(".m4v")
+        }
+
+    val isImageOrVideo: Boolean
+        get() {
+            if (isVideo) return true
+            val mime = mimeType?.lowercase(Locale.US).orEmpty()
+            if (mime.startsWith("image/")) return true
             val lower = name.lowercase(Locale.US)
             return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
-                lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm")
+                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic")
         }
 }
 
@@ -1565,9 +1579,17 @@ private fun StagedAttachmentCard(
     onPreview: () -> Unit
 ) {
     val colors = RokBotPalette
+    val context = LocalContext.current
     val hasError = !att.error.isNullOrBlank()
 
     if (att.isImageOrVideo) {
+        val videoThumb by produceState<ImageBitmap?>(initialValue = null, key1 = att.localUri, key2 = att.isVideo) {
+            value = if (att.isVideo && att.localUri.isNotBlank()) {
+                extractLocalVideoThumbnail(context, att.localUri)
+            } else {
+                null
+            }
+        }
         Box(
             modifier = Modifier
                 .size(64.dp)
@@ -1575,12 +1597,50 @@ private fun StagedAttachmentCard(
                 .background(colors.bgSurface2)
                 .clickable { if (hasError) onRetry() else onPreview() }
         ) {
-            AsyncImage(
-                model = att.localUri,
-                contentDescription = att.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (att.isVideo) {
+                val thumb = videoThumb
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = att.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Videocam,
+                            contentDescription = att.name,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                if (!hasError && att.committedPath != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            } else {
+                AsyncImage(
+                    model = att.localUri,
+                    contentDescription = att.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             if (hasError) {
                 Box(
                     modifier = Modifier
@@ -2218,4 +2278,42 @@ private fun wrapWavHeader(pcmData: ByteArray, sampleRate: Int): ByteArray {
         putInt(pcmData.size)
     }.array()
     return header + pcmData
+}
+
+/**
+ * Extracts a crisp first-frame thumbnail for a queued local video `content://` or file path
+ * so pre-send composer attachments never render as blank gray tiles.
+ */
+private suspend fun extractLocalVideoThumbnail(
+    context: Context,
+    rawUri: String
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (rawUri.startsWith("content://", ignoreCase = true) || rawUri.startsWith("file://", ignoreCase = true)) {
+                retriever.setDataSource(context, Uri.parse(rawUri))
+            } else {
+                retriever.setDataSource(rawUri)
+            }
+            val raw = retriever.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+                ?: return@runCatching null
+            val maxDim = maxOf(raw.width, raw.height)
+            val scaled = if (maxDim > 256 && raw.width > 0 && raw.height > 0) {
+                val ratio = 256f / maxDim.toFloat()
+                val w = (raw.width * ratio).toInt().coerceAtLeast(1)
+                val h = (raw.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(raw, w, h, true).also {
+                    if (it !== raw) raw.recycle()
+                }
+            } else {
+                raw
+            }
+            scaled.asImageBitmap()
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
 }

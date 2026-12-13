@@ -47,6 +47,27 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
+ * Collapses identical consecutive turns (notably duplicate assistant greetings) while
+ * preserving chronological order of distinct turns.
+ */
+internal fun dedupeConsecutiveVoiceTurns(turns: List<VoiceCallTurn>): List<VoiceCallTurn> {
+    if (turns.size <= 1) return turns
+    val out = ArrayList<VoiceCallTurn>(turns.size)
+    for (turn in turns) {
+        val normSpeaker = if (turn.speaker.equals("user", ignoreCase = true)) "user" else "assistant"
+        val normText = turn.text.trim()
+        val prev = out.lastOrNull()
+        val prevSpeaker = prev?.let { if (it.speaker.equals("user", ignoreCase = true)) "user" else "assistant" }
+        val prevText = prev?.text?.trim()
+        if (prev != null && prevSpeaker == normSpeaker && prevText == normText && normText.isNotEmpty()) {
+            continue
+        }
+        out.add(turn)
+    }
+    return out
+}
+
+/**
  * In-transcript summary card for a completed voice call (`NormalizedChatItem.VoiceCallReceipt`).
  * Tapping opens [VoiceCallTranscriptSheet] with per-turn playable audio replay.
  */
@@ -61,10 +82,11 @@ fun VoiceCallReceiptCard(
     val botTint = LocalBotTint.current
     val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
 
+    val uniqueTurns = remember(item.turns) { dedupeConsecutiveVoiceTurns(item.turns) }
     val durationText = formatVoiceCallDuration(item.durationMs, isZh)
-    val previewLine = remember(item.summary, item.turns) {
+    val previewLine = remember(item.summary, uniqueTurns) {
         item.summary?.takeIf { it.isNotBlank() }
-            ?: item.turns.firstOrNull { it.text.isNotBlank() }?.text
+            ?: uniqueTurns.firstOrNull { it.text.isNotBlank() }?.text
             ?: ""
     }
 
@@ -116,13 +138,13 @@ fun VoiceCallReceiptCard(
                         maxLines = 1
                     )
                 }
-                if (item.turns.isNotEmpty()) {
+                if (uniqueTurns.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         color = colors.bgSurface2
                     ) {
                         Text(
-                            text = tr("${item.turns.size} 条对话", "${item.turns.size} turns"),
+                            text = tr("${uniqueTurns.size} 条对话", "${uniqueTurns.size} turns"),
                             color = colors.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
@@ -178,6 +200,8 @@ fun VoiceCallTranscriptSheet(
     val botTint = LocalBotTint.current
     val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
 
+    val activeTurns = remember(receipt.turns) { dedupeConsecutiveVoiceTurns(receipt.turns) }
+
     var activeTurnIdx by remember { mutableIntStateOf(-1) }
     var activeState by remember { mutableStateOf(TurnReplayState.IDLE) }
     var errorTurnIdx by remember { mutableIntStateOf(-1) }
@@ -201,12 +225,12 @@ fun VoiceCallTranscriptSheet(
     }
 
     fun playTurn(idx: Int, sequential: Boolean) {
-        val turn = receipt.turns.getOrNull(idx) ?: run {
+        val turn = activeTurns.getOrNull(idx) ?: run {
             stopPlayback(resetFullCall = true)
             return
         }
         if (turn.text.isBlank()) {
-            if (sequential && idx + 1 < receipt.turns.size) {
+            if (sequential && idx + 1 < activeTurns.size) {
                 playTurn(idx + 1, sequential = true)
             } else {
                 stopPlayback(resetFullCall = true)
@@ -296,7 +320,7 @@ fun VoiceCallTranscriptSheet(
                     runCatching { file.delete() }
                     if (playerRef.value === finished) playerRef.value = null
                     if (requestSeqRef.intValue != seq) return@setOnCompletionListener
-                    if (playingFullCall && idx + 1 < receipt.turns.size) {
+                    if (playingFullCall && idx + 1 < activeTurns.size) {
                         playTurn(idx + 1, sequential = true)
                     } else {
                         activeTurnIdx = -1
@@ -334,7 +358,7 @@ fun VoiceCallTranscriptSheet(
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
-                if (playingFullCall && idx + 1 < receipt.turns.size) {
+                if (playingFullCall && idx + 1 < activeTurns.size) {
                     // Skip unavailable turn in full-call mode and advance to the next turn
                     delay(350L)
                     if (requestSeqRef.intValue == seq && playingFullCall) {
@@ -387,8 +411,8 @@ fun VoiceCallTranscriptSheet(
                         if (receipt.startedAtMs > 0L) {
                             add(TimeFormatter.formatSeparatorTimestamp(receipt.startedAtMs, isZh))
                         }
-                        if (receipt.turns.isNotEmpty()) {
-                            add(if (isZh) "${receipt.turns.size} 条对话" else "${receipt.turns.size} turns")
+                        if (activeTurns.isNotEmpty()) {
+                            add(if (isZh) "${activeTurns.size} 条对话" else "${activeTurns.size} turns")
                         }
                     }.joinToString(" · ")
                     Text(
@@ -398,7 +422,7 @@ fun VoiceCallTranscriptSheet(
                     )
                 }
 
-                if (receipt.turns.isNotEmpty()) {
+                if (activeTurns.isNotEmpty()) {
                     Surface(
                         onClick = {
                             haptics.tick()
@@ -455,7 +479,7 @@ fun VoiceCallTranscriptSheet(
 
             HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
 
-            if (receipt.turns.isEmpty()) {
+            if (activeTurns.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -477,7 +501,7 @@ fun VoiceCallTranscriptSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(
-                        items = receipt.turns,
+                        items = activeTurns,
                         key = { idx, t -> t.id.ifBlank { "turn_$idx" } }
                     ) { idx, turn ->
                         val state = when {

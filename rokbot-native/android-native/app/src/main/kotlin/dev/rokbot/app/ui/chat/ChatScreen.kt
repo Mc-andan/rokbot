@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -226,6 +227,7 @@ fun ChatScreen(
     var activeGroupMemberTarget by remember { mutableStateOf<Pair<AgentSummary?, String>?>(null) }
 
     var fullscreenImageSource by remember { mutableStateOf<String?>(null) }
+    var forwardingImageItem by remember { mutableStateOf<MediaLightboxItem?>(null) }
     var showVoiceCall by remember { mutableStateOf(false) }
     var voiceTurnSender by remember(agentId) { mutableStateOf<((String) -> Boolean)?>(null) }
     var showTaskProgressPopover by remember { mutableStateOf(false) }
@@ -1028,7 +1030,25 @@ fun ChatScreen(
     }
 
     BotTintScope(agent = agent, enabled = homeState.botColorInChat) {
-        CompositionLocalProvider(LocalChatFindHighlights provides findHighlights) {
+        CompositionLocalProvider(
+            LocalChatFindHighlights provides findHighlights,
+            LocalLightboxActionBridge provides LightboxActionBridge(
+                onSendMessageAboutImage = { item, msg ->
+                    val label = item.caption?.takeIf { it.isNotBlank() } ?: item.name
+                    val prompt = if (label.isNotBlank()) {
+                        trZh(isZh, "关于「$label」：$msg", "Regarding \"$label\": $msg")
+                    } else {
+                        msg
+                    }
+                    sendTextAndAttachments(prompt, emptyList(), null)
+                },
+                onStartVoiceCall = { showVoiceCall = true },
+                onForwardImage = { item ->
+                    fullscreenImageSource = null
+                    forwardingImageItem = item
+                }
+            )
+        ) {
             val botTint = LocalBotTint.current
 
             Scaffold(
@@ -1041,7 +1061,13 @@ fun ChatScreen(
                         .fillMaxSize()
                         .statusBarsPadding()
                 ) {
-                    // Top bar (Multi-Select, Inline FindBar, or Frosted Floating ChatTopBar)
+                    val isTopBarFloating = !isMultiSelect
+                    val floatingTopInset = (if (isTopBarFloating) 64.dp else 0.dp) +
+                        (if (!isMultiSelect && showFindBar) 56.dp else 0.dp) +
+                        (if (isRunning) 4.dp else 0.dp) +
+                        (if (showVoiceCall) 86.dp else 0.dp) +
+                        (if (ttsState != null) 42.dp else 0.dp)
+
                     if (isMultiSelect) {
                         MultiSelectTopBar(
                             selectedCount = selectedIds.size,
@@ -1067,127 +1093,9 @@ fun ChatScreen(
                                 }
                             }
                         )
-                    } else {
-                        ChatTopBar(
-                            agent = agent,
-                            allAgents = homeState.agents,
-                            gatewayUrl = gatewayUrl,
-                            otherUnreadCount = otherUnreadCount,
-                            isRunning = isRunning,
-                            taskCapsuleEnabled = taskCapsuleEnabled,
-                            showTaskPopover = showTaskProgressPopover,
-                            onToggleTaskPopover = {
-                                RokBotHaptics.tick(hostView)
-                                showTaskProgressPopover = !showTaskProgressPopover
-                            },
-                            onBack = onBack,
-                            onOpenDetail = { onOpenBotDetail(agentId) },
-                            showMoreMenu = showMoreMenu,
-                            onToggleMoreMenu = { showMoreMenu = it },
-                            onOpenVoiceCall = {
-                                showMoreMenu = false
-                                RokBotHaptics.tick(hostView)
-                                showVoiceCall = true
-                            },
-                            onSearchInChat = {
-                                showMoreMenu = false
-                                showFindBar = true
-                            },
-                            onOpenComputer = {
-                                showMoreMenu = false
-                                NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
-                            },
-                            onOpenContext = {
-                                showMoreMenu = false
-                                NativeActivityLauncher.launchBotContext(context, agentId, agent.name)
-                            },
-                            onOpenTaskProgress = {
-                                showMoreMenu = false
-                                NativeActivityLauncher.launchTaskProgress(context, agentId, agent.name)
-                            },
-                            onManageGroupMembers = {
-                                showMoreMenu = false
-                                onOpenBotDetail(agentId)
-                            },
-                            onEnterDeleteMode = {
-                                showMoreMenu = false
-                                isMultiSelect = true
-                                selectedIds.clear()
-                            },
-                            onStartFresh = {
-                                showMoreMenu = false
-                                showStartFreshConfirm = true
-                            },
-                            onToggleNotify = {
-                                showMoreMenu = false
-                                val next = !agent.notifyOnUpdatesEnabled
-                                scope.launch {
-                                    runCatching { repository.setAgentNotify(agentId, next) }
-                                        .onSuccess {
-                                            RokBotHaptics.tick(hostView)
-                                            Toast.makeText(
-                                                context,
-                                                if (next) trZh(isZh, "已开启通知", "Notifications on") else trZh(isZh, "已静音通知", "Notifications muted"),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                        .onFailure { err ->
-                                            Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            }
-                        )
-
-                        AnimatedVisibility(visible = showFindBar) {
-                            ChatFindBar(
-                                query = findQuery,
-                                onQueryChange = ::onFindQueryChanged,
-                                currentIndex = findCurrentIdx,
-                                totalMatches = findMatches.size,
-                                isSearchingOlder = findIsSearchingOlder,
-                                onStepPrevious = { stepFindMatch(+1) },
-                                onStepNext = { stepFindMatch(-1) },
-                                onClose = {
-                                    showFindBar = false
-                                    findQuery = ""
-                                    findRemoteHits = emptyList()
-                                    findJob?.cancel()
-                                    keyboardController?.hide()
-                                }
-                            )
-                        }
                     }
 
-                    if (isRunning) {
-                        LinearProgressIndicator(
-                            color = if (botTint.enabled) botTint.strong else colors.blueAccent,
-                            trackColor = colors.border,
-                            modifier = Modifier.fillMaxWidth().height(2.dp)
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showVoiceCall) {
-                        VoiceCallOverlay(
-                            agent = agent,
-                            allAgents = homeState.agents,
-                            gatewayUrl = gatewayUrl,
-                            repository = repository,
-                            onDismiss = { showVoiceCall = false },
-                            onRegisterVoiceTurnSender = { sender -> voiceTurnSender = sender }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = ttsState != null) {
-                        TtsSpeakingPill(
-                            loading = ttsState == "loading",
-                            onStop = {
-                                RokBotHaptics.tick(hostView)
-                                stopTts()
-                            }
-                        )
-                    }
-
-                    // Transcript area
+                    // Transcript area (with floating frosted header + top scroll fade)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1226,7 +1134,7 @@ fun ChatScreen(
                                 contentPadding = PaddingValues(
                                     start = 14.dp,
                                     end = 14.dp,
-                                    top = 12.dp,
+                                    top = floatingTopInset + 10.dp,
                                     bottom = if (isMultiSelect) 78.dp else 12.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1487,8 +1395,153 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 6.dp, start = 36.dp, end = 14.dp)
+                                    .padding(top = 64.dp, start = 36.dp, end = 14.dp)
                             )
+                        }
+
+                        // Subtle top scroll edge fade + floating frosted ChatTopBar + overlays
+                        if (isTopBarFloating) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(74.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                colors.bgPaper,
+                                                colors.bgPaper.copy(alpha = 0.86f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                        ) {
+                            if (isTopBarFloating) {
+                                ChatTopBar(
+                                    agent = agent,
+                                    allAgents = homeState.agents,
+                                    gatewayUrl = gatewayUrl,
+                                    otherUnreadCount = otherUnreadCount,
+                                    isRunning = isRunning,
+                                    taskCapsuleEnabled = taskCapsuleEnabled,
+                                    showTaskPopover = showTaskProgressPopover,
+                                    onToggleTaskPopover = {
+                                        RokBotHaptics.tick(hostView)
+                                        showTaskProgressPopover = !showTaskProgressPopover
+                                    },
+                                    onBack = onBack,
+                                    onOpenDetail = { onOpenBotDetail(agentId) },
+                                    showMoreMenu = showMoreMenu,
+                                    onToggleMoreMenu = { showMoreMenu = it },
+                                    onOpenVoiceCall = {
+                                        showMoreMenu = false
+                                        RokBotHaptics.tick(hostView)
+                                        showVoiceCall = true
+                                    },
+                                    onSearchInChat = {
+                                        showMoreMenu = false
+                                        showFindBar = true
+                                    },
+                                    onOpenComputer = {
+                                        showMoreMenu = false
+                                        NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
+                                    },
+                                    onOpenContext = {
+                                        showMoreMenu = false
+                                        NativeActivityLauncher.launchBotContext(context, agentId, agent.name)
+                                    },
+                                    onOpenTaskProgress = {
+                                        showMoreMenu = false
+                                        NativeActivityLauncher.launchTaskProgress(context, agentId, agent.name)
+                                    },
+                                    onManageGroupMembers = {
+                                        showMoreMenu = false
+                                        onOpenBotDetail(agentId)
+                                    },
+                                    onEnterDeleteMode = {
+                                        showMoreMenu = false
+                                        isMultiSelect = true
+                                        selectedIds.clear()
+                                    },
+                                    onStartFresh = {
+                                        showMoreMenu = false
+                                        showStartFreshConfirm = true
+                                    },
+                                    onToggleNotify = {
+                                        showMoreMenu = false
+                                        val next = !agent.notifyOnUpdatesEnabled
+                                        scope.launch {
+                                            runCatching { repository.setAgentNotify(agentId, next) }
+                                                .onSuccess {
+                                                    RokBotHaptics.tick(hostView)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (next) trZh(isZh, "已开启通知", "Notifications on") else trZh(isZh, "已静音通知", "Notifications muted"),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                                .onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
+                                                }
+                                        }
+                                    }
+                                )
+
+                                AnimatedVisibility(visible = showFindBar) {
+                                    ChatFindBar(
+                                        query = findQuery,
+                                        onQueryChange = ::onFindQueryChanged,
+                                        currentIndex = findCurrentIdx,
+                                        totalMatches = findMatches.size,
+                                        isSearchingOlder = findIsSearchingOlder,
+                                        onStepPrevious = { stepFindMatch(+1) },
+                                        onStepNext = { stepFindMatch(-1) },
+                                        onClose = {
+                                            showFindBar = false
+                                            findQuery = ""
+                                            findRemoteHits = emptyList()
+                                            findJob?.cancel()
+                                            keyboardController?.hide()
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (isRunning) {
+                                LinearProgressIndicator(
+                                    color = if (botTint.enabled) botTint.strong else colors.blueAccent,
+                                    trackColor = colors.border,
+                                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showVoiceCall) {
+                                VoiceCallOverlay(
+                                    agent = agent,
+                                    allAgents = homeState.agents,
+                                    gatewayUrl = gatewayUrl,
+                                    repository = repository,
+                                    onDismiss = { showVoiceCall = false },
+                                    onRegisterVoiceTurnSender = { sender -> voiceTurnSender = sender }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = ttsState != null) {
+                                TtsSpeakingPill(
+                                    loading = ttsState == "loading",
+                                    onStop = {
+                                        RokBotHaptics.tick(hostView)
+                                        stopTts()
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -2101,10 +2154,89 @@ fun ChatScreen(
             }
 
             fullscreenImageSource?.let { src ->
-                FullscreenZoomImageDialog(
-                    imageSource = src,
+                val resolvedName = src.substringAfterLast('/').substringBefore('?')
+                    .takeIf { it.isNotBlank() && !src.startsWith("data:", ignoreCase = true) }
+                    ?: "image.png"
+                MediaLightboxDialog(
+                    images = listOf(MediaLightboxItem(source = src, name = resolvedName)),
+                    initialIndex = 0,
                     onDismiss = { fullscreenImageSource = null }
                 )
+            }
+
+            forwardingImageItem?.let { item ->
+                ModalBottomSheet(
+                    onDismissRequest = { forwardingImageItem = null },
+                    containerColor = colors.bgHeader,
+                    shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = tr("转发到 Bot", "Forward to Bot"),
+                            color = colors.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        )
+                        val candidates = homeState.agents.filter { !it.isHiddenFromSidebar }
+                        InsetGroup {
+                            candidates.take(12).forEachIndexed { idx, targetBot ->
+                                if (idx > 0) InsetDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val label = item.caption?.takeIf { it.isNotBlank() } ?: item.name
+                                            val forwardPrompt = trZh(
+                                                isZh,
+                                                "转发图片「$label」：${item.source}",
+                                                "Forwarded image \"$label\": ${item.source}"
+                                            )
+                                            forwardingImageItem = null
+                                            scope.launch {
+                                                runCatching { repository.sendMessage(targetBot.id, forwardPrompt, emptyList()) }
+                                                    .onSuccess {
+                                                        Toast.makeText(
+                                                            context,
+                                                            trZh(isZh, "已转发给 ${targetBot.name}", "Forwarded to ${targetBot.name}"),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                    .onFailure {
+                                                        Toast.makeText(context, trZh(isZh, "转发失败", "Forward failed"), Toast.LENGTH_SHORT).show()
+                                                    }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AgentAvatar(
+                                        agent = targetBot,
+                                        allAgents = homeState.agents,
+                                        gatewayUrl = gatewayUrl,
+                                        size = 36.dp
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = targetBot.name.ifBlank { targetBot.id },
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                    }
+                }
             }
         }
     }
@@ -2162,15 +2294,15 @@ private fun ChatTopBar(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left floating Back pill with optional black unread counter badge (matching ref-05 & ref-07!)
+        // Left floating frosted Back pill with optional black unread counter badge (matching ref-05 & ref-07!)
         if (otherUnreadCount > 0) {
             Surface(
                 onClick = onBack,
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgCard.copy(alpha = 0.96f),
-                border = BorderStroke(RokBotSize.border, colors.border),
+                color = colors.bgGlass,
+                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
-                modifier = Modifier.height(42.dp)
+                modifier = Modifier.height(40.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(start = 10.dp, end = 9.dp),
@@ -2201,11 +2333,23 @@ private fun ChatTopBar(
                 }
             }
         } else {
-            CircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = tr("返回", "Back"),
-                onClick = onBack
-            )
+            Surface(
+                onClick = onBack,
+                shape = CircleShape,
+                color = colors.bgGlass,
+                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = tr("返回", "Back"),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.width(8.dp))
@@ -2218,8 +2362,8 @@ private fun ChatTopBar(
             Surface(
                 onClick = onOpenDetail,
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgCard.copy(alpha = 0.96f),
-                border = BorderStroke(RokBotSize.border, colors.border),
+                color = colors.bgGlass,
+                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
                 modifier = Modifier.weight(1f, fill = false)
             ) {
@@ -2383,25 +2527,49 @@ private fun ChatTopBar(
 
         Spacer(Modifier.width(6.dp))
 
-        // Right controls: dedicated Voice Call handset button in 1:1 chats (ref-05) + overflow `...`
+        // Right controls: frosted 40dp Voice Call handset button in 1:1 chats + frosted 40dp overflow `...`
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (!agent.isGroup && !showTaskCapsule) {
-                CircleIconButton(
-                    icon = Icons.Rounded.Call,
-                    contentDescription = tr("语音通话", "Voice call"),
-                    onClick = onOpenVoiceCall
-                )
+                Surface(
+                    onClick = onOpenVoiceCall,
+                    shape = CircleShape,
+                    color = colors.bgGlass,
+                    border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Call,
+                            contentDescription = tr("语音通话", "Voice call"),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
             }
 
             Box {
-                CircleIconButton(
-                    icon = Icons.Rounded.MoreHoriz,
-                    contentDescription = tr("更多", "More"),
-                    onClick = { onToggleMoreMenu(true) }
-                )
+                Surface(
+                    onClick = { onToggleMoreMenu(true) },
+                    shape = CircleShape,
+                    color = colors.bgGlass,
+                    border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = tr("更多", "More"),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 DropdownMenu(
                     expanded = showMoreMenu,
                     onDismissRequest = { onToggleMoreMenu(false) },

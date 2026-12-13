@@ -1,6 +1,7 @@
 package dev.rokbot.app.ui.detail
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -164,90 +167,23 @@ fun BotDetailScreen(
         launch { skills = runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(emptyList()) }
     }
 
-    Scaffold(containerColor = colors.bgPaper) { innerPadding ->
-        Column(
+    val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
+
+    Scaffold(containerColor = pageBg) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
         ) {
-            // Top bar: [ < Back | ... More ]
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
             ) {
-                CircleIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = tr("返回", "Back"),
-                    onClick = onBack
-                )
-                Spacer(Modifier.weight(1f))
-                Box {
-                    CircleIconButton(
-                        icon = Icons.Rounded.MoreHoriz,
-                        contentDescription = tr("更多", "More"),
-                        onClick = { showMoreMenu = true }
-                    )
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                        containerColor = colors.bgCard
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(tr("编辑资料", "Edit profile")) },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                            onClick = {
-                                showMoreMenu = false
-                                showEditSheet = true
-                            }
-                        )
-                        if (!agent.isGroup) {
-                            DropdownMenuItem(
-                                text = { Text(tr("复制 Bot", "Duplicate")) },
-                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                                enabled = !duplicating,
-                                onClick = {
-                                    showMoreMenu = false
-                                    duplicating = true
-                                    scope.launch {
-                                        runCatching { repository.api.duplicateAgent(agentId) }
-                                            .onSuccess { dup ->
-                                                runCatching { repository.refreshHomeFromHost() }
-                                                ok(
-                                                    "已复制为「${dup.name.ifBlank { dup.id }}」",
-                                                    "Duplicated as \"${dup.name.ifBlank { dup.id }}\""
-                                                )
-                                                if (dup.id.isNotBlank()) onOpenChat(dup.id)
-                                            }
-                                            .onFailure { fail(it, "复制失败", "Duplicate failed") }
-                                        duplicating = false
-                                    }
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (agent.isGroup) tr("删除群聊", "Delete group") else tr("删除 Bot", "Delete"),
-                                    color = colors.danger
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.danger)
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                showDeleteConfirm = true
-                            }
-                        )
-                    }
-                }
-            }
+                Spacer(Modifier.height(64.dp))
 
-            // Hero section (1:1 ref-09-bot-detail.png + direct Tap-Avatar-to-Edit shortcut)
+                // Hero section (1:1 ref-09-bot-detail.png + direct Tap-Avatar-to-Edit shortcut)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -428,7 +364,7 @@ fun BotDetailScreen(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
             // Card 2 (ref-09): Library, Computer (non-group), Routines
             InsetGroup {
@@ -490,7 +426,7 @@ fun BotDetailScreen(
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
             // Card 3 (ref-09): Instructions, Skills, Tools & Permissions, Appearance Style (Bots only)
             InsetGroup {
@@ -527,7 +463,7 @@ fun BotDetailScreen(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
             // Card 4: Compact context & Notifications
             InsetGroup {
@@ -567,7 +503,97 @@ fun BotDetailScreen(
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(32.dp))
+        }
+
+            // Pinned frosted top header bar: [ < Back | ... More ] matching ref-09-bot-detail.png
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                pageBg,
+                                pageBg.copy(alpha = 0.92f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircleIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = tr("返回", "Back"),
+                        onClick = onBack
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        CircleIconButton(
+                            icon = Icons.Rounded.MoreHoriz,
+                            contentDescription = tr("更多", "More"),
+                            onClick = { showMoreMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = colors.bgCard
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(tr("编辑资料", "Edit profile")) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showEditSheet = true
+                                }
+                            )
+                            if (!agent.isGroup) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("复制 Bot", "Duplicate")) },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                    enabled = !duplicating,
+                                    onClick = {
+                                        showMoreMenu = false
+                                        duplicating = true
+                                        scope.launch {
+                                            runCatching { repository.api.duplicateAgent(agentId) }
+                                                .onSuccess { dup ->
+                                                    runCatching { repository.refreshHomeFromHost() }
+                                                    ok(
+                                                        "已复制为「${dup.name.ifBlank { dup.id }}」",
+                                                        "Duplicated as \"${dup.name.ifBlank { dup.id }}\""
+                                                    )
+                                                    if (dup.id.isNotBlank()) onOpenChat(dup.id)
+                                                }
+                                                .onFailure { fail(it, "复制失败", "Duplicate failed") }
+                                            duplicating = false
+                                        }
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (agent.isGroup) tr("删除群聊", "Delete group") else tr("删除 Bot", "Delete"),
+                                        color = colors.danger
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.danger)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showDeleteConfirm = true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

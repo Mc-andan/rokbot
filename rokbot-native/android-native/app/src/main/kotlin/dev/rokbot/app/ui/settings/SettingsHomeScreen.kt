@@ -2,6 +2,7 @@ package dev.rokbot.app.ui.settings
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,12 +10,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,34 +128,21 @@ fun SettingsHomeScreen(
     }
     val isMember = accountRole.equals("member", ignoreCase = true)
 
-    Scaffold(containerColor = colors.bgPaper) { innerPadding ->
-        Column(
+    val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
+
+    Scaffold(containerColor = pageBg) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
         ) {
-            // Top bar with close X circle
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
             ) {
-                CircleIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = tr("关闭", "Close"),
-                    onClick = onClose
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = tr("设置", "Settings"),
-                    color = colors.textPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+                Spacer(Modifier.height(64.dp))
 
             // 1. Account & Usage
             InsetGroup(highlighted = highlightedSection == "account" || highlightedSection == "usage") {
@@ -222,7 +213,12 @@ fun SettingsHomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textMuted)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
                 InsetDivider()
                 InsetNavRow(
@@ -311,7 +307,7 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("模型", "Model"),
                     leadingIcon = Icons.Rounded.AutoAwesome,
-                    trailingIcon = if (isMember) Icons.Rounded.Lock else Icons.Rounded.ChevronRight,
+                    trailingIcon = if (isMember) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     onClick = { NativeActivityLauncher.launchModels(context) }
                 )
                 InsetDivider()
@@ -500,6 +496,42 @@ fun SettingsHomeScreen(
             }
 
             Spacer(Modifier.height(32.dp))
+        }
+
+            // Pinned frosted top header bar with [✕] + title (ref-11-settings.png)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                pageBg,
+                                pageBg.copy(alpha = 0.92f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircleIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = tr("关闭", "Close"),
+                        onClick = onClose
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = tr("设置", "Settings"),
+                        color = colors.textPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 

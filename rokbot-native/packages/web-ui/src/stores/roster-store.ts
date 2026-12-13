@@ -109,7 +109,14 @@ interface RosterState {
   setSidebarFilter: (q: string) => void;
   refreshDraftPreviews: () => void;
   togglePin: (agentId: string) => Promise<void>;
-  createBot: (body: { name: string; title?: string; description?: string }) => Promise<AgentSummary>;
+  createBot: (body: {
+    name: string;
+    title?: string;
+    description?: string;
+    avatarShape?: string;
+    avatarColor?: string;
+    avatarStyle?: string;
+  }) => Promise<AgentSummary>;
   createGroup: (body: { name?: string; memberAgentIds: string[] }) => Promise<AgentSummary>;
   deleteAgents: (ids: string[]) => Promise<void>;
 }

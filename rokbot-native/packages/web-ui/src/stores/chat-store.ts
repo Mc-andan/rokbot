@@ -8,6 +8,7 @@ import {
 } from '@rokbot/protocol';
 import type { AgentDraft, DraftAttachment } from '@/storage/local-cache';
 import { api, TransportError } from '@/transport';
+import { applyReactionToggle } from '@/lib/reactions';
 import { useOutboxStore } from './outbox-store';
 import { useRosterStore } from './roster-store';
 import { useSessionStore } from './session-store';
@@ -122,6 +123,31 @@ function mergeTranscriptEntries(
   return merged;
 }
 
+/**
+ * Streaming `updated` frames may not repeat reaction fields; keep the locally known
+ * ones so persisted reaction pills never flicker away mid-stream.
+ */
+export function carryReactions(
+  prev: TolerantTranscriptEntry,
+  next: TolerantTranscriptEntry,
+): TolerantTranscriptEntry {
+  const p = prev as { reactions?: unknown; myReactions?: unknown };
+  const n = next as { reactions?: unknown; myReactions?: unknown };
+  if (n.reactions !== undefined || p.reactions === undefined) {
+    if (n.myReactions === undefined && p.myReactions !== undefined) {
+      return { ...next, myReactions: p.myReactions } as TolerantTranscriptEntry;
+    }
+    return next;
+  }
+  return {
+    ...next,
+    reactions: p.reactions,
+    ...(n.myReactions === undefined && p.myReactions !== undefined
+      ? { myReactions: p.myReactions }
+      : {}),
+  } as TolerantTranscriptEntry;
+}
+
 export function generateNonce(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -165,7 +191,7 @@ function flushDeltaBuffer(): void {
         const idx = norm.id ? current.findIndex((e) => e.id === norm.id) : -1;
         if (idx >= 0) {
           const copy = [...current];
-          copy[idx] = norm;
+          copy[idx] = carryReactions(current[idx]!, norm);
           nextByAgent[item.agentId] = copy;
         } else {
           nextByAgent[item.agentId] = mergeTranscriptEntries(current, [norm], 'upsert');
@@ -268,6 +294,12 @@ interface ChatState {
   selectAllDeletable: (agentId: string) => void;
   deleteSelected: (agentId: string) => Promise<void>;
   deleteSingleEntry: (agentId: string, entryId: string) => Promise<void>;
+
+  // Resend a prompt as a fresh message without touching the composer draft
+  retryMessage: (agentId: string, prompt: string) => Promise<void>;
+
+  // Reactions (optimistic, reconciled by SSE transcript `updated` frames)
+  toggleReaction: (agentId: string, entryId: string, emoji: string) => Promise<void>;
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
@@ -761,6 +793,62 @@ export const useChatStore = create<ChatState>((set, get) => ({
       useUiStore
         .getState()
         .pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger');
+    }
+  },
+
+  toggleReaction: async (agentId, entryId, emoji) => {
+    const prev = get().entriesByAgent[agentId] ?? [];
+    const target = prev.find((e) => e.id === entryId);
+    if (!target) return;
+    const apply = (list: TolerantTranscriptEntry[]) =>
+      list.map((e) => (e.id === entryId ? applyReactionToggle(e, emoji) : e));
+    set((s) => ({
+      entriesByAgent: { ...s.entriesByAgent, [agentId]: apply(s.entriesByAgent[agentId] ?? []) },
+    }));
+    useSessionStore.getState().cache?.writeTranscriptTail(agentId, get().entriesByAgent[agentId] ?? []);
+    try {
+      await api.reactToMessage(agentId, entryId, emoji);
+    } catch (err) {
+      // revert by toggling again (idempotent inverse), leaving other concurrent edits intact
+      set((s) => ({
+        entriesByAgent: { ...s.entriesByAgent, [agentId]: apply(s.entriesByAgent[agentId] ?? []) },
+      }));
+      useUiStore
+        .getState()
+        .pushToast(err instanceof Error ? err.message : 'Reaction failed', 'danger');
+    }
+  },
+
+  retryMessage: async (agentId, prompt) => {
+    const text = prompt.trim();
+    if (!text) return;
+    const clientNonce = generateNonce();
+    const optMsg: OptimisticMessage = {
+      clientNonce,
+      agentId,
+      prompt: text,
+      attachmentNames: [],
+      timestampMs: Date.now(),
+      status: 'sending',
+    };
+    set((s) => ({
+      optimisticByAgent: {
+        ...s.optimisticByAgent,
+        [agentId]: [...(s.optimisticByAgent[agentId] ?? []), optMsg],
+      },
+    }));
+    try {
+      await api.sendPrompt({ agentId, clientNonce, prompt: text });
+    } catch (err) {
+      set((s) => ({
+        optimisticByAgent: {
+          ...s.optimisticByAgent,
+          [agentId]: (s.optimisticByAgent[agentId] ?? []).filter((o) => o.clientNonce !== clientNonce),
+        },
+      }));
+      useUiStore
+        .getState()
+        .pushToast(err instanceof Error ? err.message : 'Retry failed', 'danger');
     }
   },
 }));

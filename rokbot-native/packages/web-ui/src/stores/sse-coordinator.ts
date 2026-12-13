@@ -21,6 +21,10 @@ export function startRealtimeSync(): Unsub {
     onConnection: (status) => {
       if (status.stream !== 'events') return;
       useSessionStore.getState().setConnectionState(status.state);
+      if (status.state === 'open') {
+        // A live authenticated stream proves the session is real: a later 401 is a true expiry.
+        useSessionStore.getState().markSessionActive();
+      }
       if (status.state === 'open' && wasClosed) {
         wasClosed = false;
         void useRosterStore.getState().loadAgents();
@@ -35,8 +39,14 @@ export function startRealtimeSync(): Unsub {
     },
 
     onAuthError: () => {
-      useUiStore.getState().pushToast('认证已过期，请重新登录 / Session expired', 'warning');
-      void useSessionStore.getState().logout(false);
+      const session = useSessionStore.getState();
+      // Only announce expiry when an authenticated session actually existed. A stale/absent
+      // credential on first boot must quietly land on the login screen without a flash toast.
+      if (session.hadSession && session.authenticated) {
+        useUiStore.getState().pushToast('认证已过期，请重新登录 / Session expired', 'warning');
+      }
+      useSessionStore.setState({ hadSession: false });
+      void session.logout(false);
     },
 
     onNotification: (notif) => {

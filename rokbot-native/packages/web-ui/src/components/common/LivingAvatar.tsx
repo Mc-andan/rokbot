@@ -6,6 +6,7 @@ import {
 } from '@rokbot/design-tokens';
 import type { AgentSummary } from '@rokbot/protocol';
 import { api } from '@/transport';
+import { resolveAvatarShape } from '@/lib/avatar-shapes';
 
 export interface LivingAvatarProps {
   id: string;
@@ -14,6 +15,8 @@ export interface LivingAvatarProps {
   avatarUrl?: string | null;
   avatarDataUrl?: string | null;
   avatarColor?: string | null;
+  /** Organic silhouette: blob | cloud | hex | heart | star | tile (default: circle). */
+  avatarShape?: string | null;
   size?: number;
   isGroup?: boolean;
   memberAgents?: AgentSummary[];
@@ -266,6 +269,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   avatarUrl,
   avatarDataUrl,
   avatarColor,
+  avatarShape,
   size = 48,
   isGroup = false,
   memberAgents = [],
@@ -283,6 +287,8 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
 
   const styleId = resolveAvatarStyle(avatarStyle);
   const baseColor = avatarColor || avatarColorFor(id);
+  const shape = resolveAvatarShape(avatarShape);
+  const clipId = `rok-shape-${useId().replace(/:/g, '')}`;
 
   // 2x2 Group Avatar Cluster when no custom group image
   if (isGroup && !resolvedSrc) {
@@ -337,27 +343,44 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   return (
     <div
       data-testid={`living-avatar-${styleId}`}
-      className={`relative shrink-0 rounded-full select-none inline-flex items-center justify-center ${
+      data-avatar-shape={shape?.id ?? 'circle'}
+      className={`relative shrink-0 ${shape ? '' : 'rounded-full'} select-none inline-flex items-center justify-center ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
       style={{ width: size, height: size }}
       aria-label={name}
     >
-      {resolvedSrc ? (
-        <img
-          src={resolvedSrc}
-          alt={name}
-          onError={() => setImgFailed(true)}
-          className="w-full h-full rounded-full object-cover border border-[var(--rok-border)]"
-        />
-      ) : (
-        <LivingStyleSvg
-          styleId={styleId}
-          baseColor={baseColor}
-          size={size}
-          thinking={thinking || showRunningDot}
-        />
+      {shape && (
+        <svg width="0" height="0" className="absolute" aria-hidden="true">
+          <defs>
+            <clipPath id={clipId} clipPathUnits="objectBoundingBox">
+              <path d={shape.path} />
+            </clipPath>
+          </defs>
+        </svg>
       )}
+      <div
+        className={`w-full h-full flex items-center justify-center ${shape ? '' : 'rounded-full'}`}
+        style={shape ? { clipPath: `url(#${clipId})` } : undefined}
+      >
+        {resolvedSrc ? (
+          <img
+            src={resolvedSrc}
+            alt={name}
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full object-cover ${
+              shape ? '' : 'rounded-full border border-[var(--rok-border)]'
+            }`}
+          />
+        ) : (
+          <LivingStyleSvg
+            styleId={styleId}
+            baseColor={baseColor}
+            size={size}
+            thinking={thinking || showRunningDot}
+          />
+        )}
+      </div>
       {showRunningDot && (
         <span
           data-testid="avatar-running-dot"

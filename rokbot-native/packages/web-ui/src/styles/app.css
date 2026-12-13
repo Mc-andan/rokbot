@@ -316,3 +316,67 @@ body,
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* ---- Message popover: frosted reaction bar + spring entrance ---- */
+@keyframes rok-pop-spring {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rok-pop-spring {
+  transform-origin: var(--rok-pop-origin, 50% 100%);
+  animation: rok-pop-spring 280ms cubic-bezier(0.22, 1.28, 0.36, 1) both;
+}
+
+.rok-pop-glass {
+  background: color-mix(in srgb, var(--rok-bg-card) 82%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--rok-border);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.rok-reaction-btn {
+  transition: transform 160ms cubic-bezier(0.22, 1.28, 0.36, 1), background-color 140ms ease;
+}
+.rok-reaction-btn:hover {
+  transform: translateY(-2px) scale(1.18);
+}
+.rok-reaction-btn:active {
+  transform: scale(0.92);
+}
+
+.rok-menu-item {
+  transition: background-color 140ms ease, padding-left 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms ease;
+}
+.rok-menu-item:hover {
+  padding-left: 1.05rem;
+}
+
+.rok-reaction-pill {
+  transition: transform 160ms cubic-bezier(0.22, 1.28, 0.36, 1), background-color 140ms ease,
+    border-color 140ms ease;
+}
+.rok-reaction-pill:hover {
+  transform: translateY(-1px);
+}
+.rok-reaction-pill:active {
+  transform: scale(0.94);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rok-pop-spring {
+    animation: none;
+  }
+  .rok-reaction-btn:hover,
+  .rok-reaction-pill:hover {
+    transform: none;
+  }
+}

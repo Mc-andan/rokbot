@@ -97,6 +97,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const unreadNotifCount = useSessionStore((s) => s.unreadNotificationCount);
   const needsModel = useSessionStore((s) => s.needsModel);
+  const notifMuted = hostSettings.notifications?.isEnabled === false;
+  const setNotificationsEnabled = useSessionStore((s) => s.setNotificationsEnabled);
 
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
@@ -120,6 +122,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
   const pushToast = useUiStore((s) => s.pushToast);
+  const toggleNotifMute = () => {
+    const nextEnabled = notifMuted; // muted -> enable, active -> mute
+    void setNotificationsEnabled(nextEnabled)
+      .then(() =>
+        pushToast(
+          nextEnabled
+            ? bi('通知已开启', 'Notifications on', lang)
+            : bi('通知已静音', 'Notifications muted', lang),
+          'info',
+        ),
+      )
+      .catch((err) => pushToast(err instanceof Error ? err.message : 'Update failed', 'danger'));
+  };
 
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -167,19 +182,48 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           <button
             type="button"
             data-testid="sidebar-notifications-btn"
-            onClick={() => setNotificationsOpen(true)}
-            aria-label={bi('通知记录', 'Notifications', lang)}
-            className="rok-circle-btn !w-8 !h-8"
+            data-notif-state={notifMuted ? 'muted' : unreadNotifCount > 0 ? 'unread' : 'active'}
+            onClick={(e) => {
+              if (e.shiftKey) {
+                e.preventDefault();
+                toggleNotifMute();
+                return;
+              }
+              setNotificationsOpen(true);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              toggleNotifMute();
+            }}
+            aria-label={
+              notifMuted
+                ? bi('通知记录（已静音）', 'Notifications (muted)', lang)
+                : bi('通知记录', 'Notifications', lang)
+            }
+            title={bi(
+              notifMuted ? '已静音 · Shift/右键 取消静音' : 'Shift/右键 静音通知',
+              notifMuted ? 'Muted · Shift/right-click to unmute' : 'Shift/right-click to mute',
+              lang,
+            )}
+            className="rok-circle-btn !w-8 !h-8 relative"
           >
-            <Bell
-              className={`w-3.5 h-3.5 ${
-                unreadNotifCount > 0
-                  ? 'text-[var(--rok-blue-accent)]'
-                  : 'text-[var(--rok-text-primary)]'
-              }`}
-            />
+            {notifMuted ? (
+              <BellOff className="w-3.5 h-3.5 text-[var(--rok-text-muted)]" />
+            ) : (
+              <Bell
+                className={`w-3.5 h-3.5 ${
+                  unreadNotifCount > 0
+                    ? 'text-[var(--rok-blue-accent)]'
+                    : 'text-[var(--rok-text-primary)]'
+                }`}
+              />
+            )}
             {unreadNotifCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--rok-blue-accent)] text-white text-[10px] font-bold flex items-center justify-center">
+              <span
+                className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center ${
+                  notifMuted ? 'bg-[var(--rok-text-muted)]' : 'bg-[var(--rok-blue-accent)]'
+                }`}
+              >
                 {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
               </span>
             )}
@@ -427,6 +471,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                             id={agent.id}
                             name={agent.name}
                             avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+                avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                avatarColor={(agent as { avatarColor?: string }).avatarColor}
                             avatarUrl={agent.avatarUrl}
                             avatarDataUrl={agent.avatarDataUrl}
                             isGroup={agent.isGroup}

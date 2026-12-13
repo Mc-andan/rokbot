@@ -209,6 +209,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 id={agent.id}
                 name={agent.name}
                 avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+                avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                avatarColor={(agent as { avatarColor?: string }).avatarColor}
                 avatarUrl={agent.avatarUrl}
                 avatarDataUrl={agent.avatarDataUrl}
                 isGroup={agent.isGroup}

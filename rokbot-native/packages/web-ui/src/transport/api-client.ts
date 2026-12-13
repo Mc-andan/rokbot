@@ -120,6 +120,7 @@ export class RokBotApi {
     description?: string;
     avatarShape?: string;
     avatarColor?: string;
+    avatarStyle?: string;
   }): Promise<{ agent: AgentSummary; transcript: unknown[] }> {
     return this.transport.rpc('createAgent', body);
   }
@@ -249,6 +250,10 @@ export class RokBotApi {
 
   voteFeedback(agentId: string, entryId: string, vote: 'up' | 'down'): Promise<null> {
     return this.transport.rpc('voteFeedback', { agentId, entryId, vote });
+  }
+
+  reactToMessage(agentId: string, entryId: string, emoji: string): Promise<null> {
+    return this.transport.rpc('reactToMessage', { agentId, entryId, reaction: emoji });
   }
 
   async deleteMessages(
@@ -960,6 +965,18 @@ export class RokBotApi {
   async getNotifications(): Promise<NotificationItem[]> {
     const r = await this.transport.request<NotificationItem[]>({ method: 'GET', path: '/notifications' });
     return Array.isArray(r.data) ? r.data : [];
+  }
+
+  async clearNotifications(): Promise<void> {
+    await this.transport.request({ method: 'DELETE', path: '/notifications' });
+  }
+
+  async sendTestNotification(agentId?: string): Promise<void> {
+    await this.transport.request({
+      method: 'POST',
+      path: '/notifications/test',
+      body: agentId ? { agentId } : {},
+    });
   }
 
   // Audio & Voice

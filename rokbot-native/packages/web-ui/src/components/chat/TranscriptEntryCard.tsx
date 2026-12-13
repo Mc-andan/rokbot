@@ -16,10 +16,10 @@ import {
   MoreHorizontal,
   Reply,
   ShieldAlert,
+  RotateCcw,
   Sparkles,
+  SmilePlus,
   SquareCheck,
-  ThumbsDown,
-  ThumbsUp,
   Trash2,
   Volume2,
   Wrench,
@@ -43,6 +43,8 @@ import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from './MarkdownContent';
+import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
+import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
 
 function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
   if (!result) return null;
@@ -561,6 +563,8 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
   const setQuote = useChatStore((s) => s.setQuote);
   const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
+  const toggleReaction = useChatStore((s) => s.toggleReaction);
+  const retryMessage = useChatStore((s) => s.retryMessage);
   const openLightbox = useUiStore((s) => s.openLightbox);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setMobileView = useUiStore((s) => s.setMobileView);
@@ -569,7 +573,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end' } | null>(null);
   const [speaking, setSpeaking] = useState(false);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
@@ -962,6 +966,98 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     }
   };
 
+  const openMenuFromButton = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setContextMenu({
+      anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+      align: isUser ? 'end' : 'start',
+    });
+  };
+
+  const reactionPills = getReactionPills(entry);
+  const canReact = Boolean(entry.id);
+  const handleReact = (emoji: string) => {
+    if (entry.id) void toggleReaction(agentId, entry.id, emoji);
+  };
+
+  // Retry: resend this user prompt, or (for Bot replies) the user prompt that preceded it.
+  const retryPrompt = (() => {
+    if (isUser) return textContent.trim();
+    const idx = entry.id ? allEntries.findIndex((e) => e.id === entry.id) : -1;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const cand = allEntries[i]!;
+      const ck = cand.kind as string;
+      const role = (cand as { role?: string }).role;
+      if (ck === 'user-attachment' || (ck === 'message' && role === 'user')) {
+        const c = cand as { content?: string; text?: string };
+        const t = (c.content ?? c.text ?? '').trim();
+        if (t) return t;
+      }
+    }
+    return '';
+  })();
+
+  const menuActions: MessagePopoverAction[] = [
+    {
+      id: 'copy',
+      label: bi('复制', 'Copy', lang),
+      icon: <Copy className="w-4 h-4" />,
+      onSelect: () => void handleCopy(),
+    },
+    ...(deletable
+      ? [
+          {
+            id: 'quote',
+            label: bi('引用', 'Quote', lang),
+            icon: <Reply className="w-4 h-4" />,
+            onSelect: handleQuote,
+          },
+        ]
+      : []),
+    ...(textContent.trim()
+      ? [
+          {
+            id: 'speak',
+            label: bi('朗读', 'Read aloud', lang),
+            icon: <Volume2 className="w-4 h-4" />,
+            onSelect: () => void handleReadAloud(),
+          },
+        ]
+      : []),
+    ...(deletable && entry.id
+      ? [
+          {
+            id: 'select',
+            label: bi('多选', 'Select', lang),
+            icon: <SquareCheck className="w-4 h-4" />,
+            onSelect: () => enterMultiSelect(entry.id!),
+          },
+        ]
+      : []),
+    ...(retryPrompt
+      ? [
+          {
+            id: 'retry',
+            label: bi('重试', 'Retry', lang),
+            icon: <RotateCcw className="w-4 h-4" />,
+            onSelect: () => void retryMessage(agentId, retryPrompt),
+          },
+        ]
+      : []),
+    ...(deletable && entry.id
+      ? [
+          {
+            id: 'delete',
+            label: bi('删除', 'Delete', lang),
+            icon: <Trash2 className="w-4 h-4" />,
+            danger: true,
+            onSelect: () => void deleteSingleEntry(agentId, entry.id!),
+          },
+        ]
+      : []),
+  ];
+
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
 
@@ -976,7 +1072,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
       onContextMenu={(e) => {
         if (multiSelectMode) return;
         e.preventDefault();
-        setContextMenu({ x: e.clientX, y: e.clientY });
+        setContextMenu({ anchor: pointAnchor(e.clientX, e.clientY), align: 'start' });
       }}
       className={`group flex items-end gap-2 my-1.5 ${
         isUser ? 'justify-end' : 'justify-start'
@@ -1021,9 +1117,20 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 <Reply className="w-3.5 h-3.5" />
               </button>
             )}
+            {canReact && (
+              <button
+                type="button"
+                data-testid="msg-react-btn"
+                onClick={openMenuFromButton}
+                aria-label="React"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors"
+              >
+                <SmilePlus className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setContextMenu({ x: 200, y: 200 })}
+              onClick={openMenuFromButton}
               aria-label="More"
               className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
             >
@@ -1139,6 +1246,11 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 <MarkdownContent content={textContent} streaming={isStreaming} />
               ))}
           </div>
+          <ReactionPills
+            pills={reactionPills}
+            onToggle={handleReact}
+            align={isUser ? 'end' : 'start'}
+          />
         </div>
 
         {/* Desktop hover toolbar (right of assistant bubble) */}
@@ -1162,12 +1274,20 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
+            {canReact && (
+              <button
+                type="button"
+                data-testid="msg-react-btn"
+                onClick={openMenuFromButton}
+                aria-label="React"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors"
+              >
+                <SmilePlus className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setContextMenu({ x: rect.left, y: rect.bottom + 4 });
-              }}
+              onClick={openMenuFromButton}
               aria-label="More"
               className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
             >
@@ -1180,113 +1300,17 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
         )}
       </div>
 
-      {/* Action popover */}
+      {/* Anchored action popover */}
       {contextMenu && (
-        <div
-          className="fixed inset-0 z-50"
-          onClick={() => setContextMenu(null)}
-        >
-          <div
-            style={{
-              left: Math.min(contextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 400) - 200),
-              top: Math.min(contextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 600) - 240),
-            }}
-            className="fixed w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 text-[13.5px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {!isUser && entry.id && (
-              <div className="px-3 py-1.5 flex items-center gap-2 border-b border-[var(--rok-border)]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void api.voteFeedback(agentId, entry.id!, 'up');
-                    setContextMenu(null);
-                  }}
-                  className="flex-1 h-7 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center hover:opacity-80"
-                >
-                  <ThumbsUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void api.voteFeedback(agentId, entry.id!, 'down');
-                    setContextMenu(null);
-                  }}
-                  className="flex-1 h-7 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center hover:opacity-80"
-                >
-                  <ThumbsDown className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                void handleCopy();
-                setContextMenu(null);
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <Copy className="w-4 h-4" />
-              <span>{bi('复制', 'Copy', lang)}</span>
-            </button>
-
-            {deletable && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleQuote();
-                  setContextMenu(null);
-                }}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-              >
-                <Reply className="w-4 h-4" />
-                <span>{bi('引用', 'Quote', lang)}</span>
-              </button>
-            )}
-
-            {!isUser && textContent && (
-              <button
-                type="button"
-                onClick={() => {
-                  void handleReadAloud();
-                  setContextMenu(null);
-                }}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-              >
-                <Volume2 className="w-4 h-4" />
-                <span>{bi('朗读', 'Read aloud', lang)}</span>
-              </button>
-            )}
-
-            {deletable && entry.id && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    enterMultiSelect(entry.id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-                >
-                  <SquareCheck className="w-4 h-4" />
-                  <span>{bi('多选', 'Select', lang)}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void deleteSingleEntry(agentId, entry.id!);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>{bi('删除', 'Delete', lang)}</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+        <MessagePopover
+          anchor={contextMenu.anchor}
+          align={contextMenu.align}
+          activeEmojis={reactionPills.filter((p) => p.mine).map((p) => p.emoji)}
+          actions={menuActions}
+          onReact={canReact ? handleReact : () => undefined}
+          onClose={() => setContextMenu(null)}
+          moreLabel={bi('更多表情', 'More reactions', lang)}
+        />
       )}
     </div>
   );

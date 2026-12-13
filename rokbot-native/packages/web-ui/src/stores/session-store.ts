@@ -35,6 +35,8 @@ export interface TrayAlert {
 interface SessionState {
   initialized: boolean;
   authenticated: boolean;
+  /** True once this runtime has actually held a live authenticated session (login or stream open). */
+  hadSession: boolean;
   accounts: TransportAccount[];
   activeAccount: TransportAccount | null;
   hostId: string | null;
@@ -58,7 +60,12 @@ interface SessionState {
   profile: { displayName?: string; avatarDataUrl?: string | null };
   notifications: NotificationItem[];
   unreadNotificationCount: number;
+  unreadNotificationIds: string[];
 
+  markSessionActive: () => void;
+  markNotificationRead: (id: string) => void;
+  clearNotifications: () => Promise<void>;
+  setNotificationsEnabled: (enabled: boolean) => Promise<void>;
   initSession: () => Promise<TransportAccount | null>;
   pair: (params: PairParams) => Promise<TransportAccount>;
   login: (params: PairParams) => Promise<TransportAccount>;
@@ -94,6 +101,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
   return {
     initialized: false,
     authenticated: false,
+    hadSession: false,
     accounts: [],
     activeAccount: null,
     hostId: null,
@@ -117,6 +125,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
     profile: {},
     notifications: [],
     unreadNotificationCount: 0,
+    unreadNotificationIds: [],
+
+    markSessionActive: () => set({ hadSession: true }),
 
     initSession: async () => {
       const active = await api.transport.init();
@@ -166,6 +177,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       set({
         initialized: true,
         authenticated: true,
+        hadSession: true,
         accounts,
         activeAccount: account,
         hostId,
@@ -189,6 +201,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const snap = cache.readHomeSnapshot();
       set({
         authenticated: true,
+        hadSession: true,
         accounts,
         activeAccount: account,
         hostId,
@@ -210,6 +223,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (!next) {
         set({
           authenticated: false,
+          hadSession: false,
           accounts,
           activeAccount: null,
           hostId: null,
@@ -242,7 +256,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (current) {
         await get().removeAccount(current.id);
       } else {
-        set({ authenticated: false, activeAccount: null, hostId: null, cache: null });
+        set({ authenticated: false, hadSession: false, activeAccount: null, hostId: null, cache: null });
         useUiStore.getState().setRoute('login');
         navigateUrlForRoute('login');
       }
@@ -300,11 +314,50 @@ export const useSessionStore = create<SessionState>((set, get) => {
     setBoxDiskPressure: (boxDiskPressure) => set({ boxDiskPressure }),
     setHostSettingsLocal: (hostSettings) => set({ hostSettings }),
     pushNotification: (n) =>
-      set((s) => ({
-        notifications: [n, ...s.notifications.filter((x) => x.id !== n.id)].slice(0, 100),
-        unreadNotificationCount: s.unreadNotificationCount + 1,
-      })),
-    clearUnreadNotifications: () => set({ unreadNotificationCount: 0 }),
+      set((s) => {
+        const ids = [n.id, ...s.unreadNotificationIds.filter((x) => x !== n.id)];
+        return {
+          notifications: [n, ...s.notifications.filter((x) => x.id !== n.id)].slice(0, 100),
+          unreadNotificationIds: ids,
+          unreadNotificationCount: Math.max(ids.length, s.unreadNotificationCount + 1),
+        };
+      }),
+    clearUnreadNotifications: () => set({ unreadNotificationCount: 0, unreadNotificationIds: [] }),
+    markNotificationRead: (id) =>
+      set((s) => {
+        const ids = s.unreadNotificationIds.filter((x) => x !== id);
+        const removed = ids.length !== s.unreadNotificationIds.length;
+        return {
+          unreadNotificationIds: ids,
+          unreadNotificationCount: removed
+            ? Math.max(0, s.unreadNotificationCount - 1)
+            : s.unreadNotificationCount,
+        };
+      }),
+    clearNotifications: async () => {
+      const prev = { notifications: get().notifications, ids: get().unreadNotificationIds, count: get().unreadNotificationCount };
+      set({ notifications: [], unreadNotificationCount: 0, unreadNotificationIds: [] });
+      try {
+        await api.clearNotifications();
+      } catch (err) {
+        set({
+          notifications: prev.notifications,
+          unreadNotificationIds: prev.ids,
+          unreadNotificationCount: prev.count,
+        });
+        throw err;
+      }
+    },
+    setNotificationsEnabled: async (isEnabled) => {
+      const before = get().hostSettings;
+      set({ hostSettings: { ...before, notifications: { ...before.notifications, isEnabled } } });
+      try {
+        await get().updateHostSettings({ notifications: { isEnabled } });
+      } catch (err) {
+        set({ hostSettings: before });
+        throw err;
+      }
+    },
     dismissTray: async (id) => {
       set((s) => ({ trays: s.trays.filter((t) => t.id !== id) }));
       try {

@@ -488,6 +488,41 @@ export class HostServer {
         return;
       }
 
+      if (pathname === '/notifications/test' && method === 'POST') {
+        const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+        const agentId = typeof body.agentId === 'string' && body.agentId ? body.agentId : 'main';
+        this.auth.assertAgentAccess(auth, agentId);
+        const bypassForeground = body.bypassForeground !== false;
+        const suppressed = this.bus.hasForegroundClient(auth.user.id) && !bypassForeground;
+        const notificationId = uuid();
+        const createdAt = new Date().toISOString();
+        const deepLink = `rokbot-local://agent/${agentId}`;
+        const notif = {
+          id: notificationId,
+          type: 'test',
+          agentId,
+          title: 'Test Notification',
+          body: 'Push delivery check from RokBot Host',
+          createdAt,
+          deepLink,
+        };
+        this.db.db
+          .prepare(
+            'INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(notificationId, auth.user.id, agentId, 'test', notif.title, notif.body, deepLink, createdAt, Date.now());
+        this.bus.publishNotification(auth.user.id, notif);
+        sendJson(res, 200, {
+          ok: true,
+          delivered: !suppressed,
+          suppressed,
+          ...(suppressed ? { reason: 'foreground' } : {}),
+          provider: String(auth.device?.pushConfig?.provider ?? 'sse'),
+          notificationId,
+        });
+        return;
+      }
+
       if (pathname === '/notifications/read-all' && method === 'POST') {
         const readAtMs = Date.now();
         this.db.setJsonScope(`notifications-read:${auth.user.id}`, { readAtMs });

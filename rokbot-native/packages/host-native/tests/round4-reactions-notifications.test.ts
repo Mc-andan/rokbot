@@ -164,6 +164,15 @@ describe('Round 4: reactions, feedback, organic defaults, notifications', () => 
     expect(server.db.db.prepare('SELECT COUNT(*) AS c FROM notifications').get()).toEqual({ c: 1 });
   });
 
+  it('POST /notifications/test inserts a test notification and returns delivery info', async () => {
+    const r = await http('POST', '/notifications/test', {});
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(typeof r.body.notificationId).toBe('string');
+    const list = await http('GET', '/notifications');
+    expect(list.body.some((n: any) => n.id === r.body.notificationId && n.type === 'test')).toBe(true);
+  });
+
   it('non-admin members can toggle global notifications via setHostSettings', async () => {
     server.auth.createUser({ username: 'bob', password: 'bob-password-1', role: 'member' });
     const mtoken = server.auth.pair(

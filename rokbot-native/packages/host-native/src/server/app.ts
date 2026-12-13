@@ -12,9 +12,8 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
 import { AutomationScheduler, verifyWebhookHmac } from '../kernel/scheduler.js';
 import { HostDatabase } from '../storage/db.js';
-import { cookie, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
+import { badRequest, cookie, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
 import { uuid } from '../util/ids.js';
-import { makeDemoPng } from '../util/png.js';
 import { handleAdminApi } from './admin-routes.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { AttachmentService } from './attachments.js';
@@ -129,7 +128,7 @@ export class HostServer {
       });
       await this.kernel.drainAgent(agentId);
     });
-    this.voice = new VoiceGateway(this.db);
+    this.voice = new VoiceGateway(this.db, this.bus, this.kernel);
     this.vnc = new VncProxy(this.boxManager);
     this.rpc = new RpcRouter({
       db: this.db,
@@ -412,6 +411,44 @@ export class HostServer {
         return;
       }
 
+      /* ---------------------- 6b. Public/Cookie Agent Avatars ---------------------- */
+      const avatarMatch = /^\/avatars\/([^/]+)$/.exec(pathname);
+      if (avatarMatch && method === 'GET') {
+        let agentId: string;
+        try {
+          agentId = decodeURIComponent(avatarMatch[1]!);
+        } catch {
+          throw badRequest('invalid avatar id');
+        }
+        const rec = this.db.getAgentRecord(agentId);
+        if (!rec || !rec.avatarPath) {
+          throw notFound('avatar not found');
+        }
+        const resolvedRoot = path.resolve(this.db.agentsDir) + path.sep;
+        const resolvedPath = path.resolve(rec.avatarPath);
+        if (!resolvedPath.startsWith(resolvedRoot) || !fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
+          throw notFound('avatar not found');
+        }
+        const etag = `"av-${rec.avatarVersion}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, {
+            'Cache-Control': 'private, max-age=3600',
+            ETag: etag,
+          });
+          res.end();
+          return;
+        }
+        const buf = fs.readFileSync(resolvedPath);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': buf.length,
+          'Cache-Control': 'private, max-age=3600',
+          ETag: etag,
+        });
+        res.end(buf);
+        return;
+      }
+
       /* ---------------------- 7. Authenticated Device Routes ---------------------- */
       const auth = this.auth.authenticateDeviceRequest(req);
 
@@ -551,22 +588,6 @@ export class HostServer {
             read: Number(r.created_at_ms) <= readAtMs,
           })),
         );
-        return;
-      }
-
-      const avatarMatch = /^\/avatars\/([^/]+)$/.exec(pathname);
-      if (avatarMatch && method === 'GET') {
-        const agentId = decodeURIComponent(avatarMatch[1]!);
-        const rec = this.auth.assertAgentAccess(auth, agentId);
-        if (rec.avatarPath && fs.existsSync(rec.avatarPath)) {
-          const buf = fs.readFileSync(rec.avatarPath);
-          res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=3600' });
-          res.end(buf);
-        } else {
-          const png = makeDemoPng(64, 64);
-          res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'private, max-age=300' });
-          res.end(png);
-        }
         return;
       }
 

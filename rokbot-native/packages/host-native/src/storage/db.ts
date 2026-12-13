@@ -13,6 +13,7 @@ import {
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
 import { openSqlite } from './schema.js';
+import { badRequest } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 
 export type UserRole = 'admin' | 'member';
@@ -141,6 +142,60 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+export interface SidebarSectionEntry {
+  id: string;
+  name: string;
+  agentIds: string[];
+  collapsed?: boolean;
+}
+
+export function normalizeSidebarSections(raw: unknown): SidebarSectionEntry[] {
+  if (!Array.isArray(raw)) {
+    throw badRequest('sidebarSections must be an array');
+  }
+  const seenIds = new Set<string>();
+  const result: SidebarSectionEntry[] = [];
+  for (let i = 0; i < raw.length && result.length < 64; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw badRequest(`sidebarSections[${i}] must be an object`);
+    }
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!id || id.length > 80) {
+      throw badRequest(`sidebarSections[${i}].id must be a non-empty string (<= 80 chars)`);
+    }
+    if (!name || name.length > 120) {
+      throw badRequest(`sidebarSections[${i}].name must be a non-empty string (<= 120 chars)`);
+    }
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    if (obj.agentIds !== undefined && !Array.isArray(obj.agentIds)) {
+      throw badRequest(`sidebarSections[${i}].agentIds must be an array of strings`);
+    }
+    const agentIds: string[] = [];
+    const seenAgents = new Set<string>();
+    if (Array.isArray(obj.agentIds)) {
+      for (const a of obj.agentIds) {
+        if (typeof a !== 'string') continue;
+        const trimmed = a.trim();
+        if (trimmed && !seenAgents.has(trimmed)) {
+          seenAgents.add(trimmed);
+          agentIds.push(trimmed);
+        }
+      }
+    }
+    const entry: SidebarSectionEntry = { id, name, agentIds };
+    if (typeof obj.collapsed === 'boolean') {
+      entry.collapsed = obj.collapsed;
+    }
+    result.push(entry);
+  }
+  return result;
 }
 
 export function normalizeAvatarStyle(raw: string | null | undefined): BotAvatarStyle {
@@ -646,7 +701,7 @@ export class HostDatabase {
       lastMessageAt = newestChat.timestampMs ?? null;
       lastMessageId = newestChat.id ?? null;
       const author = (newestChat as { author?: { id?: string } }).author;
-      lastMessageAuthorId = author?.id ?? null;
+      lastMessageAuthorId = typeof author?.id === 'string' && author.id.length > 0 ? author.id : null;
 
       if (newestChat.kind === 'message') {
         const text = String((newestChat as { content?: string }).content ?? '');
@@ -702,7 +757,8 @@ export class HostDatabase {
     }
 
     let avatarDataUrl: string | null = null;
-    if (!slimAvatar && rec.avatarPath && fs.existsSync(rec.avatarPath)) {
+    const hasAvatarFile = Boolean(rec.avatarPath && fs.existsSync(rec.avatarPath));
+    if (!slimAvatar && hasAvatarFile && rec.avatarPath) {
       const b64 = fs.readFileSync(rec.avatarPath).toString('base64');
       avatarDataUrl = `data:image/png;base64,${b64}`;
     }
@@ -717,7 +773,7 @@ export class HostDatabase {
       description: rec.description,
       role: rec.role,
       avatarDataUrl,
-      avatarUrl: rec.avatarPath ? `/avatars/${rec.id}?v=${rec.avatarVersion}` : null,
+      avatarUrl: hasAvatarFile ? `/avatars/${rec.id}?v=${rec.avatarVersion}` : null,
       avatarVersion: rec.avatarVersion,
       avatarShape: rec.avatarShape,
       avatarColor: rec.avatarColor,
@@ -952,11 +1008,15 @@ export class HostDatabase {
       .get(`user:${userId}`) as { settings_json: string } | undefined;
     const userSettings = safeJsonParse<Record<string, unknown>>(userRow?.settings_json, {});
 
-    return {
+    const merged = {
       ...DEFAULT_HOST_SETTINGS,
       ...globalSettings,
       ...userSettings,
     } as HostSettings;
+    if (!Array.isArray(merged.sidebarSections)) {
+      merged.sidebarSections = [];
+    }
+    return merged;
   }
 
   setHostSettings(userId: string, role: UserRole, patch: Record<string, unknown>): { settings: HostSettings; fields: string[] } {
@@ -979,7 +1039,7 @@ export class HostDatabase {
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
       if (USER_SCOPED_SETTING_KEYS.has(k)) {
-        userSettings[k] = v;
+        userSettings[k] = k === 'sidebarSections' ? normalizeSidebarSections(v) : v;
         userDirty = true;
         fields.push(k);
       } else if (role === 'admin') {

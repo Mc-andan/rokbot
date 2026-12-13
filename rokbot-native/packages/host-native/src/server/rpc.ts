@@ -292,7 +292,8 @@ export class RpcRouter {
           if (avatarPath && fs.existsSync(avatarPath)) fs.unlinkSync(avatarPath);
           avatarPath = null;
         } else {
-          const buf = Buffer.from(pngBase64, 'base64');
+          const cleaned = pngBase64.trim().replace(/^data:image\/[^;]+;base64,/i, '');
+          const buf = Buffer.from(cleaned, 'base64');
           if (buf.length > 5 * 1024 * 1024) throw new HttpError(413, 'avatar exceeds 5 MB');
           const dir = path.join(this.deps.db.agentsDir, id);
           fs.mkdirSync(dir, { recursive: true });
@@ -303,9 +304,13 @@ export class RpcRouter {
           avatarPath,
           avatarVersion: rec.avatarVersion + 1,
         })!;
-        const summary = this.deps.db.toAgentSummary(updated, slim);
-        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: id });
-        return summary;
+        const fullSummary = this.deps.db.toAgentSummary(updated, false);
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: fullSummary },
+          { ownerUserId: updated.ownerUserId, agentId: id },
+        );
+        return slim ? { ...fullSummary, avatarDataUrl: null } : fullSummary;
       }
 
       case 'deleteAgents': {
@@ -500,10 +505,10 @@ export class RpcRouter {
       /* --------------------------- Groups --------------------------- */
       case 'createGroup': {
         const memberAgentIds = strArray(args, 'memberAgentIds', method);
-        if (memberAgentIds.length < 1 || memberAgentIds.length > 6) {
-          throw badRequest(`${method}: args.memberAgentIds: must contain 1..6 bot ids`);
+        const uniqueIds = [...new Set(memberAgentIds.map((m) => m.trim()).filter(Boolean))];
+        if (uniqueIds.length < 2 || uniqueIds.length > 6) {
+          throw badRequest(`${method}: args.memberAgentIds: must contain 2..6 distinct bot ids`);
         }
-        const uniqueIds = [...new Set(memberAgentIds)];
         const members: AgentRecord[] = [];
         for (const mid of uniqueIds) {
           const m = this.deps.auth.assertAgentAccess(auth, mid);
@@ -526,7 +531,7 @@ export class RpcRouter {
           avatarVersion: 1,
           avatarShape: optStr(args, 'avatarShape', method) ?? organicShapeFor(name),
           avatarColor: optStr(args, 'avatarColor', method) ?? organicColorFor(name),
-          avatarStyle: normalizeAvatarStyle(optStr(args, 'avatarStyle', method)),
+          avatarStyle: normalizeAvatarStyle(optStr(args, 'avatarStyle', method) ?? 'orb'),
           isActive: false,
           isRunning: false,
           isComposingMessage: false,
@@ -546,9 +551,9 @@ export class RpcRouter {
           updatedAtMs: now,
         };
         this.deps.db.insertAgent(rec, uniqueIds);
-        const summary = this.deps.db.toAgentSummary(rec, slim);
-        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: auth.user.id, agentId: id });
-        return { agent: summary, transcript: [] };
+        const fullSummary = this.deps.db.toAgentSummary(rec, false);
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: fullSummary }, { ownerUserId: auth.user.id, agentId: id });
+        return { agent: slim ? { ...fullSummary, avatarDataUrl: null } : fullSummary, transcript: [] };
       }
 
       case 'setGroupMembers': {
@@ -556,19 +561,19 @@ export class RpcRouter {
         const grp = this.deps.auth.assertAgentAccess(auth, id);
         if (!grp.isGroup) throw notFound(`group not found: ${id}`);
         const memberAgentIds = strArray(args, 'memberAgentIds', method);
-        if (memberAgentIds.length < 1 || memberAgentIds.length > 6) {
-          throw badRequest(`${method}: args.memberAgentIds: must contain 1..6 bot ids`);
+        const uniqueIds = [...new Set(memberAgentIds.map((m) => m.trim()).filter(Boolean))];
+        if (uniqueIds.length < 2 || uniqueIds.length > 6) {
+          throw badRequest(`${method}: args.memberAgentIds: must contain 2..6 distinct bot ids`);
         }
-        const uniqueIds = [...new Set(memberAgentIds)];
         for (const mid of uniqueIds) {
           const m = this.deps.auth.assertAgentAccess(auth, mid);
           if (m.isGroup) throw badRequest(`${method}: group members cannot be groups (${mid})`);
         }
         this.deps.db.setGroupMembers(id, uniqueIds);
         const updated = this.deps.db.getAgentRecord(id)!;
-        const summary = this.deps.db.toAgentSummary(updated, slim);
-        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: id });
-        return { agent: summary };
+        const fullSummary = this.deps.db.toAgentSummary(updated, false);
+        this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: fullSummary }, { ownerUserId: updated.ownerUserId, agentId: id });
+        return { agent: slim ? { ...fullSummary, avatarDataUrl: null } : fullSummary };
       }
 
       /* ------------------------- Transcript ------------------------- */

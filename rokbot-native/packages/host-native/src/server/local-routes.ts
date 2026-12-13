@@ -15,7 +15,7 @@ import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../st
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import { badRequest, forbidden, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
-import { makeDemoPng } from '../util/png.js';
+import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { AttachmentService } from './attachments.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
 import type { VoiceGateway } from './voice.js';
@@ -1138,7 +1138,7 @@ export async function handleLocalRoute(
       sendJson(res, 400, { error: { error: 'prompt required' } }, { 'x-rokbot-avatar-failure': 'invalid' });
       return true;
     }
-    const png = makeDemoPng(128, 128);
+    const png = generateArtisticAvatarPng(prompt, 256);
     const imageBase64 = png.toString('base64');
     sendJson(res, 200, { ok: true, imageBase64, dataUrl: `data:image/png;base64,${imageBase64}` });
     return true;

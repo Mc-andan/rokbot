@@ -1,6 +1,8 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { EventBus } from '../events/bus.js';
+import type { AgentKernel } from '../kernel/kernel.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
@@ -20,7 +22,11 @@ export class VoiceGateway {
   private readonly activeCallsByDevice = new Map<string, { callId: string; agentId: string; startedAt: number; ws: WebSocket }>();
   private readonly activeCallsByAgent = new Map<string, { callId: string; startedAt: number }>();
 
-  constructor(private readonly db: HostDatabase) {}
+  constructor(
+    private readonly db: HostDatabase,
+    private readonly bus?: EventBus,
+    private readonly kernel?: AgentKernel,
+  ) {}
 
   createSession(params: {
     agentId: string;
@@ -157,19 +163,15 @@ export class VoiceGateway {
         const itemId = `item-${uuid().slice(0, 8)}`;
         sendEvent('input_audio_buffer.speech_stopped', { item_id: itemId, audio_end_ms: speechChunks * 20 });
         speechChunks = 0;
-        const transcript = 'Hello from voice input';
-        sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript });
-
-        const respId = `resp-${uuid().slice(0, 8)}`;
-        sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
-        sendEvent('response.output_item.added', { item: { id: `out-${respId}`, role: 'assistant' } });
-        const replyText = 'Voice connection active in Demo mode.';
-        sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
-        // 480 bytes of silent PCM16 24kHz (10ms)
-        const pcm = Buffer.alloc(480).toString('base64');
-        sendEvent('response.audio.delta', { response_id: respId, delta: pcm });
-        sendEvent('response.audio.done', { response_id: respId });
-        sendEvent('response.done', { response: { id: respId, status: 'completed' } });
+        const userText = this.extractVoiceText(msg) || '语音对话输入';
+        this.processVoiceTurn(session, sendEvent, itemId, userText);
+      } else if (type === 'conversation.item.create') {
+        const item = msg.item && typeof msg.item === 'object' ? (msg.item as Record<string, unknown>) : null;
+        const role = typeof item?.role === 'string' ? item.role : 'user';
+        if (role !== 'user') return;
+        const itemId = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : `item-${uuid().slice(0, 8)}`;
+        const userText = this.extractVoiceText(msg) || '语音对话输入';
+        this.processVoiceTurn(session, sendEvent, itemId, userText);
       } else if (type === 'response.cancel') {
         sendEvent('response.cancelled', {});
       } else if (type === 'session.close') {
@@ -182,8 +184,127 @@ export class VoiceGateway {
       if (cur?.callId === callId) this.activeCallsByDevice.delete(deviceKey);
       const ag = this.activeCallsByAgent.get(session.agentId);
       if (ag?.callId === callId) this.activeCallsByAgent.delete(session.agentId);
-      void this.db;
+      void this.kernel;
     });
+  }
+
+  private extractVoiceText(msg: Record<string, unknown>): string {
+    const item = msg.item && typeof msg.item === 'object' ? (msg.item as Record<string, unknown>) : null;
+    if (item) {
+      if (Array.isArray(item.content)) {
+        const parts: string[] = [];
+        for (const part of item.content) {
+          if (typeof part === 'string' && part.trim()) {
+            parts.push(part.trim());
+          } else if (part && typeof part === 'object') {
+            const p = part as Record<string, unknown>;
+            const txt =
+              typeof p.text === 'string'
+                ? p.text.trim()
+                : typeof p.transcript === 'string'
+                  ? p.transcript.trim()
+                  : '';
+            if (txt) parts.push(txt);
+          }
+        }
+        if (parts.length > 0) return parts.join(' ').trim();
+      }
+      if (typeof item.content === 'string' && item.content.trim()) return item.content.trim();
+      if (typeof item.text === 'string' && item.text.trim()) return item.text.trim();
+      if (typeof item.transcript === 'string' && item.transcript.trim()) return item.transcript.trim();
+    }
+    if (typeof msg.text === 'string' && msg.text.trim()) return msg.text.trim();
+    if (typeof msg.transcript === 'string' && msg.transcript.trim()) return msg.transcript.trim();
+    return '';
+  }
+
+  private buildVoiceReply(botName: string, userText: string): string {
+    const trimmed = userText.trim();
+    const isChinese = /[\u4e00-\u9fff]/.test(trimmed);
+    const lower = trimmed.toLowerCase();
+    if (isChinese) {
+      if (/你好|嗨|在吗|哈喽/.test(trimmed)) {
+        return `你好！我是 ${botName}，语音通话已接通，有什么我可以帮你的？`;
+      }
+      if (/总结|汇总|进度|状态/.test(trimmed)) {
+        return `收到，${botName} 正在为你整理「${trimmed.slice(0, 60)}」的最新进度与要点，稍后也可以在聊天记录里查看完整内容。`;
+      }
+      if (/帮我|请问|怎么|为什么|\?|？/.test(trimmed)) {
+        return `好的，${botName} 已经听到你的问题：「${trimmed.slice(0, 80)}」。我已记录到对话中，马上按这个方向为你处理。`;
+      }
+      return `${botName} 已收到你的语音消息：「${trimmed.slice(0, 80)}」，已同步保存到对话记录中，需要我继续展开吗？`;
+    }
+    if (/\b(hi|hello|hey)\b/.test(lower)) {
+      return `Hi! This is ${botName} on live voice — I heard you clearly. How can I help?`;
+    }
+    if (/\b(status|summary|summarize|progress)\b/.test(lower)) {
+      return `${botName} here — I've noted your request about "${trimmed.slice(0, 80)}" and synced it to our chat transcript.`;
+    }
+    return `${botName} heard you: "${trimmed.slice(0, 80)}". I've logged this turn in our conversation — let me know what you'd like to do next.`;
+  }
+
+  private processVoiceTurn(
+    session: PendingVoiceSession,
+    sendEvent: (type: string, payload?: Record<string, unknown>) => void,
+    itemId: string,
+    userText: string,
+  ): void {
+    const now = Date.now();
+    const agent = this.db.getAgentRecord(session.agentId);
+    const botName = agent?.name ?? 'RokBot';
+    const ownerUserId = agent?.ownerUserId ?? session.userId;
+
+    const userEntry = this.db.appendTranscriptEntry(session.agentId, {
+      kind: 'message',
+      id: `voice-u-${uuid().slice(0, 12)}`,
+      role: 'user',
+      content: userText,
+      isStreaming: false,
+      timestampMs: now,
+    });
+    this.bus?.publish(
+      'transcript',
+      { type: 'appended', agentId: session.agentId, entry: userEntry },
+      { ownerUserId, agentId: session.agentId },
+    );
+
+    const replyText = this.buildVoiceReply(botName, userText);
+    const botEntry = this.db.appendTranscriptEntry(session.agentId, {
+      kind: 'send-message',
+      id: `voice-a-${uuid().slice(0, 12)}`,
+      streaming: false,
+      message: { type: 'text', content: replyText },
+      timestampMs: now + 5,
+    });
+
+    const updated = this.db.updateAgentFields(session.agentId, {
+      lastActivityAtMs: now + 5,
+    });
+
+    this.bus?.publish(
+      'transcript',
+      { type: 'appended', agentId: session.agentId, entry: botEntry },
+      { ownerUserId, agentId: session.agentId },
+    );
+    if (updated) {
+      this.bus?.publish(
+        'agent-upserted',
+        { activeAgentId: session.agentId, agent: this.db.toAgentSummary(updated, false) },
+        { ownerUserId: updated.ownerUserId, agentId: session.agentId },
+      );
+    }
+
+    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: userText });
+
+    const respId = `resp-${uuid().slice(0, 8)}`;
+    sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
+    sendEvent('response.output_item.added', { item: { id: `out-${respId}`, role: 'assistant' } });
+    sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
+    // 480 bytes of silent PCM16 24kHz (10ms)
+    const pcm = Buffer.alloc(480).toString('base64');
+    sendEvent('response.audio.delta', { response_id: respId, delta: pcm });
+    sendEvent('response.audio.done', { response_id: respId });
+    sendEvent('response.done', { response: { id: respId, status: 'completed' } });
   }
 
   closeAll(): void {

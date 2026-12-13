@@ -615,7 +615,7 @@ export class ToolRunner {
           cmd: [
             'sh',
             '-c',
-            'nohup "$(command -v chromium || command -v chromium-browser || echo chromium)" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null &',
+            'BIN="$(command -v chromium || command -v chromium-browser || echo chromium)"; if command -v setsid >/dev/null 2>&1; then setsid -f "$BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null; else nohup "$BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null & fi; sleep 0.25',
             '_',
             parsed.toString(),
           ],

@@ -674,7 +674,7 @@ struct PairingView: View {
 
             // Living brand header
             VStack(spacing: 10) {
-                RokBotLivingLogo(state: logoState, size: 76)
+                RokBotLivingLogo(state: logoState, size: 80)
 
                 Text("RokBot")
                     .font(.system(size: 26, weight: .bold, design: .rounded))

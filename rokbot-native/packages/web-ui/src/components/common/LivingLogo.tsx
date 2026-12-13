@@ -139,33 +139,22 @@ export const RokBotLivingLogo: React.FC<RokBotLivingLogoProps> = ({
           transform="translate(512 512) scale(0.80) translate(-512 -512)"
           className={state === 'idle' ? 'rok-living-breathe-idle' : state === 'thinking' ? 'rok-living-breathe' : undefined}
         >
-          {/* Ice-blue frosted squircle badge */}
+          {/* Ice-blue frosted squircle badge without chunky inner borders */}
           <rect width="1024" height="1024" rx="296" fill={`url(#${uid}-tile)`} />
           <rect
-            x="14"
-            y="14"
-            width="996"
-            height="996"
-            rx="282"
-            fill="none"
-            stroke="#FFFFFF"
-            strokeOpacity="0.9"
-            strokeWidth="12"
-          />
-          <rect
-            x="3"
-            y="3"
-            width="1018"
-            height="1018"
-            rx="293"
+            x="5"
+            y="5"
+            width="1014"
+            height="1014"
+            rx="291"
             fill="none"
             stroke="#0E4A5C"
             strokeOpacity="0.16"
-            strokeWidth="6"
+            strokeWidth="10"
           />
 
-          {/* Exact rokbot-logo.svg organic asymmetric chassis (0.84 scale inside badge) */}
-          <g transform="translate(512 512) scale(0.84) translate(-512 -506)">
+          {/* Exact rokbot-logo.svg organic asymmetric chassis (0.76 scale inside badge) */}
+          <g transform="translate(512 512) scale(0.76) translate(-512 -506)">
             <path
               d={CHASSIS_PATH}
               fill={`url(#${uid}-chassis)`}
@@ -216,6 +205,102 @@ export const RokBotLivingLogo: React.FC<RokBotLivingLogoProps> = ({
               style={{ animationDuration: spinDuration }}
             />
           </g>
+        </g>
+      </svg>
+    </div>
+  );
+};
+
+export interface RokBotMascotTileProps {
+  size?: number;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/**
+ * Lightweight static RokBot app-icon tile used by the floating-mascots Welcome backdrop.
+ */
+export const RokBotMascotTile: React.FC<RokBotMascotTileProps> = ({
+  size = 112,
+  className = '',
+  style,
+}) => {
+  const uid = useId().replace(/:/g, '');
+  return (
+    <div
+      aria-hidden="true"
+      className={`select-none pointer-events-none ${className}`}
+      style={{ width: size, height: size, ...style }}
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 1024 1024"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          <linearGradient
+            id={`${uid}-tile`}
+            x1="287.55"
+            y1="-104.66"
+            x2="736.45"
+            y2="1128.66"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0%" stopColor="#F4FBFE" />
+            <stop offset="100%" stopColor="#D2F1FA" />
+          </linearGradient>
+          <linearGradient
+            id={`${uid}-chassis`}
+            x1="512"
+            y1="56"
+            x2="512"
+            y2="960"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0%" stopColor="#242936" />
+            <stop offset="100%" stopColor="#12141B" />
+          </linearGradient>
+        </defs>
+        <rect width="1024" height="1024" rx="296" fill={`url(#${uid}-tile)`} />
+        <rect
+          x="6"
+          y="6"
+          width="1012"
+          height="1012"
+          rx="290"
+          fill="none"
+          stroke="#CBE8F0"
+          strokeWidth="12"
+        />
+        <g transform="translate(512 512) scale(0.74) translate(-512 -506)">
+          <path
+            d={CHASSIS_PATH}
+            fill={`url(#${uid}-chassis)`}
+            stroke="#303747"
+            strokeWidth="20"
+            strokeLinejoin="round"
+          />
+          <rect
+            x="304"
+            y="396"
+            width="144"
+            height="336"
+            rx="72"
+            fill="#F5F5F4"
+            transform="rotate(-26 376 564)"
+          />
+          <rect
+            x="576"
+            y="370"
+            width="144"
+            height="268"
+            rx="72"
+            fill="#F5F5F4"
+            transform="rotate(-26 648 504)"
+          />
+          <circle cx="768" cy="144" r="42" fill="#38BDF8" />
         </g>
       </svg>
     </div>

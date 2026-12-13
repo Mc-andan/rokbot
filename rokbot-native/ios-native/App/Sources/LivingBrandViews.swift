@@ -141,20 +141,14 @@ struct RokBotLivingLogo: View {
                 endPoint: CGPoint(x: tileRect.minX + tileSize * 0.72, y: tileRect.minY + tileSize * 1.10)
             )
         )
-        let rimRect = tileRect.insetBy(dx: tileSize * 0.014, dy: tileSize * 0.014)
-        badgeCtx.stroke(
-            Path(roundedRect: rimRect, cornerRadius: tileRadius * 0.94, style: .continuous),
-            with: .color(Color.white.opacity(p.isDark ? 0.55 : 0.90)),
-            lineWidth: max(1.0, tileSize * 0.012)
-        )
         badgeCtx.stroke(
             tilePath,
-            with: .color(Color(rokHex: "#0E4A5C").opacity(0.16)),
-            lineWidth: max(0.8, tileSize * 0.008)
+            with: .color(p.isDark ? Color(rokHex: "#38BDF8").opacity(0.28) : Color(rokHex: "#0E4A5C").opacity(0.16)),
+            lineWidth: max(1.0, tileSize * 0.010)
         )
 
-        // 4. Exact organic asymmetric obsidian chassis from rokbot-logo.svg (0.84 scale inside badge)
-        let sc = (tileSize / 1024.0) * 0.84
+        // 4. Exact organic asymmetric obsidian chassis scaled to 0.76 inside badge
+        let sc = (tileSize / 1024.0) * 0.76
         let ox = cx - 512.0 * sc
         let oy = cy - 506.0 * sc
         func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -223,6 +217,100 @@ struct RokBotLivingLogo: View {
         copy.rotate(by: .degrees(degrees))
         let r = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
         copy.fill(Path(roundedRect: r, cornerRadius: w / 2), with: .color(color))
+    }
+}
+
+// MARK: - Lightweight Static RokBot App-Icon Tile (Welcome Floating Mascots)
+
+struct RokBotMascotTile: View {
+    var size: CGFloat = 112
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let isDark = scheme == .dark
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height)
+            let cx = canvasSize.width / 2
+            let cy = canvasSize.height / 2
+            let tileRect = CGRect(x: cx - s / 2, y: cy - s / 2, width: s, height: s)
+            let tileRadius = s * 0.29
+            let tilePath = Path(roundedRect: tileRect, cornerRadius: tileRadius, style: .continuous)
+
+            let tileStart = isDark ? Color(rokHex: "#E3F5FC") : Color(rokHex: "#F4FBFE")
+            let tileEnd = isDark ? Color(rokHex: "#B5E5F5") : Color(rokHex: "#D2F1FA")
+            ctx.fill(
+                tilePath,
+                with: .linearGradient(
+                    Gradient(colors: [tileStart, tileEnd]),
+                    startPoint: CGPoint(x: tileRect.minX + s * 0.28, y: tileRect.minY - s * 0.10),
+                    endPoint: CGPoint(x: tileRect.minX + s * 0.72, y: tileRect.minY + s * 1.10)
+                )
+            )
+            ctx.stroke(
+                tilePath,
+                with: .color(isDark ? Color(rokHex: "#38BDF8").opacity(0.28) : Color(rokHex: "#CBE8F0")),
+                lineWidth: max(1.0, s * 0.012)
+            )
+
+            let sc = (s / 1024.0) * 0.74
+            let ox = cx - 512.0 * sc
+            let oy = cy - 506.0 * sc
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * sc, y: oy + y * sc)
+            }
+
+            var chassis = Path()
+            chassis.move(to: pt(340, 148))
+            chassis.addCurve(to: pt(540, 144), control1: pt(408, 148), control2: pt(476, 144))
+            chassis.addCurve(to: pt(756, 56), control1: pt(618, 144), control2: pt(664, 60))
+            chassis.addCurve(to: pt(884, 176), control1: pt(836, 52), control2: pt(892, 104))
+            chassis.addCurve(to: pt(956, 368), control1: pt(878, 214), control2: pt(932, 272))
+            chassis.addCurve(to: pt(948, 656), control1: pt(964, 464), control2: pt(960, 564))
+            chassis.addCurve(to: pt(636, 944), control1: pt(928, 816), control2: pt(820, 924))
+            chassis.addCurve(to: pt(324, 952), control1: pt(532, 956), control2: pt(424, 960))
+            chassis.addCurve(to: pt(68, 668), control1: pt(156, 938), control2: pt(76, 836))
+            chassis.addCurve(to: pt(72, 336), control1: pt(62, 548), control2: pt(64, 424))
+            chassis.addCurve(to: pt(340, 148), control1: pt(84, 200), control2: pt(184, 148))
+            chassis.closeSubpath()
+
+            ctx.fill(
+                chassis,
+                with: .linearGradient(
+                    Gradient(colors: [Color(rokHex: "#242936"), Color(rokHex: "#12141B")]),
+                    startPoint: pt(512, 56),
+                    endPoint: pt(512, 960)
+                )
+            )
+            ctx.stroke(
+                chassis,
+                with: .color(Color(rokHex: "#303747")),
+                style: StrokeStyle(lineWidth: max(1.0, 20.0 * sc), lineJoin: .round)
+            )
+
+            let eyeW = max(1.8, 144.0 * sc)
+            let leftH = max(1.8, 336.0 * sc)
+            let rightH = max(1.8, 268.0 * sc)
+            let eyeColor = Color(rokHex: "#F5F5F4")
+
+            func eye(_ c: CGPoint, _ h: CGFloat) {
+                var copy = ctx
+                copy.translateBy(x: c.x, y: c.y)
+                copy.rotate(by: .degrees(-26))
+                copy.fill(Path(roundedRect: CGRect(x: -eyeW / 2, y: -h / 2, width: eyeW, height: h), cornerRadius: eyeW / 2), with: .color(eyeColor))
+            }
+            eye(pt(376, 564), leftH)
+            eye(pt(648, 504), rightH)
+
+            let bCenter = pt(768, 144)
+            let bR = max(1.5, 42.0 * sc)
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: bCenter.x - bR, y: bCenter.y - bR, width: bR * 2, height: bR * 2)),
+                with: .color(Color(rokHex: "#38BDF8"))
+            )
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

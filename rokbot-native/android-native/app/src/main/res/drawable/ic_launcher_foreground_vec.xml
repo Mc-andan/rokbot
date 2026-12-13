@@ -5,12 +5,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- RokBot organic asymmetric chassis scaled to ~68% of the 108dp adaptive viewport -->
+    <!-- RokBot organic asymmetric chassis scaled to 0.054 (68.7% of 72dp visible adaptive circle, matching dev.rokbot.local 1:1) -->
     <group
-        android:translateX="12.54"
-        android:translateY="14.32"
-        android:scaleX="0.08"
-        android:scaleY="0.08">
+        android:translateX="26.35"
+        android:translateY="26.68"
+        android:scaleX="0.054"
+        android:scaleY="0.054">
         <path
             android:pathData="M340,148 C408,148 476,144 540,144 C618,144 664,60 756,56 C836,52 892,104 884,176 C878,214 932,272 956,368 C964,464 960,564 948,656 C928,816 820,924 636,944 C532,956 424,960 324,952 C156,938 76,836 68,668 C62,548 64,424 72,336 C84,200 184,148 340,148 Z"
             android:strokeColor="#FF303747"

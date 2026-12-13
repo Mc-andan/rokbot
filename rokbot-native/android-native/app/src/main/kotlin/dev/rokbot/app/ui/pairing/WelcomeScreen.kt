@@ -2,11 +2,16 @@ package dev.rokbot.app.ui.pairing
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,21 +19,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -36,34 +37,52 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.ui.components.CircleIconButton
-import dev.rokbot.app.ui.components.RokBotLivingLogo
-import dev.rokbot.app.ui.components.RokBotLogoState
+import dev.rokbot.app.ui.components.RokBotMascotTile
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlin.math.roundToInt
 
-private data class WelcomeHighlight(
-    val icon: ImageVector,
-    val titleZh: String,
-    val titleEn: String,
-    val descZh: String,
-    val descEn: String
+private data class FloatingMascotSpec(
+    val xFrac: Float,
+    val yFrac: Float,
+    val sizeDp: Dp,
+    val baseRotateDeg: Float,
+    val driftXDp: Float,
+    val driftYDp: Float,
+    val swayDeg: Float,
+    val durationMs: Int,
+    val alpha: Float = 1f
+)
+
+private val FLOATING_MASCOT_SPECS = listOf(
+    FloatingMascotSpec(xFrac = 0.39f, yFrac = 0.135f, sizeDp = 104.dp, baseRotateDeg = -3f, driftXDp = 5f, driftYDp = 7f, swayDeg = 2.2f, durationMs = 5200),
+    FloatingMascotSpec(xFrac = 0.74f, yFrac = 0.235f, sizeDp = 148.dp, baseRotateDeg = 3f, driftXDp = -6f, driftYDp = 8f, swayDeg = -2.0f, durationMs = 6100),
+    FloatingMascotSpec(xFrac = 0.06f, yFrac = 0.275f, sizeDp = 156.dp, baseRotateDeg = -4f, driftXDp = 7f, driftYDp = -6f, swayDeg = 1.8f, durationMs = 6600),
+    FloatingMascotSpec(xFrac = -0.02f, yFrac = 0.455f, sizeDp = 92.dp, baseRotateDeg = 5f, driftXDp = 5f, driftYDp = 6f, swayDeg = -2.4f, durationMs = 4900),
+    FloatingMascotSpec(xFrac = 1.00f, yFrac = 0.405f, sizeDp = 100.dp, baseRotateDeg = -5f, driftXDp = -6f, driftYDp = 5f, swayDeg = 2.1f, durationMs = 5600),
+    FloatingMascotSpec(xFrac = 0.03f, yFrac = 0.645f, sizeDp = 150.dp, baseRotateDeg = -3f, driftXDp = 6f, driftYDp = -6f, swayDeg = 1.9f, durationMs = 6400),
+    FloatingMascotSpec(xFrac = 0.36f, yFrac = 0.755f, sizeDp = 102.dp, baseRotateDeg = 4f, driftXDp = -5f, driftYDp = 7f, swayDeg = -2.2f, durationMs = 5400),
+    FloatingMascotSpec(xFrac = 0.76f, yFrac = 0.705f, sizeDp = 160.dp, baseRotateDeg = -2f, driftXDp = -7f, driftYDp = -5f, swayDeg = 1.7f, durationMs = 6900)
 )
 
 @Composable
@@ -77,6 +96,14 @@ fun WelcomeScreen(
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
     val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+
+    val canvasBg = if (isDark) Color(0xFF070709) else Color(0xFFFCFCFC)
+    val titleColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val subtitleColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val footerColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
+    val ctaBg = if (isDark) Color(0xFFF5F5F5) else Color(0xFF0A0A0A)
+    val ctaText = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 
     val introProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(reducedMotion) {
@@ -86,100 +113,126 @@ fun WelcomeScreen(
             introProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(
-                    durationMillis = 480,
+                    durationMillis = 460,
                     easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                 )
             )
         }
     }
 
-    val backdropBrush = Brush.radialGradient(
-        colors = listOf(
-            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.16f else 0.14f),
-            colors.blueAccent.copy(alpha = if (isDark) 0.08f else 0.05f),
-            colors.bgPaper
-        ),
-        center = Offset(540f, 440f),
-        radius = 960f
-    )
-
-    val highlights = remember {
-        listOf(
-            WelcomeHighlight(
-                icon = Icons.Rounded.Shield,
-                titleZh = "私有 Host 掌控",
-                titleEn = "Private Host Control",
-                descZh = "数据本地留存，支持 Tailcat 安全直连",
-                descEn = "Self-hosted data with encrypted Tailcat direct link"
-            ),
-            WelcomeHighlight(
-                icon = Icons.Rounded.Forum,
-                titleZh = "多 Bot 实时协同",
-                titleEn = "Multi-Bot Collaboration",
-                descZh = "群组协作与全端会话毫秒级同步",
-                descEn = "Group workflows synced seamlessly across devices"
-            ),
-            WelcomeHighlight(
-                icon = Icons.Rounded.LaptopMac,
-                titleZh = "云电脑与实时语音",
-                titleEn = "Cloud Computer & Voice",
-                descZh = "远程桌面接管与自然低延迟语音通话",
-                descEn = "Remote desktop control and live voice calls"
+    val driftTransition = rememberInfiniteTransition(label = "welcome_floating_mascots")
+    val driftValues = FLOATING_MASCOT_SPECS.mapIndexed { idx, spec ->
+        if (reducedMotion) {
+            remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        } else {
+            driftTransition.animateFloat(
+                initialValue = -1f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = spec.durationMs,
+                        easing = CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f)
+                    ),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "mascot_drift_$idx"
             )
+        }
+    }
+
+    val haloPulse = if (reducedMotion) {
+        remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    } else {
+        driftTransition.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4200, easing = CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f)),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "center_halo_pulse"
         )
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bgPaper)
-            .background(backdropBrush)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(canvasBg)
+            .clipToBounds()
     ) {
+        // Layer 1: Multi-scale drifting RokBot mascot tiles framing outer perimeter
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val widthPx = with(density) { maxWidth.toPx() }
+            val heightPx = with(density) { maxHeight.toPx() }
+
+            FLOATING_MASCOT_SPECS.forEachIndexed { idx, spec ->
+                val wave = driftValues[idx].value
+                val tilePx = with(density) { spec.sizeDp.toPx() }
+                val dxPx = with(density) { (spec.driftXDp * wave).dp.toPx() }
+                val dyPx = with(density) { (spec.driftYDp * (if (idx % 2 == 0) wave else -wave)).dp.toPx() }
+                val centerX = widthPx * spec.xFrac
+                val centerY = heightPx * spec.yFrac
+
+                RokBotMascotTile(
+                    isDark = isDark,
+                    size = spec.sizeDp,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (centerX - tilePx / 2f + dxPx).roundToInt(),
+                                y = (centerY - tilePx / 2f + dyPx).roundToInt()
+                            )
+                        }
+                        .alpha(spec.alpha * (0.35f + 0.65f * introProgress.value))
+                        .graphicsLayer {
+                            rotationZ = spec.baseRotateDeg + spec.swayDeg * wave
+                        }
+                )
+            }
+        }
+
+        // Layer 2: Subtle center breathing ambient halo so typography reads effortlessly
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(320.dp)
+                .graphicsLayer {
+                    scaleX = haloPulse.value
+                    scaleY = haloPulse.value
+                }
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.14f else 0.10f),
+                            canvasBg.copy(alpha = 0.90f),
+                            Color.Transparent
+                        )
+                    ),
+                    CircleShape
+                )
+        )
+
+        // Layer 3: Foreground UI (top-right utility pills, dead-center editorial brand, bottom CTA + footer)
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: minimal brand label + Language pill + Theme toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.bgCard.copy(alpha = 0.78f),
-                    border = BorderStroke(RokBotSize.border, colors.borderSubtle)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(Color(0xFF38BDF8), CircleShape)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = "RokBot",
-                            color = colors.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.2).sp
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = {
                         haptics.tick()
                         onToggleLanguage()
                     },
                     shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.bgCard,
+                    color = colors.bgCard.copy(alpha = 0.92f),
                     border = BorderStroke(RokBotSize.border, colors.border)
                 ) {
                     Text(
@@ -201,141 +254,41 @@ fun WelcomeScreen(
                 )
             }
 
+            Spacer(Modifier.weight(1f))
+
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Spacer(Modifier.height(16.dp))
-
-                // Centerpiece Living Logo with radial ambient glow
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .alpha(introProgress.value)
-                        .graphicsLayer {
-                            val s = 0.92f + 0.08f * introProgress.value
-                            scaleX = s
-                            scaleY = s
-                        }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(196.dp)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFF38BDF8).copy(alpha = if (isDark) 0.22f else 0.20f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                CircleShape
-                            )
-                    )
-                    RokBotLivingLogo(
-                        state = RokBotLogoState.IDLE,
-                        size = 128.dp
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Editorial Headline & Subtitle
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .alpha(introProgress.value)
-                        .graphicsLayer {
-                            translationY = (1f - introProgress.value) * 20f
-                        }
-                ) {
-                    Text(
-                        text = if (isChinese) "欢迎使用 RokBot" else "Welcome to RokBot",
-                        color = colors.textPrimary,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (isChinese) {
-                            "你的私有 AI 助手团队 · 全端实时协同，数据尽在掌握"
-                        } else {
-                            "Your private AI team — synced across every device."
-                        },
-                        color = colors.textSecondary,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(28.dp))
-
-                // 3 Minimal Architectural Feature Pills/Rows
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(introProgress.value)
-                        .graphicsLayer {
-                            translationY = (1f - introProgress.value) * 28f
-                        },
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    highlights.forEach { item ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.bgCard.copy(alpha = if (isDark) 0.85f else 0.92f),
-                            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color(0xFF38BDF8).copy(alpha = if (isDark) 0.16f else 0.14f),
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = null,
-                                            tint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(13.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (isChinese) item.titleZh else item.titleEn,
-                                        color = colors.textPrimary,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = if (isChinese) item.descZh else item.descEn,
-                                        color = colors.textSecondary,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 17.sp
-                                    )
-                                }
-                            }
-                        }
+                modifier = Modifier
+                    .alpha(introProgress.value)
+                    .graphicsLayer {
+                        translationY = (1f - introProgress.value) * 18f
                     }
-                }
-
-                Spacer(Modifier.height(20.dp))
+                    .padding(horizontal = 12.dp)
+            ) {
+                Text(
+                    text = "RokBot",
+                    color = titleColor,
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.8).sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (isChinese) {
+                        "你的全天候私有 AI 团队\n真正替你把事情做完"
+                    } else {
+                        "Your team of always-on Bots\nthat finish the work"
+                    },
+                    color = subtitleColor,
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    textAlign = TextAlign.Center
+                )
             }
 
-            // Bottom Full-Width Editorial Pill CTA
+            Spacer(Modifier.weight(1.08f))
+
             Button(
                 onClick = {
                     haptics.confirm()
@@ -343,18 +296,17 @@ fun WelcomeScreen(
                 },
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = colors.accentText
+                    containerColor = ctaBg,
+                    contentColor = ctaText
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(bottom = 2.dp)
+                    .height(52.dp)
             ) {
                 Text(
-                    text = if (isChinese) "开始使用" else "Get Started",
+                    text = if (isChinese) "开始使用" else "Connect to Host",
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
                 Spacer(Modifier.width(8.dp))
                 Icon(
@@ -363,7 +315,21 @@ fun WelcomeScreen(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.height(8.dp))
+
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = if (isChinese) {
+                    "私有部署 · 数据与记忆完全掌握在自己手中"
+                } else {
+                    "Self-hosted · Your data & memory stay in your control"
+                },
+                color = footerColor,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
         }
     }
 }

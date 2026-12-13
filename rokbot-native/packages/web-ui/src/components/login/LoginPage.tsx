@@ -10,10 +10,7 @@ import {
   Globe,
   Laptop,
   Lock,
-  MessageSquare,
-  Monitor,
   Moon,
-  Shield,
   Sun,
   Trash2,
   User,
@@ -27,7 +24,7 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { navigateUrlForRoute, useUiStore } from '@/stores/ui-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
-import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { RokBotLivingLogo, RokBotMascotTile } from '@/components/common/LivingLogo';
 
 export interface ConnectLinkParams {
   url: string;
@@ -329,13 +326,91 @@ export const LoginPage: React.FC = () => {
         ? bi('深色', 'Dark', lang)
         : bi('系统', 'System', lang);
 
+const FLOATING_MASCOTS = [
+  { id: 't1', x: '34%', y: '6%', size: 96, rot: -3, dx: 6, dy: 8, dur: '6.4s', anim: 'rok-welcome-float-a' },
+  { id: 't2', x: '70%', y: '14%', size: 136, rot: 3, dx: -7, dy: 9, dur: '7.2s', anim: 'rok-welcome-float-b' },
+  { id: 't3', x: '4%', y: '19%', size: 144, rot: -4, dx: 8, dy: -6, dur: '7.8s', anim: 'rok-welcome-float-a' },
+  { id: 't4', x: '-3%', y: '44%', size: 88, rot: 5, dx: 5, dy: 6, dur: '5.8s', anim: 'rok-welcome-float-b' },
+  { id: 't5', x: '91%', y: '37%', size: 96, rot: -5, dx: -6, dy: 6, dur: '6.6s', anim: 'rok-welcome-float-a' },
+  { id: 't6', x: '2%', y: '64%', size: 138, rot: -3, dx: 7, dy: -6, dur: '7.5s', anim: 'rok-welcome-float-b' },
+  { id: 't7', x: '31%', y: '75%', size: 96, rot: 4, dx: -6, dy: 7, dur: '6.2s', anim: 'rok-welcome-float-a' },
+  { id: 't8', x: '72%', y: '66%', size: 148, rot: -2, dx: -8, dy: -7, dur: '8.1s', anim: 'rok-welcome-float-b' },
+] as const;
+
   return (
     <div
       data-testid="login-page"
-      className="min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 py-8 relative"
+      className={
+        stage === 'welcome'
+          ? 'min-h-full w-full bg-[#FCFCFC] dark:bg-[#070709] text-[var(--rok-text-primary)] flex flex-col items-center justify-between px-6 py-6 relative overflow-hidden'
+          : 'min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 py-8 relative'
+      }
     >
+      {stage === 'welcome' && (
+        <>
+          <style>{`
+            @keyframes rok-welcome-float-a {
+              0%, 100% { transform: translate3d(0, 0, 0) rotate(var(--rok-rot, 0deg)); }
+              50% { transform: translate3d(var(--rok-dx, 6px), var(--rok-dy, 8px), 0) rotate(calc(var(--rok-rot, 0deg) + 2deg)); }
+            }
+            @keyframes rok-welcome-float-b {
+              0%, 100% { transform: translate3d(0, 0, 0) rotate(var(--rok-rot, 0deg)); }
+              50% { transform: translate3d(var(--rok-dx, -6px), var(--rok-dy, -8px), 0) rotate(calc(var(--rok-rot, 0deg) - 2deg)); }
+            }
+            .rok-welcome-tile {
+              animation-timing-function: ease-in-out;
+              animation-iteration-count: infinite;
+              will-change: transform;
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .rok-welcome-tile { animation: none !important; }
+            }
+          `}</style>
+
+          {/* Floating multi-scale RokBot mascot tiles framing outer perimeter */}
+          <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+            {FLOATING_MASCOTS.map((m) => (
+              <div
+                key={m.id}
+                className="absolute rok-welcome-tile"
+                style={
+                  {
+                    left: m.x,
+                    top: m.y,
+                    animationName: m.anim,
+                    animationDuration: m.dur,
+                    '--rok-rot': `${m.rot}deg`,
+                    '--rok-dx': `${m.dx}px`,
+                    '--rok-dy': `${m.dy}px`,
+                    transform: `rotate(${m.rot}deg)`,
+                    filter: 'drop-shadow(0 8px 24px rgba(14, 74, 92, 0.08))',
+                  } as React.CSSProperties
+                }
+              >
+                <RokBotMascotTile size={m.size} />
+              </div>
+            ))}
+
+            {/* Subtle ambient center breathing halo */}
+            <div
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] rounded-full rok-living-breathe-idle"
+              style={{
+                background:
+                  'radial-gradient(circle, rgba(56,189,248,0.14) 0%, rgba(56,189,248,0) 70%)',
+              }}
+            />
+          </div>
+        </>
+      )}
+
       {/* Top utility bar */}
-      <div className="w-full max-w-[480px] flex items-center justify-between gap-2 mb-5">
+      <div
+        className={
+          stage === 'welcome'
+            ? 'relative z-10 w-full max-w-[960px] flex items-center justify-between gap-2'
+            : 'relative z-10 w-full max-w-[480px] flex items-center justify-between gap-2 mb-5'
+        }
+      >
         <div className="flex items-center gap-2">
           {authenticated && activeAccount ? (
             <button
@@ -361,17 +436,19 @@ export const LoginPage: React.FC = () => {
               <span>{bi('返回', 'Back', lang)}</span>
             </button>
           ) : null}
-          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)]/80 border border-[var(--rok-border-subtle)] text-[13px] font-bold tracking-tight">
-            <span className="w-2 h-2 rounded-full bg-[#38BDF8]" />
-            RokBot
-          </span>
+          {stage === 'login' && (
+            <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)]/80 border border-[var(--rok-border-subtle)] text-[13px] font-bold tracking-tight">
+              <span className="w-2 h-2 rounded-full bg-[#38BDF8]" />
+              RokBot
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             data-testid="login-lang-btn"
             onClick={() => setLocaleMode(lang === 'zh' ? 'en' : 'zh')}
-            className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+            className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
           >
             <Globe className="w-3.5 h-3.5" />
             <span>{lang === 'zh' ? 'EN / 中' : '中 / EN'}</span>
@@ -381,7 +458,7 @@ export const LoginPage: React.FC = () => {
             data-testid="login-theme-btn"
             onClick={cycleAppearance}
             aria-label={bi('切换主题', 'Switch theme', lang)}
-            className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+            className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
           >
             {themeIcon}
             <span>{themeLabel}</span>
@@ -389,97 +466,38 @@ export const LoginPage: React.FC = () => {
         </div>
       </div>
 
-      {/* GrokBot-Style Editorial Welcome Stage */}
+      {/* GrokBot-Style Floating-Mascots Editorial Welcome Stage */}
       <div
         data-testid="welcome-stage"
         className={
           stage === 'welcome'
-            ? 'w-full max-w-[480px] flex flex-col items-center text-center py-4 rok-chip-in'
+            ? 'relative z-10 flex-1 w-full max-w-[440px] flex flex-col items-center justify-between text-center pt-10 pb-2 rok-chip-in'
             : 'hidden'
         }
       >
-        <div className="relative flex items-center justify-center mb-5">
-          <div
-            className="absolute w-44 h-44 rounded-full pointer-events-none"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(56,189,248,0.20) 0%, rgba(56,189,248,0) 70%)',
-            }}
-          />
-          <RokBotLivingLogo state="idle" size={112} />
+        <div />
+
+        <div className="px-4 py-6 rounded-3xl">
+          <h1 className="text-[36px] sm:text-[42px] font-bold tracking-tight text-[var(--rok-text-primary)]">
+            RokBot
+          </h1>
+          <p className="text-[15.5px] sm:text-[16px] text-[var(--rok-text-secondary)] mt-3 leading-relaxed whitespace-pre-line">
+            {bi(
+              '你的全天候私有 AI 团队\n真正替你把事情做完',
+              'Your team of always-on Bots\nthat finish the work',
+              lang,
+            )}
+          </p>
         </div>
 
-        <h1 className="text-[30px] sm:text-[34px] font-bold tracking-tight">
-          {bi('欢迎使用 RokBot', 'Welcome to RokBot', lang)}
-        </h1>
-        <p className="text-[14.5px] text-[var(--rok-text-secondary)] mt-2.5 leading-relaxed max-w-[380px]">
-          {bi(
-            '你的私有 AI 助手团队 · 全端实时协同，数据尽在掌握',
-            'Your private AI team — synced across every device.',
-            lang,
-          )}
-        </p>
-
-        <div className="w-full space-y-2.5 mt-7 text-left">
-          {[
-            {
-              icon: Shield,
-              title: bi('私有 Host 掌控', 'Private Host Control', lang),
-              desc: bi(
-                '数据本地留存，支持 Tailcat 安全直连',
-                'Self-hosted data with encrypted Tailcat direct link',
-                lang,
-              ),
-            },
-            {
-              icon: MessageSquare,
-              title: bi('多 Bot 实时协同', 'Multi-Bot Collaboration', lang),
-              desc: bi(
-                '群组协作与全端会话毫秒级同步',
-                'Group workflows synced seamlessly across devices',
-                lang,
-              ),
-            },
-            {
-              icon: Monitor,
-              title: bi('云电脑与实时语音', 'Cloud Computer & Voice', lang),
-              desc: bi(
-                '远程桌面接管与自然低延迟语音通话',
-                'Remote desktop control and live voice calls',
-                lang,
-              ),
-            },
-          ].map((item) => {
-            const FeatureIcon = item.icon;
-            return (
-              <div
-                key={item.title}
-                className="flex items-center gap-3.5 px-4 py-3 rounded-[18px] rok-glass border border-[var(--rok-border-subtle)]"
-              >
-                <div className="w-9 h-9 rounded-full bg-[#38BDF8]/15 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
-                  <FeatureIcon className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[14px] font-semibold text-[var(--rok-text-primary)]">
-                    {item.title}
-                  </div>
-                  <div className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
-                    {item.desc}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="w-full mt-7 space-y-2.5">
+        <div className="w-full space-y-2.5 pt-6">
           <button
             type="button"
             data-testid="welcome-get-started-btn"
             onClick={() => setStage('login')}
             className="w-full h-12 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[15.5px] font-semibold flex items-center justify-center gap-2 hover:opacity-90 active:scale-[0.99] transition cursor-pointer shadow-sm"
           >
-            <span>{bi('开始使用', 'Get Started', lang)}</span>
+            <span>{bi('开始使用', 'Connect to Host', lang)}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
 
@@ -488,7 +506,7 @@ export const LoginPage: React.FC = () => {
               type="button"
               data-testid="welcome-saved-accounts-btn"
               onClick={() => setStage('login')}
-              className="w-full h-10 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] transition cursor-pointer"
+              className="w-full h-10 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border)] text-[13px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] transition cursor-pointer"
             >
               {bi(
                 `或快速进入已保存账号 (${accounts.length})`,
@@ -497,6 +515,14 @@ export const LoginPage: React.FC = () => {
               )}
             </button>
           )}
+
+          <p className="text-[12px] text-[var(--rok-text-muted)] pt-1">
+            {bi(
+              '私有部署 · 数据与记忆完全掌握在自己手中',
+              'Self-hosted · Your data & memory stay in your control',
+              lang,
+            )}
+          </p>
         </div>
       </div>
 
@@ -504,14 +530,14 @@ export const LoginPage: React.FC = () => {
       <div
         className={
           stage === 'login'
-            ? 'w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5 rok-chip-in'
+            ? 'relative z-10 w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5 rok-chip-in'
             : 'hidden'
         }
         style={{ boxShadow: '0 16px 48px var(--rok-shadow-ambient)' }}
       >
         {/* Hero */}
         <div className="flex flex-col items-center text-center">
-          <RokBotLivingLogo state={logoState} size={76} className="mb-3" />
+          <RokBotLivingLogo state={logoState} size={80} className="mb-3" />
           <p className="text-[12.5px] font-medium text-[var(--rok-text-muted)]">
             RokBot · {bi('多端工作区', 'Connected Workspace', lang)}
           </p>

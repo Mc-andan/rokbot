@@ -64,7 +64,9 @@ sealed interface NormalizedChatItem {
         val localStatus: String?,
         val localError: String?,
         val clientNonce: String?,
-        override val isDeletable: Boolean = true
+        override val isDeletable: Boolean = true,
+        val reactions: Map<String, List<String>> = emptyMap(),
+        val feedback: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "msg:$entryId"
     }
@@ -217,6 +219,31 @@ object TranscriptNormalizer {
         "runner-event",
         "turn-started"
     )
+
+    /** Drops empty / blank reaction buckets and de-duplicates reactor ids (stable emoji order). */
+    fun normalizeReactions(raw: Map<String, List<String>>?): Map<String, List<String>> {
+        if (raw.isNullOrEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, List<String>>()
+        for ((emoji, users) in raw) {
+            if (emoji.isBlank()) continue
+            val clean = users.filter { it.isNotBlank() }.distinct()
+            if (clean.isNotEmpty()) out[emoji] = clean
+        }
+        return out
+    }
+
+    /** Pure toggle helper used for optimistic reaction updates. */
+    fun toggleReaction(
+        current: Map<String, List<String>>?,
+        emoji: String,
+        userId: String
+    ): Map<String, List<String>> {
+        val base = LinkedHashMap(normalizeReactions(current))
+        val users = base[emoji].orEmpty()
+        val next = if (userId in users) users - userId else users + userId
+        if (next.isEmpty()) base.remove(emoji) else base[emoji] = next
+        return base
+    }
 
     fun isDeletable(entry: TranscriptEntry): Boolean {
         if (entry.kind !in DELETABLE_KINDS) return false
@@ -411,7 +438,9 @@ object TranscriptNormalizer {
                             localStatus = entry.localStatus,
                             localError = entry.localError,
                             clientNonce = entry.clientNonce,
-                            isDeletable = isDeletable(entry)
+                            isDeletable = isDeletable(entry),
+                            reactions = normalizeReactions(entry.reactions),
+                            feedback = entry.feedback
                         )
                     )
                 }
@@ -432,7 +461,9 @@ object TranscriptNormalizer {
                             localStatus = entry.localStatus,
                             localError = entry.localError,
                             clientNonce = entry.clientNonce,
-                            isDeletable = true
+                            isDeletable = true,
+                            reactions = normalizeReactions(entry.reactions),
+                            feedback = entry.feedback
                         )
                     )
                 }
@@ -471,7 +502,9 @@ object TranscriptNormalizer {
                                     localStatus = null,
                                     localError = null,
                                     clientNonce = entry.clientNonce,
-                                    isDeletable = true
+                                    isDeletable = true,
+                                    reactions = normalizeReactions(entry.reactions),
+                                    feedback = entry.feedback
                                 )
                             )
                         }

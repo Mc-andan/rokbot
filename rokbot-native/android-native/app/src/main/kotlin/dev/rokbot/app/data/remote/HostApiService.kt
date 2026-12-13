@@ -111,13 +111,32 @@ class HostApiService(
     suspend fun createAgent(
         name: String,
         title: String? = null,
-        description: String? = null
+        description: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null,
+        avatarStyle: String? = null
     ): CreateAgentResponse = rpc(
         "createAgent",
         buildJsonObject {
             put("name", name)
             if (!title.isNullOrBlank()) put("title", title)
             if (!description.isNullOrBlank()) put("description", description)
+            if (!avatarShape.isNullOrBlank()) put("avatarShape", avatarShape)
+            if (!avatarColor.isNullOrBlank()) put("avatarColor", avatarColor)
+            if (!avatarStyle.isNullOrBlank()) put("avatarStyle", avatarStyle)
+        }
+    )
+
+    suspend fun createGroup(
+        name: String?,
+        memberAgentIds: List<String>,
+        description: String? = null
+    ): CreateAgentResponse = rpc(
+        "createGroup",
+        buildJsonObject {
+            if (!name.isNullOrBlank()) put("name", name)
+            if (!description.isNullOrBlank()) put("description", description)
+            putJsonArray("memberAgentIds") { memberAgentIds.forEach { add(it) } }
         }
     )
 
@@ -320,11 +339,33 @@ class HostApiService(
         rpcUnit("startFreshConversation", buildJsonObject { put("id", id) })
     }
 
-    suspend fun voteFeedback(agentId: String, entryId: String, vote: String) {
+    /**
+     * Toggles (or explicitly adds/removes) the current user's [emoji] reaction on a transcript entry.
+     * Host persists `reactions` on the entry and broadcasts SSE `transcript` `updated`.
+     */
+    suspend fun reactToMessage(
+        agentId: String,
+        entryId: String,
+        emoji: String,
+        action: String = "toggle"
+    ): ReactToMessageResponse {
+        val raw = rpcRaw("reactToMessage", buildJsonObject {
+            put("agentId", agentId)
+            put("entryId", entryId)
+            put("emoji", emoji)
+            put("action", action)
+        })
+        if (raw.isBlank() || raw.trim() == "null") {
+            throw HostHttpException(501, "reactToMessage not supported by this Host")
+        }
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun voteFeedback(agentId: String, entryId: String, vote: String?) {
         rpcUnit("voteFeedback", buildJsonObject {
             put("agentId", agentId)
             put("entryId", entryId)
-            put("vote", vote)
+            if (vote.isNullOrBlank() || vote == "null") put("vote", JsonNull) else put("vote", vote)
         })
     }
 
@@ -584,6 +625,25 @@ class HostApiService(
     // ---- Notifications & Device ----
 
     suspend fun getNotifications(): List<NotificationItem> = getJson("/notifications")
+
+    /** DELETE /notifications — clears the whole notification history for the current user. */
+    suspend fun deleteNotifications(): Int {
+        val raw = requestRaw("DELETE", "/notifications", null, 20L)
+        return runCatching { json.parseToJsonElement(raw).jsonObject["cleared"]?.intVal }.getOrNull() ?: 0
+    }
+
+    /** POST /notifications/read-all — acknowledges every notification as read. */
+    suspend fun markNotificationsReadAll() {
+        postJsonRaw("/notifications/read-all", JsonObject(emptyMap()))
+    }
+
+    /** POST /local/device/push/test — asks the Host to deliver a test notification to this device. */
+    suspend fun sendTestPush(agentId: String? = null) {
+        postJsonRaw("/local/device/push/test", buildJsonObject {
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            put("bypassForeground", true)
+        })
+    }
 
     suspend fun getNotificationSettings(): NotificationSettingsResponse = getJson("/local/notification-settings")
 
@@ -941,6 +1001,57 @@ class HostApiService(
             .getOrElse { postJsonRaw("/local/mobile-rpc/CheckHttpMcpStatus", body) }
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
         obj?.get("message")?.str ?: obj?.get("status")?.str ?: "OK"
+    }
+
+    suspend fun listConnectorAccounts(connectorId: String): List<ConnectorAccount> {
+        val res: ConnectorAccountsResponse = getJson("/local/connectors/${encodeSegment(connectorId)}/accounts")
+        return res.accounts
+    }
+
+    suspend fun addConnectorAccount(
+        connectorId: String,
+        label: String,
+        email: String? = null,
+        apiKey: String? = null,
+        setDefault: Boolean = false
+    ): ConnectorAccount? {
+        val res: ConnectorAccountResponse = postJson(
+            "/local/connectors/${encodeSegment(connectorId)}/accounts",
+            buildJsonObject {
+                if (label.isNotBlank()) put("label", label)
+                if (!email.isNullOrBlank()) put("email", email)
+                if (!apiKey.isNullOrBlank()) put("apiKey", apiKey) else put("demo", true)
+                if (setDefault) put("setDefault", true)
+            }
+        )
+        return res.account
+    }
+
+    suspend fun updateConnectorAccount(
+        connectorId: String,
+        accountId: String,
+        label: String? = null,
+        makeDefault: Boolean = false
+    ): ConnectorAccount? {
+        val raw = requestRaw(
+            "PATCH",
+            "/local/connectors/${encodeSegment(connectorId)}/accounts/${encodeSegment(accountId)}",
+            buildJsonObject {
+                if (!label.isNullOrBlank()) put("label", label)
+                if (makeDefault) put("isDefault", true)
+            }.toString(),
+            20L
+        )
+        return runCatching { json.decodeFromString<ConnectorAccountResponse>(raw).account }.getOrNull()
+    }
+
+    suspend fun removeConnectorAccount(connectorId: String, accountId: String) {
+        requestRaw(
+            "DELETE",
+            "/local/connectors/${encodeSegment(connectorId)}/accounts/${encodeSegment(accountId)}",
+            null,
+            20L
+        )
     }
 
     suspend fun listConnectorTools(connectorId: String): List<ConnectorToolItem> {

@@ -504,14 +504,148 @@ class ChatRepository(
         purgeAgentLocalState(agentId)
     }
 
-    suspend fun createBot(name: String, title: String?, description: String?): AgentSummary {
-        val res = api.createAgent(name, title, description)
+    suspend fun createBot(
+        name: String,
+        title: String?,
+        description: String?,
+        avatarShape: String? = null,
+        avatarColor: String? = null,
+        avatarStyle: String? = null
+    ): AgentSummary {
+        val res = api.createAgent(name, title, description, avatarShape, avatarColor, avatarStyle)
+        val created = res.agent.let { a ->
+            a.copy(
+                avatarShape = if (a.avatarShape.isBlank() || a.avatarShape == "circle") avatarShape ?: a.avatarShape else a.avatarShape,
+                avatarColor = a.avatarColor.ifBlank { avatarColor.orEmpty() },
+                avatarStyle = a.avatarStyle ?: avatarStyle
+            )
+        }
         _homeState.update { st ->
-            val without = st.agents.filterNot { it.id == res.agent.id }
-            st.copy(agents = listOf(res.agent) + without)
+            val without = st.agents.filterNot { it.id == created.id }
+            st.copy(agents = listOf(created) + without)
         }
         scheduleHomeSnapshotSave()
-        return res.agent
+        return created
+    }
+
+    suspend fun createGroup(name: String?, memberAgentIds: List<String>): AgentSummary {
+        val res = api.createGroup(name, memberAgentIds)
+        val created = if (res.agent.memberIds.isEmpty()) res.agent.copy(memberIds = memberAgentIds, isGroup = true) else res.agent
+        _homeState.update { st ->
+            val without = st.agents.filterNot { it.id == created.id }
+            st.copy(agents = listOf(created) + without)
+        }
+        scheduleHomeSnapshotSave()
+        return created
+    }
+
+    // ---- Global notifications & Notification Center ----
+
+    suspend fun setGlobalNotificationsEnabled(enabled: Boolean): HostSettings {
+        val before = _homeState.value.hostSettings
+        _homeState.update { it.copy(hostSettings = it.hostSettings.copy(notifications = NotificationsSettings(isEnabled = enabled))) }
+        return try {
+            val updated = api.setHostSettings(buildJsonObject {
+                putJsonObject("notifications") { put("isEnabled", enabled) }
+            })
+            // Some Hosts echo a stale value for members; trust the explicit user intent locally.
+            val reconciled = if (updated.notifications.isEnabled != enabled) {
+                updated.copy(notifications = NotificationsSettings(isEnabled = enabled))
+            } else updated
+            _homeState.update { it.copy(hostSettings = reconciled) }
+            scheduleHomeSnapshotSave()
+            runCatching { NotificationService.sync(context, true) }
+            reconciled
+        } catch (e: Throwable) {
+            _homeState.update { it.copy(hostSettings = before) }
+            throw e
+        }
+    }
+
+    suspend fun refreshNotifications() {
+        val list = api.getNotifications()
+        _homeState.update { it.copy(notifications = list) }
+    }
+
+    suspend fun markNotificationsReadAll() {
+        _homeState.update { it.copy(unreadNotificationCount = 0) }
+        runCatching { api.markNotificationsReadAll() }
+    }
+
+    suspend fun clearNotifications(): Int {
+        val before = _homeState.value
+        _homeState.update { it.copy(notifications = emptyList(), unreadNotificationCount = 0) }
+        return try {
+            api.deleteNotifications()
+        } catch (e: Throwable) {
+            _homeState.update { it.copy(notifications = before.notifications, unreadNotificationCount = before.unreadNotificationCount) }
+            throw e
+        }
+    }
+
+    suspend fun sendTestNotification(agentId: String? = null) {
+        api.sendTestPush(agentId)
+    }
+
+    // ---- Reactions & feedback (optimistic + RPC + SSE reconciliation) ----
+
+    fun currentUserId(): String =
+        Storage.getAccountUserId(context)?.takeIf { it.isNotBlank() } ?: "me"
+
+    /**
+     * Optimistically toggles the current user's [emoji] reaction on [entryId], syncs through
+     * `reactToMessage`, and rolls back on failure. A later SSE `transcript` `updated` frame carrying
+     * the persisted entry reconciles the final state.
+     */
+    suspend fun toggleReaction(agentId: String, entryId: String, emoji: String): Result<Map<String, List<String>>> {
+        val uid = currentUserId()
+        val previous: Map<String, List<String>>?
+        synchronized(pendingEntriesLock) {
+            val existing = pendingTranscriptMap[entryId]
+            previous = existing?.reactions
+            if (existing != null) {
+                pendingTranscriptMap[entryId] = existing.copy(
+                    reactions = TranscriptNormalizer.toggleReaction(existing.reactions, emoji, uid)
+                )
+            }
+        }
+        if (activeAgentId == agentId) flushTranscriptState(agentId)
+        return try {
+            val res = api.reactToMessage(agentId, entryId, emoji, "toggle")
+            synchronized(pendingEntriesLock) {
+                val existing = pendingTranscriptMap[entryId]
+                if (existing != null) pendingTranscriptMap[entryId] = existing.copy(reactions = res.reactions)
+            }
+            if (activeAgentId == agentId) flushTranscriptState(agentId)
+            Result.success(res.reactions)
+        } catch (e: Throwable) {
+            synchronized(pendingEntriesLock) {
+                val existing = pendingTranscriptMap[entryId]
+                if (existing != null) pendingTranscriptMap[entryId] = existing.copy(reactions = previous)
+            }
+            if (activeAgentId == agentId) flushTranscriptState(agentId)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voteFeedback(agentId: String, entryId: String, vote: String?): Result<Unit> {
+        val previous: String?
+        synchronized(pendingEntriesLock) {
+            val existing = pendingTranscriptMap[entryId]
+            previous = existing?.feedback
+            if (existing != null) {
+                val next = if (existing.feedback == vote) null else vote
+                pendingTranscriptMap[entryId] = existing.copy(feedback = next)
+            }
+        }
+        if (activeAgentId == agentId) flushTranscriptState(agentId)
+        return runCatching { api.voteFeedback(agentId, entryId, vote) }.onFailure {
+            synchronized(pendingEntriesLock) {
+                val existing = pendingTranscriptMap[entryId]
+                if (existing != null) pendingTranscriptMap[entryId] = existing.copy(feedback = previous)
+            }
+            if (activeAgentId == agentId) flushTranscriptState(agentId)
+        }
     }
 
     suspend fun updateHostSettingsPatch(patch: JsonObject): HostSettings {

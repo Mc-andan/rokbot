@@ -188,12 +188,16 @@ object HostEventDecoder {
         val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
         return when (type) {
             "appended" -> {
-                val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull ?: return null
+                val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
+                    ?: return null
                 val entry = json.decodeFromJsonElement<TranscriptEntry>(obj["entry"] ?: return null)
                 HostEvent.TranscriptAppended(agentId, entry)
             }
             "updated" -> {
-                val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull ?: return null
+                val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
+                    ?: return null
                 val entry = json.decodeFromJsonElement<TranscriptEntry>(obj["entry"] ?: return null)
                 HostEvent.TranscriptUpdated(agentId, entry)
             }

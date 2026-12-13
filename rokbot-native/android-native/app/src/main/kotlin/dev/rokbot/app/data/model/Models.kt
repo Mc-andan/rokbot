@@ -230,6 +230,9 @@ data class TranscriptEntry(
     val target: String? = null,
     val vncUrl: String? = null,
     val subagentId: String? = null,
+    // reactions (emoji -> userIds) & thumbs feedback ('up' | 'down' | null)
+    val reactions: Map<String, List<String>>? = null,
+    val feedback: String? = null,
     // local-only optimistic state
     val localStatus: String? = null, // "sending" | "failed" | null
     val localError: String? = null
@@ -679,7 +682,9 @@ data class ConnectorAccount(
     val id: String = "",
     val label: String = "",
     val email: String? = null,
-    val status: String = "active"
+    val status: String = "active",
+    val isDefault: Boolean = false,
+    val demo: Boolean = false
 )
 
 @Serializable
@@ -710,6 +715,28 @@ data class SkillRevision(
     val summary: String = "",
     val content: String = "",
     val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class ReactToMessageResponse(
+    val ok: Boolean = true,
+    val agentId: String = "",
+    val entryId: String = "",
+    val emoji: String = "",
+    val reacted: Boolean = false,
+    val reactions: Map<String, List<String>> = emptyMap()
+)
+
+@Serializable
+data class ConnectorAccountsResponse(
+    val ok: Boolean = true,
+    val accounts: List<ConnectorAccount> = emptyList()
+)
+
+@Serializable
+data class ConnectorAccountResponse(
+    val ok: Boolean = true,
+    val account: ConnectorAccount? = null
 )
 
 @Serializable

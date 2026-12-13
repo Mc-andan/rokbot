@@ -7,6 +7,9 @@
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   background-color: var(--rok-bg-paper);
   color: var(--rok-text-primary);
+  --rok-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --rok-ease-spring-bouncy: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --rok-dur-spring: 280ms;
 }
 
 [data-theme="dark"] {
@@ -266,10 +269,35 @@ body,
 .rok-prose ol { list-style-type: decimal; }
 
 .rok-prose blockquote {
-  margin: 0.5em 0;
-  padding: 0.25em 0.8em;
+  margin: 0.6em 0;
+  padding: 0.45em 0.9em;
   border-left: 3px solid var(--rok-blue-accent);
+  background-color: color-mix(in srgb, var(--rok-blue-accent) 6%, var(--rok-bg-surface-2));
+  border-radius: 0 10px 10px 0;
   color: var(--rok-text-secondary);
+}
+
+.rok-prose .contains-task-list,
+.rok-prose ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0.25em;
+}
+
+.rok-prose .task-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  margin: 0.32em 0;
+}
+
+.rok-prose .katex-display {
+  margin: 0.65em 0;
+  padding: 0.65em 0.9em;
+  border-radius: 12px;
+  background-color: var(--rok-bg-code-block);
+  border: 1px solid var(--rok-border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .rok-prose a {
@@ -434,9 +462,65 @@ body,
   transform: scale(0.94);
 }
 
+@keyframes rok-spring-sheet {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rok-spring-sheet {
+  animation: rok-spring-sheet var(--rok-dur-spring, 280ms) var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes rok-spring-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.rok-spring-pop {
+  animation: rok-spring-pop-in 200ms var(--rok-ease-spring-bouncy, cubic-bezier(0.22, 1.28, 0.36, 1)) both;
+}
+
+@keyframes rok-acoustic-ring {
+  0% {
+    opacity: 0.52;
+    transform: scale(0.88);
+  }
+  70% {
+    opacity: 0.16;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+
+.rok-acoustic-ring {
+  animation: rok-acoustic-ring 2.2s var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .rok-pop-spring {
-    animation: none;
+  .rok-pop-spring,
+  .rok-spring-sheet,
+  .rok-spring-pop,
+  .rok-acoustic-ring {
+    animation: none !important;
   }
   .rok-reaction-btn:hover,
   .rok-reaction-pill:hover {

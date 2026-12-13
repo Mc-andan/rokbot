@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
-  AudioLines,
   Command,
   Disc,
   FilePlus,
@@ -1037,51 +1036,42 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         <div className="self-center shrink-0">
           {canSend ? (
             <button
+              key="send"
               type="button"
               data-testid="composer-send-btn"
               onClick={handleSend}
               aria-label={bi('发送', 'Send', lang)}
-              className="w-8 h-8 rounded-full bg-[#141414] dark:bg-[var(--rok-accent)] text-white dark:text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 transition cursor-pointer shrink-0"
+              className="rok-spring-pop w-8 h-8 rounded-full bg-[#141414] dark:bg-[var(--rok-accent)] text-white dark:text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
             >
               <ArrowUp className="w-4 h-4" />
             </button>
           ) : isRunning ? (
             <button
+              key="stop"
               type="button"
               data-testid="composer-stop-btn"
               onClick={() => void interruptRun(agent.id)}
               aria-label={bi('停止生成', 'Stop', lang)}
-              className="w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 transition cursor-pointer shrink-0"
+              className="rok-spring-pop w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
           ) : (
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                data-testid="composer-mic-btn"
-                onClick={() => void toggleDictation()}
-                aria-label={bi('语音输入', 'Dictate', lang)}
-                title={bi('语音输入', 'Voice dictation', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
-                  dictating
-                    ? 'bg-[var(--rok-danger)] text-white animate-pulse'
-                    : 'text-[#8e8e93] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10'
-                }`}
-              >
-                {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                data-testid="composer-voice-wave-btn"
-                onClick={() => setVoiceCallAgentId(agent.id)}
-                aria-label={bi('语音通话', 'Voice call', lang)}
-                title={bi('语音通话', 'Start voice call', lang)}
-                className="w-8 h-8 rounded-full bg-[#141414] dark:bg-[var(--rok-accent)] text-white dark:text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 transition cursor-pointer shrink-0"
-              >
-                <AudioLines className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              key="mic"
+              type="button"
+              data-testid="composer-mic-btn"
+              onClick={() => void toggleDictation()}
+              aria-label={bi('语音输入', 'Dictate', lang)}
+              title={bi('语音输入', 'Voice dictation', lang)}
+              className={`rok-spring-pop w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+                dictating
+                  ? 'bg-[var(--rok-danger)] text-white animate-pulse'
+                  : 'text-[#8e8e93] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10'
+              }`}
+            >
+              {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
           )}
         </div>
       </div>

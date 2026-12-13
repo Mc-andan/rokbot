@@ -17,16 +17,13 @@ import {
   Loader2,
   Monitor,
   MoreHorizontal,
-  Pause,
   Pencil,
-  Play,
   RefreshCw,
   Reply,
   ShieldAlert,
   RotateCcw,
   Smile,
   Sparkles,
-  SmilePlus,
   SquareCheck,
   Terminal,
   Trash2,
@@ -51,12 +48,20 @@ import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
-import { api, normaliseWidgetResponseValue } from '@/transport';
+import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { AudioWaveformBubble } from './AudioWaveformBubble';
+import {
+  InteractiveFormCard,
+  resolveWidgetOptionLabel,
+  resolveWidgetOptionValue,
+} from './InteractiveFormCard';
 import { MarkdownContent } from './MarkdownContent';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
 import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceiptCard';
+
+export { resolveWidgetOptionLabel, resolveWidgetOptionValue };
 
 function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
   if (!result) return null;
@@ -339,132 +344,6 @@ function inferAttachmentKind(name: string, mime?: string, explicitKind?: string)
   return 'file';
 }
 
-function formatMediaClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const total = Math.floor(seconds);
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
-const WAVEFORM_BARS = [
-  0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38, 0.79, 0.95,
-  0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46, 0.63, 0.49, 0.76, 0.41,
-];
-
-const AudioWaveformBubble: React.FC<{
-  src: string;
-  name: string;
-  isUser: boolean;
-  onDownload: () => void;
-}> = ({ src, name, onDownload }) => {
-  const audioRef = React.useRef<HTMLAudioElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
-
-  const togglePlay = () => {
-    const el = audioRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => undefined);
-    } else {
-      el.pause();
-    }
-  };
-
-  const cycleSpeed = () => {
-    const next: 1 | 1.5 | 2 = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
-    setSpeed(next);
-    if (audioRef.current) audioRef.current.playbackRate = next;
-  };
-
-  const seekToBar = (idx: number) => {
-    const el = audioRef.current;
-    if (!el || !duration) return;
-    const ratio = (idx + 0.5) / WAVEFORM_BARS.length;
-    el.currentTime = ratio * duration;
-    setCurrentTime(el.currentTime);
-  };
-
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
-
-  return (
-    <div
-      data-testid="audio-waveform-bubble"
-      className="flex items-center gap-2 px-2.5 py-1.5 rounded-[26px] w-fit min-w-[230px] max-w-[340px] border bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] shadow-xs"
-    >
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false);
-          setCurrentTime(0);
-        }}
-      />
-      <button
-        type="button"
-        onClick={togglePlay}
-        aria-label={playing ? 'Pause' : 'Play'}
-        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90"
-      >
-        {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-      </button>
-
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-[2px] h-5 cursor-pointer" aria-label={name}>
-          {WAVEFORM_BARS.map((amp, i) => {
-            const active = i / WAVEFORM_BARS.length <= progress;
-            return (
-              <button
-                key={i}
-                type="button"
-                onClick={() => seekToBar(i)}
-                style={{ height: `${Math.round(3 + amp * 17)}px` }}
-                className={`w-[2px] rounded-full transition-colors cursor-pointer ${
-                  active ? 'bg-[var(--rok-blue-accent)]' : 'bg-[var(--rok-text-muted)]/35'
-                }`}
-              />
-            );
-          })}
-        </div>
-        <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)] font-mono mt-0.5">
-          <span>
-            {formatMediaClock(currentTime)}
-            {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
-          </span>
-          <span className="truncate max-w-[115px] ml-2 font-sans">{name}</span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        onClick={cycleSpeed}
-        className="h-6 px-2 rounded-full text-[10.5px] font-mono font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80"
-      >
-        {speed}x
-      </button>
-      <button
-        type="button"
-        onClick={onDownload}
-        aria-label="Download audio"
-        className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] shrink-0 cursor-pointer transition"
-      >
-        <Download className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
-};
-
 interface ParsedBoxExecPayload {
   id?: string;
   exitCode?: number;
@@ -722,394 +601,7 @@ const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }
   );
 };
 
-export function resolveWidgetOptionLabel(opt: unknown): string {
-  if (typeof opt === 'string') return opt;
-  if (opt && typeof opt === 'object') {
-    const rec = opt as Record<string, unknown>;
-    for (const key of ['label', 'text', 'title', 'value', 'id'] as const) {
-      const v = rec[key];
-      if (typeof v === 'string' && v.trim().length > 0) return v;
-    }
-  }
-  return normaliseWidgetResponseValue(opt) || JSON.stringify(opt);
-}
-
-export function resolveWidgetOptionValue(opt: unknown): string {
-  return normaliseWidgetResponseValue(opt);
-}
-
-const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ agentId, entry }) => {
-  const lang = useSessionStore((s) => s.lang);
-  const respondToWidget = useChatStore((s) => s.respondToWidget);
-  const dismissWidget = useChatStore((s) => s.dismissWidget);
-  const submitUserForm = useChatStore((s) => s.submitUserForm);
-  const dismissUserForm = useChatStore((s) => s.dismissUserForm);
-  const pushToast = useUiStore((s) => s.pushToast);
-
-  const [values, setValues] = useState<Record<string, unknown>>(() => {
-    const init: Record<string, unknown> = {};
-    for (const f of entry.fields ?? []) {
-      if (f.defaultValue !== undefined) init[f.id] = f.defaultValue;
-    }
-    return init;
-  });
-  const [stepIdx, setStepIdx] = useState(0);
-  const [stepSelections, setStepSelections] = useState<Record<number, string[]>>({});
-  const [stepCustomInputs, setStepCustomInputs] = useState<Record<number, string>>({});
-  const [busy, setBusy] = useState(false);
-
-  if (entry.resolved) {
-    const summaryText =
-      entry.status === 'dismissed'
-        ? bi('已跳过', 'Dismissed', lang)
-        : typeof entry.value === 'string' && entry.value.trim()
-          ? entry.value.trim()
-          : null;
-    return (
-      <div
-        data-testid={`form-card-${entry.id}`}
-        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] max-w-md"
-      >
-        <CheckCircle2 className="w-4 h-4 text-[var(--rok-success)] shrink-0" />
-        <span className="truncate">{entry.title || entry.prompt || bi('已回答', 'Answered', lang)}</span>
-        {summaryText && (
-          <span className="text-[12px] text-[var(--rok-text-muted)] truncate max-w-[180px]">
-            · {summaryText}
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  const options = Array.isArray(entry.options) ? entry.options : [];
-  const fieldsCount = entry.fields?.length ?? 0;
-  const steps = Array.isArray(entry.steps) && entry.steps.length >= 2 ? entry.steps : null;
-  const isWidgetCard = fieldsCount === 0 && (entry.formType === 'widget' || options.length > 0 || Boolean(steps));
-  const activeStepIndex = steps ? Math.min(stepIdx, steps.length - 1) : 0;
-  const currentStep = steps
-    ? steps[activeStepIndex]!
-    : {
-        prompt: entry.prompt ?? '',
-        options,
-        multiSelect: entry.multiSelect,
-        allowCustom: entry.allowCustom,
-      };
-  const stepOptions = Array.isArray(currentStep.options) ? currentStep.options : [];
-  const isMultiSelect = currentStep.multiSelect === true;
-  const allowsCustom = currentStep.allowCustom === true || (isWidgetCard && stepOptions.length === 0);
-  const currentSelected = stepSelections[activeStepIndex] ?? [];
-  const currentCustom = stepCustomInputs[activeStepIndex] ?? '';
-
-  const showSendError = (err: unknown) => {
-    const msg = err instanceof Error && err.message.trim() ? err.message : bi('发送失败', 'Failed to send', lang);
-    pushToast(msg, 'danger');
-  };
-
-  const sendWidgetValue = async (val: string) => {
-    const trimmed = val.trim();
-    if (!trimmed) return;
-    setBusy(true);
-    try {
-      await respondToWidget(agentId, entry.id, trimmed);
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const commitStepAnswer = async (answerLines: string[]) => {
-    const cleaned = answerLines.map((l) => l.trim()).filter((l) => l.length > 0);
-    if (cleaned.length === 0) return;
-    const nextSelections = { ...stepSelections, [activeStepIndex]: cleaned };
-    setStepSelections(nextSelections);
-    if (!steps) {
-      await sendWidgetValue(cleaned.join('\n'));
-      return;
-    }
-    if (activeStepIndex < steps.length - 1) {
-      setStepIdx(activeStepIndex + 1);
-      return;
-    }
-    const merged = steps
-      .map((s, idx) => {
-        const promptLine = s.prompt.replace(/\s+/g, ' ').trim();
-        const ans = (nextSelections[idx] ?? []).join('\n');
-        return `${promptLine}\n${ans}`;
-      })
-      .join('\n\n');
-    await sendWidgetValue(merged);
-  };
-
-  const handleWidgetOption = async (opt: unknown) => {
-    const val = resolveWidgetOptionValue(opt).trim();
-    if (!val) return;
-    if (isMultiSelect) {
-      setStepSelections((prev) => {
-        const existing = prev[activeStepIndex] ?? [];
-        const next = existing.includes(val)
-          ? existing.filter((x) => x !== val)
-          : [...existing, val];
-        return { ...prev, [activeStepIndex]: next };
-      });
-      return;
-    }
-    await commitStepAnswer([val]);
-  };
-
-  const handleStepSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const parts: string[] = isMultiSelect ? [...currentSelected] : [];
-    const customTrimmed = currentCustom.trim();
-    if (customTrimmed) parts.push(customTrimmed);
-    await commitStepAnswer(parts);
-  };
-
-  const handleDismiss = async () => {
-    setBusy(true);
-    try {
-      if (entry.formType === 'widget') {
-        await dismissWidget(agentId, entry.id);
-      } else {
-        await dismissUserForm(agentId, entry.id);
-      }
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await submitUserForm(agentId, entry.id, values);
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div
-      data-testid={`form-card-${entry.id}`}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
-    >
-      {entry.title && <div className="text-[16px] font-bold">{entry.title}</div>}
-      {entry.prompt && (!steps || entry.prompt !== currentStep.prompt) && (
-        <div className="text-[14.5px] font-medium">{entry.prompt}</div>
-      )}
-      {entry.description && (
-        <p className="text-[13px] text-[var(--rok-text-secondary)]">{entry.description}</p>
-      )}
-
-      {isWidgetCard && (
-        <div className="space-y-2.5">
-          {steps && (
-            <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--rok-text-muted)]">
-              <span className="font-medium text-[var(--rok-text-primary)] text-[14px]">
-                {currentStep.prompt}
-              </span>
-              <span className="shrink-0 font-mono">
-                {activeStepIndex + 1} / {steps.length}
-              </span>
-            </div>
-          )}
-
-          {stepOptions.length > 0 && (
-            <div className="space-y-2">
-              {stepOptions.map((opt, idx) => {
-                const label = resolveWidgetOptionLabel(opt);
-                const val = resolveWidgetOptionValue(opt).trim();
-                const optObj = opt && typeof opt === 'object' ? (opt as Record<string, unknown>) : null;
-                const desc = typeof optObj?.description === 'string' ? optObj.description : undefined;
-                const style = typeof optObj?.style === 'string' ? optObj.style : 'default';
-                const selectedOpt = isMultiSelect && val.length > 0 && currentSelected.includes(val);
-                const variantClass = selectedOpt
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-[var(--rok-accent)]'
-                  : style === 'primary'
-                    ? 'bg-[var(--rok-accent)]/12 border-[var(--rok-accent)]/40 hover:bg-[var(--rok-accent)]/20 text-[var(--rok-text-primary)]'
-                    : style === 'danger'
-                      ? 'bg-[var(--rok-danger)]/10 border-[var(--rok-danger)]/35 hover:bg-[var(--rok-danger)]/20 text-[var(--rok-danger)]'
-                      : 'bg-[var(--rok-bg-surface-2)] border-transparent hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)]';
-
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    disabled={busy}
-                    aria-pressed={isMultiSelect ? selectedOpt : undefined}
-                    onClick={() => void handleWidgetOption(opt)}
-                    className={`w-full py-2.5 px-4 rounded-full border text-[14px] font-medium text-left transition cursor-pointer disabled:opacity-50 ${variantClass}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span>{label}</span>
-                      {selectedOpt && <Check className="w-4 h-4 shrink-0" />}
-                    </div>
-                    {desc && (
-                      <div className="text-[12px] opacity-75 font-normal mt-0.5">{desc}</div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {(allowsCustom || isMultiSelect) && (
-            <form onSubmit={handleStepSubmit} className="space-y-2 pt-0.5">
-              {allowsCustom && (
-                <input
-                  type="text"
-                  disabled={busy}
-                  value={currentCustom}
-                  onChange={(e) =>
-                    setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }))
-                  }
-                  placeholder={bi('输入回答…', 'Type your reply…', lang)}
-                  className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-                />
-              )}
-              <div className="flex items-center justify-end gap-2">
-                {steps && activeStepIndex > 0 && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                    className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium cursor-pointer"
-                  >
-                    {bi('上一步', 'Back', lang)}
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={
-                    busy ||
-                    ((!isMultiSelect || currentSelected.length === 0) && currentCustom.trim().length === 0)
-                  }
-                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer disabled:opacity-40"
-                >
-                  {steps && activeStepIndex < steps.length - 1
-                    ? bi('下一步', 'Next', lang)
-                    : bi('提交', 'Submit', lang)}
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="flex items-center justify-between pt-0.5">
-            <div>
-              {steps && activeStepIndex > 0 && !allowsCustom && !isMultiSelect && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                  className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                >
-                  {bi('上一步', 'Back', lang)}
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleDismiss()}
-              className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-            >
-              {bi('忽略此问题', 'Dismiss', lang)}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {fieldsCount > 0 && (
-        <form onSubmit={handleFormSubmit} className="space-y-3">
-          {entry.fields.map((field) => (
-            <div key={field.id}>
-              <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1">
-                {field.label}
-                {field.required ? ' *' : ''}
-              </label>
-              {field.type === 'textarea' ? (
-                <textarea
-                  rows={3}
-                  required={field.required}
-                  placeholder={field.placeholder}
-                  value={String(values[field.id] ?? '')}
-                  onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
-                  className="w-full p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-                />
-              ) : field.type === 'select' ? (
-                <select
-                  required={field.required}
-                  value={String(values[field.id] ?? '')}
-                  onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
-                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-                >
-                  <option value="">{bi('请选择', 'Select…', lang)}</option>
-                  {(field.options ?? []).map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              ) : field.type === 'boolean' ? (
-                <label className="flex items-center gap-2 text-[14px]">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(values[field.id])}
-                    onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.checked }))}
-                  />
-                  <span>{field.placeholder || bi('启用', 'Yes', lang)}</span>
-                </label>
-              ) : (
-                <input
-                  type={
-                    field.type === 'secret'
-                      ? 'password'
-                      : field.type === 'number'
-                        ? 'number'
-                        : 'text'
-                  }
-                  required={field.required}
-                  placeholder={field.placeholder}
-                  value={String(values[field.id] ?? '')}
-                  onChange={(e) =>
-                    setValues((v) => ({
-                      ...v,
-                      [field.id]: field.type === 'number' ? Number(e.target.value) : e.target.value,
-                    }))
-                  }
-                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-                />
-              )}
-            </div>
-          ))}
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleDismiss()}
-              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium cursor-pointer"
-            >
-              {bi('忽略', 'Dismiss', lang)}
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold cursor-pointer"
-            >
-              {bi('提交', 'Submit', lang)}
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
-  );
-};
-
-export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
+const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   agentId,
   item,
   allEntries,
@@ -1311,7 +803,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   }
 
   if (entry.kind === 'form') {
-    return <FormCard agentId={agentId} entry={entry as FormTranscriptEntry} />;
+    return <InteractiveFormCard agentId={agentId} entry={entry as FormTranscriptEntry} />;
   }
 
   if (entry.kind === 'handoff') {
@@ -2243,3 +1735,6 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     </div>
   );
 };
+
+export const TranscriptEntryCard = React.memo(TranscriptEntryCardInner);
+TranscriptEntryCard.displayName = 'TranscriptEntryCard';

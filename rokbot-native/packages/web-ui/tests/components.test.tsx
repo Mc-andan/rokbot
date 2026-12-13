@@ -279,16 +279,13 @@ describe('UI components', () => {
     fireEvent.change(input, { target: { value: '/git' } });
     expect(screen.getByTestId('composer-slash-menu')).toBeInTheDocument();
 
-    // Idle + empty -> shows BOTH mic dictation button and solid voice-call waveform button
+    // Idle + empty -> shows ONLY mic dictation button (no composer-voice-wave-btn)
     fireEvent.change(input, { target: { value: '' } });
     const idleBot = makeAgent('bot-idle', 'IdleBot', { isRunning: false });
     useUiStore.setState({ voiceCallAgentId: null });
     render(<Composer agent={idleBot} />);
     expect(screen.getByTestId('composer-mic-btn')).toBeInTheDocument();
-    const waveBtn = screen.getByTestId('composer-voice-wave-btn');
-    expect(waveBtn).toBeInTheDocument();
-    await userEvent.click(waveBtn);
-    expect(useUiStore.getState().voiceCallAgentId).toBe('bot-idle');
+    expect(screen.queryByTestId('composer-voice-wave-btn')).not.toBeInTheDocument();
 
     sugSpy.mockRestore();
     plugSpy.mockRestore();

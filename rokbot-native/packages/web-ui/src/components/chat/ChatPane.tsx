@@ -59,6 +59,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
+  const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
@@ -274,6 +275,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   }
 
   const isRunning = agent.isRunning || agent.isComposingMessage;
+  const hasActiveVoiceCall = voiceCallAgentId === agent.id;
   const members = agent.isGroup
     ? agents.filter((a) => (agent.memberIds ?? []).includes(a.id))
     : [];
@@ -379,7 +381,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             )}
           </div>
 
-          <div className="flex items-center justify-center gap-2 min-w-0 pointer-events-auto">
+          <div
+            aria-hidden={hasActiveVoiceCall || undefined}
+            className={`flex items-center justify-center gap-2 min-w-0 transition-all duration-200 ease-[var(--rok-ease-spring)] ${
+              hasActiveVoiceCall
+                ? 'opacity-0 scale-95 pointer-events-none invisible'
+                : 'opacity-100 scale-100 pointer-events-auto'
+            }`}
+          >
             <button
               type="button"
               data-testid="chat-agent-pill"
@@ -531,6 +540,29 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
+
+            {!agent.isGroup && (
+              <button
+                type="button"
+                data-testid="chat-header-phone-btn"
+                onClick={() => {
+                  setVoiceCallAgentId(agent.id);
+                  window.dispatchEvent(
+                    new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: agent.id } }),
+                  );
+                }}
+                aria-label={bi('语音通话', 'Voice call', lang)}
+                title={bi('语音通话', 'Voice call', lang)}
+                aria-pressed={hasActiveVoiceCall}
+                className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition cursor-pointer shrink-0 ${
+                  hasActiveVoiceCall
+                    ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] ring-1 ring-[var(--rok-success)]/35'
+                    : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+              >
+                <Phone className="w-4 h-4" />
+              </button>
+            )}
 
             {!isCompact && (
               <button

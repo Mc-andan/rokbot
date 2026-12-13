@@ -4,6 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { ChatPane } from '@/components/chat/ChatPane';
+import { AudioWaveformBubble } from '@/components/chat/AudioWaveformBubble';
+import { InteractiveFormCard } from '@/components/chat/InteractiveFormCard';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
+import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { SearchDialog } from '@/components/workspace/SearchDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
 import {
@@ -627,6 +631,246 @@ describe('Wave 21B 1:1 Desktop Shell, Sidebar, Cmd-K Search, Floating Chat Heade
     await userEvent.click(screen.getByTestId('composer-teach-task-btn'));
     expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toContain(
       '教它做一项任务：',
+    );
+  });
+});
+
+describe('Round 15 Web & Desktop Composer Cleanup, Header Phone, Phone-Call Modal & Rich Renderers', () => {
+  it('removes composer-voice-wave-btn and puts circular Phone button in ChatPane header while hiding center pill during active call', async () => {
+    const bot = makeAgent('bot-r15', 'PhoneBot');
+    const grp = makeAgent('grp-r15', 'TeamGrp', { isGroup: true, memberIds: ['bot-r15'] });
+    useSessionStore.setState({ lang: 'zh' });
+    useRosterStore.setState({ agents: [bot, grp], selectedAgentId: 'bot-r15' });
+    useChatStore.setState({
+      entriesByAgent: { 'bot-r15': [], 'grp-r15': [] },
+      openChat: vi.fn().mockResolvedValue(undefined),
+    });
+
+    vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: false,
+      aiEnabled: false,
+      quickPhrases: [],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      suggestions: [],
+      items: [],
+      source: 'disabled',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-r15',
+      requestId: 'r1',
+      historyId: 'h1',
+    });
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    vi.spyOn(api, 'getVoiceOptions').mockResolvedValue({ voices: [], defaults: { voiceId: '', speed: 1 } });
+    vi.spyOn(api, 'createVoiceSession').mockResolvedValue({
+      websocketUrl: 'ws://127.0.0.1/voice',
+      clientSecret: 'sec',
+      model: 'realtime',
+      expiresAtUnixSeconds: Math.floor(Date.now() / 1000) + 60,
+    });
+
+    const origWs = globalThis.WebSocket;
+    class FakeWs {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onopen?.(), 0);
+      }
+      send() {}
+      close() {}
+    }
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+    render(<ChatPane />);
+
+    // Composer keeps ONLY mic button on right when empty & idle
+    expect(screen.getByTestId('composer-mic-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('composer-voice-wave-btn')).not.toBeInTheDocument();
+
+    // Header has circular Phone button next to detail toggle
+    const phoneBtn = screen.getByTestId('chat-header-phone-btn');
+    expect(phoneBtn).toBeInTheDocument();
+    expect(screen.getByTestId('chat-agent-pill').parentElement).not.toHaveAttribute('aria-hidden', 'true');
+
+    // Clicking header Phone button opens Phone-Call Popup Modal & hides center floating pill
+    await userEvent.click(phoneBtn);
+    expect(useUiStore.getState().voiceCallAgentId).toBe('bot-r15');
+    expect(screen.getByTestId('voice-call-popup-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-call-speaker-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-agent-pill').parentElement).toHaveAttribute('aria-hidden', 'true');
+
+    // Minimize to Floating Call Island at top-[10px], then expand back to Phone Modal
+    await userEvent.click(screen.getByTestId('voice-call-minimize-btn'));
+    expect(screen.getByTestId('voice-call-island')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-popup-modal')).not.toBeInTheDocument();
+    expect(screen.getByTestId('voice-call-overlay').className).toContain('top-[10px]');
+
+    await userEvent.click(screen.getByTestId('voice-call-expand-btn'));
+    expect(screen.getByTestId('voice-call-popup-modal')).toBeInTheDocument();
+
+    // Group bots omit header Phone button
+    useUiStore.setState({ voiceCallAgentId: null });
+    useRosterStore.setState({ selectedAgentId: 'grp-r15' });
+    await waitFor(() => expect(screen.queryByTestId('chat-header-phone-btn')).not.toBeInTheDocument());
+
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
+  });
+
+  it('renders MarkdownContent thinking accordion, task checkboxes, blockquotes, math, tables, and code copy feedback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    const md = [
+      '<think>Analyzing dependencies step by step</think>',
+      '',
+      '> Key takeaway note',
+      '',
+      '- [x] Completed task',
+      '- [ ] Pending task',
+      '',
+      '$$E = mc^2$$',
+      '',
+      '| Name | Value |',
+      '| --- | --- |',
+      '| Latency | 12ms |',
+      '',
+      '```ts',
+      'const ok = true;',
+      '```',
+    ].join('\n');
+
+    render(<MarkdownContent content={md} />);
+
+    // Collapsible Thinking accordion
+    const thinking = screen.getByTestId('markdown-thinking-accordion');
+    expect(thinking).toBeInTheDocument();
+    expect(screen.queryByText('Analyzing dependencies step by step')).not.toBeInTheDocument();
+    await userEvent.click(thinking.querySelector('button')!);
+    expect(screen.getByText('Analyzing dependencies step by step')).toBeInTheDocument();
+
+    // Task checkboxes
+    const checkboxes = screen.getAllByTestId('markdown-task-checkbox');
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]).toHaveAttribute('aria-checked', 'true');
+    expect(checkboxes[1]).toHaveAttribute('aria-checked', 'false');
+
+    // Table, math & code block copy feedback
+    expect(screen.getByTestId('markdown-table-card')).toBeInTheDocument();
+    expect(screen.getByTestId('markdown-code-block')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('markdown-code-copy-btn'));
+    expect(writeText).toHaveBeenCalledWith('const ok = true;');
+    await waitFor(() =>
+      expect(screen.getByTestId('markdown-code-copy-btn')).toHaveTextContent('Copied'),
+    );
+  });
+
+  it('renders AudioWaveformBubble with scrubbable bars, 1x/1.5x/2x speed toggle, and tabular-nums timer', async () => {
+    render(
+      <AudioWaveformBubble
+        src="https://example.com/voice-memo.mp3"
+        name="voice-memo.mp3"
+        onDownload={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('audio-waveform-bubble')).toBeInTheDocument();
+    expect(screen.getByTestId('waveform-scrub-track')).toBeInTheDocument();
+    expect(screen.getByTestId('audio-waveform-timer')).toHaveClass('tabular-nums');
+
+    const speedBtn = screen.getByTestId('audio-waveform-speed-btn');
+    expect(speedBtn).toHaveTextContent('1×');
+    await userEvent.click(speedBtn);
+    expect(speedBtn).toHaveTextContent('1.5×');
+    await userEvent.click(speedBtn);
+    expect(speedBtn).toHaveTextContent('2×');
+    await userEvent.click(speedBtn);
+    expect(speedBtn).toHaveTextContent('1×');
+  });
+
+  it('renders InteractiveFormCard with A/B/C badges, RokBotSwitch, slider, validation, and SegmentedTabs', async () => {
+    const submitSpy = vi.spyOn(api, 'submitUserForm').mockResolvedValue({ ok: true } as never);
+    const onTabChange = vi.fn();
+
+    const choiceEntry = {
+      id: 'form-choice-1',
+      seq: 1,
+      timestampMs: 1000,
+      kind: 'form' as const,
+      requestId: 'req-c1',
+      formType: 'widget' as const,
+      prompt: 'Pick one',
+      fields: [],
+      options: [{ label: 'Alpha' }, { label: 'Beta' }, { label: 'Gamma' }],
+      status: 'pending' as const,
+      resolved: false,
+    };
+
+    const formEntry = {
+      id: 'form-fields-1',
+      seq: 2,
+      timestampMs: 2000,
+      kind: 'form' as const,
+      requestId: 'req-f1',
+      formType: 'user-form' as const,
+      title: 'Deploy Config',
+      fields: [
+        { id: 'env', label: 'Environment', type: 'text' as const, required: true },
+        { id: 'auto', label: 'Auto Rollback', type: 'boolean' as const, defaultValue: false },
+        { id: 'replicas', label: 'Replicas', type: 'number' as const, min: 1, max: 10, defaultValue: 3 },
+      ],
+      status: 'pending' as const,
+      resolved: false,
+    };
+
+    useChatStore.setState({ entriesByAgent: { 'bot-form': [choiceEntry, formEntry] } });
+
+    render(
+      <>
+        <SegmentedTabs
+          testId="r15-tabs"
+          value="chat"
+          onChange={onTabChange}
+          items={[
+            { id: 'chat', label: 'Chat' },
+            { id: 'files', label: 'Files', badge: 3 },
+          ]}
+        />
+        <InteractiveFormCard agentId="bot-form" entry={choiceEntry} />
+        <InteractiveFormCard agentId="bot-form" entry={formEntry} />
+      </>,
+    );
+
+    // SegmentedTabs indicator + tab switching
+    expect(screen.getByTestId('r15-tabs-indicator')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('r15-tabs-tab-files'));
+    expect(onTabChange).toHaveBeenCalledWith('files');
+
+    // A/B/C rounded badges on choice cards
+    expect(screen.getByTestId('choice-badge-0')).toHaveTextContent('A');
+    expect(screen.getByTestId('choice-badge-1')).toHaveTextContent('B');
+    expect(screen.getByTestId('choice-badge-2')).toHaveTextContent('C');
+    expect(screen.getByRole('button', { name: 'Alpha' })).toBeInTheDocument();
+
+    // RokBotSwitch boolean toggle + required validation + submit
+    await userEvent.click(screen.getByTestId('form-switch-auto'));
+    expect(screen.getByTestId('form-switch-auto')).toHaveAttribute('aria-checked', 'true');
+
+    const submitBtn = screen.getByRole('button', { name: 'Submit' });
+    await userEvent.click(submitBtn);
+    expect(screen.getByTestId('form-validation-error-form-fields-1')).toBeInTheDocument();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    const envInput = screen.getByTestId('form-card-form-fields-1').querySelector('input[type="text"]')!;
+    await userEvent.type(envInput, 'production');
+    await userEvent.click(submitBtn);
+    await waitFor(() =>
+      expect(submitSpy).toHaveBeenCalledWith('bot-form', 'form-fields-1', {
+        env: 'production',
+        auto: true,
+        replicas: 3,
+      }),
     );
   });
 });

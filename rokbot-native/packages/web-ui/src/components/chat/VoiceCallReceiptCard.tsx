@@ -10,6 +10,12 @@ import {
 } from '@/lib/voice-replay';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import {
+  WaveformScrubBars,
+  cycleWaveformSpeed,
+  formatWaveformSpeed,
+  type WaveformSpeed,
+} from './AudioWaveformBubble';
 
 export interface VoiceReceiptTurn {
   id?: string;
@@ -171,6 +177,8 @@ export const VoiceCallReceiptCard: React.FC<{
   const [expanded, setExpanded] = useState(receipt.turns.length > 0);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
   const [playingFullCall, setPlayingFullCall] = useState(false);
+  const [activeTurnIdx, setActiveTurnIdx] = useState(-1);
+  const [playbackSpeed, setPlaybackSpeed] = useState<WaveformSpeed>(1);
   const fullCallSeqRef = useRef<{ active: boolean; idx: number }>({ active: false, idx: -1 });
   const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
@@ -200,6 +208,7 @@ export const VoiceCallReceiptCard: React.FC<{
 
     fullCallSeqRef.current = sequential ? { active: true, idx } : { active: false, idx: -1 };
     setPlayingFullCall(sequential);
+    setActiveTurnIdx(idx);
 
     let sawPlayingOrLoading = false;
     void toggleVoiceTurnReplay({
@@ -207,11 +216,12 @@ export const VoiceCallReceiptCard: React.FC<{
       agentId,
       speaker: turn.speaker,
       text: turn.text,
-      voice: botVoicePref,
+      voice: { ...botVoicePref, speed: playbackSpeed },
       callId: receipt.callId,
       onUpdate: (update) => {
         if (update.state === 'loading' || update.state === 'playing') {
           sawPlayingOrLoading = true;
+          setActiveTurnIdx(idx);
         }
         if (update.state === 'error') {
           const tooltip =
@@ -239,7 +249,10 @@ export const VoiceCallReceiptCard: React.FC<{
             } else {
               fullCallSeqRef.current = { active: false, idx: -1 };
               setPlayingFullCall(false);
+              setActiveTurnIdx(-1);
             }
+          } else {
+            setActiveTurnIdx(-1);
           }
         } else {
           setTurnStates((prev) => ({
@@ -257,7 +270,10 @@ export const VoiceCallReceiptCard: React.FC<{
             } else if (idx + 1 >= receipt.turns.length) {
               fullCallSeqRef.current = { active: false, idx: -1 };
               setPlayingFullCall(false);
+              setActiveTurnIdx(-1);
             }
+          } else if (update.state === 'idle' && !fullCallSeqRef.current.active) {
+            setActiveTurnIdx(-1);
           }
         }
       },
@@ -274,6 +290,7 @@ export const VoiceCallReceiptCard: React.FC<{
     if (playingFullCall) {
       fullCallSeqRef.current = { active: false, idx: -1 };
       setPlayingFullCall(false);
+      setActiveTurnIdx(-1);
       stopActiveVoiceReplay();
       return;
     }
@@ -281,8 +298,27 @@ export const VoiceCallReceiptCard: React.FC<{
     playTurnAt(0, true);
   };
 
+  const handleCycleSpeed = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setPlaybackSpeed((s) => cycleWaveformSpeed(s));
+  };
+
+  const handleWaveformScrub = (ratio: number) => {
+    if (receipt.turns.length === 0) return;
+    const targetIdx = Math.min(
+      receipt.turns.length - 1,
+      Math.max(0, Math.floor(ratio * receipt.turns.length)),
+    );
+    setExpanded(true);
+    playTurnAt(targetIdx, true);
+  };
+
   const durationText = formatDurationMMSS(receipt.durationMs);
   const botName = agent?.name || 'RokBot';
+  const receiptProgress =
+    receipt.turns.length > 0 && activeTurnIdx >= 0
+      ? Math.min(1, (activeTurnIdx + 1) / receipt.turns.length)
+      : 0;
 
   return (
     <div
@@ -306,10 +342,10 @@ export const VoiceCallReceiptCard: React.FC<{
             <Phone className="w-3.5 h-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate tabular-nums">
               {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
             </div>
-            <div className="text-[11.5px] text-[var(--rok-text-muted)] flex items-center gap-1.5">
+            <div className="text-[11.5px] text-[var(--rok-text-muted)] flex items-center gap-1.5 tabular-nums">
               <span>{formatExactClock(receipt.startedAtMs, timeZone)}</span>
               {receipt.turns.length > 0 && (
                 <>
@@ -360,6 +396,29 @@ export const VoiceCallReceiptCard: React.FC<{
           </div>
         )}
       </button>
+
+      {receipt.turns.length > 0 && (
+        <div className="px-3.5 pb-2.5 flex items-center justify-between gap-2.5">
+          <div className="flex-1 min-w-0">
+            <WaveformScrubBars
+              progress={receiptProgress}
+              label={bi('通话回放波形', 'Voice call replay waveform', lang)}
+              playing={playingFullCall}
+              onSeekRatio={handleWaveformScrub}
+              heightClass="h-4"
+            />
+          </div>
+          <button
+            type="button"
+            data-testid={`voice-call-speed-${receipt.id}`}
+            onClick={handleCycleSpeed}
+            aria-label={bi('倍速切换', 'Toggle playback speed', lang)}
+            className="h-6 px-2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
+          >
+            {formatWaveformSpeed(playbackSpeed)}
+          </button>
+        </div>
+      )}
 
       {receipt.summary && !expanded && (
         <div className="px-3.5 pb-2.5 text-[12.5px] text-[var(--rok-text-secondary)]">

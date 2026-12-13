@@ -49,9 +49,10 @@ const STATIC_MIME: Record<string, string> = {
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Authorization, Content-Type, Last-Event-ID, x-rokbot-foreground, x-rokbot-client, x-rokbot-admin-password, x-sand-slim-avatars, x-rokbot-web, x-rokbot-csrf',
+    'Authorization, Content-Type, Range, If-Range, Last-Event-ID, x-rokbot-foreground, x-rokbot-client, x-rokbot-admin-password, x-sand-slim-avatars, x-rokbot-web, x-rokbot-csrf',
+  'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range, Content-Length, Content-Disposition, Content-Type',
 };
 
 export interface HostServerOptions {

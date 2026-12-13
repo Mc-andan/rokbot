@@ -111,7 +111,7 @@ function buildSuggestionChips(
   const chips: SuggestionChipItem[] = [];
   const seen = new Set<string>();
   const pushChip = (kind: SuggestionChipItem['kind'], raw: string) => {
-    const text = raw.trim();
+    const text = raw.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const norm = text.toLowerCase();
     if (seen.has(norm)) return;
@@ -210,6 +210,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const [suggestions, setSuggestions] = useState<SuggestionChipItem[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  const [dragOverComposer, setDragOverComposer] = useState(false);
   const [pluginCommands, setPluginCommands] = useState<Array<{ cmd: string; desc: string }>>([]);
 
   const isRunning = agent.isRunning || agent.isComposingMessage;
@@ -447,6 +448,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     return pluginCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 6);
   }, [slashQuery, pluginCommands]);
 
+  const handleUploadFilesRef = useRef<(files: FileList | null) => Promise<void>>(async () => undefined);
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setAttachOpen(false);
@@ -523,6 +525,18 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       }
     }
   };
+  handleUploadFilesRef.current = handleUploadFiles;
+
+  useEffect(() => {
+    const onDroppedFiles = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ agentId?: string; files?: FileList | null }>).detail;
+      if (detail?.agentId === agent.id && detail.files && detail.files.length > 0) {
+        void handleUploadFilesRef.current(detail.files);
+      }
+    };
+    window.addEventListener('rokbot:composer-drop-files', onDroppedFiles);
+    return () => window.removeEventListener('rokbot:composer-drop-files', onDroppedFiles);
+  }, [agent.id]);
 
   const toggleDictation = async () => {
     if (dictating && recorderRef.current) {
@@ -568,14 +582,39 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     (suggestionsLoading || suggestions.length > 0);
 
   return (
-    <div data-testid="composer-container" className="px-3 sm:px-5 pb-3 pt-1.5 relative">
+    <div
+      data-testid="composer-container"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOverComposer(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOverComposer(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOverComposer(false);
+          void handleUploadFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`px-3 sm:px-5 pb-3 pt-1.5 relative transition-colors ${
+        dragOverComposer ? 'bg-[var(--rok-blue-accent)]/8 rounded-t-[20px]' : ''
+      }`}
+    >
       {/* Suggestions bar (ref-desktop-1.11/04b: pale-blue bolt Quick Phrases vs neutral sparkle AI chips) */}
       {showSuggestionsBar && (
         <div
           data-testid="suggestions-bar"
-          className="mb-2 flex items-center gap-1.5 h-8"
+          className="mb-2 flex items-center gap-2 min-h-[32px]"
         >
-          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar">
+          <div className="flex-1 flex items-center gap-2 overflow-x-auto rok-no-scrollbar py-0.5">
             {suggestionsLoading && suggestions.length === 0 ? (
               [1, 2, 3].map((k) => (
                 <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
@@ -589,6 +628,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                     type="button"
                     data-testid={`suggestion-chip-${idx}`}
                     data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
+                    title={chip.text}
                     style={{ animationDelay: `${idx * 45}ms` }}
                     onClick={() => {
                       setDraftText(agent.id, chip.text);
@@ -602,7 +642,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                         })
                         .catch(() => undefined);
                     }}
-                    className={`rok-chip-in h-[28px] max-w-[220px] px-2.5 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                    className={`rok-chip-in h-[30px] max-w-[300px] px-3 rounded-full border text-[12.5px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                       isPhrase
                         ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
                         : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
@@ -824,7 +864,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
               >
                 <ImageIcon className="w-4 h-4" />
-                <span>{bi('图片', 'Photos', lang)}</span>
+                <span>{bi('照片与媒体', 'Photos & Media', lang)}</span>
               </button>
               <button
                 type="button"
@@ -854,7 +894,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         <input
           ref={imageInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,video/*,audio/*"
           multiple
           className="hidden"
           onChange={(e) => {

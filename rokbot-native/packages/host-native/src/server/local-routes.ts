@@ -22,10 +22,17 @@ import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import { badRequest, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
-import type { AttachmentService } from './attachments.js';
+import { serveRangeFile, type AttachmentService } from './attachments.js';
 import type { LinkPreviewService } from './link-preview.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
+import * as voiceModule from './voice.js';
 import { normalizeVoicePreference, synthesizeDemoWav, type VoiceGateway } from './voice.js';
+
+type SynthesizeSpeechAudioFn = (opts: {
+  text: string;
+  voice?: string;
+  speed?: number;
+}) => Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }>;
 
 export interface LocalDeps {
   db: HostDatabase;
@@ -1114,19 +1121,37 @@ export async function handleLocalRoute(
     return true;
   }
 
-  if (pathname === '/local/files/content' && method === 'GET') {
+  if (pathname === '/local/files/content' && (method === 'GET' || method === 'HEAD')) {
     const agentId = url.searchParams.get('agentId') ?? '';
     const name = url.searchParams.get('name') ?? '';
     deps.auth.assertAgentAccess(auth, agentId);
-    const file = deps.attachments.readLibraryFile(agentId, name);
-    res.writeHead(200, {
-      'Content-Type': file.contentType,
-      'Content-Length': file.bytes.length,
-      'Content-Disposition': `attachment; filename="${file.name.replace(/"/g, '_')}"`,
-      'Content-Security-Policy': 'sandbox',
-      'Cache-Control': 'no-store',
+    const file = deps.attachments.resolveLibraryFile(agentId, name);
+    const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('disposition') === 'inline';
+    serveRangeFile(req, res, {
+      absPath: file.absPath,
+      size: file.size,
+      contentType: file.contentType,
+      name: file.name,
+      disposition: inline ? 'inline' : 'attachment',
+      cacheControl: 'no-store',
     });
-    res.end(file.bytes);
+    return true;
+  }
+
+  if (pathname === '/local/attachments/stream' && (method === 'GET' || method === 'HEAD')) {
+    const agentId = url.searchParams.get('agentId') ?? '';
+    const rawPath = url.searchParams.get('path') ?? '';
+    deps.auth.assertAgentAccess(auth, agentId);
+    const file = deps.attachments.resolveAttachmentFile(agentId, rawPath);
+    const download = url.searchParams.get('download') === '1' || url.searchParams.get('disposition') === 'attachment';
+    serveRangeFile(req, res, {
+      absPath: file.absPath,
+      size: file.size,
+      contentType: file.contentType,
+      name: file.name,
+      disposition: download ? 'attachment' : 'inline',
+      cacheControl: 'private, max-age=3600',
+    });
     return true;
   }
 
@@ -2005,27 +2030,54 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/audio/speech' && method === 'POST') {
-    await readJson(req, 256 * 1024);
-    // Minimal valid silent WAV header (44 bytes + 160 bytes PCM)
-    const wav = Buffer.alloc(44 + 160);
-    wav.write('RIFF', 0);
-    wav.writeUInt32LE(36 + 160, 4);
-    wav.write('WAVE', 8);
-    wav.write('fmt ', 12);
-    wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20);
-    wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(16000, 24);
-    wav.writeUInt32LE(32000, 28);
-    wav.writeUInt16LE(2, 32);
-    wav.writeUInt16LE(16, 34);
-    wav.write('data', 36);
-    wav.writeUInt32LE(160, 40);
-    if ((req.headers.accept ?? '').includes('application/json')) {
-      sendJson(res, 200, { audio: wav.toString('base64'), mimeType: 'audio/wav' });
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const rawText = typeof body.text === 'string' ? body.text : typeof body.input === 'string' ? body.input : '';
+    const text = rawText.trim();
+    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
+    if (agentId) {
+      deps.auth.assertAgentAccess(auth, agentId);
+    }
+    const agentVoice = agentId ? deps.db.getAgentRecord(agentId)?.voice : undefined;
+    const requestedVoice =
+      typeof body.voice === 'string' && body.voice.trim()
+        ? body.voice.trim()
+        : typeof body.voiceId === 'string' && body.voiceId.trim()
+          ? body.voiceId.trim()
+          : typeof agentVoice?.voiceId === 'string' && agentVoice.voiceId.trim()
+            ? agentVoice.voiceId.trim()
+            : undefined;
+    const rawSpeed = typeof body.speed === 'number' && Number.isFinite(body.speed)
+      ? body.speed
+      : typeof agentVoice?.speed === 'number' && Number.isFinite(agentVoice.speed)
+        ? agentVoice.speed
+        : undefined;
+    const speed = rawSpeed !== undefined ? Math.max(0.25, Math.min(4.0, rawSpeed)) : undefined;
+
+    const voiceExports = voiceModule as Record<string, unknown>;
+    const synth = typeof voiceExports['synthesizeSpeechAudio'] === 'function'
+      ? (voiceExports['synthesizeSpeechAudio'] as SynthesizeSpeechAudioFn)
+      : undefined;
+    let audioBuffer: Buffer;
+    let contentType: string;
+    if (typeof synth === 'function') {
+      const result = await synth({ text: text || ' ', voice: requestedVoice, speed });
+      audioBuffer = result.buffer;
+      contentType = result.contentType || 'audio/mpeg';
     } else {
-      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length });
-      res.end(wav);
+      const demo = synthesizeDemoWav(text || ' ', { voiceId: requestedVoice, speed });
+      audioBuffer = demo.wav;
+      contentType = 'audio/wav';
+    }
+
+    if ((req.headers.accept ?? '').includes('application/json')) {
+      sendJson(res, 200, { audio: audioBuffer.toString('base64'), mimeType: contentType });
+    } else {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': audioBuffer.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(audioBuffer);
     }
     return true;
   }

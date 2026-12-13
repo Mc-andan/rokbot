@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -20,6 +22,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +40,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -56,11 +61,19 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
+import dev.rokbot.app.data.remote.StreamRequestSpec
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.AgentAvatar
@@ -79,6 +92,7 @@ import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -686,19 +700,54 @@ private fun AttachmentListSection(
     onOpenImage: (String) -> Unit
 ) {
     val colors = RokBotPalette
+    var lightboxGallery by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
+    var previewFileRef by remember { mutableStateOf<AttachmentRef?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val imageRefs = attachments.filter { isImageAttachment(it) }
         val otherRefs = attachments.filterNot { isImageAttachment(it) }
 
         if (imageRefs.isNotEmpty()) {
+            val resolvedMap = remember(imageRefs) { mutableStateMapOf<Int, Pair<String, Map<String, String>>>() }
             val rows = imageRefs.chunked(2)
+            var runningIdx = 0
             rows.forEach { pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     pair.forEach { img ->
+                        val itemIndex = runningIdx++
                         AttachmentImageCard(
                             ref = img,
+                            agentId = agentId,
                             repository = repository,
-                            onOpenImage = onOpenImage,
+                            onResolved = { src, headers -> resolvedMap[itemIndex] = src to headers },
+                            onOpenImage = { resolvedSrc ->
+                                if (imageRefs.size > 1) {
+                                    val galleryItems = imageRefs.mapIndexed { idx, refItem ->
+                                        val entry = resolvedMap[idx]
+                                        MediaLightboxItem(
+                                            source = entry?.first ?: (if (idx == itemIndex) resolvedSrc else refItem.dataUrl ?: refItem.resolvedPath.orEmpty()),
+                                            name = refItem.resolvedName,
+                                            mimeType = refItem.resolvedMime ?: "image/png",
+                                            headers = entry?.second ?: emptyMap()
+                                        )
+                                    }
+                                    lightboxGallery = galleryItems to itemIndex
+                                } else {
+                                    val entry = resolvedMap[itemIndex]
+                                    if (entry != null && entry.second.isNotEmpty()) {
+                                        lightboxGallery = listOf(
+                                            MediaLightboxItem(
+                                                source = entry.first,
+                                                name = img.resolvedName,
+                                                mimeType = img.resolvedMime ?: "image/png",
+                                                headers = entry.second
+                                            )
+                                        ) to 0
+                                    } else {
+                                        onOpenImage(resolvedSrc)
+                                    }
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 110.dp, max = 210.dp)
@@ -710,38 +759,72 @@ private fun AttachmentListSection(
 
         otherRefs.forEach { ref ->
             when {
-                isVideoOrAudio(ref) -> {
-                    Media3AttachmentPlayer(
+                isAudioAttachment(ref) -> {
+                    VoiceMemoWaveformCard(
+                        ref = ref,
+                        agentId = agentId,
+                        repository = repository
+                    )
+                }
+                isVideoAttachment(ref) -> {
+                    StreamingVideoAttachmentCard(
                         ref = ref,
                         agentId = agentId,
                         repository = repository
                     )
                 }
                 else -> {
+                    val extBadge = ref.resolvedName.substringAfterLast('.', "").uppercase().take(5).ifBlank { "FILE" }
+                    val mimeLabel = ref.resolvedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: extBadge
                     Surface(
+                        onClick = { previewFileRef = ref },
                         shape = RoundedCornerShape(12.dp),
                         color = colors.bgSurface2,
                         border = BorderStroke(RokBotSize.border, colors.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.InsertDriveFile,
-                                contentDescription = null,
-                                tint = colors.blueAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.blueAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.InsertDriveFile,
+                                    contentDescription = null,
+                                    tint = colors.blueAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ref.resolvedName,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$extBadge · $mimeLabel",
+                                    color = colors.textMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = ref.resolvedName,
-                                color = colors.textPrimary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInNew,
+                                contentDescription = tr("打开文件", "Open file"),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -749,26 +832,74 @@ private fun AttachmentListSection(
             }
         }
     }
+
+    lightboxGallery?.let { (items, idx) ->
+        MediaLightboxDialog(
+            images = items,
+            initialIndex = idx,
+            onDismiss = { lightboxGallery = null }
+        )
+    }
+
+    previewFileRef?.let { ref ->
+        FilePreviewSheet(
+            ref = ref,
+            agentId = agentId,
+            repository = repository,
+            onDismiss = { previewFileRef = null }
+        )
+    }
 }
 
 @Composable
 private fun AttachmentImageCard(
     ref: AttachmentRef,
+    agentId: String,
     repository: ChatRepository,
+    onResolved: (String, Map<String, String>) -> Unit = { _, _ -> },
     onOpenImage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var resolvedDataUrl by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl) }
+    val context = LocalContext.current
+    var resolvedSource by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl) }
+    var streamHeaders by remember(ref.resolvedPath) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
     LaunchedEffect(ref.resolvedPath, ref.dataUrl) {
-        if (resolvedDataUrl == null) {
+        if (resolvedSource == null) {
             val p = ref.resolvedPath
             if (!p.isNullOrBlank()) {
-                if (p.startsWith("http://") || p.startsWith("https://") || p.startsWith("data:") || p.startsWith("content://")) {
-                    resolvedDataUrl = p
+                if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
+                    val spec = repository.api.attachmentStreamSpec(agentId, p)
+                    streamHeaders = spec?.headers ?: emptyMap()
+                    resolvedSource = spec?.url ?: p
+                } else if (p.startsWith("data:", true) || p.startsWith("content://", true) || p.startsWith("file://", true)) {
+                    resolvedSource = p
                 } else {
-                    resolvedDataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
+                    val dataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
+                    if (!dataUrl.isNullOrBlank()) {
+                        resolvedSource = dataUrl
+                    } else {
+                        val spec = repository.api.attachmentStreamSpec(agentId, p)
+                        if (spec != null) {
+                            streamHeaders = spec.headers
+                            resolvedSource = spec.url
+                        }
+                    }
                 }
             }
+        }
+        resolvedSource?.let { onResolved(it, streamHeaders) }
+    }
+
+    val model = remember(resolvedSource, streamHeaders) {
+        val src = resolvedSource
+        if (src != null && streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
+            val nh = NetworkHeaders.Builder().apply {
+                streamHeaders.forEach { (k, v) -> set(k, v) }
+            }.build()
+            ImageRequest.Builder(context).data(src).httpHeaders(nh).build()
+        } else {
+            src
         }
     }
 
@@ -776,14 +907,14 @@ private fun AttachmentImageCard(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(RokBotPalette.bgSurface2)
-            .clickable(enabled = resolvedDataUrl != null) {
-                resolvedDataUrl?.let(onOpenImage)
+            .clickable(enabled = resolvedSource != null) {
+                resolvedSource?.let(onOpenImage)
             },
         contentAlignment = Alignment.Center
     ) {
-        if (resolvedDataUrl != null) {
+        if (model != null) {
             AsyncImage(
-                model = resolvedDataUrl,
+                model = model,
                 contentDescription = ref.resolvedName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -794,96 +925,743 @@ private fun AttachmentImageCard(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun createStreamingExoPlayer(
+    context: Context,
+    uri: Uri,
+    headers: Map<String, String>
+): ExoPlayer {
+    val isHttp = uri.scheme.equals("http", true) || uri.scheme.equals("https", true)
+    return if (isHttp) {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .apply {
+                if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+            }
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                prepare()
+            }
+    } else {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(uri))
+            prepare()
+        }
+    }
+}
+
+private fun formatDurationSeconds(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return "$m:${s.toString().padStart(2, '0')}"
+}
+
+private suspend fun resolvePlaybackSpec(
+    context: Context,
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository
+): Pair<Uri, Map<String, String>>? {
+    val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
+    if (p.startsWith("content://", true) || p.startsWith("file://", true)) {
+        return Uri.parse(p) to emptyMap()
+    }
+    val localFile = File(p)
+    if (localFile.exists() && localFile.canRead()) {
+        return Uri.fromFile(localFile) to emptyMap()
+    }
+    val spec = repository.api.attachmentStreamSpec(agentId, p)
+    if (spec != null) {
+        return Uri.parse(spec.url) to spec.headers
+    }
+    return runCatching<Pair<Uri, Map<String, String>>> {
+        val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
+        val f = File(context.cacheDir, "media_${p.hashCode()}_${ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+        FileOutputStream(f).use { it.write(bytes) }
+        Pair(Uri.fromFile(f), emptyMap())
+    }.getOrNull()
+}
+
+private suspend fun exportAttachmentToMediaStoreOrShare(
+    context: Context,
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository,
+    saveToGallery: Boolean
+): Boolean {
+    val p = ref.resolvedPath ?: return false
+    val mime = ref.resolvedMime?.takeIf { it.isNotBlank() } ?: inferMimeFromExtension(ref.resolvedName)
+    val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment.bin" }
+    val tempFile = File(context.cacheDir, "export_${p.hashCode()}_$safeName")
+    val downloaded = withContext(Dispatchers.IO) {
+        if (tempFile.exists() && tempFile.length() > 0L) {
+            true
+        } else {
+            val spec = repository.api.attachmentStreamSpec(agentId, p, download = true)
+            if (spec != null && repository.api.downloadStreamToFile(spec, tempFile)) {
+                true
+            } else {
+                runCatching {
+                    val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
+                    tempFile.writeBytes(bytes)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
+    if (!downloaded || !tempFile.exists()) return false
+    if (saveToGallery) {
+        val bytes = withContext(Dispatchers.IO) { tempFile.readBytes() }
+        return saveMediaBytesToDevice(context, bytes, ref.resolvedName, mime)
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, ref.resolvedName))
+    return true
+}
+
+private fun inferMimeFromExtension(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "ogg" -> "audio/ogg"
+        "aac" -> "audio/aac"
+        "pdf" -> "application/pdf"
+        "txt", "log" -> "text/plain"
+        "md", "markdown" -> "text/markdown"
+        "json" -> "application/json"
+        "zip" -> "application/zip"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> "application/octet-stream"
+    }
+}
+
+private val VOICE_WAVEFORM_BARS = listOf(
+    0.32f, 0.56f, 0.44f, 0.85f, 0.62f, 0.48f, 0.94f, 0.72f, 0.51f, 0.36f, 0.78f, 0.92f,
+    0.64f, 0.42f, 0.86f, 0.68f, 0.52f, 0.88f, 0.70f, 0.45f, 0.61f, 0.47f, 0.74f, 0.38f
+)
+
 @Composable
-private fun Media3AttachmentPlayer(
+private fun VoiceMemoWaveformCard(
     ref: AttachmentRef,
     agentId: String,
     repository: ChatRepository
 ) {
     val context = LocalContext.current
     val colors = RokBotPalette
-    var localUri by remember(ref.resolvedPath) { mutableStateOf<Uri?>(null) }
-    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
+    var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
+
+    DisposableEffect(streamSpec) {
+        val spec = streamSpec
+        if (spec == null) {
+            onDispose {}
+        } else {
+            val player = createStreamingExoPlayer(context, spec.first, spec.second).apply {
+                setPlaybackSpeed(speed)
+                playWhenReady = true
+            }
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        isPlaying = false
+                        player.seekTo(0)
+                        player.pause()
+                        positionMs = 0L
+                    }
+                    if (player.duration > 0) durationMs = player.duration
+                }
+            }
+            player.addListener(listener)
+            playerInstance = player
+            onDispose {
+                player.removeListener(listener)
+                player.release()
+                playerInstance = null
+            }
+        }
+    }
+
+    LaunchedEffect(playerInstance, isPlaying) {
+        val player = playerInstance ?: return@LaunchedEffect
+        while (true) {
+            if (player.duration > 0) durationMs = player.duration
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            if (!isPlaying) break
+            delay(100)
+        }
+    }
+
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.bgSurface2,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (localUri == null) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = {
+                    val p = playerInstance
+                    if (p != null) {
+                        if (p.isPlaying) p.pause() else p.play()
+                    } else if (!loading) {
+                        loading = true
+                        scope.launch {
+                            streamSpec = resolvePlaybackSpec(context, ref, agentId, repository)
+                            loading = false
+                        }
+                    }
+                },
+                shape = CircleShape,
+                color = colors.blueAccent,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    when {
+                        loading -> CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        isPlaying -> Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(18.dp))
+                        else -> Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .pointerInput(playerInstance, durationMs) {
+                            detectTapGestures { offset ->
+                                val player = playerInstance
+                                if (player != null && durationMs > 0L) {
+                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val target = (frac * durationMs).toLong()
+                                    player.seekTo(target)
+                                    positionMs = target
+                                }
+                            }
+                        }
+                        .pointerInput(playerInstance, durationMs) {
+                            detectHorizontalDragGestures { change, _ ->
+                                val player = playerInstance
+                                if (player != null && durationMs > 0L) {
+                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val target = (frac * durationMs).toLong()
+                                    player.seekTo(target)
+                                    positionMs = target
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        VOICE_WAVEFORM_BARS.forEachIndexed { idx, amp ->
+                            val active = idx.toFloat() / VOICE_WAVEFORM_BARS.size <= progress
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height((6f + amp * 16f).dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (active) colors.blueAccent else colors.textMuted.copy(alpha = 0.32f))
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val timeLabel = if (durationMs > 0L) {
+                        "${formatDurationSeconds(positionMs)} / ${formatDurationSeconds(durationMs)}"
+                    } else {
+                        ref.resolvedName
+                    }
+                    Text(
+                        text = timeLabel,
+                        color = colors.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            Surface(
+                onClick = {
+                    val next = when (speed) {
+                        1f -> 1.5f
+                        1.5f -> 2f
+                        else -> 1f
+                    }
+                    speed = next
+                    playerInstance?.setPlaybackSpeed(next)
+                },
+                shape = CircleShape,
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, colors.border)
+            ) {
+                Text(
+                    text = if (speed == 1.5f) "1.5x" else "${speed.toInt()}x",
+                    color = colors.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingVideoAttachmentCard(
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository
+) {
+    val context = LocalContext.current
+    val colors = RokBotPalette
+    val scope = rememberCoroutineScope()
+    var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
+    var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
+    var muted by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
+
+    DisposableEffect(streamSpec) {
+        val spec = streamSpec
+        if (spec == null) {
+            onDispose {}
+        } else {
+            val player = createStreamingExoPlayer(context, spec.first, spec.second).apply {
+                volume = if (muted) 0f else 1f
+                playWhenReady = true
+            }
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (player.duration > 0) durationMs = player.duration
+                }
+            }
+            player.addListener(listener)
+            playerInstance = player
+            onDispose {
+                player.removeListener(listener)
+                player.release()
+                playerInstance = null
+            }
+        }
+    }
+
+    LaunchedEffect(playerInstance, isPlaying) {
+        val player = playerInstance ?: return@LaunchedEffect
+        while (true) {
+            if (player.duration > 0) durationMs = player.duration
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            if (!isPlaying) break
+            delay(200)
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Black,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            if (streamSpec == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(176.dp)
+                        .background(Color(0xFF12141A))
+                        .clickable(enabled = !loading) {
+                            loading = true
+                            scope.launch {
+                                streamSpec = resolvePlaybackSpec(context, ref, agentId, repository)
+                                loading = false
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            } else {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = tr("播放视频", "Play video"), tint = Color.White, modifier = Modifier.size(30.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = ref.resolvedName,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+            } else {
+                val activePlayer = playerInstance
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                ) {
+                    if (activePlayer != null) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    player = activePlayer
+                                    useController = false
+                                }
+                            },
+                            update = { pv -> pv.player = activePlayer },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable {
+                                    if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play()
+                                }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                muted = !muted
+                                activePlayer?.volume = if (muted) 0f else 1f
+                            },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                        ) {
+                            Icon(
+                                imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = "Mute",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { fullscreen = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                        ) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = "Fullscreen", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (activePlayer != null && durationMs > 0L) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF14161D))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Slider(
+                            value = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                            onValueChange = { frac ->
+                                val t = (frac * durationMs).toLong()
+                                activePlayer.seekTo(t)
+                                positionMs = t
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${formatDurationSeconds(positionMs)}/${formatDurationSeconds(durationMs)}",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
-                    .clickable(enabled = !loading) {
-                        val p = ref.resolvedPath ?: return@clickable
-                        if (p.startsWith("http")) {
-                            localUri = Uri.parse(p)
-                            return@clickable
-                        }
-                        loading = true
-                    }
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .background(Color(0xFF181A22))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayCircleOutline,
-                    contentDescription = null,
-                    tint = colors.blueAccent,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     text = ref.resolvedName,
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (loading) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val videoSavedMsg = tr("视频已保存", "Video saved")
+                    val videoSaveFailedMsg = tr("保存失败", "Save failed")
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = true)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) videoSavedMsg else videoSaveFailedMsg,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = tr("保存", "Save"), tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = tr("分享", "Share"), tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
-            LaunchedEffect(loading) {
-                if (loading) {
-                    val p = ref.resolvedPath
-                    if (!p.isNullOrBlank()) {
-                        runCatching {
-                            val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
-                            val f = File(context.cacheDir, "media_${p.hashCode()}_${ref.resolvedName}")
-                            FileOutputStream(f).use { it.write(bytes) }
-                            localUri = Uri.fromFile(f)
+        }
+    }
+
+    if (fullscreen && playerInstance != null) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            BackHandler { fullscreen = false }
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = playerInstance
+                            useController = true
                         }
-                    }
-                    loading = false
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { fullscreen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
-        } else {
-            val uri = localUri!!
-            val player = remember(uri) {
-                ExoPlayer.Builder(context).build().apply {
-                    setMediaItem(MediaItem.fromUri(uri))
-                    prepare()
+        }
+    }
+}
+
+@Composable
+private fun FilePreviewSheet(
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = RokBotPalette
+    val scope = rememberCoroutineScope()
+    var previewText by remember(ref.resolvedPath) { mutableStateOf<String?>(null) }
+    var loadingPreview by remember(ref.resolvedPath) { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    val ext = ref.resolvedName.substringAfterLast('.', "").lowercase()
+    val isTextLike = ext in setOf("txt", "md", "markdown", "json", "csv", "log", "xml", "yaml", "yml")
+    LaunchedEffect(ref.resolvedPath) {
+        val p = ref.resolvedPath
+        if (isTextLike && !p.isNullOrBlank()) {
+            loadingPreview = true
+            previewText = runCatching { repository.api.readAttachmentText(agentId, p).text }.getOrNull()
+            loadingPreview = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgCard
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.blueAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.InsertDriveFile, contentDescription = null, tint = colors.blueAccent)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = ref.resolvedName,
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = ref.resolvedMime ?: inferMimeFromExtension(ref.resolvedName),
+                        color = colors.textMuted,
+                        fontSize = 12.sp
+                    )
                 }
             }
-            DisposableEffect(player) {
-                onDispose { player.release() }
+
+            if (loadingPreview) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else if (!previewText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                ) {
+                    Text(
+                        text = previewText!!,
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    )
+                }
             }
-            val isAudio = (ref.resolvedMime?.startsWith("audio/") == true) ||
-                ref.resolvedName.endsWith(".mp3", true) ||
-                ref.resolvedName.endsWith(".wav", true) ||
-                ref.resolvedName.endsWith(".m4a", true)
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = true
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isAudio) 72.dp else 190.dp)
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val fileSavedMsg = tr("已保存到下载", "Saved to Downloads")
+                val fileSaveFailedMsg = tr("保存失败", "Save failed")
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = true)
+                            busy = false
+                            Toast.makeText(
+                                context,
+                                if (ok) fileSavedMsg else fileSaveFailedMsg,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("保存", "Save"))
+                }
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("打开 / 分享", "Open / Share"))
+                }
+            }
         }
     }
 }
@@ -1505,100 +2283,11 @@ fun FullscreenZoomImageDialog(
     imageSource: String,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
-    var prepared by remember(imageSource) { mutableStateOf<ZoomImageView.Source?>(null) }
-    var prepareDone by remember(imageSource) { mutableStateOf(false) }
-
-    LaunchedEffect(imageSource) {
-        prepared = null
-        prepareDone = false
-        prepared = withContext(Dispatchers.IO) {
-            prepareViewerImageSource(context, imageSource)
-        }
-        prepareDone = true
-    }
-
-    Dialog(
-        onDismissRequest = { currentOnDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogView = LocalView.current
-        SideEffect {
-            runCatching {
-                (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
-                    w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                    w.setDimAmount(1f)
-                    WindowCompat.setDecorFitsSystemWindows(w, false)
-                    val ctrl = WindowInsetsControllerCompat(w, dialogView)
-                    ctrl.isAppearanceLightStatusBars = false
-                    ctrl.isAppearanceLightNavigationBars = false
-                }
-            }
-        }
-
-        BackHandler { currentOnDismiss() }
-
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            val activeSource = prepared
-            when {
-                activeSource != null -> {
-                    AndroidView(
-                        factory = { ctx ->
-                            ZoomImageView(ctx).apply {
-                                setListener(object : ZoomImageView.Listener {
-                                    override fun onSingleTap() = currentOnDismiss()
-                                    override fun onPage(direction: Int) {}
-                                })
-                                tag = activeSource.key
-                                setSource(activeSource)
-                            }
-                        },
-                        update = { view ->
-                            if (view.tag != activeSource.key) {
-                                view.tag = activeSource.key
-                                view.setSource(activeSource)
-                            }
-                        },
-                        onRelease = { view ->
-                            view.release()
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                !prepareDone -> {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
-                else -> {
-                    AsyncImage(
-                        model = imageSource,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable { currentOnDismiss() }
-                    )
-                }
-            }
-            IconButton(
-                onClick = { currentOnDismiss() },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(12.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-            }
-        }
-    }
+    MediaLightboxDialog(
+        images = listOf(MediaLightboxItem(source = imageSource)),
+        initialIndex = 0,
+        onDismiss = onDismiss
+    )
 }
 
 fun isImageAttachment(ref: AttachmentRef): Boolean {
@@ -1609,14 +2298,25 @@ fun isImageAttachment(ref: AttachmentRef): Boolean {
     return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp") || name.endsWith(".gif")
 }
 
-private fun isVideoOrAudio(ref: AttachmentRef): Boolean {
-    if (ref.kind == "video" || ref.kind == "audio") return true
+private fun isAudioAttachment(ref: AttachmentRef): Boolean {
+    if (ref.kind == "audio") return true
     val mime = ref.resolvedMime?.lowercase().orEmpty()
-    if (mime.startsWith("video/") || mime.startsWith("audio/")) return true
+    if (mime.startsWith("audio/")) return true
+    val name = ref.resolvedName.lowercase()
+    return name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".m4a") ||
+        name.endsWith(".ogg") || name.endsWith(".aac") || name.endsWith(".flac") || name.endsWith(".opus")
+}
+
+private fun isVideoAttachment(ref: AttachmentRef): Boolean {
+    if (ref.kind == "video") return true
+    val mime = ref.resolvedMime?.lowercase().orEmpty()
+    if (mime.startsWith("video/")) return true
     val name = ref.resolvedName.lowercase()
     return name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".webm") ||
-        name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".m4a")
+        name.endsWith(".mkv") || name.endsWith(".avi") || name.endsWith(".m4v")
 }
+
+private fun isVideoOrAudio(ref: AttachmentRef): Boolean = isAudioAttachment(ref) || isVideoAttachment(ref)
 
 fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return

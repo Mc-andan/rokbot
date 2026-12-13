@@ -418,8 +418,10 @@ async function main(): Promise<void> {
     const headers = new Headers();
     headers.set('Authorization', `Bearer ${resolved.token}`);
     headers.set('x-sand-slim-avatars', '1');
-    const accept = request.headers.get('accept');
-    if (accept) headers.set('Accept', accept);
+    for (const reqHeader of ['accept', 'range', 'if-range', 'if-none-match', 'if-modified-since']) {
+      const val = request.headers.get(reqHeader);
+      if (val) headers.set(reqHeader, val);
+    }
 
     const upstream = await fetch(resolved.targetUrl, {
       method: request.method,
@@ -427,13 +429,23 @@ async function main(): Promise<void> {
     });
 
     const respHeaders = new Headers();
-    const ct = upstream.headers.get('content-type');
-    if (ct) respHeaders.set('Content-Type', ct);
-    const cc = upstream.headers.get('cache-control');
-    if (cc) respHeaders.set('Cache-Control', cc);
+    for (const resHeader of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'content-disposition',
+      'cache-control',
+      'etag',
+      'last-modified',
+    ]) {
+      const val = upstream.headers.get(resHeader);
+      if (val) respHeaders.set(resHeader, val);
+    }
 
     return new Response(upstream.body, {
       status: upstream.status,
+      statusText: upstream.statusText,
       headers: respHeaders,
     });
   });

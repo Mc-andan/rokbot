@@ -1,16 +1,29 @@
 import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError, badRequest, forbidden, notFound } from '../util/http.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mpeg', 'mpg', 'ogv']);
+const AUDIO_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  opus: 'audio/opus',
+  weba: 'audio/webm',
+};
 const IMAGE_MIME: Record<string, string> = {
   png: 'image/png',
   webp: 'image/webp',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
+  svg: 'image/svg+xml',
+  heic: 'image/heic',
 };
 
 const MAX_DEFAULT_BYTES = 25 * 1024 * 1024;
@@ -44,13 +57,149 @@ export function validateFilename(name: string): string {
 export function mimeForFilename(name: string): string {
   const ext = path.extname(name).toLowerCase().replace(/^\./, '');
   if (IMAGE_MIME[ext]) return IMAGE_MIME[ext]!;
-  if (VIDEO_EXTS.has(ext)) return `video/${ext === 'mov' ? 'quicktime' : ext}`;
+  if (AUDIO_MIME[ext]) return AUDIO_MIME[ext]!;
+  if (ext === 'mp4' || ext === 'm4v') return 'video/mp4';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mov') return 'video/quicktime';
+  if (ext === 'mkv') return 'video/x-matroska';
+  if (ext === 'avi') return 'video/x-msvideo';
+  if (ext === 'mpeg' || ext === 'mpg') return 'video/mpeg';
+  if (ext === 'ogv') return 'video/ogg';
   if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'zip') return 'application/zip';
   if (ext === 'json') return 'application/json';
   if (ext === 'md' || ext === 'markdown') return 'text/markdown';
   if (ext === 'csv') return 'text/csv';
   if (ext === 'txt' || ext === 'log') return 'text/plain';
   return 'application/octet-stream';
+}
+
+export interface ParsedByteRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Parses an RFC 7233 single byte range header (e.g. `bytes=0-1023`, `bytes=512-`, `bytes=-256`).
+ * Returns `null` when no `Range` header is present, `'unsatisfiable'` when malformed or out of bounds.
+ */
+export function parseByteRangeHeader(rangeHeader: string | string[] | undefined, totalSize: number): ParsedByteRange | null | 'unsatisfiable' {
+  const raw = Array.isArray(rangeHeader) ? rangeHeader[0] : rangeHeader;
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  const match = /^bytes\s*=\s*(.+)$/i.exec(trimmed);
+  if (!match) return 'unsatisfiable';
+  if (totalSize <= 0) return 'unsatisfiable';
+
+  // Use the first range spec if comma-separated, validating it strictly.
+  const firstSpec = match[1]!.split(',')[0]!.trim();
+  const dashIdx = firstSpec.indexOf('-');
+  if (dashIdx === -1) return 'unsatisfiable';
+
+  const startStr = firstSpec.slice(0, dashIdx).trim();
+  const endStr = firstSpec.slice(dashIdx + 1).trim();
+
+  if (startStr === '') {
+    // Suffix-byte-range-spec: -<suffix-length>
+    if (!/^\d+$/.test(endStr)) return 'unsatisfiable';
+    const suffixLen = Number(endStr);
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) return 'unsatisfiable';
+    const start = Math.max(0, totalSize - suffixLen);
+    return { start, end: totalSize - 1 };
+  }
+
+  if (!/^\d+$/.test(startStr)) return 'unsatisfiable';
+  const start = Number(startStr);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) {
+    return 'unsatisfiable';
+  }
+
+  if (endStr === '') {
+    return { start, end: totalSize - 1 };
+  }
+
+  if (!/^\d+$/.test(endStr)) return 'unsatisfiable';
+  const rawEnd = Number(endStr);
+  if (!Number.isSafeInteger(rawEnd) || rawEnd < start) {
+    return 'unsatisfiable';
+  }
+  return { start, end: Math.min(rawEnd, totalSize - 1) };
+}
+
+/**
+ * Streams a file over HTTP with RFC 7233 `Range` (`206 Partial Content` / `416`) and `HEAD` support.
+ */
+export function serveRangeFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: {
+    absPath: string;
+    size: number;
+    contentType: string;
+    name: string;
+    disposition: 'inline' | 'attachment';
+    cacheControl?: string;
+  },
+): void {
+  const safeName = opts.name.replace(/["\r\n]/g, '_');
+  const encodedName = encodeURIComponent(opts.name);
+  const baseHeaders: Record<string, string | number> = {
+    'Accept-Ranges': 'bytes',
+    'Content-Type': opts.contentType,
+    'Content-Disposition': `${opts.disposition}; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
+    'Content-Security-Policy': 'sandbox',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': opts.cacheControl ?? 'no-store',
+  };
+
+  const method = (req.method ?? 'GET').toUpperCase();
+  const parsed = parseByteRangeHeader(req.headers.range, opts.size);
+
+  if (parsed === 'unsatisfiable') {
+    res.writeHead(416, {
+      ...baseHeaders,
+      'Content-Range': `bytes */${opts.size}`,
+      'Content-Length': 0,
+    });
+    res.end();
+    return;
+  }
+
+  if (parsed) {
+    const { start, end } = parsed;
+    const chunkLen = end - start + 1;
+    res.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${opts.size}`,
+      'Content-Length': chunkLen,
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(opts.absPath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.destroy();
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  res.writeHead(200, {
+    ...baseHeaders,
+    'Content-Length': opts.size,
+  });
+  if (method === 'HEAD' || opts.size === 0) {
+    res.end();
+    return;
+  }
+  const stream = fs.createReadStream(opts.absPath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.destroy();
+  });
+  stream.pipe(res);
 }
 
 export function maxSizeForFilename(name: string): number {
@@ -293,17 +442,53 @@ export class AttachmentService {
     };
   }
 
-  readLibraryFile(agentId: string, fileNameRaw: string): { bytes: Buffer; contentType: string; name: string } {
+  resolveAttachmentFile(agentId: string, rawPath: string): {
+    absPath: string;
+    size: number;
+    contentType: string;
+    name: string;
+  } {
+    const cleaned = rawPath.startsWith('file://') ? rawPath.slice(7) : rawPath;
+    const resolved = this.resolveSafeAgentPath(cleaned, agentId);
+    if (!fs.existsSync(resolved)) throw notFound('attachment not found');
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) throw notFound('attachment not found');
+    return {
+      absPath: resolved,
+      size: stat.size,
+      contentType: mimeForFilename(resolved),
+      name: path.basename(resolved),
+    };
+  }
+
+  resolveLibraryFile(agentId: string, fileNameRaw: string): {
+    absPath: string;
+    size: number;
+    contentType: string;
+    name: string;
+  } {
     const name = validateFilename(fileNameRaw);
     const absPath = path.join(this.db.agentsDir, agentId, 'library', name);
     if (!fs.existsSync(absPath)) throw notFound('library file not found');
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile()) throw notFound('library file not found');
     const row = this.db.db
       .prepare('SELECT content_type FROM library_files WHERE agent_id = ? AND name = ?')
       .get(agentId, name) as { content_type?: string } | undefined;
     return {
-      bytes: fs.readFileSync(absPath),
+      absPath,
+      size: stat.size,
       contentType: row?.content_type ?? mimeForFilename(name),
       name,
+    };
+  }
+
+  readLibraryFile(agentId: string, fileNameRaw: string): { bytes: Buffer; contentType: string; name: string } {
+    const resolved = this.resolveLibraryFile(agentId, fileNameRaw);
+    return {
+      bytes: fs.readFileSync(resolved.absPath),
+      contentType: resolved.contentType,
+      name: resolved.name,
     };
   }
 

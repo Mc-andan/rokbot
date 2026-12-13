@@ -17,7 +17,9 @@ import {
   Loader2,
   Monitor,
   MoreHorizontal,
+  Pause,
   Pencil,
+  Play,
   RefreshCw,
   Reply,
   ShieldAlert,
@@ -25,6 +27,7 @@ import {
   Sparkles,
   SmilePlus,
   SquareCheck,
+  Terminal,
   Trash2,
   Volume2,
   Wrench,
@@ -263,11 +266,12 @@ interface EntryCardProps {
 }
 
 const AttachmentImage: React.FC<{
+  agentId: string;
   path?: string;
   src?: string;
   name: string;
   onClick: (resolvedSrc: string) => void;
-}> = ({ path, src, name, onClick }) => {
+}> = ({ agentId, path, src, name, onClick }) => {
   const [dataUrl, setDataUrl] = useState<string>(src ?? '');
 
   useEffect(() => {
@@ -279,12 +283,18 @@ const AttachmentImage: React.FC<{
         if (!cancelled && res?.dataUrl) setDataUrl(res.dataUrl);
       })
       .catch(() => {
-        if (!cancelled) setDataUrl(api.transport.assetUrl(path));
+        if (!cancelled) {
+          setDataUrl(
+            api.transport.assetUrl(
+              `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(path)}`,
+            ),
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [path, dataUrl]);
+  }, [agentId, path, dataUrl]);
 
   if (!dataUrl) {
     return (
@@ -302,6 +312,240 @@ const AttachmentImage: React.FC<{
     >
       <img src={dataUrl} alt={name} className="max-h-60 max-w-full object-cover block" />
     </button>
+  );
+};
+
+function buildAttachmentStreamUrl(agentId: string, att: { path?: string; url?: string }): string {
+  if (att.url) return api.transport.assetUrl(att.url);
+  if (att.path) {
+    return api.transport.assetUrl(
+      `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(att.path)}`,
+    );
+  }
+  return '';
+}
+
+function inferAttachmentKind(name: string, mime?: string, explicitKind?: string): string {
+  if (explicitKind && explicitKind !== 'file') return explicitKind;
+  const m = (mime ?? '').toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|heic)$/i.test(name)) return 'image';
+  if (m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/i.test(name)) return 'audio';
+  if (m.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)$/i.test(name)) return 'video';
+  return 'file';
+}
+
+function formatMediaClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+const WAVEFORM_BARS = [
+  0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38, 0.79, 0.95,
+  0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46, 0.63, 0.49, 0.76, 0.41,
+];
+
+const AudioWaveformBubble: React.FC<{
+  src: string;
+  name: string;
+  isUser: boolean;
+  onDownload: () => void;
+}> = ({ src, name, isUser, onDownload }) => {
+  const audioRef = React.useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => undefined);
+    } else {
+      el.pause();
+    }
+  };
+
+  const cycleSpeed = () => {
+    const next: 1 | 1.5 | 2 = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    setSpeed(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+  };
+
+  const seekToBar = (idx: number) => {
+    const el = audioRef.current;
+    if (!el || !duration) return;
+    const ratio = (idx + 0.5) / WAVEFORM_BARS.length;
+    el.currentTime = ratio * duration;
+    setCurrentTime(el.currentTime);
+  };
+
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+
+  return (
+    <div
+      data-testid="audio-waveform-bubble"
+      className={`my-1 flex items-center gap-2.5 px-3 py-2 rounded-[14px] min-w-[230px] max-w-[320px] border ${
+        isUser
+          ? 'bg-white/15 border-white/20 text-inherit'
+          : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)]'
+      }`}
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrentTime(0);
+        }}
+      />
+      <button
+        type="button"
+        onClick={togglePlay}
+        aria-label={playing ? 'Pause' : 'Play'}
+        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
+          isUser
+            ? 'bg-white text-black hover:opacity-90'
+            : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90'
+        }`}
+      >
+        {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+      </button>
+
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-[3px] h-6 cursor-pointer" aria-label={name}>
+          {WAVEFORM_BARS.map((amp, i) => {
+            const active = i / WAVEFORM_BARS.length <= progress;
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => seekToBar(i)}
+                style={{ height: `${Math.round(amp * 20) + 4}px` }}
+                className={`w-[3px] rounded-full transition-colors cursor-pointer ${
+                  active
+                    ? isUser
+                      ? 'bg-white'
+                      : 'bg-[var(--rok-blue-accent)]'
+                    : isUser
+                      ? 'bg-white/35'
+                      : 'bg-[var(--rok-text-muted)]/35'
+                }`}
+              />
+            );
+          })}
+        </div>
+        <div className="flex items-center justify-between text-[10.5px] opacity-80 font-mono mt-0.5">
+          <span>
+            {formatMediaClock(currentTime)}
+            {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
+          </span>
+          <span className="truncate max-w-[110px] ml-2 font-sans">{name}</span>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={cycleSpeed}
+        className={`h-6 px-1.5 rounded-full text-[10.5px] font-mono font-semibold shrink-0 cursor-pointer ${
+          isUser ? 'bg-white/20 hover:bg-white/30' : 'bg-[var(--rok-bg-surface-2)] hover:opacity-80'
+        }`}
+      >
+        {speed}x
+      </button>
+      <button
+        type="button"
+        onClick={onDownload}
+        aria-label="Download audio"
+        className="w-6 h-6 rounded-full flex items-center justify-center opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
+      >
+        <Download className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};
+
+interface ParsedBoxExecPayload {
+  id?: string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+function tryParseBoxExecPayload(text: string): ParsedBoxExecPayload | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  if (!trimmed.includes('"stdout"') && !trimmed.includes('"exitCode"')) return null;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (
+      typeof obj === 'object' &&
+      obj !== null &&
+      ('stdout' in obj || 'stderr' in obj || 'exitCode' in obj) &&
+      ('id' in obj || 'exitCode' in obj)
+    ) {
+      return {
+        id: typeof obj.id === 'string' ? obj.id : undefined,
+        exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : undefined,
+        stdout: typeof obj.stdout === 'string' ? obj.stdout : undefined,
+        stderr: typeof obj.stderr === 'string' ? obj.stderr : undefined,
+      };
+    }
+  } catch {
+    // not valid JSON
+  }
+  return null;
+}
+
+const RawBoxExecCard: React.FC<{ payload: ParsedBoxExecPayload; label?: string }> = ({ payload, label }) => {
+  const [expanded, setExpanded] = useState(false);
+  const lang = useSessionStore((s) => s.lang);
+  const ok = payload.exitCode === undefined || payload.exitCode === 0;
+  const output = [payload.stdout, payload.stderr].filter(Boolean).join('\n').trim();
+  return (
+    <div
+      data-testid="box-exec-formatted-card"
+      className="my-1.5 max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Terminal className="w-3.5 h-3.5 text-[var(--rok-text-secondary)] shrink-0" />
+          <span className="font-mono truncate">{label || 'box_exec'}</span>
+          {payload.exitCode !== undefined && (
+            <span
+              className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-mono ${
+                ok
+                  ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+                  : 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
+              }`}
+            >
+              exit {payload.exitCode}
+            </span>
+          )}
+        </span>
+        <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+      {expanded && (
+        <pre className="px-3 py-2 border-t border-[var(--rok-border)] text-[12px] font-mono text-[var(--rok-text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-auto m-0">
+          {output || bi('无输出', 'No output', lang)}
+        </pre>
+      )}
+    </div>
   );
 };
 
@@ -1192,6 +1436,20 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     );
   }
 
+  if (entry.kind === 'tool-result' || entry.kind === 'tool-call') {
+    const tr = entry as { name?: string; toolName?: string; content?: string; output?: unknown; result?: unknown };
+    const rawStr =
+      typeof tr.content === 'string'
+        ? tr.content
+        : typeof tr.output === 'string'
+          ? tr.output
+          : JSON.stringify(tr.output ?? tr.result ?? '');
+    const parsedExec = tryParseBoxExecPayload(rawStr);
+    if (parsedExec) {
+      return <RawBoxExecCard payload={parsedExec} label={tr.name ?? tr.toolName ?? 'box_exec'} />;
+    }
+  }
+
   // Message, send-message, agent-message, user-attachment
   const deletable = isEntryDeletable(entry);
   const selected = entry.id ? selectedEntryIds.includes(entry.id) : false;
@@ -1211,14 +1469,13 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   }> = [];
 
   if (entry.kind === 'user-attachment') {
-    const ua = entry as { file_path: string; file_name: string; mimeType?: string; mime_type?: string; type?: string };
+    const ua = entry as { file_path: string; file_name: string; mimeType?: string; mime_type?: string; type?: string; url?: string };
     const mime = ua.mimeType ?? ua.mime_type ?? '';
-    const isImg = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(ua.file_name);
-    const isAudio = mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|webm)$/i.test(ua.file_name);
-    const isVideo = mime.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(ua.file_name);
+    const kind = inferAttachmentKind(ua.file_name, mime);
     attachments.push({
-      kind: isImg ? 'image' : isAudio ? 'audio' : isVideo ? 'video' : 'file',
+      kind,
       path: ua.file_path,
+      url: buildAttachmentStreamUrl(agentId, { path: ua.file_path, url: ua.url }),
       name: ua.file_name,
       mimeType: mime,
     });
@@ -1243,17 +1500,14 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           (typeof att.fileName === 'string' ? att.fileName : undefined) ??
           (typeof att.name === 'string' ? att.name : 'file');
         const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
-        const k =
-          typeof att.kind === 'string'
-            ? att.kind
-            : mime.startsWith('image/')
-              ? 'image'
-              : mime.startsWith('audio/')
-                ? 'audio'
-                : mime.startsWith('video/')
-                  ? 'video'
-                  : 'file';
-        attachments.push({ kind: k, path, url, name, mimeType: mime });
+        const k = inferAttachmentKind(name, mime, typeof att.kind === 'string' ? att.kind : undefined);
+        attachments.push({
+          kind: k,
+          path,
+          url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
+          name,
+          mimeType: mime,
+        });
       }
     }
   } else {
@@ -1274,8 +1528,14 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           (typeof att.fileName === 'string' ? att.fileName : undefined) ??
           (typeof att.name === 'string' ? att.name : 'attachment');
         const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
-        const k = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(name) ? 'image' : 'file';
-        attachments.push({ kind: k, path, url, name, mimeType: mime });
+        const k = inferAttachmentKind(name, mime, typeof att.kind === 'string' ? att.kind : undefined);
+        attachments.push({
+          kind: k,
+          path,
+          url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
+          name,
+          mimeType: mime,
+        });
       }
     }
   }
@@ -1357,12 +1617,48 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
 
   const handleDownloadFile = async (att: { path?: string; url?: string; name: string; mimeType?: string }) => {
     try {
+      const streamBase = buildAttachmentStreamUrl(agentId, att);
+      if (streamBase) {
+        try {
+          const dlUrl = streamBase.includes('/local/attachments/stream')
+            ? `${streamBase}&download=1`
+            : streamBase;
+          const resp = await fetch(dlUrl, { credentials: 'include' });
+          if (resp.ok) {
+            const bytes = new Uint8Array(await resp.arrayBuffer());
+            const ct = resp.headers.get('content-type') || att.mimeType;
+            await api.transport.saveFile(att.name, bytes, ct);
+            return;
+          }
+        } catch {
+          // fall through to chunked RPC assembly
+        }
+      }
       if (att.path) {
-        const chunk = await api.readAttachmentChunk(agentId, att.path, 0, 4 * 1024 * 1024);
-        const bin = atob(chunk.bytesBase64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-        await api.transport.saveFile(att.name, bytes, chunk.mime || att.mimeType);
+        const CHUNK_READ = 4 * 1024 * 1024;
+        const parts: Uint8Array[] = [];
+        let offset = 0;
+        let totalSize = Infinity;
+        let resolvedMime = att.mimeType;
+        while (offset < totalSize) {
+          const chunk = await api.readAttachmentChunk(agentId, att.path, offset, CHUNK_READ);
+          if (chunk.mime) resolvedMime = chunk.mime;
+          totalSize = chunk.totalSize;
+          const bin = atob(chunk.bytesBase64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+          parts.push(arr);
+          if (arr.length === 0) break;
+          offset += arr.length;
+        }
+        const totalBytes = parts.reduce((acc, p) => acc + p.length, 0);
+        const merged = new Uint8Array(totalBytes);
+        let cursor = 0;
+        for (const p of parts) {
+          merged.set(p, cursor);
+          cursor += p.length;
+        }
+        await api.transport.saveFile(att.name, merged, resolvedMime);
       } else if (att.url) {
         window.open(api.transport.assetUrl(att.url), '_blank', 'noopener');
       }
@@ -1680,6 +1976,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 {imageAtts.map((img, i) => (
                   <AttachmentImage
                     key={`${img.path ?? img.url ?? img.name}-${i}`}
+                    agentId={agentId}
                     path={img.path}
                     src={img.url ? api.transport.assetUrl(img.url) : undefined}
                     name={img.name}
@@ -1701,26 +1998,63 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             )}
 
             {otherAtts.map((att, idx) => {
-              const url = att.url ? api.transport.assetUrl(att.url) : '';
-              if (att.kind === 'audio' && url) {
+              const streamUrl = buildAttachmentStreamUrl(agentId, att);
+              if (att.kind === 'audio' && streamUrl) {
                 return (
-                  <audio key={idx} controls src={url} className="max-w-full my-1" />
+                  <AudioWaveformBubble
+                    key={idx}
+                    src={streamUrl}
+                    name={att.name}
+                    isUser={isUser}
+                    onDownload={() => void handleDownloadFile(att)}
+                  />
                 );
               }
-              if (att.kind === 'video' && url) {
+              if (att.kind === 'video' && streamUrl) {
                 return (
-                  <video key={idx} controls src={url} className="max-w-full max-h-64 rounded-lg my-1" />
+                  <div
+                    key={idx}
+                    data-testid="video-attachment-card"
+                    className="my-1.5 rounded-[12px] overflow-hidden border border-[var(--rok-border)] bg-black/90 max-w-full"
+                  >
+                    <video
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={streamUrl}
+                      className="max-w-full max-h-72 w-full object-contain block"
+                    />
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-black/75 text-white text-[12px]">
+                      <span className="truncate">{att.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadFile(att)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer shrink-0"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{bi('保存', 'Save', lang)}</span>
+                      </button>
+                    </div>
+                  </div>
                 );
               }
+              const extBadge = att.name.includes('.')
+                ? att.name.split('.').pop()?.slice(0, 5).toUpperCase()
+                : 'FILE';
               return (
                 <button
                   key={idx}
                   type="button"
                   onClick={() => void handleDownloadFile(att)}
-                  className="flex items-center gap-2 px-3 py-2 rounded-[10px] bg-black/10 dark:bg-white/10 text-[13px] hover:opacity-85 my-1 cursor-pointer"
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-black/10 dark:bg-white/10 text-[13px] hover:opacity-85 my-1 cursor-pointer max-w-full"
                 >
                   <FileText className="w-4 h-4 shrink-0" />
                   <span className="truncate max-w-[200px]">{att.name}</span>
+                  {extBadge && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-black/10 dark:bg-white/15 shrink-0">
+                      {extBadge}
+                    </span>
+                  )}
                   <Download className="w-3.5 h-3.5 shrink-0" />
                 </button>
               );
@@ -1781,13 +2115,19 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
                   <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
                 </div>
-              ) : (
-                <MarkdownContent
-                  content={textContent}
-                  streaming={isStreaming}
-                  highlightQuery={highlightQuery}
-                />
-              ))
+              ) : (() => {
+                const parsedExec = !isStreaming ? tryParseBoxExecPayload(textContent) : null;
+                if (parsedExec) {
+                  return <RawBoxExecCard payload={parsedExec} />;
+                }
+                return (
+                  <MarkdownContent
+                    content={textContent}
+                    streaming={isStreaming}
+                    highlightQuery={highlightQuery}
+                  />
+                );
+              })())
             )}
             {isEdited && !editing && (
               <div className="mt-1 text-[10.5px] opacity-65 text-right">

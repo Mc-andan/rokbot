@@ -1,4 +1,8 @@
+import AVFoundation
+import AVKit
+import Photos
 import PhotosUI
+import QuickLook
 import RokBotCore
 import SwiftUI
 import UIKit
@@ -43,6 +47,7 @@ private struct ChatContentView: View {
 
     @State private var showAttachSheet = false
     @State private var showPhotosPicker = false
+    @State private var showCameraPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showVoiceCall = false
@@ -533,13 +538,41 @@ private struct ChatContentView: View {
             guard !items.isEmpty else { return }
             Task {
                 for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        let name = "photo-\(UUID().uuidString.prefix(6)).jpg"
-                        vm.addAttachment(data: data, filename: name, mimeType: "image/jpeg")
+                    if let picked = try? await item.loadTransferable(type: PickedMediaTransferable.self) {
+                        let resolvedType = item.supportedContentTypes.first(where: {
+                            $0.conforms(to: .movie) || $0.conforms(to: .video) || $0.conforms(to: .image)
+                        }) ?? item.supportedContentTypes.first
+                        let ext = resolvedType?.preferredFilenameExtension ?? picked.filenameExtension
+                        let mime = resolvedType?.preferredMIMEType ?? picked.mimeType
+                        let prefix = mime.hasPrefix("video/") ? "video" : "photo"
+                        let name = "\(prefix)-\(UUID().uuidString.prefix(6)).\(ext)"
+                        vm.addAttachment(data: picked.data, filename: name, mimeType: mime)
+                    } else if let data = try? await item.loadTransferable(type: Data.self) {
+                        let resolvedType = item.supportedContentTypes.first
+                        let ext = resolvedType?.preferredFilenameExtension ?? "jpg"
+                        let mime = resolvedType?.preferredMIMEType ?? "image/jpeg"
+                        let prefix = mime.hasPrefix("video/") ? "video" : "photo"
+                        let name = "\(prefix)-\(UUID().uuidString.prefix(6)).\(ext)"
+                        vm.addAttachment(data: data, filename: name, mimeType: mime)
                     }
                 }
                 selectedPhotoItems = []
             }
+        }
+        .fullScreenCover(isPresented: $showCameraPicker) {
+            CameraCapturePicker(
+                onPicked: { img in
+                    showCameraPicker = false
+                    if let jpeg = img.jpegData(compressionQuality: 0.88) {
+                        let name = "camera-\(UUID().uuidString.prefix(6)).jpg"
+                        vm.addAttachment(data: jpeg, filename: name, mimeType: "image/jpeg")
+                    }
+                },
+                onCancel: {
+                    showCameraPicker = false
+                }
+            )
+            .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -547,7 +580,8 @@ private struct ChatContentView: View {
                     let secured = url.startAccessingSecurityScopedResource()
                     defer { if secured { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
-                        vm.addAttachment(data: data, filename: url.lastPathComponent, mimeType: "application/octet-stream")
+                        let mime = mimeTypeForFilename(url.lastPathComponent)
+                        vm.addAttachment(data: data, filename: url.lastPathComponent, mimeType: mime)
                     }
                 }
             }
@@ -617,24 +651,17 @@ private struct ChatContentView: View {
         }
         .fullScreenCover(isPresented: Binding(get: { lightboxImage != nil }, set: { if !$0 { lightboxImage = nil } })) {
             if let img = lightboxImage {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.ignoresSafeArea()
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Button {
-                        lightboxImage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.white.opacity(0.18))
-                            .clipShape(Circle())
-                    }
-                    .padding(16)
-                }
+                ZoomableLightboxView(
+                    image: img,
+                    onSaveStatus: { saved in
+                        session.showToast(
+                            saved
+                                ? L10n.t("已保存到相册", "Saved to Photos")
+                                : L10n.t("保存失败，请检查相册权限", "Failed to save to Photos")
+                        )
+                    },
+                    onDismiss: { lightboxImage = nil }
+                )
             }
         }
         .confirmationDialog(
@@ -1948,6 +1975,14 @@ private struct ChatContentView: View {
                     showAttachSheet = false
                     showPhotosPicker = true
                 }
+                attachTile(icon: "camera.fill", label: L10n.t("拍照", "Camera"), palette: p) {
+                    showAttachSheet = false
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        showCameraPicker = true
+                    } else {
+                        session.showToast(L10n.t("当前设备不支持相机", "Camera unavailable on this device"))
+                    }
+                }
                 attachTile(icon: "doc", label: L10n.t("文件", "Files"), palette: p) {
                     showAttachSheet = false
                     showFileImporter = true
@@ -2700,7 +2735,7 @@ private struct TranscriptRowView: View {
             case "user-attachment":
                 HStack {
                     Spacer()
-                    AttachmentBubbleList(attachments: entry.attachments, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+                    AttachmentBubbleList(attachments: entry.attachments, agentId: vm.agentId, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
                 }
             default:
                 messageBubble(palette: p)
@@ -2770,7 +2805,7 @@ private struct TranscriptRowView: View {
                 Spacer(minLength: 48)
                 VStack(alignment: .trailing, spacing: 5) {
                     if !entry.attachments.isEmpty {
-                        AttachmentBubbleList(attachments: entry.attachments, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(attachments: entry.attachments, agentId: vm.agentId, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -2854,7 +2889,7 @@ private struct TranscriptRowView: View {
                             .padding(.leading, 2)
                     }
                     if !entry.attachments.isEmpty {
-                        AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(attachments: entry.attachments, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty || entry.isStreaming {
                         VStack(alignment: .leading, spacing: 6) {
@@ -2885,7 +2920,7 @@ private struct TranscriptRowView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
                     if !entry.attachments.isEmpty {
-                        AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(attachments: entry.attachments, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty || entry.isStreaming {
                         VStack(alignment: .leading, spacing: 6) {
@@ -3304,8 +3339,246 @@ private struct SubagentRowCard: View {
     }
 }
 
+private struct PickedMediaTransferable: Transferable {
+    let data: Data
+    let filenameExtension: String
+    let mimeType: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .movie) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "mp4", mimeType: "video/mp4")
+        }
+        DataRepresentation(importedContentType: .mpeg4Movie) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "mp4", mimeType: "video/mp4")
+        }
+        DataRepresentation(importedContentType: .quickTimeMovie) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "mov", mimeType: "video/quicktime")
+        }
+        DataRepresentation(importedContentType: .png) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "png", mimeType: "image/png")
+        }
+        DataRepresentation(importedContentType: .gif) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "gif", mimeType: "image/gif")
+        }
+        DataRepresentation(importedContentType: .image) { data in
+            PickedMediaTransferable(data: data, filenameExtension: "jpg", mimeType: "image/jpeg")
+        }
+    }
+}
+
+private func mimeTypeForFilename(_ name: String) -> String {
+    let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+    if !ext.isEmpty, let ut = UTType(filenameExtension: ext), let mime = ut.preferredMIMEType {
+        return mime
+    }
+    switch ext {
+    case "mp4", "m4v": return "video/mp4"
+    case "mov": return "video/quicktime"
+    case "webm": return "video/webm"
+    case "mp3": return "audio/mpeg"
+    case "m4a": return "audio/mp4"
+    case "wav": return "audio/wav"
+    case "ogg": return "audio/ogg"
+    case "aac": return "audio/aac"
+    case "png": return "image/png"
+    case "jpg", "jpeg": return "image/jpeg"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    case "pdf": return "application/pdf"
+    case "md", "markdown": return "text/markdown"
+    case "txt", "log": return "text/plain"
+    case "json": return "application/json"
+    case "zip": return "application/zip"
+    default: return "application/octet-stream"
+    }
+}
+
+private func attachmentKindResolved(_ att: AttachmentRef) -> String {
+    if att.kind == "image" || att.kind == "video" || att.kind == "audio" {
+        return att.kind
+    }
+    let mime = (att.mimeType ?? "").lowercased()
+    if mime.hasPrefix("image/") { return "image" }
+    if mime.hasPrefix("video/") { return "video" }
+    if mime.hasPrefix("audio/") { return "audio" }
+    let lower = att.name.lowercased()
+    if lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") || lower.hasSuffix(".webp") || lower.hasSuffix(".gif") {
+        return "image"
+    }
+    if lower.hasSuffix(".mp4") || lower.hasSuffix(".mov") || lower.hasSuffix(".webm") || lower.hasSuffix(".m4v") || lower.hasSuffix(".mkv") {
+        return "video"
+    }
+    if lower.hasSuffix(".mp3") || lower.hasSuffix(".m4a") || lower.hasSuffix(".wav") || lower.hasSuffix(".ogg") || lower.hasSuffix(".aac") {
+        return "audio"
+    }
+    return "file"
+}
+
+private func resolveAttachmentStreamRequest(
+    att: AttachmentRef,
+    agentId: String,
+    http: RokBotHTTPClient,
+    download: Bool = false
+) async -> (url: URL, headers: [String: String])? {
+    guard let path = att.path, !path.isEmpty else { return nil }
+    let token = await http.currentToken()
+    var headers: [String: String] = [:]
+    if let token, !token.isEmpty {
+        headers["Authorization"] = "Bearer \(token)"
+    }
+    if path.hasPrefix("http://") || path.hasPrefix("https://"), let direct = URL(string: path) {
+        return (direct, headers)
+    }
+    guard let base = await http.currentBaseURL() else { return nil }
+    var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
+    var items = [
+        URLQueryItem(name: "agentId", value: agentId),
+        URLQueryItem(name: "path", value: path),
+    ]
+    if download {
+        items.append(URLQueryItem(name: "download", value: "1"))
+    }
+    comps?.queryItems = items
+    guard let url = comps?.url else { return nil }
+    return (url, headers)
+}
+
+private func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPlayer {
+    let options: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+    let asset = AVURLAsset(url: url, options: options)
+    return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+}
+
+private struct ZoomableLightboxView: View {
+    let image: UIImage
+    let onSaveStatus: (Bool) -> Void
+    let onDismiss: () -> Void
+
+    @State private var scale: CGFloat = 1.0
+    @State private var steadyScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
+    @State private var showChrome = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            scale = min(max(steadyScale * value, 1.0), 5.0)
+                        }
+                        .onEnded { _ in
+                            if scale <= 1.02 {
+                                withAnimation(.spring(response: 0.25)) {
+                                    scale = 1.0
+                                    steadyScale = 1.0
+                                    offset = .zero
+                                    steadyOffset = .zero
+                                }
+                            } else {
+                                steadyScale = scale
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { value in
+                            guard scale > 1.02 else { return }
+                            offset = CGSize(
+                                width: steadyOffset.width + value.translation.width,
+                                height: steadyOffset.height + value.translation.height
+                            )
+                        }
+                        .onEnded { _ in
+                            steadyOffset = offset
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.25)) {
+                        if scale > 1.05 {
+                            scale = 1.0
+                            steadyScale = 1.0
+                            offset = .zero
+                            steadyOffset = .zero
+                        } else {
+                            scale = 2.5
+                            steadyScale = 2.5
+                        }
+                    }
+                }
+                .onTapGesture(count: 1) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showChrome.toggle()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showChrome {
+                VStack {
+                    HStack {
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.white.opacity(0.18))
+                                .clipShape(Circle())
+                        }
+                        Spacer()
+                        HStack(spacing: 10) {
+                            Button {
+                                saveImageToPhotoLibrary(image)
+                            } label: {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color.white.opacity(0.18))
+                                    .clipShape(Circle())
+                            }
+                            ShareLink(item: Image(uiImage: image), preview: SharePreview("RokBot Image", image: Image(uiImage: image))) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color.white.opacity(0.18))
+                                    .clipShape(Circle())
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private func saveImageToPhotoLibrary(_ img: UIImage) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { onSaveStatus(false) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: img)
+            }) { success, _ in
+                DispatchQueue.main.async { onSaveStatus(success) }
+            }
+        }
+    }
+}
+
 private struct AttachmentBubbleList: View {
     let attachments: [AttachmentRef]
+    let agentId: String
     let isUser: Bool
     let http: RokBotHTTPClient
     let palette: RokBotPalette
@@ -3315,30 +3588,342 @@ private struct AttachmentBubbleList: View {
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
             ForEach(attachments) { att in
-                if att.kind == "image" {
-                    RemoteAttachmentImage(att: att, http: http, palette: p, onOpenImage: onOpenImage)
+                let kind = attachmentKindResolved(att)
+                if kind == "image" {
+                    RemoteAttachmentImage(att: att, agentId: agentId, http: http, palette: p, onOpenImage: onOpenImage)
+                } else if kind == "video" {
+                    VideoAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
+                } else if kind == "audio" {
+                    AudioWaveformBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 } else {
-                    HStack(spacing: 8) {
-                        Image(systemName: "doc.fill")
-                            .foregroundStyle(isUser ? p.userBubbleText : p.textPrimary)
-                        Text(att.name)
-                            .font(.system(size: 14))
-                            .foregroundStyle(isUser ? p.userBubbleText : p.textPrimary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(isUser ? p.userBubble : p.bgCard)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: isUser ? 0 : 1))
+                    ClickableFileAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 }
             }
         }
     }
 }
 
+private struct VideoAttachmentBubbleView: View {
+    let att: AttachmentRef
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+
+    @State private var player: AVPlayer?
+    @State private var showFullscreen = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let player {
+                ZStack(alignment: .topTrailing) {
+                    VideoPlayer(player: player)
+                        .frame(width: 256, height: 180)
+                    Button {
+                        showFullscreen = true
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .padding(8)
+                }
+            } else {
+                Button {
+                    Task {
+                        if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
+                            let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
+                            player = p
+                            p.play()
+                        }
+                    }
+                } label: {
+                    ZStack {
+                        Color.black.opacity(0.88)
+                        VStack(spacing: 8) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 42))
+                                .foregroundStyle(.white)
+                            Text(att.name)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                        }
+                    }
+                    .frame(width: 256, height: 156)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
+        .onDisappear { player?.pause() }
+        .fullScreenCover(isPresented: $showFullscreen) {
+            if let player {
+                ZStack(alignment: .topTrailing) {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea()
+                    Button {
+                        showFullscreen = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
+                    .padding(16)
+                }
+            }
+        }
+    }
+}
+
+private struct AudioWaveformBubbleView: View {
+    let att: AttachmentRef
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+
+    @State private var player: AVPlayer?
+    @State private var isPlaying = false
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var speed: Float = 1.0
+    @State private var timeObserver: Any?
+
+    private let bars: [CGFloat] = [
+        0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38,
+        0.79, 0.95, 0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46,
+    ]
+
+    var body: some View {
+        let fg = isUser ? palette.userBubbleText : palette.textPrimary
+        let sub = isUser ? palette.userBubbleText.opacity(0.75) : palette.textSecondary
+        let activeBar = isUser ? palette.userBubbleText : palette.blueAccent
+        let idleBar = isUser ? palette.userBubbleText.opacity(0.35) : palette.textMuted.opacity(0.35)
+        let progress = duration > 0 ? min(1.0, currentTime / duration) : 0.0
+
+        HStack(spacing: 10) {
+            Button {
+                Task { await togglePlayback() }
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(isUser ? palette.userBubble : .white)
+                    .frame(width: 34, height: 34)
+                    .background(isUser ? palette.userBubbleText : palette.blueAccent)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 2.5) {
+                    ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
+                        let lit = Double(idx) / Double(bars.count) <= progress
+                        Capsule()
+                            .fill(lit ? activeBar : idleBar)
+                            .frame(width: 3, height: 6 + amp * 16)
+                            .onTapGesture {
+                                seek(fraction: (Double(idx) + 0.5) / Double(bars.count))
+                            }
+                    }
+                }
+                .frame(height: 24)
+
+                Text(duration > 0 ? "\(formatClock(currentTime)) / \(formatClock(duration))" : att.name)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(sub)
+                    .lineLimit(1)
+            }
+
+            Button {
+                let next: Float = speed == 1.0 ? 1.5 : (speed == 1.5 ? 2.0 : 1.0)
+                speed = next
+                if isPlaying, let player {
+                    player.rate = next
+                }
+            } label: {
+                Text(speed == 1.5 ? "1.5x" : "\(Int(speed))x")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(fg)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background((isUser ? Color.white : palette.bgSurface2).opacity(0.2))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(isUser ? palette.userBubble : palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: isUser ? 0 : 1))
+        .onDisappear { cleanupPlayer() }
+    }
+
+    private func togglePlayback() async {
+        if let player {
+            if isPlaying {
+                player.pause()
+                isPlaying = false
+            } else {
+                player.playImmediately(atRate: speed)
+                isPlaying = true
+            }
+            return
+        }
+        guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else { return }
+        let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
+        let obs = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { time in
+            Task { @MainActor in
+                currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
+                if let itemDur = p.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+                    duration = itemDur
+                    if currentTime >= itemDur - 0.05 {
+                        isPlaying = false
+                        p.seek(to: .zero)
+                        p.pause()
+                        currentTime = 0
+                    }
+                }
+            }
+        }
+        timeObserver = obs
+        player = p
+        p.playImmediately(atRate: speed)
+        isPlaying = true
+    }
+
+    private func seek(fraction: Double) {
+        guard let player, duration > 0 else { return }
+        let target = CMTime(seconds: fraction * duration, preferredTimescale: 600)
+        player.seek(to: target)
+        currentTime = fraction * duration
+    }
+
+    private func cleanupPlayer() {
+        if let obs = timeObserver, let player {
+            player.removeTimeObserver(obs)
+        }
+        timeObserver = nil
+        player?.pause()
+        player = nil
+        isPlaying = false
+    }
+
+    private func formatClock(_ sec: Double) -> String {
+        let total = max(0, Int(sec.rounded(.down)))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct ClickableFileAttachmentBubbleView: View {
+    let att: AttachmentRef
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+
+    @State private var loading = false
+    @State private var previewURL: URL?
+
+    var body: some View {
+        Button {
+            Task { await openPreview() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.fill")
+                    .foregroundStyle(isUser ? palette.userBubbleText : palette.blueAccent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(att.name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(isUser ? palette.userBubbleText : palette.textPrimary)
+                        .lineLimit(1)
+                    if let sz = att.sizeBytes, sz > 0 {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file))
+                            .font(.system(size: 11))
+                            .foregroundStyle(isUser ? palette.userBubbleText.opacity(0.75) : palette.textSecondary)
+                    }
+                }
+                if loading {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                } else {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isUser ? palette.userBubbleText.opacity(0.8) : palette.textSecondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(isUser ? palette.userBubble : palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: isUser ? 0 : 1))
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
+            if let previewURL {
+                QuickLookPreviewSheet(url: previewURL)
+            }
+        }
+    }
+
+    private func openPreview() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        let safeName = att.name.replacingOccurrences(of: "/", with: "_")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
+        if FileManager.default.fileExists(atPath: dest.path) {
+            previewURL = dest
+            return
+        }
+        if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true) {
+            var req = URLRequest(url: spec.url)
+            spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let httpResp = resp as? HTTPURLResponse,
+               (200...299).contains(httpResp.statusCode) {
+                try? data.write(to: dest)
+                previewURL = dest
+            }
+        }
+    }
+}
+
+private struct QuickLookPreviewSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let ql = QLPreviewController()
+        ql.dataSource = context.coordinator
+        return UINavigationController(rootViewController: ql)
+    }
+
+    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+
 private struct RemoteAttachmentImage: View {
     let att: AttachmentRef
+    let agentId: String
     let http: RokBotHTTPClient
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
@@ -3373,6 +3958,15 @@ private struct RemoteAttachmentImage: View {
             if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path),
                let img = DataURLImageDecoder.decode(dataUrl) {
                 image = img
+                return
+            }
+            if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
+                var req = URLRequest(url: spec.url)
+                spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+                if let (data, _) = try? await URLSession.shared.data(for: req),
+                   let img = UIImage(data: data) {
+                    image = img
+                }
             }
         }
     }

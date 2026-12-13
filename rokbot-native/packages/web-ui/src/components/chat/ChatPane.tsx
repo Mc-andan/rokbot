@@ -66,6 +66,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [capsuleOpen, setCapsuleOpen] = useState(false);
+  const [dragDropActive, setDragDropActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -278,8 +280,47 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   return (
     <section
       data-testid="chat-pane"
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDragDropActive(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+        }
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragDropActive(false);
+      }}
+      onDrop={(e) => {
+        dragDepthRef.current = 0;
+        setDragDropActive(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          window.dispatchEvent(
+            new CustomEvent('rokbot:composer-drop-files', {
+              detail: { agentId: agent.id, files: e.dataTransfer.files },
+            }),
+          );
+        }
+      }}
       className="flex-1 min-w-0 h-full flex flex-col bg-[var(--rok-bg-paper)] relative"
     >
+      {dragDropActive && (
+        <div
+          data-testid="chat-drop-overlay"
+          className="absolute inset-0 z-40 bg-[var(--rok-bg-paper)]/85 backdrop-blur-xs border-2 border-dashed border-[var(--rok-blue-accent)] rounded-[18px] m-2 flex flex-col items-center justify-center gap-2 pointer-events-none"
+        >
+          <FolderDown className="w-9 h-9 text-[var(--rok-blue-accent)]" />
+          <div className="text-[15px] font-semibold text-[var(--rok-text-primary)]">
+            {bi('松开即可添加图片、视频、音频或文件', 'Drop files, images, video, or audio to attach', lang)}
+          </div>
+        </div>
+      )}
       {/* Top header */}
       {multiSelectMode ? (
         <div

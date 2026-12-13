@@ -17,12 +17,19 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+data class StreamRequestSpec(
+    val url: String,
+    val headers: Map<String, String> = emptyMap()
+)
 
 class HostHttpException(
     val statusCode: Int,
@@ -637,6 +644,67 @@ class HostApiService(
             put("path", path)
             put("maxBytes", maxBytes)
         })
+    }
+
+    fun attachmentStreamUrl(
+        gatewayUrl: String,
+        agentId: String,
+        path: String,
+        download: Boolean = false
+    ): String {
+        val base = gatewayUrl.trimEnd('/')
+        val qAgent = URLEncoder.encode(agentId, "UTF-8")
+        val qPath = URLEncoder.encode(path, "UTF-8")
+        val suffix = if (download) "&download=1" else ""
+        return "$base/local/attachments/stream?agentId=$qAgent&path=$qPath$suffix"
+    }
+
+    suspend fun attachmentStreamSpec(
+        agentId: String,
+        path: String,
+        download: Boolean = false
+    ): StreamRequestSpec? = withContext(Dispatchers.IO) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        val token = tokenProvider?.invoke() ?: Storage.getToken(context)
+        val base = resolveGatewayUrl()?.trimEnd('/')
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            val headers = if (!token.isNullOrBlank() && base != null && trimmed.startsWith(base, ignoreCase = true)) {
+                mapOf("Authorization" to "Bearer $token")
+            } else {
+                emptyMap()
+            }
+            return@withContext StreamRequestSpec(trimmed, headers)
+        }
+        if (base.isNullOrBlank() || token.isNullOrBlank()) return@withContext null
+        StreamRequestSpec(
+            url = attachmentStreamUrl(base, agentId, trimmed, download),
+            headers = mapOf("Authorization" to "Bearer $token")
+        )
+    }
+
+    suspend fun downloadStreamToFile(spec: StreamRequestSpec, destFile: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBuilder = Request.Builder().url(spec.url).get()
+            spec.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val body = resp.body ?: return@runCatching false
+                destFile.parentFile?.mkdirs()
+                val tmp = File(destFile.parentFile, "${destFile.name}.part")
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                }
+                if (destFile.exists()) destFile.delete()
+                tmp.renameTo(destFile) || run {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                    true
+                }
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun readAttachmentBytes(agentId: String, path: String): Pair<ByteArray, String> = withContext(Dispatchers.IO) {

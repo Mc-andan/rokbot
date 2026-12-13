@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -58,7 +59,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AvatarGenerateResponse
@@ -488,6 +492,19 @@ fun BotAvatarEditorSheet(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        val isDark = colors.isDark
+        val useLightSystemBars = !isDark && pendingCropUri == null
+        SideEffect {
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                val controller = WindowInsetsControllerCompat(dialogWindow, dialogView)
+                controller.isAppearanceLightStatusBars = useLightSystemBars
+                controller.isAppearanceLightNavigationBars = useLightSystemBars
+            }
+        }
+
         BackHandler(enabled = !isBusy) {
             if (pendingCropUri != null) {
                 pendingCropUri = null

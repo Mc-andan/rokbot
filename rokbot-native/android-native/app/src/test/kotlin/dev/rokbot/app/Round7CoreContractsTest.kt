@@ -359,6 +359,20 @@ class Round7CoreContractsTest {
         assertFalse(parsed.localCompletionEnabled)
         assertEquals(1, parsed.quickPhrases.size)
         assertEquals("Summarize this", parsed.quickPhrases[0].text)
+        assertEquals("1734076000000", parsed.updatedAt?.content)
+
+        val isoSettings = json.decodeFromString<SuggestionSettings>(
+            """{"enabled":false,"quickPhrases":[{"id":"p2","text":"Run checks"}],"updatedAt":"2026-12-13T09:20:24.071Z"}"""
+        )
+        assertFalse(isoSettings.enabled)
+        assertEquals("2026-12-13T09:20:24.071Z", isoSettings.updatedAt?.content)
+
+        val isoPhrases = json.decodeFromString<QuickPhrasesResponse>(
+            """{"ok":true,"quickPhrases":[{"id":"p2","text":"Run checks"}],"updatedAt":"2026-12-13T09:20:24.071Z"}"""
+        )
+        assertTrue(isoPhrases.ok)
+        assertEquals(1, isoPhrases.quickPhrases.size)
+        assertEquals("2026-12-13T09:20:24.071Z", isoPhrases.updatedAt?.content)
 
         val sec = SidebarSection(id = "s1", title = "  Team\n\tEngineering   Ops   Extra Long Name Over Limit  ")
         assertTrue(sec.displayTitle.length <= 32)

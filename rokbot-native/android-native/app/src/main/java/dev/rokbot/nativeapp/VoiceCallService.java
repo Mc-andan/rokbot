@@ -135,7 +135,7 @@ public class VoiceCallService extends Service {
         String endLabel = Localize.t(this, "挂断", "End call");
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? new Notification.Builder(this, NotificationService.CHANNEL_MESSAGES)
+            ? new Notification.Builder(this, NotificationService.CHANNEL_VOICE_CALL)
             : new Notification.Builder(this);
         NotificationService.applySmallIcon(this, builder);
         builder

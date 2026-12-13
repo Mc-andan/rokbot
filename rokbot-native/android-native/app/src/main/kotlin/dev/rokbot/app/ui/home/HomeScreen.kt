@@ -1307,42 +1307,46 @@ private fun HomeTopBar(
 
         Spacer(Modifier.width(8.dp))
 
-        // Subtle connection / host status pill (truncates cleanly on narrow viewports)
-        Surface(
-            onClick = onAvatarLongClick,
-            shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            modifier = Modifier.weight(1f, fill = false)
+        // Subtle connection / host status pill inside a single weight(1f) slot so Bell and + sit flush at the right margin
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                onClick = onAvatarLongClick,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, colors.border)
             ) {
-                val dotColor = when (state.connectionState) {
-                    StreamConnectionState.CONNECTED -> colors.success
-                    StreamConnectionState.CONNECTING, StreamConnectionState.RECONNECTING -> colors.warning
-                    else -> colors.textMuted
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val dotColor = when (state.connectionState) {
+                        StreamConnectionState.CONNECTED -> colors.success
+                        StreamConnectionState.CONNECTING, StreamConnectionState.RECONNECTING -> colors.warning
+                        else -> colors.textMuted
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = state.routeLabel?.uppercase() ?: "RokBot",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = state.routeLabel?.uppercase() ?: "RokBot",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
 
         if (failedSendsCount > 0) {
             CircleIconButton(

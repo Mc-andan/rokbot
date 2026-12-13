@@ -192,6 +192,7 @@ fun ChatScreen(
 
     var longPressTarget by remember { mutableStateOf<LongPressTarget?>(null) }
     var highlightEntryId by remember { mutableStateOf<String?>(null) }
+    var openChatFinished by remember(agentId) { mutableStateOf(false) }
     var ttsState by remember { mutableStateOf<String?>(null) }
     var ttsJob by remember { mutableStateOf<Job?>(null) }
     var ttsPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -302,7 +303,11 @@ fun ChatScreen(
                     )
                 }
         }
-        repository.openChat(agentId)
+        try {
+            repository.openChat(agentId)
+        } finally {
+            openChatFinished = true
+        }
     }
 
     // Zero-loss draft flush on Lifecycle.Event.ON_STOP (app backgrounded / switched)
@@ -402,7 +407,8 @@ fun ChatScreen(
     }
 
     // Build chronological rows with Timestamp separators & NEW divider, then reverse for bottom-anchored LazyColumn
-    val displayRowsReversed = remember(chatState.normalizedItems, chatState.initialLastViewedAt, isZh, timeZone, agent.isGroup) {
+    val displayRowsReversed = remember(agentId, chatState.agentId, chatState.normalizedItems, chatState.initialLastViewedAt, isZh, timeZone, agent.isGroup) {
+        if (chatState.agentId != agentId) return@remember emptyList()
         val chronological = mutableListOf<ChatRowModel>()
         var lastTs = 0L
         var lastDayKey = -1L
@@ -478,17 +484,25 @@ fun ChatScreen(
     }
 
     // Consume pending search-jump from Home Search via SharedPreferences("rokbot_nav_state")
-    LaunchedEffect(agentId, chatState.isLoadingInitial) {
-        if (!chatState.isLoadingInitial) {
+    LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, openChatFinished) {
+        if (chatState.agentId == agentId && !chatState.isLoadingInitial) {
             val prefs = context.getSharedPreferences("rokbot_nav_state", Context.MODE_PRIVATE)
             val jumpAgent = prefs.getString("pending_jump_agent_id", null)
             val jumpEntry = prefs.getString("pending_jump_entry_id", null)
             if (jumpAgent == agentId && !jumpEntry.isNullOrBlank()) {
-                prefs.edit()
-                    .remove("pending_jump_agent_id")
-                    .remove("pending_jump_entry_id")
-                    .apply()
-                jumpToEntry(jumpEntry)
+                val alreadyInLoadedRows = rowsState.value.any { row ->
+                    row is ChatRowModel.EntryRow && (
+                        row.item.entryId == jumpEntry ||
+                            (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == jumpEntry })
+                        )
+                }
+                if (alreadyInLoadedRows || openChatFinished) {
+                    prefs.edit()
+                        .remove("pending_jump_agent_id")
+                        .remove("pending_jump_entry_id")
+                        .apply()
+                    jumpToEntry(jumpEntry)
+                }
             }
         }
     }
@@ -1175,7 +1189,7 @@ fun ChatScreen(
                                 }
                             }
                     ) {
-                        if (chatState.isLoadingInitial && displayRowsReversed.isEmpty()) {
+                        if ((chatState.agentId != agentId || chatState.isLoadingInitial) && displayRowsReversed.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
                             }

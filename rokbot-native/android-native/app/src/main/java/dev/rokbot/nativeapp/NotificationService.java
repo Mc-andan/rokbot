@@ -35,6 +35,7 @@ public class NotificationService extends Service {
     public static final String CHANNEL_MESSAGES = "messages";
     public static final String CHANNEL_ATTENTION = "attention";
     public static final String CHANNEL_CONNECTION = "connection";
+    public static final String CHANNEL_VOICE_CALL = "voice_call";
     private static final String PREF_PLAY_SOUND = "play_notification_sound";
     private static final String PREF_SOUND_KEY = "notification_sound_key";
     private static final String DEFAULT_SOUND_KEY = "ping_1_open_blip";
@@ -172,9 +173,18 @@ public class NotificationService extends Service {
             svcChannel.setDescription(Localize.t(context, "保持与 Host 的后台实时通知连接", "Keeps background notification stream connected to your Host"));
             svcChannel.setShowBadge(false);
 
+            NotificationChannel voiceCallChannel = new NotificationChannel(
+                CHANNEL_VOICE_CALL,
+                Localize.t(context, "RokBot 语音通话", "RokBot Voice Call"),
+                NotificationManager.IMPORTANCE_LOW);
+            voiceCallChannel.setDescription(Localize.t(context, "进行中的语音通话控制通知", "Ongoing voice call controls"));
+            voiceCallChannel.setSound(null, null);
+            voiceCallChannel.setShowBadge(false);
+
             nm.createNotificationChannel(msgChannel);
             nm.createNotificationChannel(attentionChannel);
             nm.createNotificationChannel(svcChannel);
+            nm.createNotificationChannel(voiceCallChannel);
         }
     }
 
@@ -608,6 +618,7 @@ public class NotificationService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        createChannels(this);
         if (!Storage.isPaired(this) || !Storage.isBackgroundNotificationsEnabled(this)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {

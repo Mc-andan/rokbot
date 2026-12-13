@@ -429,14 +429,14 @@ data class SuggestionSettings(
     val learningEnabled: Boolean = true,
     val localCompletionEnabled: Boolean = true,
     val quickPhrases: List<QuickPhrase> = emptyList(),
-    val updatedAt: Long = 0L
+    val updatedAt: JsonPrimitive? = null
 )
 
 @Serializable
 data class QuickPhrasesResponse(
     val ok: Boolean = true,
     val quickPhrases: List<QuickPhrase> = emptyList(),
-    val updatedAt: Long = 0L
+    val updatedAt: JsonPrimitive? = null
 )
 
 @Serializable

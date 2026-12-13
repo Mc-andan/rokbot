@@ -1,35 +1,44 @@
 package dev.rokbot.app.ui.detail
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.rokbot.app.data.model.AgentSummary
-import dev.rokbot.app.ui.components.RokBotLivingAvatar
-import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.data.model.VoiceOptionsResponse
+import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.theme.AvatarHelpers
+import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
-import dev.rokbot.design.tokens.BotAvatarStyle
+import dev.rokbot.design.tokens.RokBotPad
 import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.RokBotType
 
 /** Organic Bot silhouettes, shared 1:1 with iOS/Web (canonical id `tile`; legacy `square` still reads as Tile). */
 internal val BOT_PROFILE_SHAPES: List<Pair<String, Pair<String, String>>> = listOf(
@@ -41,19 +50,7 @@ internal val BOT_PROFILE_SHAPES: List<Pair<String, Pair<String, String>>> = list
     "tile" to ("圆角" to "Tile")
 )
 
-internal val BOT_PROFILE_COLORS: List<String> = listOf(
-    "#3B82F6", "#8B5CF6", "#EC4899", "#F59E0B", "#10B981", "#06B6D4", "#EF4444"
-)
-
-internal fun normalizeProfileShape(raw: String?): String = when (raw?.trim()?.lowercase()) {
-    "blob", "circle", null, "" -> "blob"
-    "cloud" -> "cloud"
-    "hex", "hexagon" -> "hex"
-    "heart" -> "heart"
-    "star" -> "star"
-    "square", "tile", "rounded", "squircle" -> "tile"
-    else -> "blob"
-}
+internal fun normalizeProfileShape(raw: String?): String = normalizeShapeKey(raw)
 
 internal fun hexToColorOrNull(hex: String?): Color? = AvatarHelpers.parseColor(hex)
 
@@ -63,263 +60,499 @@ data class BotProfileDraft(
     val name: String,
     val title: String,
     val description: String,
-    val avatarStyle: String,
-    val avatarShape: String,
-    val avatarColor: String
+    val voiceId: String? = null,
+    val voiceSpeed: Float? = null,
+    val voiceChanged: Boolean = false
 )
 
 /**
- * Full Bot profile editor (replaces the old AlertDialog): name / title / instructions plus organic
- * shape chips and accent swatches with a live, animated avatar preview.
+ * 1:1 Reference `Edit Bot` / `Edit Group` screen (`ref-09b-edit-bot.png`):
+ * - Top bar: `[ < Back | "Edit Bot" | Done (solid black/accent pill) ]` with unsaved-changes guard
+ * - Centered 96dp Hero Avatar with floating bottom-right circular pencil badge -> opens [BotAvatarEditorSheet]
+ * - `Name` rounded white card
+ * - `Appearance` -> `Avatar >` row -> opens [BotAvatarEditorSheet]
+ * - `Voice calls` card (`Voice` / `Speed` selectors backed by Host `/local/voice/options` & `/local/voice/preference`)
+ * - `Details` card (`Title` & `Instructions`)
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditBotProfileSheet(
     agent: AgentSummary,
-    avatarStyle: BotAvatarStyle,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    repository: ChatRepository,
     saving: Boolean,
     onDismiss: () -> Unit,
+    onOpenAvatarEditor: (AvatarEditorTab) -> Unit,
     onSave: (BotProfileDraft) -> Unit
 ) {
     val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
     val haptics = rememberRokBotHaptics()
+
     var name by remember(agent.id) { mutableStateOf(agent.name) }
     var title by remember(agent.id) { mutableStateOf(agent.title) }
     var desc by remember(agent.id) { mutableStateOf(agent.description) }
-    var style by remember(agent.id, avatarStyle) { mutableStateOf(avatarStyle) }
-    var shape by remember(agent.id) { mutableStateOf(normalizeProfileShape(agent.avatarShape)) }
-    var colorHex by remember(agent.id) {
-        mutableStateOf(
-            hexToColorOrNull(agent.avatarColor)?.let { colorToProfileHex(it) }
-                ?: colorToProfileHex(AvatarHelpers.colorFor(agent.id))
-        )
+
+    var voiceOptions by remember(agent.id) { mutableStateOf<VoiceOptionsResponse?>(null) }
+    var selectedVoiceId by remember(agent.id) { mutableStateOf<String?>(null) } // null = Automatic
+    var selectedSpeed by remember(agent.id) { mutableStateOf(1.0f) }
+    var voiceChanged by remember(agent.id) { mutableStateOf(false) }
+
+    var showVoiceMenu by remember { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var showDiscardAlert by remember { mutableStateOf(false) }
+
+    LaunchedEffect(agent.id, agent.isGroup) {
+        if (!agent.isGroup) {
+            voiceOptions = runCatching { repository.api.getVoiceOptions() }.getOrNull()
+        }
     }
-    val previewColor = hexToColorOrNull(colorHex) ?: AvatarHelpers.colorFor(agent.id)
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!saving) onDismiss() },
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    val isDirty = name.trim() != agent.name.trim() ||
+        title.trim() != agent.title.trim() ||
+        desc.trim() != agent.description.trim() ||
+        voiceChanged
+
+    fun requestClose() {
+        if (saving) return
+        if (isDirty) {
+            showDiscardAlert = true
+        } else {
+            onDismiss()
+        }
+    }
+
+    val availableSpeeds = remember(voiceOptions) {
+        val fromHost = voiceOptions?.speeds.orEmpty().filter { it in 0.5f..2.0f }
+        if (fromHost.isNotEmpty()) fromHost else listOf(0.75f, 1.0f, 1.25f, 1.5f)
+    }
+
+    val currentVoiceLabel = remember(selectedVoiceId, voiceOptions, isZh) {
+        val id = selectedVoiceId
+        if (id.isNullOrBlank()) {
+            if (isZh) "自动" else "Automatic"
+        } else {
+            voiceOptions?.voices?.find { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: id
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { requestClose() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 680.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        BackHandler(enabled = !saving) {
+            requestClose()
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = onDismiss, enabled = !saving) { Text(tr("取消", "Cancel")) }
-                Text(
-                    text = tr("编辑 Bot", "Edit Bot"),
-                    color = colors.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                Button(
-                    enabled = name.isNotBlank() && !saving,
-                    onClick = {
-                        haptics.confirm()
-                        onSave(
-                            BotProfileDraft(
-                                name = name.trim(),
-                                title = title.trim(),
-                                description = desc.trim(),
-                                avatarStyle = style.id,
-                                avatarShape = shape,
-                                avatarColor = colorHex
-                            )
-                        )
-                    },
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                ) {
-                    if (saving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.accentText
-                        )
-                    } else {
-                        Text(tr("保存", "Save"))
-                    }
-                }
-            }
-
-            // Live preview
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.card),
-                    color = colors.bgCard,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        RokBotLivingAvatar(
-                            id = "edit_${agent.id}",
-                            style = style,
-                            shapeKey = shape,
-                            baseColor = previewColor,
-                            size = 88.dp,
-                            isActive = true
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = name.ifBlank { tr("未命名 Bot", "Untitled Bot") },
-                            color = colors.textPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (title.isNotBlank()) {
-                            Text(title, color = colors.textSecondary, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(120) },
-                label = { Text(tr("名称 *", "Name *")) },
-                singleLine = true,
-                enabled = !saving,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it.take(200) },
-                label = { Text(tr("标题", "Title")) },
-                singleLine = true,
-                enabled = !saving,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = desc,
-                onValueChange = { desc = it.take(1000) },
-                label = { Text(tr("指令", "Instructions")) },
-                minLines = 3,
-                maxLines = 8,
-                enabled = !saving,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Text(tr("灵动样式", "Living Style"), color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                BotAvatarStyle.all.forEach { st ->
-                    val active = style == st
-                    Surface(
+                // Top Bar: [ < Back | "Edit Bot" | Done ]
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    CircleIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = tr("返回", "Back"),
+                        onClick = { requestClose() },
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    )
+                    Text(
+                        text = if (agent.isGroup) tr("编辑群聊", "Edit Group") else tr("编辑 Bot", "Edit Bot"),
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                    Button(
+                        enabled = name.isNotBlank() && !saving,
                         onClick = {
-                            if (style != st) haptics.tick()
-                            style = st
-                        },
-                        enabled = !saving,
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = if (active) colors.accent.copy(alpha = 0.14f) else colors.bgCard,
-                        border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.accent else colors.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RokBotLivingAvatar(
-                                id = "edit_style_${st.id}",
-                                style = st,
-                                shapeKey = shape,
-                                baseColor = previewColor,
-                                size = 24.dp
+                            if (!isDirty) {
+                                onDismiss()
+                                return@Button
+                            }
+                            haptics.confirm()
+                            onSave(
+                                BotProfileDraft(
+                                    name = name.trim(),
+                                    title = title.trim(),
+                                    description = desc.trim(),
+                                    voiceId = selectedVoiceId,
+                                    voiceSpeed = selectedSpeed,
+                                    voiceChanged = voiceChanged
+                                )
                             )
-                            Spacer(Modifier.width(6.dp))
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = colors.accentText,
+                            disabledContainerColor = colors.accent.copy(alpha = 0.30f),
+                            disabledContentColor = colors.accentText.copy(alpha = 0.70f)
+                        ),
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        if (saving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentText
+                            )
+                        } else {
                             Text(
-                                text = tr(st.nameZh, st.nameEn),
-                                color = if (active) colors.textPrimary else colors.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                text = tr("完成", "Done"),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
-            }
 
-            Text(tr("轮廓", "Shape"), color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BOT_PROFILE_SHAPES.forEach { (key, labels) ->
-                    val active = shape == key
-                    Surface(
-                        onClick = {
-                            if (shape != key) haptics.tick()
-                            shape = key
-                        },
-                        enabled = !saving,
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = if (active) colors.accent.copy(alpha = 0.14f) else colors.bgCard,
-                        border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.accent else colors.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RokBotLivingAvatar(
-                                id = "edit_shape_$key",
-                                style = style,
-                                shapeKey = key,
-                                baseColor = previewColor,
-                                size = 26.dp
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = tr(labels.first, labels.second),
-                                color = if (active) colors.textPrimary else colors.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-                    }
-                }
-            }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Spacer(Modifier.height(10.dp))
 
-            Text(tr("配色", "Color"), color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                BOT_PROFILE_COLORS.forEach { hex ->
-                    val c = hexToColorOrNull(hex) ?: Color.Gray
-                    val picked = hex.equals(colorHex, ignoreCase = true)
+                    // Centered 96dp Hero Avatar with circular white pencil badge (1:1 ref-09b)
+                    val editAvatarDesc = tr("编辑头像", "Edit avatar")
                     Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(c)
-                            .then(if (picked) Modifier.border(2.5.dp, colors.textPrimary, CircleShape) else Modifier)
-                            .clickable(enabled = !saving) {
-                                if (!picked) haptics.tick()
-                                colorHex = hex
-                            },
+                        modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (picked) {
-                            Icon(Icons.Rounded.Check, contentDescription = tr("已选", "Selected"), tint = Color.White, modifier = Modifier.size(18.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(RokBotSize.detailAvatar + 12.dp)
+                                .clickable(enabled = !saving) {
+                                    haptics.tick()
+                                    onOpenAvatarEditor(AvatarEditorTab.UPLOAD)
+                                }
+                                .semantics { contentDescription = editAvatarDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AgentAvatar(
+                                agent = agent,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                size = RokBotSize.detailAvatar,
+                                showRunningDot = false,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.bgCard,
+                                border = BorderStroke(1.dp, colors.border),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(2.dp)
+                                    .size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                         }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Name Section (1:1 ref-09b)
+                    SectionLabel(tr("名称", "Name"))
+                    InsetGroup {
+                        TextField(
+                            value = name,
+                            onValueChange = { name = it.take(120) },
+                            placeholder = {
+                                Text(
+                                    text = if (agent.isGroup) tr("群聊名称", "Group name") else tr("Bot 名称", "Bot name"),
+                                    color = colors.textMuted
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !saving,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                focusedTextColor = colors.textPrimary,
+                                unfocusedTextColor = colors.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    // Appearance Section -> Avatar > (1:1 ref-09b)
+                    SectionLabel(tr("外观", "Appearance"))
+                    InsetGroup {
+                        InsetNavRow(
+                            title = tr("头像", "Avatar"),
+                            enabled = !saving,
+                            onClick = {
+                                haptics.tick()
+                                onOpenAvatarEditor(
+                                    if (agent.isGroup) AvatarEditorTab.UPLOAD else AvatarEditorTab.BOT
+                                )
+                            }
+                        )
+                    }
+
+                    // Voice calls Section (1:1 ref-09b, Bots only)
+                    if (!agent.isGroup) {
+                        Spacer(Modifier.height(6.dp))
+                        SectionLabel(tr("语音通话", "Voice calls"))
+                        InsetGroup {
+                            Box {
+                                VoicePickerRow(
+                                    label = tr("音色", "Voice"),
+                                    value = currentVoiceLabel,
+                                    enabled = !saving,
+                                    onClick = { showVoiceMenu = true }
+                                )
+                                DropdownMenu(
+                                    expanded = showVoiceMenu,
+                                    onDismissRequest = { showVoiceMenu = false },
+                                    containerColor = colors.bgCard
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("自动", "Automatic"), color = colors.textPrimary) },
+                                        trailingIcon = {
+                                            if (selectedVoiceId == null) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            showVoiceMenu = false
+                                            if (selectedVoiceId != null) {
+                                                haptics.tick()
+                                                selectedVoiceId = null
+                                                voiceChanged = true
+                                            }
+                                        }
+                                    )
+                                    voiceOptions?.voices.orEmpty().forEach { option ->
+                                        val isPicked = selectedVoiceId == option.id
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = option.name.ifBlank { option.id },
+                                                    color = colors.textPrimary
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (isPicked) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                                }
+                                            },
+                                            onClick = {
+                                                showVoiceMenu = false
+                                                if (selectedVoiceId != option.id) {
+                                                    haptics.tick()
+                                                    selectedVoiceId = option.id
+                                                    voiceChanged = true
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            InsetDivider()
+
+                            Box {
+                                VoicePickerRow(
+                                    label = tr("语速", "Speed"),
+                                    value = formatSpeedLabel(selectedSpeed),
+                                    enabled = !saving,
+                                    onClick = { showSpeedMenu = true }
+                                )
+                                DropdownMenu(
+                                    expanded = showSpeedMenu,
+                                    onDismissRequest = { showSpeedMenu = false },
+                                    containerColor = colors.bgCard
+                                ) {
+                                    availableSpeeds.forEach { spd ->
+                                        val isPicked = kotlin.math.abs(selectedSpeed - spd) < 0.01f
+                                        DropdownMenuItem(
+                                            text = { Text(formatSpeedLabel(spd), color = colors.textPrimary) },
+                                            trailingIcon = {
+                                                if (isPicked) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                                }
+                                            },
+                                            onClick = {
+                                                showSpeedMenu = false
+                                                if (!isPicked) {
+                                                    haptics.tick()
+                                                    selectedSpeed = spd
+                                                    voiceChanged = true
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Role / Title & Instructions section
+                    Spacer(Modifier.height(6.dp))
+                    SectionLabel(tr("简介与指令", "Title & Instructions"))
+                    InsetGroup {
+                        TextField(
+                            value = title,
+                            onValueChange = { title = it.take(200) },
+                            placeholder = {
+                                Text(tr("标题或角色（可选）", "Title or role (optional)"), color = colors.textMuted)
+                            },
+                            singleLine = true,
+                            enabled = !saving,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                focusedTextColor = colors.textPrimary,
+                                unfocusedTextColor = colors.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        InsetDivider()
+                        TextField(
+                            value = desc,
+                            onValueChange = { desc = it.take(1000) },
+                            placeholder = {
+                                Text(tr("人设与系统指令（可选）", "Persona & instructions (optional)"), color = colors.textMuted)
+                            },
+                            minLines = 3,
+                            maxLines = 8,
+                            enabled = !saving,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                focusedTextColor = colors.textPrimary,
+                                unfocusedTextColor = colors.textPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(Modifier.height(28.dp))
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showDiscardAlert) {
+        AlertDialog(
+            onDismissRequest = { showDiscardAlert = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("放弃未保存的更改？", "Discard changes?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr("你的资料修改尚未保存，离开后将不会生效。", "Your profile edits haven't been saved yet."),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardAlert = false
+                    onDismiss()
+                }) {
+                    Text(tr("放弃", "Discard"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardAlert = false }) {
+                    Text(tr("继续编辑", "Keep editing"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun VoicePickerRow(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = RokBotSize.rowMin)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(
+                start = RokBotPad.rowLeft,
+                top = RokBotPad.rowTop,
+                end = RokBotPad.rowRight,
+                bottom = RokBotPad.rowBottom
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = RokBotType.navRowSize,
+            fontWeight = RokBotType.navRowWeight,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            color = colors.textMuted,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.Rounded.UnfoldMore,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    val roundedInt = speed.toInt()
+    return if (kotlin.math.abs(speed - roundedInt.toFloat()) < 0.001f) {
+        "${roundedInt}x"
+    } else {
+        "${speed.toString().trimEnd('0').trimEnd('.')}x"
     }
 }

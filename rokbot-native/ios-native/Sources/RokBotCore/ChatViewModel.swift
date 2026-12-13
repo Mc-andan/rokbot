@@ -31,6 +31,7 @@ public final class ChatViewModel {
     public private(set) var entries: [TranscriptEntry] = []
     public private(set) var nextBeforeSeq: Double?
     public private(set) var isLoadingInitial: Bool = false
+    public private(set) var isRefreshingInitial: Bool = false
     public private(set) var isLoadingOlder: Bool = false
     public private(set) var isRunning: Bool = false
     public private(set) var firstNewEntryId: String?
@@ -58,6 +59,7 @@ public final class ChatViewModel {
     public private(set) var searchHits: [SearchHit] = []
     public private(set) var searchResponse: SearchConversationResponse?
     public var pendingJumpEntryId: String?
+    public var pendingJumpAgentId: String?
 
     // Outbox & link preview & voice replay state
     public private(set) var failedOutboxItems: [OutboxItem] = []
@@ -97,13 +99,28 @@ public final class ChatViewModel {
         !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || quote != nil || !attachments.isEmpty
     }
 
-    public func jumpToEntry(_ entryId: String) {
-        pendingJumpEntryId = entryId
+    public var isLoading: Bool {
+        isLoadingInitial || isRefreshingInitial
     }
 
-    public func consumePendingJumpEntryId() -> String? {
-        defer { pendingJumpEntryId = nil }
-        return pendingJumpEntryId
+    public func jumpToEntry(_ entryId: String, agentId targetAgentId: String? = nil) {
+        pendingJumpEntryId = entryId
+        pendingJumpAgentId = targetAgentId ?? agentId
+    }
+
+    public func consumePendingJumpEntryId(for targetAgentId: String? = nil) -> String? {
+        guard !isLoading else { return nil }
+        let expectedAgentId = targetAgentId ?? agentId
+        guard expectedAgentId == agentId else { return nil }
+        defer {
+            pendingJumpEntryId = nil
+            pendingJumpAgentId = nil
+        }
+        guard let id = pendingJumpEntryId, !id.isEmpty else { return nil }
+        if let pairedAgent = pendingJumpAgentId, pairedAgent != expectedAgentId {
+            return nil
+        }
+        return id
     }
 
     public var visibleEntries: [TranscriptEntry] {
@@ -120,8 +137,16 @@ public final class ChatViewModel {
     public func onAppear() async {
         hostId = session.hostProfile?.hostId ?? ""
         voiceCall.configure(hostId: hostId)
-        if let pending = session.consumePendingJumpEntryId() {
-            pendingJumpEntryId = pending
+        // Drain both session and home pending jump slots together so neither stays stale
+        // when switching to a different Bot (session.consumePendingJumpEntryId short-circuits `??`).
+        let sessionPending = session.pendingJumpEntryId
+        let homePending = session.home.consumePendingJumpEntryId()
+        session.pendingJumpEntryId = nil
+        if let pending = sessionPending ?? homePending, !pending.isEmpty {
+            if session.activeChatAgentId == nil || session.activeChatAgentId == agentId {
+                pendingJumpEntryId = pending
+                pendingJumpAgentId = agentId
+            }
         }
         if let agent = session.home.agent(for: agentId) {
             isRunning = agent.isRunning || agent.isComposingMessage
@@ -168,6 +193,8 @@ public final class ChatViewModel {
     }
 
     public func onDisappear() {
+        pendingJumpEntryId = nil
+        pendingJumpAgentId = nil
         flushDraftSaveSync()
         session.clearChatListeners()
         completionTask?.cancel()
@@ -180,7 +207,11 @@ public final class ChatViewModel {
 
     public func loadInitialWindow() async {
         isLoadingInitial = entries.isEmpty
-        defer { isLoadingInitial = false }
+        isRefreshingInitial = true
+        defer {
+            isLoadingInitial = false
+            isRefreshingInitial = false
+        }
 
         do {
             let page = try await http.openAgentWindowed(id: agentId, limit: 80)
@@ -1015,6 +1046,8 @@ public final class ChatViewModel {
     }
 
     public func resetUnreadBelow() {
-        unreadBelowCount = 0
+        if unreadBelowCount != 0 {
+            unreadBelowCount = 0
+        }
     }
 }

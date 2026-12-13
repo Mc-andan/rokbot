@@ -24,6 +24,7 @@ struct VoiceCallView: View {
 
     @State private var showInlineOptions = false
     @State private var showSubtitleDrawer = false
+    @State private var didEndCall = false
     @State private var selectedVoiceId: String = ""
     @State private var selectedSpeed: Double = 1.0
     @State private var isLoadingVoices = false
@@ -66,38 +67,25 @@ struct VoiceCallView: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let pulseScale: CGFloat = 1.0 + CGFloat(max(engine.inputLevel, engine.outputLevel)) * 0.08 + (engine.state == .botSpeaking ? 0.04 : 0)
 
         VStack(spacing: 8) {
             VStack(spacing: 0) {
                 // Row 1: [40pt Living Avatar | Waveform + Timer + Status | ⚙️ | 💬 | 🎤 | 🔊 | 📞]
                 HStack(spacing: 10) {
-                    ZStack {
-                        if let agent {
-                            AgentAvatarView(
-                                agent: agent,
-                                members: session.home.memberAvatars(for: agent),
-                                size: 40,
-                                showRunningDot: engine.isReadyForTurns,
-                                globalStyle: session.globalAvatarStyle,
-                                http: session.http
-                            )
-                        } else {
-                            RokBotLivingAvatar(
-                                style: session.globalAvatarStyle,
-                                seed: agentId,
-                                name: agentId,
-                                size: 40,
-                                isActive: engine.state == .botSpeaking
-                            )
-                        }
-                    }
-                    .scaleEffect(pulseScale)
-                    .animation(.easeOut(duration: 0.14), value: pulseScale)
+                    VoiceCallAvatarPulse(
+                        agent: agent,
+                        agentId: agentId,
+                        session: session,
+                        engine: engine
+                    )
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            compactWaveform(palette: p)
+                            VoiceCallCompactWaveform(
+                                engine: engine,
+                                accentColor: accentColor,
+                                palette: p
+                            )
                             Text(timerOrStateHeading)
                                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(engine.state == .error ? p.danger : p.textPrimary)
@@ -119,11 +107,10 @@ struct VoiceCallView: View {
                             palette: p
                         ) {
                             RokBotHaptics.tick()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                showInlineOptions.toggle()
-                                if showInlineOptions { showSubtitleDrawer = false }
-                            }
-                            if showInlineOptions && engine.voiceOptions.voices.isEmpty && !isLoadingVoices {
+                            let next = !showInlineOptions
+                            showInlineOptions = next
+                            if next { showSubtitleDrawer = false }
+                            if next && engine.voiceOptions.voices.isEmpty && !isLoadingVoices {
                                 Task { await loadVoiceOptions() }
                             }
                         }
@@ -135,10 +122,9 @@ struct VoiceCallView: View {
                             palette: p
                         ) {
                             RokBotHaptics.tick()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                showSubtitleDrawer.toggle()
-                                if showSubtitleDrawer { showInlineOptions = false }
-                            }
+                            let next = !showSubtitleDrawer
+                            showSubtitleDrawer = next
+                            if next { showInlineOptions = false }
                         }
 
                         dockIconButton(
@@ -162,8 +148,14 @@ struct VoiceCallView: View {
                         }
 
                         Button {
+                            guard !didEndCall else { return }
+                            didEndCall = true
                             RokBotHaptics.heavyClick()
-                            engine.stopCall(ending: "hung-up", recordReceipt: true)
+                            if engine.isCallActive {
+                                // Host VoiceGateway persists the canonical voice-call receipt on WS close;
+                                // do not emit a second synthetic client receipt here.
+                                engine.stopCall(ending: "hung-up", recordReceipt: false)
+                            }
                             onEndCall()
                         } label: {
                             Image(systemName: "phone.down.fill")
@@ -211,7 +203,7 @@ struct VoiceCallView: View {
                     .padding(.bottom, 10)
                 }
 
-                // Expandable Voice Turn / Subtitle test strip
+                // Expandable Voice Turn / Subtitle test strip (non-cyclic direct toggle)
                 if showSubtitleDrawer {
                     HStack(spacing: 8) {
                         Text(L10n.t("通话中可在底部输入框直接发消息，或点按右侧模拟语音轮次", "Type below during call or send a simulated voice turn"))
@@ -249,13 +241,11 @@ struct VoiceCallView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 // Expandable inline Call settings section (1:1 r7-android-voice-call.png)
                 if showInlineOptions {
                     inlineOptionsSection(palette: p)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .background(p.bgCard.opacity(0.98))
@@ -270,6 +260,9 @@ struct VoiceCallView: View {
         .padding(.top, 2)
         .padding(.bottom, 6)
         .task(id: agentId) {
+            didEndCall = false
+            showInlineOptions = false
+            showSubtitleDrawer = false
             if let saved = await engine.loadSavedVoicePreference(agentId: agentId) {
                 selectedVoiceId = saved.resolvedId ?? ""
                 if let sp = saved.speed {
@@ -289,22 +282,6 @@ struct VoiceCallView: View {
         }
     }
 
-    private func compactWaveform(palette p: RokBotPalette) -> some View {
-        let level = max(engine.inputLevel, engine.outputLevel)
-        let activeColor = engine.state == .botSpeaking ? accentColor : p.success
-        return HStack(spacing: 2.5) {
-            ForEach(0..<5, id: \.self) { idx in
-                let factor = 0.45 + 0.55 * abs(sin(Double(idx) * 0.95 + 0.4))
-                let h = max(4, min(16, 4 + CGFloat(level) * 14 * CGFloat(factor)))
-                Capsule()
-                    .fill(engine.isMuted && engine.state != .botSpeaking ? p.textMuted.opacity(0.4) : activeColor)
-                    .frame(width: 3, height: h)
-                    .animation(.easeOut(duration: 0.1), value: level)
-            }
-        }
-        .frame(height: 16)
-    }
-
     private func dockIconButton(
         icon: String,
         label: String,
@@ -320,6 +297,7 @@ struct VoiceCallView: View {
                 .background(active ? activeButtonBg : p.bgSurface2)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(active ? activeButtonBg : p.borderSubtle, lineWidth: 1))
+                .animation(.easeInOut(duration: 0.15), value: active)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -501,6 +479,67 @@ struct VoiceCallView: View {
         case .userSpeaking: return p.success
         default: return p.textSecondary
         }
+    }
+}
+
+/// Isolated leaf view for audio-level avatar pulse so high-frequency `inputLevel`/`outputLevel`
+/// updates never re-evaluate the parent `VoiceCallView` dock layout or its drawers.
+private struct VoiceCallAvatarPulse: View {
+    let agent: AgentSummary?
+    let agentId: String
+    let session: AppSessionViewModel
+    let engine: VoiceCallEngine
+
+    var body: some View {
+        let pulseScale: CGFloat = 1.0 + CGFloat(max(engine.inputLevel, engine.outputLevel)) * 0.08 + (engine.state == .botSpeaking ? 0.04 : 0)
+        ZStack {
+            if let agent {
+                AgentAvatarView(
+                    agent: agent,
+                    members: session.home.memberAvatars(for: agent),
+                    size: 40,
+                    showRunningDot: engine.isReadyForTurns,
+                    globalStyle: session.globalAvatarStyle,
+                    http: session.http
+                )
+            } else {
+                RokBotLivingAvatar(
+                    style: session.globalAvatarStyle,
+                    seed: agentId,
+                    name: agentId,
+                    size: 40,
+                    isActive: engine.state == .botSpeaking
+                )
+            }
+        }
+        .scaleEffect(pulseScale)
+        .animation(.easeOut(duration: 0.12), value: pulseScale)
+    }
+}
+
+/// Isolated leaf view for live voice waveform bars using fixed-height `scaleEffect(y:)` transforms
+/// so audio-level ticks never trigger structural SwiftUI layout passes.
+private struct VoiceCallCompactWaveform: View {
+    let engine: VoiceCallEngine
+    let accentColor: Color
+    let palette: RokBotPalette
+
+    var body: some View {
+        let level = max(engine.inputLevel, engine.outputLevel)
+        let activeColor = engine.state == .botSpeaking ? accentColor : palette.success
+        let fillColor = (engine.isMuted && engine.state != .botSpeaking) ? palette.textMuted.opacity(0.4) : activeColor
+        HStack(spacing: 2.5) {
+            ForEach(0..<5, id: \.self) { idx in
+                let factor = 0.45 + 0.55 * abs(sin(Double(idx) * 0.95 + 0.4))
+                let heightRatio = max(0.25, min(1.0, 0.25 + CGFloat(level) * 0.875 * CGFloat(factor)))
+                Capsule()
+                    .fill(fillColor)
+                    .frame(width: 3, height: 16)
+                    .scaleEffect(y: heightRatio, anchor: .center)
+            }
+        }
+        .frame(height: 16)
+        .animation(.easeOut(duration: 0.1), value: level)
     }
 }
 

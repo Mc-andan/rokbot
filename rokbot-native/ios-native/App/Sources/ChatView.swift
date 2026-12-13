@@ -202,14 +202,11 @@ private struct ChatContentView: View {
                     onStepPrevious: { stepFind(delta: 1) },  // ↑ older match
                     onStepNext: { stepFind(delta: -1) },     // ↓ newer match
                     onClose: {
-                        withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
-                            showFindBar = false
-                            findQuery = ""
-                            findMatchIndex = 0
-                        }
+                        showFindBar = false
+                        findQuery = ""
+                        findMatchIndex = 0
                     }
                 )
-                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             // Floating Voice Call Dock pinned at top above live conversation (messages & composer stay 100% visible!)
@@ -220,12 +217,9 @@ private struct ChatContentView: View {
                     session: session,
                     engine: vm.voiceCall,
                     onEndCall: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            showVoiceCall = false
-                        }
+                        endVoiceCall()
                     }
                 )
-                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             // Transcript
@@ -340,8 +334,13 @@ private struct ChatContentView: View {
                             Color.clear
                                 .frame(height: 4)
                                 .id("bottom-anchor")
-                                .onAppear { isNearBottom = true; vm.resetUnreadBelow() }
-                                .onDisappear { isNearBottom = false }
+                                .onAppear {
+                                    if !isNearBottom { isNearBottom = true }
+                                    vm.resetUnreadBelow()
+                                }
+                                .onDisappear {
+                                    if isNearBottom { isNearBottom = false }
+                                }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -473,27 +472,21 @@ private struct ChatContentView: View {
         .navigationBarBackButtonHidden(true)
         .task(id: agentId) {
             if vm.agentId != agentId {
+                endVoiceCall()
+                jumpTargetId = nil
+                highlightedEntryId = nil
                 vm.onDisappear()
                 vm = ChatViewModel(agentId: agentId, session: session)
             }
             await vm.onAppear()
+            guard !Task.isCancelled, vm.agentId == agentId else { return }
+            if !vm.isLoading && vm.agentId == agentId,
+               let pending = vm.consumePendingJumpEntryId(for: agentId) {
+                await jumpToEntryId(pending, expectedAgentId: agentId)
+            }
             if let fetched = try? await session.http.fetchSuggestionSettings() {
+                guard !Task.isCancelled, vm.agentId == agentId else { return }
                 suggestionSettings = fetched
-            }
-            if let pending = vm.consumePendingJumpEntryId() {
-                await jumpToEntryId(pending)
-            }
-        }
-        .onChange(of: agentId) { _, nextId in
-            if vm.agentId != nextId {
-                vm.onDisappear()
-                vm = ChatViewModel(agentId: nextId, session: session)
-                Task {
-                    await vm.onAppear()
-                    if let pending = vm.consumePendingJumpEntryId() {
-                        await jumpToEntryId(pending)
-                    }
-                }
             }
         }
         .onChange(of: composerFocused) { _, focused in
@@ -528,10 +521,7 @@ private struct ChatContentView: View {
         }
         .onDisappear {
             localGhostTask?.cancel()
-            if vm.voiceCall.isCallActive {
-                vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
-            }
-            showVoiceCall = false
+            endVoiceCall()
             vm.onDisappear()
         }
         .sheet(isPresented: $showAttachSheet) {
@@ -541,6 +531,7 @@ private struct ChatContentView: View {
         }
         .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
         .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
             Task {
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self) {
@@ -691,7 +682,18 @@ private struct ChatContentView: View {
         }
     }
 
-    // MARK: - Single Delete & Jump Helpers
+    // MARK: - Voice Call, Single Delete & Jump Helpers
+
+    private func endVoiceCall() {
+        if vm.voiceCall.isCallActive {
+            // Host VoiceGateway persists the canonical voice-call receipt on WS close;
+            // passing recordReceipt: false prevents duplicate synthetic client receipts.
+            vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: false)
+        }
+        if showVoiceCall {
+            showVoiceCall = false
+        }
+    }
 
     private func deleteSingleMessageWithoutMultiSelect(_ entry: TranscriptEntry) async {
         if entry.localSendStatus != nil {
@@ -707,15 +709,19 @@ private struct ChatContentView: View {
         }
     }
 
-    private func jumpToEntryId(_ eid: String) async {
+    private func jumpToEntryId(_ eid: String, expectedAgentId: String? = nil) async {
+        let targetAgent = expectedAgentId ?? agentId
+        guard !Task.isCancelled, !vm.isLoading, vm.agentId == agentId, agentId == targetAgent else { return }
         if !vm.visibleEntries.contains(where: { $0.id == eid }) {
             var pages = 0
             while !vm.visibleEntries.contains(where: { $0.id == eid }), vm.nextBeforeSeq != nil, pages < 12 {
+                guard !Task.isCancelled, vm.agentId == agentId, agentId == targetAgent else { return }
                 await vm.loadOlderPage()
                 pages += 1
             }
             try? await Task.sleep(nanoseconds: 120_000_000)
         }
+        guard !Task.isCancelled, !vm.isLoading, vm.agentId == agentId, agentId == targetAgent else { return }
         if vm.visibleEntries.contains(where: { $0.id == eid }) {
             jumpTargetId = eid
         } else {
@@ -898,22 +904,17 @@ private struct ChatContentView: View {
                     accessibilityLabel: showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"),
                     tint: showVoiceCall ? p.danger : nil
                 ) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                        if showVoiceCall {
-                            vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
-                            showVoiceCall = false
-                        } else {
-                            showVoiceCall = true
-                        }
+                    if showVoiceCall {
+                        endVoiceCall()
+                    } else {
+                        showVoiceCall = true
                     }
                 }
             }
 
             Menu {
                 Button {
-                    withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
-                        showFindBar = true
-                    }
+                    showFindBar = true
                 } label: {
                     Label(L10n.t("查找聊天记录", "Find in chat"), systemImage: "magnifyingglass")
                 }
@@ -1920,13 +1921,10 @@ private struct ChatContentView: View {
         let idleInk = botTint.enabled ? botTint.onSolid : p.accentText
         return Button {
             RokBotHaptics.lightClick()
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                if showVoiceCall {
-                    vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
-                    showVoiceCall = false
-                } else {
-                    showVoiceCall = true
-                }
+            if showVoiceCall {
+                endVoiceCall()
+            } else {
+                showVoiceCall = true
             }
         } label: {
             Image(systemName: showVoiceCall ? "phone.down.fill" : "waveform")

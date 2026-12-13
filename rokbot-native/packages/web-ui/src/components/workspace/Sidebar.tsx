@@ -202,6 +202,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     () => buildOfficialBotSections(agents, pinnedIds, sidebarSections, sidebarFilter),
     [agents, pinnedIds, sidebarSections, sidebarFilter],
   );
+  const pinnedIdSet = useMemo(
+    () => new Set(officialSections.pinned.map((a) => a.id)),
+    [officialSections.pinned],
+  );
 
   const totalVisible = isGrouped
     ? grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length
@@ -375,6 +379,86 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('更新分组失败', 'Failed to update section', lang), 'danger');
     }
+  };
+
+  const renderPinnedTile = (agent: AgentSummary) => {
+    const isSelected = agent.id === selectedAgentId;
+    const groupKey = classifyAgentGroup(agent);
+    const isUnread = agent.hasUnread || (agent.unreadCount ?? 0) > 0;
+    const members = agent.isGroup
+      ? (agent.memberIds ?? [])
+          .map((id) => agentMap.get(id))
+          .filter((x): x is AgentSummary => Boolean(x))
+      : [];
+
+    return (
+      <div
+        key={agent.id}
+        data-testid={`sidebar-agent-${agent.id}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => selectAgent(agent.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectAgent(agent.id);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMoveGroupOpen(false);
+          setMenuAgent({ agent, x: e.clientX, y: e.clientY });
+        }}
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          const { clientX, clientY } = touch;
+          longPressTimer.current = setTimeout(() => {
+            setMoveGroupOpen(false);
+            setMenuAgent({ agent, x: clientX, y: clientY });
+          }, 450);
+        }}
+        onTouchEnd={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        onTouchMove={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        className={`rounded-[18px] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
+          isSelected
+            ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
+            : 'hover:bg-[var(--rok-bg-surface-2)]/60'
+        }`}
+      >
+        <div className="relative">
+          <RokBotLivingAvatar
+            id={agent.id}
+            name={agent.name}
+            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+            avatarShape={(agent as { avatarShape?: string }).avatarShape}
+            avatarColor={(agent as { avatarColor?: string }).avatarColor}
+            avatarUrl={agent.avatarUrl}
+            avatarDataUrl={agent.avatarDataUrl}
+            isGroup={agent.isGroup}
+            memberAgents={members}
+            showRunningDot={groupKey === 'running'}
+            showPendingDot={groupKey === 'pending'}
+            thinking={groupKey === 'running'}
+            dimmed={offline}
+            size={50}
+          />
+          {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
+            <span
+              data-testid={`sidebar-unread-dot-${agent.id}`}
+              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-bg-sidebar)]"
+            />
+          )}
+        </div>
+        <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate max-w-full text-center px-1">
+          {agent.name}
+        </span>
+      </div>
+    );
   };
 
   const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => {
@@ -731,44 +815,53 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             )}
           </div>
         ) : isGrouped ? (
-          (['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
-            const items = grouped[groupKey];
-            if (items.length === 0) return null;
-            const collapsed = collapsedSections[groupKey];
-            const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
-
-            return (
-              <section key={groupKey} data-testid={`sidebar-group-${groupKey}`} className="mb-1">
-                <button
-                  type="button"
-                  data-testid={`sidebar-group-toggle-${groupKey}`}
-                  aria-expanded={!collapsed}
-                  title={label}
-                  onClick={() => toggleSection(groupKey)}
-                  className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                >
-                  <span className="truncate whitespace-nowrap min-w-0">
-                    {label}
-                    {collapsed ? ` · ${items.length}` : ''}
-                  </span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                      collapsed ? '-rotate-90' : ''
-                    }`}
-                  />
-                </button>
-
-                {!collapsed && (
-                  <div className="space-y-0.5">
-                    {items.map((agent) => renderAgentRow(agent, groupKey))}
-                  </div>
-                )}
+          <>
+            {officialSections.pinned.length > 0 && (
+              <section data-testid="sidebar-section-pinned" className="mb-1 pt-1">
+                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-1.5 px-1 pb-1.5">
+                  {officialSections.pinned.map(renderPinnedTile)}
+                </div>
               </section>
-            );
-          })
+            )}
+            {(['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
+              const items = grouped[groupKey].filter((a) => !pinnedIdSet.has(a.id));
+              if (items.length === 0) return null;
+              const collapsed = collapsedSections[groupKey];
+              const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
+
+              return (
+                <section key={groupKey} data-testid={`sidebar-group-${groupKey}`} className="mb-1">
+                  <button
+                    type="button"
+                    data-testid={`sidebar-group-toggle-${groupKey}`}
+                    aria-expanded={!collapsed}
+                    title={label}
+                    onClick={() => toggleSection(groupKey)}
+                    className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                  >
+                    <span className="truncate whitespace-nowrap min-w-0">
+                      {label}
+                      {collapsed ? ` · ${items.length}` : ''}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        collapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {!collapsed && (
+                    <div className="space-y-0.5">
+                      {items.map((agent) => renderAgentRow(agent, groupKey))}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </>
         ) : (
           <div data-testid="sidebar-official-groups" className="space-y-1 pt-0.5">
-            {/* Pinned section */}
+            {/* Pinned 2-column tile grid */}
             {officialSections.pinned.length > 0 && (() => {
               const pinnedCollapsed = Boolean(collapsedSections.custom?.['__pinned__']);
               const pinnedLabel = bi('置顶', 'Pinned', lang);
@@ -798,10 +891,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     />
                   </button>
                   {!pinnedCollapsed && (
-                    <div className="space-y-0.5">
-                      {officialSections.pinned.map((agent) =>
-                        renderAgentRow(agent, classifyAgentGroup(agent)),
-                      )}
+                    <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-1.5 px-1 pt-1 pb-1.5">
+                      {officialSections.pinned.map(renderPinnedTile)}
                     </div>
                   )}
                 </section>

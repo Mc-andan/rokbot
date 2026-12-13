@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus } from 'lucide-react';
+import { SmilePlus } from 'lucide-react';
 import {
   PICKER_REACTIONS,
   QUICK_REACTIONS,
@@ -26,6 +26,7 @@ export interface MessagePopoverProps {
   onReact: (emoji: string) => void;
   onClose: () => void;
   moreLabel?: string;
+  reactionsOnly?: boolean;
   testId?: string;
 }
 
@@ -43,6 +44,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
   onReact,
   onClose,
   moreLabel = 'More reactions',
+  reactionsOnly = false,
   testId = 'message-popover',
 }) => {
   const ref = useRef<HTMLDivElement>(null);
@@ -128,7 +130,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
         {/* Frosted quick-reaction pill bar */}
         <div
           data-testid="reaction-bar"
-          className="rok-pop-glass rounded-full px-1.5 py-1 flex items-center justify-between"
+          className="rok-pop-glass rounded-full px-2 py-1 flex items-center justify-between gap-0.5"
         >
           {QUICK_REACTIONS.map((e) => emojiButton(e, 'lg'))}
           <button
@@ -141,7 +143,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
               pickerOpen ? 'bg-[var(--rok-bg-surface-2)]' : 'hover:bg-[var(--rok-bg-surface-2)]'
             }`}
           >
-            <Plus className={`w-4 h-4 transition-transform duration-200 ${pickerOpen ? 'rotate-45' : ''}`} />
+            <SmilePlus className="w-4 h-4" />
           </button>
         </div>
 
@@ -155,32 +157,34 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
         )}
 
         {/* Action menu */}
-        <div
-          data-testid="message-action-menu"
-          className="rok-pop-glass rounded-[16px] py-1.5 text-[13.5px] overflow-hidden"
-        >
-          {actions.map((a) => (
-            <React.Fragment key={a.id}>
-              {a.dividerBefore && <div className="my-1 border-t border-[var(--rok-border-subtle)]" />}
-              <button
-                type="button"
-                data-testid={`message-action-${a.id}`}
-                onClick={() => {
-                  a.onSelect();
-                  onClose();
-                }}
-                className={`rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
-                  a.danger
-                    ? 'text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10'
-                    : 'text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
-                }`}
-              >
-                {a.icon}
-                <span>{a.label}</span>
-              </button>
-            </React.Fragment>
-          ))}
-        </div>
+        {!reactionsOnly && actions.length > 0 && (
+          <div
+            data-testid="message-action-menu"
+            className="rok-pop-glass rounded-[16px] py-1.5 text-[13.5px] overflow-hidden"
+          >
+            {actions.map((a) => (
+              <React.Fragment key={a.id}>
+                {a.dividerBefore && <div className="my-1 border-t border-[var(--rok-border-subtle)]" />}
+                <button
+                  type="button"
+                  data-testid={`message-action-${a.id}`}
+                  onClick={() => {
+                    a.onSelect();
+                    onClose();
+                  }}
+                  className={`rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
+                    a.danger
+                      ? 'text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10'
+                      : 'text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                  }`}
+                >
+                  {a.icon}
+                  <span>{a.label}</span>
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
       </div>
     </div>,
     document.body,

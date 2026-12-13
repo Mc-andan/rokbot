@@ -127,6 +127,62 @@ function base64ToAudioUrl(b64: string, mimeType: string): { url: string; revoke:
   return { url: `data:${mimeType || 'audio/mpeg'};base64,${clean}`, revoke: false };
 }
 
+const ThinActivityTrack: React.FC<{
+  phase: VoiceCallPhase;
+  activity: VoiceCallActivity;
+  level: number;
+  muted: boolean;
+}> = ({ phase, activity, level, muted }) => {
+  const activeRatio =
+    phase === 'failed' || (muted && activity !== 'agent-speaking')
+      ? 0.12
+      : activity === 'agent-speaking'
+        ? Math.min(0.92, Math.max(0.38, 0.45 + level * 0.45))
+        : activity === 'caller-speaking'
+          ? Math.min(0.88, Math.max(0.28, level))
+          : activity === 'agent-thinking'
+            ? 0.42
+            : phase === 'live'
+              ? 0.34
+              : 0.24;
+
+  const barColor =
+    phase === 'failed'
+      ? 'bg-[var(--rok-danger)]'
+      : phase === 'reconnecting'
+        ? 'bg-amber-500'
+        : muted && activity !== 'agent-speaking'
+          ? 'bg-[var(--rok-text-muted)]/45'
+          : activity === 'caller-speaking'
+            ? 'bg-[#10B981]'
+            : 'bg-[#14B8A6]';
+
+  const offsetPct =
+    activity === 'agent-thinking' || phase === 'connecting' || phase === 'reconnecting'
+      ? '28%'
+      : '16%';
+
+  return (
+    <div
+      data-testid="voice-call-level-bar"
+      aria-label="Voice activity waveform"
+      className="relative h-[3px] w-full rounded-full bg-[var(--rok-border-subtle)]/80 overflow-hidden"
+    >
+      <div
+        className={`absolute top-0 bottom-0 rounded-full transition-all duration-150 ${barColor} ${
+          activity === 'agent-speaking' || activity === 'agent-thinking' || phase === 'connecting'
+            ? 'animate-pulse'
+            : ''
+        }`}
+        style={{
+          left: offsetPct,
+          width: `${Math.round(activeRatio * 68)}%`,
+        }}
+      />
+    </div>
+  );
+};
+
 const DottedWaveform: React.FC<{
   phase: VoiceCallPhase;
   activity: VoiceCallActivity;
@@ -744,7 +800,7 @@ export const VoiceCallOverlay: React.FC = () => {
         <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
           {bi('语言', 'Language', lang)}
         </div>
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div data-testid="voice-call-language-chips" className="flex flex-wrap gap-1.5">
           {VOICE_LANGUAGES.map((item) => {
             const active = selectedLanguage === item.code;
             return (
@@ -924,14 +980,14 @@ export const VoiceCallOverlay: React.FC = () => {
     <>
       <div
         data-testid="voice-call-overlay"
-        className="pointer-events-none absolute top-[64px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
+        className="pointer-events-none absolute top-[62px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
       >
         <div
           data-testid="voice-call-card"
-          className="pointer-events-auto w-full max-w-[440px] rounded-[26px] shadow-2xl border border-[var(--rok-border)]/80 bg-[var(--rok-bg-card)]/90 backdrop-blur-2xl text-[var(--rok-text-primary)] overflow-hidden"
+          className="pointer-events-auto w-full sm:w-auto sm:min-w-[360px] max-w-[450px] rounded-[28px] shadow-[0_14px_38px_rgba(0,0,0,0.12),0_2px_8px_rgba(0,0,0,0.06)] border border-black/[0.06] dark:border-white/[0.12] bg-[var(--rok-bg-card)]/92 backdrop-blur-2xl text-[var(--rok-text-primary)] overflow-hidden"
         >
-          {/* Floating Pill Top Bar: [ LivingAvatar (38px) | DottedWaveform + Status | ⚙️ | 💬 | 🎤 | 📞 ] */}
-          <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2.5">
+          {/* Floating Pill Top Bar: [ LivingAvatar (36px) | ThinActivityTrack + Status | ⚙️ | 💬 | 🎙 | 📞 ] */}
+          <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-3">
             <RokBotLivingAvatar
               id={agent.id}
               name={agent.name}
@@ -940,12 +996,12 @@ export const VoiceCallOverlay: React.FC = () => {
               avatarColor={(agent as { avatarColor?: string }).avatarColor}
               avatarUrl={agent.avatarUrl}
               avatarDataUrl={agent.avatarDataUrl}
-              size={38}
+              size={36}
               thinking={phase === 'live'}
             />
 
-            <div className="flex-1 min-w-0 space-y-1">
-              <DottedWaveform phase={phase} activity={activity} level={audioLevel} muted={muted} dotCount={12} />
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <ThinActivityTrack phase={phase} activity={activity} level={audioLevel} muted={muted} />
               <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-secondary)]">
                 <span data-testid="voice-call-timer" className="font-mono tabular-nums font-medium">
                   {formatCallDuration(elapsedSec)}
@@ -966,10 +1022,10 @@ export const VoiceCallOverlay: React.FC = () => {
                 }}
                 aria-label={bi('通话设置', 'Call settings', lang)}
                 title={bi('通话设置', 'Call settings', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer ${
                   gearOpen
                     ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                 }`}
               >
                 <Settings className="w-4 h-4" />
@@ -985,10 +1041,10 @@ export const VoiceCallOverlay: React.FC = () => {
                 }}
                 aria-label={bi('实时字幕与消息', 'Live transcript & messages', lang)}
                 title={bi('实时字幕与消息', 'Live transcript & messages', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer ${
                   captionsOpen
                     ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                 }`}
               >
                 <MessageSquareText className="w-4 h-4" />
@@ -1007,10 +1063,10 @@ export const VoiceCallOverlay: React.FC = () => {
                 }}
                 aria-label={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
                 title={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer ${
                   muted
-                    ? 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                    ? 'bg-[var(--rok-danger)]/15 border border-[var(--rok-danger)]/30 text-[var(--rok-danger)]'
+                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                 }`}
               >
                 {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -1022,7 +1078,7 @@ export const VoiceCallOverlay: React.FC = () => {
                 onClick={endCall}
                 aria-label={bi('挂断', 'End call', lang)}
                 title={bi('挂断', 'End call', lang)}
-                className="w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center shadow-sm hover:opacity-90 transition cursor-pointer"
+                className="w-9 h-9 rounded-full bg-[#EF4444] text-white flex items-center justify-center shadow-sm hover:opacity-90 transition cursor-pointer"
               >
                 <PhoneOff className="w-4 h-4" />
               </button>
@@ -1066,9 +1122,9 @@ export const VoiceCallOverlay: React.FC = () => {
             data-testid="voice-call-expand-btn"
             onClick={() => setExpandedPage(true)}
             aria-label={bi('展开通话界面', 'Expand voice call', lang)}
-            className="w-full py-1.5 flex justify-center items-center hover:bg-[var(--rok-bg-surface-2)]/40 transition cursor-pointer"
+            className="w-full py-1 flex justify-center items-center hover:bg-[var(--rok-bg-surface-2)]/40 transition cursor-pointer"
           >
-            <span className="w-8 h-1 rounded-full bg-[var(--rok-text-muted)]/35" />
+            <span className="w-7 h-[3px] rounded-full bg-[var(--rok-text-muted)]/30" />
           </button>
         </div>
       </div>

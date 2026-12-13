@@ -24,6 +24,7 @@ import {
   Reply,
   ShieldAlert,
   RotateCcw,
+  Smile,
   Sparkles,
   SmilePlus,
   SquareCheck,
@@ -298,7 +299,7 @@ const AttachmentImage: React.FC<{
 
   if (!dataUrl) {
     return (
-      <div className="w-40 h-32 rounded-[12px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
+      <div className="w-40 h-32 rounded-[16px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
         {name}
       </div>
     );
@@ -308,9 +309,13 @@ const AttachmentImage: React.FC<{
     <button
       type="button"
       onClick={() => onClick(dataUrl)}
-      className="block rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in focus:outline-none"
+      className="group/img block rounded-[16px] overflow-hidden border border-[var(--rok-border)] shadow-xs cursor-zoom-in focus:outline-none bg-[var(--rok-bg-card)]"
     >
-      <img src={dataUrl} alt={name} className="max-h-60 max-w-full object-cover block" />
+      <img
+        src={dataUrl}
+        alt={name}
+        className="max-h-64 max-w-full object-cover block transition-transform duration-200 group-hover/img:scale-[1.02]"
+      />
     </button>
   );
 };
@@ -352,7 +357,7 @@ const AudioWaveformBubble: React.FC<{
   name: string;
   isUser: boolean;
   onDownload: () => void;
-}> = ({ src, name, isUser, onDownload }) => {
+}> = ({ src, name, onDownload }) => {
   const audioRef = React.useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -388,11 +393,7 @@ const AudioWaveformBubble: React.FC<{
   return (
     <div
       data-testid="audio-waveform-bubble"
-      className={`my-1 flex items-center gap-2.5 px-3 py-2 rounded-[14px] min-w-[230px] max-w-[320px] border ${
-        isUser
-          ? 'bg-white/15 border-white/20 text-inherit'
-          : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)]'
-      }`}
+      className="flex items-center gap-2 px-2.5 py-1.5 rounded-[26px] w-fit min-w-[230px] max-w-[340px] border bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] shadow-xs"
     >
       <audio
         ref={audioRef}
@@ -414,17 +415,13 @@ const AudioWaveformBubble: React.FC<{
         type="button"
         onClick={togglePlay}
         aria-label={playing ? 'Pause' : 'Play'}
-        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
-          isUser
-            ? 'bg-white text-black hover:opacity-90'
-            : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90'
-        }`}
+        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90"
       >
         {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
       </button>
 
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-[3px] h-6 cursor-pointer" aria-label={name}>
+        <div className="flex items-center gap-[2px] h-5 cursor-pointer" aria-label={name}>
           {WAVEFORM_BARS.map((amp, i) => {
             const active = i / WAVEFORM_BARS.length <= progress;
             return (
@@ -432,35 +429,27 @@ const AudioWaveformBubble: React.FC<{
                 key={i}
                 type="button"
                 onClick={() => seekToBar(i)}
-                style={{ height: `${Math.round(amp * 20) + 4}px` }}
-                className={`w-[3px] rounded-full transition-colors cursor-pointer ${
-                  active
-                    ? isUser
-                      ? 'bg-white'
-                      : 'bg-[var(--rok-blue-accent)]'
-                    : isUser
-                      ? 'bg-white/35'
-                      : 'bg-[var(--rok-text-muted)]/35'
+                style={{ height: `${Math.round(3 + amp * 17)}px` }}
+                className={`w-[2px] rounded-full transition-colors cursor-pointer ${
+                  active ? 'bg-[var(--rok-blue-accent)]' : 'bg-[var(--rok-text-muted)]/35'
                 }`}
               />
             );
           })}
         </div>
-        <div className="flex items-center justify-between text-[10.5px] opacity-80 font-mono mt-0.5">
+        <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)] font-mono mt-0.5">
           <span>
             {formatMediaClock(currentTime)}
             {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
           </span>
-          <span className="truncate max-w-[110px] ml-2 font-sans">{name}</span>
+          <span className="truncate max-w-[115px] ml-2 font-sans">{name}</span>
         </div>
       </div>
 
       <button
         type="button"
         onClick={cycleSpeed}
-        className={`h-6 px-1.5 rounded-full text-[10.5px] font-mono font-semibold shrink-0 cursor-pointer ${
-          isUser ? 'bg-white/20 hover:bg-white/30' : 'bg-[var(--rok-bg-surface-2)] hover:opacity-80'
-        }`}
+        className="h-6 px-2 rounded-full text-[10.5px] font-mono font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80"
       >
         {speed}x
       </button>
@@ -468,7 +457,7 @@ const AudioWaveformBubble: React.FC<{
         type="button"
         onClick={onDownload}
         aria-label="Download audio"
-        className="w-6 h-6 rounded-full flex items-center justify-center opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
+        className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] shrink-0 cursor-pointer transition"
       >
         <Download className="w-3.5 h-3.5" />
       </button>
@@ -1156,7 +1145,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end' } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end'; reactionsOnly?: boolean } | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
@@ -1667,12 +1656,13 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     }
   };
 
-  const openMenuFromButton = (e: React.MouseEvent<HTMLElement>) => {
+  const openMenuFromButton = (e: React.MouseEvent<HTMLElement>, reactionsOnly = false) => {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
     setContextMenu({
       anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
       align: isUser ? 'end' : 'start',
+      reactionsOnly,
     });
   };
 
@@ -1811,6 +1801,108 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
 
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
+  const hasUserTextBubble = Boolean(quotedTarget || editing || textContent);
+
+  const renderAttachmentsBlock = (standaloneUser: boolean) => (
+    <>
+      {imageAtts.length > 0 && (
+        <div
+          className={`grid gap-1.5 ${
+            imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+          } ${!standaloneUser && textContent ? 'mb-2' : ''}`}
+        >
+          {imageAtts.map((img, i) => (
+            <AttachmentImage
+              key={`${img.path ?? img.url ?? img.name}-${i}`}
+              agentId={agentId}
+              path={img.path}
+              src={img.url ? api.transport.assetUrl(img.url) : undefined}
+              name={img.name}
+              onClick={(resolvedSrc) => {
+                const idx = allImages.findIndex(
+                  (x) => (img.path && x.path === img.path) || x.name === img.name,
+                );
+                const items =
+                  allImages.length > 0
+                    ? allImages.map((x, j) =>
+                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
+                      )
+                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
+                openLightbox(items, Math.max(0, idx));
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {otherAtts.map((att, idx) => {
+        const streamUrl = buildAttachmentStreamUrl(agentId, att);
+        if (att.kind === 'audio' && streamUrl) {
+          return (
+            <AudioWaveformBubble
+              key={idx}
+              src={streamUrl}
+              name={att.name}
+              isUser={isUser}
+              onDownload={() => void handleDownloadFile(att)}
+            />
+          );
+        }
+        if (att.kind === 'video' && streamUrl) {
+          const posterUrl = (att as { posterUrl?: string; thumbnailUrl?: string }).posterUrl
+            ?? (att as { thumbnailUrl?: string }).thumbnailUrl;
+          const videoSrc = !posterUrl && !streamUrl.includes('#') ? `${streamUrl}#t=0.1` : streamUrl;
+          return (
+            <div
+              key={idx}
+              data-testid="video-attachment-card"
+              className="rounded-[14px] overflow-hidden border border-[var(--rok-border)] bg-black/95 max-w-[320px] shadow-xs"
+            >
+              <video
+                controls
+                playsInline
+                preload="metadata"
+                poster={posterUrl}
+                src={videoSrc}
+                className="max-w-full max-h-[288px] w-full object-contain block bg-black"
+              />
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-black/80 text-white text-[12px]">
+                <span className="truncate">{att.name}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadFile(att)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{bi('保存', 'Save', lang)}</span>
+                </button>
+              </div>
+            </div>
+          );
+        }
+        const extBadge = att.name.includes('.')
+          ? att.name.split('.').pop()?.slice(0, 5).toUpperCase()
+          : 'FILE';
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => void handleDownloadFile(att)}
+            className="flex items-center gap-2.5 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-primary)] text-[13px] shadow-xs hover:bg-[var(--rok-bg-surface-2)]/70 transition cursor-pointer max-w-full"
+          >
+            <FileText className="w-4 h-4 shrink-0 text-[var(--rok-text-secondary)]" />
+            <span className="truncate max-w-[200px]">{att.name}</span>
+            {extBadge && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
+                {extBadge}
+              </span>
+            )}
+            <Download className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)]" />
+          </button>
+        );
+      })}
+    </>
+  );
 
   return (
     <div
@@ -1863,12 +1955,20 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             <span className="text-[11px] text-[var(--rok-text-muted)] mr-1">
               {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
             </span>
+            <button
+              type="button"
+              onClick={(e) => openMenuFromButton(e, false)}
+              aria-label="More"
+              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
             {deletable && (
               <button
                 type="button"
                 onClick={handleQuote}
                 aria-label="Quote"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
               >
                 <Reply className="w-3.5 h-3.5" />
               </button>
@@ -1877,21 +1977,13 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
               <button
                 type="button"
                 data-testid="msg-react-btn"
-                onClick={openMenuFromButton}
+                onClick={(e) => openMenuFromButton(e, true)}
                 aria-label="React"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors cursor-pointer"
               >
-                <SmilePlus className="w-3.5 h-3.5" />
+                <Smile className="w-3.5 h-3.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={openMenuFromButton}
-              aria-label="More"
-              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-            >
-              <MoreHorizontal className="w-3.5 h-3.5" />
-            </button>
           </div>
         )}
 
@@ -1915,7 +2007,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
 
         <div
           className={`flex flex-col min-w-0 ${
-            isUser ? 'items-end max-w-[78%]' : 'items-start max-w-[86%]'
+            isUser ? 'items-end gap-1.5 max-w-[78%]' : 'items-start max-w-[86%]'
           }`}
         >
           {showGroupSpeaker && senderLabel && (
@@ -1935,206 +2027,119 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             </div>
           )}
 
-          <div
-            data-bot-color={!isUser && effectiveBotColorInChat ? botColorHex : undefined}
-            style={
-              !isUser && effectiveBotColorInChat && botColorHex
-                ? {
-                    borderWidth: 1,
-                    borderStyle: 'solid',
-                    borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
-                  }
-                : undefined
-            }
-            className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
-              isUser
-                ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
-                : 'bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]'
-            }`}
-          >
-            {quotedTarget && (
-              <button
-                type="button"
-                onClick={() => replyToId && onJumpToEntry?.(replyToId)}
-                style={
-                  !isUser && effectiveBotColorInChat && botColorHex
-                    ? { borderLeftColor: botColorHex }
-                    : undefined
-                }
-                className="w-full text-left mb-2 pl-2.5 border-l-2 border-[var(--rok-blue-accent)] text-[12px] opacity-80 line-clamp-2 cursor-pointer"
-              >
-                {quotedExcerpt || '[Message]'}
-              </button>
-            )}
+          {isUser && attachments.length > 0 && renderAttachmentsBlock(true)}
 
-            {imageAtts.length > 0 && (
-              <div
-                className={`grid gap-1.5 ${
-                  imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-                } ${textContent ? 'mb-2' : ''}`}
-              >
-                {imageAtts.map((img, i) => (
-                  <AttachmentImage
-                    key={`${img.path ?? img.url ?? img.name}-${i}`}
-                    agentId={agentId}
-                    path={img.path}
-                    src={img.url ? api.transport.assetUrl(img.url) : undefined}
-                    name={img.name}
-                    onClick={(resolvedSrc) => {
-                      const idx = allImages.findIndex(
-                        (x) => (img.path && x.path === img.path) || x.name === img.name,
-                      );
-                      const items =
-                        allImages.length > 0
-                          ? allImages.map((x, j) =>
-                              j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
-                            )
-                          : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
-                      openLightbox(items, Math.max(0, idx));
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-
-            {otherAtts.map((att, idx) => {
-              const streamUrl = buildAttachmentStreamUrl(agentId, att);
-              if (att.kind === 'audio' && streamUrl) {
-                return (
-                  <AudioWaveformBubble
-                    key={idx}
-                    src={streamUrl}
-                    name={att.name}
-                    isUser={isUser}
-                    onDownload={() => void handleDownloadFile(att)}
-                  />
-                );
-              }
-              if (att.kind === 'video' && streamUrl) {
-                return (
-                  <div
-                    key={idx}
-                    data-testid="video-attachment-card"
-                    className="my-1.5 rounded-[12px] overflow-hidden border border-[var(--rok-border)] bg-black/90 max-w-full"
-                  >
-                    <video
-                      controls
-                      playsInline
-                      preload="metadata"
-                      src={streamUrl}
-                      className="max-w-full max-h-72 w-full object-contain block"
-                    />
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-black/75 text-white text-[12px]">
-                      <span className="truncate">{att.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadFile(att)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer shrink-0"
-                      >
-                        <Download className="w-3 h-3" />
-                        <span>{bi('保存', 'Save', lang)}</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              }
-              const extBadge = att.name.includes('.')
-                ? att.name.split('.').pop()?.slice(0, 5).toUpperCase()
-                : 'FILE';
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => void handleDownloadFile(att)}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-black/10 dark:bg-white/10 text-[13px] hover:opacity-85 my-1 cursor-pointer max-w-full"
-                >
-                  <FileText className="w-4 h-4 shrink-0" />
-                  <span className="truncate max-w-[200px]">{att.name}</span>
-                  {extBadge && (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-black/10 dark:bg-white/15 shrink-0">
-                      {extBadge}
-                    </span>
-                  )}
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              );
-            })}
-
-            {editing ? (
-              <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
-                <textarea
-                  data-testid={`edit-message-input-${entry.id}`}
-                  value={editDraft}
-                  onChange={(e) => setEditDraft(e.target.value)}
-                  rows={3}
-                  autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setEditing(false);
-                    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleSaveEdit(true);
+          {(!isUser || hasUserTextBubble) && (
+            <div
+              data-bot-color={!isUser && effectiveBotColorInChat ? botColorHex : undefined}
+              style={
+                !isUser && effectiveBotColorInChat && botColorHex
+                  ? {
+                      borderWidth: 1,
+                      borderStyle: 'solid',
+                      borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
                     }
-                  }}
-                  className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
-                />
-                <div className="flex items-center justify-end gap-1.5 text-[12px]">
-                  <button
-                    type="button"
-                    data-testid={`edit-message-cancel-${entry.id}`}
-                    disabled={editBusy}
-                    onClick={() => setEditing(false)}
-                    className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
-                  >
-                    {bi('取消', 'Cancel', lang)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`edit-message-save-only-${entry.id}`}
-                    disabled={editBusy || !editDraft.trim()}
-                    onClick={() => void handleSaveEdit(false)}
-                    className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
-                  >
-                    {bi('仅保存', 'Save', lang)}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`edit-message-save-rerun-${entry.id}`}
-                    disabled={editBusy || !editDraft.trim()}
-                    onClick={() => void handleSaveEdit(true)}
-                    className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
-                  >
-                    {bi('保存并重新生成', 'Save & Rerun', lang)}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              textContent &&
-              (isUser ? (
-                <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
-                  <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
-                </div>
-              ) : (() => {
-                const parsedExec = !isStreaming ? tryParseBoxExecPayload(textContent) : null;
-                if (parsedExec) {
-                  return <RawBoxExecCard payload={parsedExec} />;
-                }
-                return (
-                  <MarkdownContent
-                    content={textContent}
-                    streaming={isStreaming}
-                    highlightQuery={highlightQuery}
+                  : undefined
+              }
+              className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
+                isUser
+                  ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
+                  : 'bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]'
+              }`}
+            >
+              {quotedTarget && (
+                <button
+                  type="button"
+                  onClick={() => replyToId && onJumpToEntry?.(replyToId)}
+                  style={
+                    !isUser && effectiveBotColorInChat && botColorHex
+                      ? { borderLeftColor: botColorHex }
+                      : undefined
+                  }
+                  className="w-full text-left mb-2 pl-2.5 border-l-2 border-[var(--rok-blue-accent)] text-[12px] opacity-80 line-clamp-2 cursor-pointer"
+                >
+                  {quotedExcerpt || '[Message]'}
+                </button>
+              )}
+
+              {!isUser && attachments.length > 0 && renderAttachmentsBlock(false)}
+
+              {editing ? (
+                <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
+                  <textarea
+                    data-testid={`edit-message-input-${entry.id}`}
+                    value={editDraft}
+                    onChange={(e) => setEditDraft(e.target.value)}
+                    rows={3}
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditing(false);
+                      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveEdit(true);
+                      }
+                    }}
+                    className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
                   />
-                );
-              })())
-            )}
-            {isEdited && !editing && (
-              <div className="mt-1 text-[10.5px] opacity-65 text-right">
-                {bi('已编辑', 'edited', lang)}
-              </div>
-            )}
-          </div>
+                  <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                    <button
+                      type="button"
+                      data-testid={`edit-message-cancel-${entry.id}`}
+                      disabled={editBusy}
+                      onClick={() => setEditing(false)}
+                      className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+                    >
+                      {bi('取消', 'Cancel', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`edit-message-save-only-${entry.id}`}
+                      disabled={editBusy || !editDraft.trim()}
+                      onClick={() => void handleSaveEdit(false)}
+                      className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
+                    >
+                      {bi('仅保存', 'Save', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`edit-message-save-rerun-${entry.id}`}
+                      disabled={editBusy || !editDraft.trim()}
+                      onClick={() => void handleSaveEdit(true)}
+                      className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+                    >
+                      {bi('保存并重新生成', 'Save & Rerun', lang)}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                textContent &&
+                (isUser ? (
+                  <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
+                    <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
+                  </div>
+                ) : (() => {
+                  const parsedExec = !isStreaming ? tryParseBoxExecPayload(textContent) : null;
+                  if (parsedExec) {
+                    return <RawBoxExecCard payload={parsedExec} />;
+                  }
+                  return (
+                    <MarkdownContent
+                      content={textContent}
+                      streaming={isStreaming}
+                      highlightQuery={highlightQuery}
+                    />
+                  );
+                })())
+              )}
+              {isEdited && !editing && (
+                <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                  {bi('已编辑', 'edited', lang)}
+                </div>
+              )}
+            </div>
+          )}
           {previewUrl && !editing && <LinkPreviewCard url={previewUrl} />}
           <ReactionPills
             pills={reactionPills}
@@ -2143,43 +2148,35 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           />
         </div>
 
-        {/* Desktop hover toolbar (right of assistant bubble) */}
+        {/* Desktop hover toolbar (right of assistant bubble): 😊 ↩ ⋯ */}
         {!isUser && !multiSelectMode && (
           <div className="hidden sm:flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            {canReact && (
+              <button
+                type="button"
+                data-testid="msg-react-btn"
+                onClick={(e) => openMenuFromButton(e, true)}
+                aria-label="React"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors cursor-pointer"
+              >
+                <Smile className="w-3.5 h-3.5" />
+              </button>
+            )}
             {deletable && (
               <button
                 type="button"
                 onClick={handleQuote}
                 aria-label="Quote"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
               >
                 <Reply className="w-3.5 h-3.5" />
               </button>
             )}
             <button
               type="button"
-              onClick={() => void handleCopy()}
-              aria-label="Copy"
-              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-            {canReact && (
-              <button
-                type="button"
-                data-testid="msg-react-btn"
-                onClick={openMenuFromButton}
-                aria-label="React"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors"
-              >
-                <SmilePlus className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={openMenuFromButton}
+              onClick={(e) => openMenuFromButton(e, false)}
               aria-label="More"
-              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)]"
+              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
             >
               <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
@@ -2197,6 +2194,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           align={contextMenu.align}
           activeEmojis={reactionPills.filter((p) => p.mine).map((p) => p.emoji)}
           actions={menuActions}
+          reactionsOnly={Boolean(contextMenu.reactionsOnly)}
           onReact={canReact ? handleReact : () => undefined}
           onClose={() => setContextMenu(null)}
           moreLabel={bi('更多表情', 'More reactions', lang)}

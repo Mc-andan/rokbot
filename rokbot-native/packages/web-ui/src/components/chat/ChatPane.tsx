@@ -363,7 +363,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
         </div>
       ) : (
-        <header className="h-14 px-3.5 border-b border-[var(--rok-border-subtle)] rok-glass flex items-center justify-between gap-2 relative z-20">
+        <header className="h-14 px-3.5 bg-gradient-to-b from-[var(--rok-bg-paper)]/95 via-[var(--rok-bg-paper)]/85 to-transparent backdrop-blur-md flex items-center justify-between gap-2 relative z-20">
           <div className="flex items-center gap-2 min-w-0">
             {isCompact && (
               <button
@@ -371,7 +371,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-back-btn"
                 onClick={() => setMobileView('list')}
                 aria-label={bi('返回', 'Back', lang)}
-                className="rok-circle-btn !w-9 !h-9 shrink-0"
+                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -387,7 +387,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   toggleRightPanel();
                 }
               }}
-              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-xs flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)]/90 backdrop-blur-xl border border-[var(--rok-border-subtle)] shadow-[0_2px_10px_rgba(0,0,0,0.06)] flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)]/90 transition cursor-pointer"
             >
               <RokBotLivingAvatar
                 id={agent.id}
@@ -411,20 +411,26 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               )}
             </button>
 
-            {/* Floating Task Progress Capsule (web-task-capsule.webp) */}
+            {/* Floating Task Progress Capsule (orig-rokbot-desktop-chat-media.png) */}
             {(isRunning || agent.activeProgress) && (
               <div className="relative hidden sm:block">
                 <button
                   type="button"
                   data-testid="chat-task-capsule"
                   onClick={() => setCapsuleOpen((o) => !o)}
-                  className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-xs flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer max-w-[230px]"
+                  className="h-10 px-3 rounded-full bg-[var(--rok-bg-card)]/90 backdrop-blur-xl border border-[var(--rok-border-subtle)] shadow-[0_2px_10px_rgba(0,0,0,0.06)] flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-surface-2)]/90 transition cursor-pointer max-w-[230px]"
                 >
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
-                  <span className="truncate font-medium">
-                    {(agent.activeProgress as { title?: string; summary?: string } | null | undefined)?.title ||
-                      (agent.activeProgress as { summary?: string } | null | undefined)?.summary ||
-                      bi('正在运行中…', 'Running…', lang)}
+                  <span className="flex flex-col items-start min-w-0 leading-tight">
+                    <span className="truncate max-w-[160px] font-medium text-[var(--rok-text-primary)]">
+                      {(agent.activeProgress as { title?: string; summary?: string } | null | undefined)?.title ||
+                        (agent.activeProgress as { summary?: string } | null | undefined)?.summary ||
+                        bi('正在运行中…', 'Running…', lang)}
+                    </span>
+                    <span className="text-[10px] text-[var(--rok-text-muted)] flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-success)] inline-block" />
+                      <span>{bi('推进中', 'In progress', lang)}</span>
+                    </span>
                   </span>
                   <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 transition-transform ${capsuleOpen ? 'rotate-180' : ''}`} />
                 </button>
@@ -484,7 +490,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               onClick={() => (findOpen ? closeFindBar() : openFindBar())}
               aria-pressed={findOpen}
               aria-label={bi('搜索对话', 'Search', lang)}
-              className={`rok-circle-btn !w-9 !h-9 hidden sm:inline-flex ${
+              className={`rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl hidden sm:inline-flex ${
                 findOpen ? '!bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-blue-accent)]/40' : ''
               }`}
             >
@@ -496,7 +502,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               data-testid="chat-voice-btn"
               onClick={() => setVoiceCallAgentId(agent.id)}
               aria-label={bi('语音通话', 'Voice call', lang)}
-              className="rok-circle-btn !w-9 !h-9 hidden sm:inline-flex"
+              className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl hidden sm:inline-flex"
             >
               <Phone className="w-4 h-4" />
             </button>
@@ -508,7 +514,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onClick={() => openComputerModal(agent.id, { initialInteractive: false })}
                 title={bi('独立云电脑', 'Cloud Computer', lang)}
                 aria-label={bi('独立云电脑', 'Cloud Computer', lang)}
-                className="rok-circle-btn !w-9 !h-9"
+                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
               >
                 <Monitor className="w-4 h-4" />
               </button>
@@ -524,7 +530,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
                 }}
                 title={bi('批量打包下载图片', 'Download all images as ZIP', lang)}
-                className="rok-circle-btn !w-9 !h-9"
+                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
               >
                 <FolderDown className="w-4 h-4" />
               </button>
@@ -536,7 +542,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-detail-toggle-btn"
                 onClick={toggleRightPanel}
                 aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
-                className="rok-circle-btn !w-9 !h-9"
+                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
               >
                 <PanelRight className="w-4 h-4" />
               </button>
@@ -547,7 +553,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               data-testid="chat-more-btn"
               onClick={() => setMenuOpen((o) => !o)}
               aria-label={bi('更多操作', 'More', lang)}
-              className="rok-circle-btn !w-9 !h-9"
+              className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>

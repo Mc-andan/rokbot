@@ -273,14 +273,29 @@ export const CloudComputerModal: React.FC = () => {
       setStageBounds((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
     };
 
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
     measure();
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', measure);
-      return () => window.removeEventListener('resize', measure);
+      window.addEventListener('resize', scheduleMeasure);
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', scheduleMeasure);
+      };
     }
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => scheduleMeasure());
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [computerModal, isFullscreen]);
 
   // Listen to rokbotVnc postMessage updates from embedded noVNC iframe
@@ -648,7 +663,7 @@ export const CloudComputerModal: React.FC = () => {
                 </button>
               ))}
 
-            <div className="inline-flex items-center rounded-full bg-white/8 border border-white/10 overflow-hidden h-8">
+            <div className="inline-flex items-center rounded-full bg-white/8 border border-white/10 overflow-hidden h-8 shrink-0 flex-nowrap">
               <button
                 type="button"
                 data-testid="computer-scale-toggle"

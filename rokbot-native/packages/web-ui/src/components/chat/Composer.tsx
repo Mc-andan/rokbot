@@ -194,6 +194,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const attachContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const completionAbortRef = useRef<AbortController | null>(null);
@@ -202,6 +203,25 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const wasRunningRef = useRef<boolean>(false);
 
   const [attachOpen, setAttachOpen] = useState(false);
+
+  // Dismiss `+` attach popover on outside click or Escape
+  useEffect(() => {
+    if (!attachOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (attachContainerRef.current && !attachContainerRef.current.contains(e.target as Node)) {
+        setAttachOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAttachOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [attachOpen]);
   const [dictating, setDictating] = useState(false);
   const [ghostCompletion, setGhostCompletion] = useState('');
   const [dismissedGhostForText, setDismissedGhostForText] = useState<string | null>(null);
@@ -845,35 +865,48 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       {/* Main composer pill */}
       <div className="relative bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[26px] px-2 py-1.5 flex items-end gap-2 shadow-sm">
         {/* Leading + button */}
-        <div className="relative">
+        <div ref={attachContainerRef} className="relative">
           <button
             type="button"
             data-testid="composer-attach-btn"
+            aria-expanded={attachOpen}
             onClick={() => setAttachOpen((o) => !o)}
             aria-label={bi('添加附件或语音通话', 'Attach or voice call', lang)}
             className="w-9 h-9 rounded-full bg-[var(--rok-bg-surface-2)] flex items-center justify-center hover:opacity-80 transition cursor-pointer shrink-0"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className={`w-4 h-4 transition-transform duration-150 ${attachOpen ? 'rotate-45' : ''}`} />
           </button>
 
           {attachOpen && (
-            <div className="absolute bottom-12 left-0 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[16px] shadow-xl py-1.5 z-30 text-[13.5px]">
+            <div
+              data-testid="composer-attach-popover"
+              className="rok-pop-glass rok-pop-spring absolute bottom-12 left-0 w-48 rounded-[16px] py-1 z-30 text-[13.5px] overflow-hidden"
+            >
               <button
                 type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                data-testid="composer-attach-media-btn"
+                onClick={() => {
+                  setAttachOpen(false);
+                  imageInputRef.current?.click();
+                }}
+                className="rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
               >
-                <ImageIcon className="w-4 h-4" />
+                <ImageIcon className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
                 <span>{bi('照片与媒体', 'Photos & Media', lang)}</span>
               </button>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                data-testid="composer-attach-file-btn"
+                onClick={() => {
+                  setAttachOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
               >
-                <FilePlus className="w-4 h-4" />
+                <FilePlus className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
                 <span>{bi('文件', 'Files', lang)}</span>
               </button>
+              <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
               <button
                 type="button"
                 data-testid="composer-voice-call-btn"
@@ -881,9 +914,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                   setAttachOpen(false);
                   setVoiceCallAgentId(agent.id);
                 }}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                className="rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
               >
-                <Phone className="w-4 h-4 text-[var(--rok-success)]" />
+                <Phone className="w-4 h-4 text-[var(--rok-success)] shrink-0" />
                 <span>{bi('语音通话', 'Voice call', lang)}</span>
               </button>
             </div>

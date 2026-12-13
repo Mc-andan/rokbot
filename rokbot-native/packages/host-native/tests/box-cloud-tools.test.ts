@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import { HostHttpClient } from '@rokbot/protocol';
 import { createHostServer, type HostServer } from '../src/server/app.js';
-import { parseVncPath } from '../src/server/vnc.js';
+import { injectVncEmbedBridge, parseVncPath } from '../src/server/vnc.js';
 import { uuid } from '../src/util/ids.js';
 
 interface MockBoxdState {
@@ -857,9 +858,291 @@ describe('Cloud Computer box_* Tools, VncProxy WS/Assets, BoxManager Port Mappin
     const forkEnsure = await forkHost.host.boxManager.ensureBox('bot-forked');
     expect(forkEnsure.state).toBe('running');
     expect(forkEnsure.vncUrl).toContain('/vnc/fork/vnc.html');
+    expect(forkEnsure.vncUrl).toContain('autoconnect=true&resize=scale');
+    expect(forkEnsure.windows[0]).toMatchObject({ windowIndex: 1, vncUrl: forkEnsure.vncUrl, width: 1280, height: 800 });
     expect(decodeURIComponent(forkEnsure.vncUrl)).toContain('&token=11');
     const forkGetStatus = await forkHost.host.boxManager.getStatus('bot-forked');
     expect(forkGetStatus.vncUrl).toContain('/vnc/fork/vnc.html');
+    expect(forkGetStatus.vncUrl).toContain('autoconnect=true&resize=scale');
+    expect(forkGetStatus.windows[0]).toMatchObject({ windowIndex: 1, vncUrl: forkGetStatus.vncUrl, width: 1280, height: 800 });
     expect(decodeURIComponent(forkGetStatus.vncUrl)).toContain('&token=11');
+  });
+
+  it('defaults buildVncUrl to autoconnect=true&resize=scale and injects chromeless CSS + JS bridge into proxied vnc.html without modifying static assets or raw=1', async () => {
+    const mockServer = http.createServer((req, res) => {
+      if (req.url?.startsWith('/vnc.html')) {
+        const html = '<!DOCTYPE html><html><head><title>noVNC</title></head><body><div id="noVNC_container"></div></body></html>';
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(html, 'utf8')),
+        });
+        res.end(html);
+        return;
+      }
+      if (req.url?.startsWith('/nohead.html')) {
+        const html = '<html><body>plain-viewer</body></html>';
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+      if (req.url?.startsWith('/app/ui.js')) {
+        const js = 'export const keepUntouched = true;';
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(js, 'utf8')),
+        });
+        res.end(js);
+        return;
+      }
+      if (req.url?.startsWith('/app/styles/base.css')) {
+        const css = 'body { color: #fff; }';
+        res.writeHead(200, {
+          'Content-Type': 'text/css; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(css, 'utf8')),
+        });
+        res.end(css);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((r) => mockServer.listen(0, '127.0.0.1', r));
+    const port = (mockServer.address() as { port: number }).port;
+    cleanups.push(() => new Promise<void>((r) => mockServer.close(() => r())));
+
+    const { host } = await createTestHost({
+      boxExecUrl: 'http://127.0.0.1:13370',
+      boxDesktopVncUrl: `http://127.0.0.1:${port}`,
+    });
+
+    // 1. Default desktop status uses autoconnect=true&resize=scale and windows[0] width/height
+    const desktopStatus = await host.boxManager.getStatus('main');
+    expect(desktopStatus.vncUrl).toContain('/vnc/desktop/vnc.html');
+    expect(desktopStatus.vncUrl).toContain('autoconnect=true&resize=scale');
+    expect(desktopStatus.vncUrl).not.toContain('autoconnect=1');
+    expect(desktopStatus.vncUrl).not.toContain('resize=remote');
+    expect(desktopStatus.windows[0]).toEqual({
+      windowIndex: 1,
+      vncUrl: desktopStatus.vncUrl,
+      width: 1280,
+      height: 800,
+    });
+
+    const ticket = host.boxManager.issueVncTicket('main', 'desktop', '1');
+
+    // 2. Proxied vnc.html injects style + bridge before </head> and updates Content-Length
+    const vncHtmlRes = await fetch(`${host.url}/vnc/desktop/vnc.html?ticket=${ticket}&autoconnect=true&resize=scale&view_only=true`);
+    expect(vncHtmlRes.status).toBe(200);
+    const vncHtmlText = await vncHtmlRes.text();
+    expect(Number(vncHtmlRes.headers.get('content-length'))).toBe(Buffer.byteLength(vncHtmlText, 'utf8'));
+    expect(vncHtmlRes.headers.get('cache-control')).toBe('no-store');
+    expect(vncHtmlText).toContain('<style id="rokbot-vnc-embed-style">');
+    expect(vncHtmlText).toContain('<script id="rokbot-vnc-embed-bridge">');
+    const bridgeIdx = vncHtmlText.indexOf('<script id="rokbot-vnc-embed-bridge">');
+    const headCloseIdx = vncHtmlText.indexOf('</head>');
+    expect(bridgeIdx).toBeGreaterThan(-1);
+    expect(headCloseIdx).toBeGreaterThan(bridgeIdx);
+    expect(vncHtmlText).toContain('window.__rokbotVncExec');
+    expect(vncHtmlText).toContain('RokBotVncBridge');
+    expect(vncHtmlText).toContain('webkit');
+    expect(vncHtmlText).toContain('setViewOnly');
+    expect(vncHtmlText).toContain('setResizeMode');
+    expect(vncHtmlText).toContain('sendClipboard');
+    expect(vncHtmlText).toContain('sendCtrlAltDel');
+    expect(vncHtmlText).toContain('typeText');
+    expect(vncHtmlText).toContain('sendKey');
+    expect(vncHtmlText).toContain('getState');
+
+    // 3. Fallback when upstream HTML lacks </head> prepends cleanly
+    const noHeadRes = await fetch(`${host.url}/vnc/desktop/nohead.html?ticket=${ticket}`);
+    expect(noHeadRes.status).toBe(200);
+    const noHeadText = await noHeadRes.text();
+    expect(Number(noHeadRes.headers.get('content-length'))).toBe(Buffer.byteLength(noHeadText, 'utf8'));
+    expect(noHeadText.startsWith('<style id="rokbot-vnc-embed-style">')).toBe(true);
+    expect(noHeadText).toContain('plain-viewer');
+
+    // 4. ?raw=1 bypasses injection
+    const rawHtmlRes = await fetch(`${host.url}/vnc/desktop/vnc.html?ticket=${ticket}&raw=1`);
+    expect(rawHtmlRes.status).toBe(200);
+    const rawHtmlText = await rawHtmlRes.text();
+    expect(rawHtmlText).not.toContain('rokbot-vnc-embed-style');
+    expect(rawHtmlText).not.toContain('rokbot-vnc-embed-bridge');
+    expect(rawHtmlText).toBe(
+      '<!DOCTYPE html><html><head><title>noVNC</title></head><body><div id="noVNC_container"></div></body></html>',
+    );
+
+    // 5. Static .js / .css assets stay unmodified
+    const jsRes = await fetch(`${host.url}/vnc/desktop/app/ui.js?ticket=${ticket}`);
+    expect(jsRes.status).toBe(200);
+    expect(await jsRes.text()).toBe('export const keepUntouched = true;');
+
+    const cssRes = await fetch(`${host.url}/vnc/desktop/app/styles/base.css?ticket=${ticket}`);
+    expect(cssRes.status).toBe(200);
+    expect(await cssRes.text()).toBe('body { color: #fff; }');
+
+    // 6. Verify injected JS compiles and executes cleanly in a VM sandbox
+    const scriptMatch = /<script id="rokbot-vnc-embed-bridge">([\s\S]*?)<\/script>/.exec(
+      injectVncEmbedBridge('<html><head></head><body></body></html>'),
+    );
+    expect(scriptMatch).toBeTruthy();
+
+    const dispatchedEvents: string[] = [];
+    const postedParent: unknown[] = [];
+    const androidStates: string[] = [];
+    const iosStates: unknown[] = [];
+    const elements = new Map<string, Record<string, unknown>>();
+    const makeEl = (id: string, extra: Record<string, unknown> = {}) => {
+      const el: Record<string, unknown> = {
+        id,
+        value: '',
+        checked: false,
+        width: 0,
+        height: 0,
+        clicked: 0,
+        focused: 0,
+        click() {
+          this.clicked = Number(this.clicked) + 1;
+        },
+        focus() {
+          this.focused = Number(this.focused) + 1;
+        },
+        dispatchEvent(evt: { type: string; key?: string; code?: string; ctrlKey?: boolean }) {
+          dispatchedEvents.push(
+            `${id}:${evt.type}${evt.key !== undefined ? `:${evt.key}:${evt.code ?? ''}:ctrl=${Boolean(evt.ctrlKey)}` : ''}`,
+          );
+          return true;
+        },
+        ...extra,
+      };
+      elements.set(id, el);
+      return el;
+    };
+    const canvasEl = makeEl('canvas', { width: 1280, height: 800 });
+    const voEl = makeEl('noVNC_setting_view_only', { checked: true });
+    const rsEl = makeEl('noVNC_setting_resize', { value: 'scale' });
+    const cbEl = makeEl('noVNC_clipboard_text', { value: '' });
+    const cadEl = makeEl('noVNC_send_ctrl_alt_del_button');
+
+    const classSet = new Set<string>(['noVNC_connected']);
+    const attrs = new Map<string, string>();
+    const msgListeners: ((e: { data: unknown }) => void)[] = [];
+
+    const windowObj: Record<string, unknown> = {
+      location: { search: '?autoconnect=true&resize=scale&view_only=true' },
+      parent: {
+        postMessage: (msg: unknown) => postedParent.push(msg),
+      },
+      RokBotVncBridge: {
+        onState: (json: string) => androidStates.push(json),
+      },
+      webkit: {
+        messageHandlers: {
+          rokbotVnc: {
+            postMessage: (msg: unknown) => iosStates.push(msg),
+          },
+        },
+      },
+      addEventListener: (type: string, fn: (e: { data: unknown }) => void) => {
+        if (type === 'message') msgListeners.push(fn);
+      },
+      dispatchEvent: (evt: { type: string }) => {
+        dispatchedEvents.push(`window:${evt.type}`);
+        return true;
+      },
+    };
+    windowObj.window = windowObj;
+
+    const sandbox = {
+      window: windowObj,
+      document: {
+        readyState: 'complete',
+        documentElement: {
+          classList: {
+            contains: (c: string) => classSet.has(c),
+          },
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+        },
+        body: {},
+        getElementById: (id: string) => elements.get(id) ?? null,
+        querySelector: (sel: string) => (sel.includes('canvas') ? canvasEl : null),
+        addEventListener: () => {},
+      },
+      URLSearchParams,
+      Event: class MockEvent {
+        constructor(public type: string) {}
+      },
+      KeyboardEvent: class MockKeyboardEvent {
+        key: string;
+        code: string;
+        ctrlKey: boolean;
+        altKey: boolean;
+        shiftKey: boolean;
+        metaKey: boolean;
+        constructor(public type: string, init: Record<string, unknown> = {}) {
+          this.key = String(init.key ?? '');
+          this.code = String(init.code ?? '');
+          this.ctrlKey = Boolean(init.ctrlKey);
+          this.altKey = Boolean(init.altKey);
+          this.shiftKey = Boolean(init.shiftKey);
+          this.metaKey = Boolean(init.metaKey);
+        }
+      },
+      MutationObserver: class MockMutationObserver {
+        observe() {}
+      },
+      ResizeObserver: class MockResizeObserver {
+        observe() {}
+      },
+      setTimeout,
+      requestAnimationFrame: undefined,
+    };
+
+    vm.runInNewContext(scriptMatch![1]!, sandbox);
+    const exec = (windowObj.__rokbotVncExec as (cmd: Record<string, unknown>) => Record<string, unknown>);
+    expect(typeof exec).toBe('function');
+    expect(attrs.get('data-rokbot-fit')).toBe('scale');
+    expect(exec({ rokbotVncCmd: 'getState' })).toEqual({
+      rokbotVnc: 1,
+      phase: 'connected',
+      connected: true,
+      width: 1280,
+      height: 800,
+      viewOnly: true,
+      resizeMode: 'scale',
+    });
+
+    exec({ rokbotVncCmd: 'setViewOnly', value: false });
+    expect(voEl.checked).toBe(false);
+    expect(canvasEl.focused).toBeGreaterThan(0);
+
+    exec({ rokbotVncCmd: 'setResizeMode', mode: 'off' });
+    expect(attrs.get('data-rokbot-fit')).toBe('off');
+    expect(rsEl.value).toBe('off');
+
+    exec({ rokbotVncCmd: 'sendClipboard', text: 'hello linux' });
+    expect(cbEl.value).toBe('hello linux');
+    expect(dispatchedEvents).toContain('noVNC_clipboard_text:change');
+
+    exec({ rokbotVncCmd: 'sendCtrlAltDel' });
+    expect(cadEl.clicked).toBe(1);
+
+    exec({ rokbotVncCmd: 'typeText', text: 'hi\n' });
+    expect(dispatchedEvents).toContain('canvas:keydown:h::ctrl=false');
+    expect(dispatchedEvents).toContain('canvas:keydown:i::ctrl=false');
+    expect(dispatchedEvents).toContain('canvas:keydown:Enter:Enter:ctrl=false');
+
+    exec({ rokbotVncCmd: 'sendKey', key: 'c', ctrl: true });
+    expect(dispatchedEvents).toContain('canvas:keydown:Control:ControlLeft:ctrl=true');
+    expect(dispatchedEvents).toContain('canvas:keydown:c:KeyC:ctrl=true');
+    expect(dispatchedEvents).toContain('canvas:keyup:c:KeyC:ctrl=true');
+    expect(dispatchedEvents).toContain('canvas:keyup:Control:ControlLeft:ctrl=true');
+
+    // postMessage command listener
+    msgListeners[0]!({ data: { rokbotVncCmd: 'setResizeMode', mode: 'scale' } });
+    expect(attrs.get('data-rokbot-fit')).toBe('scale');
+    expect(postedParent.length).toBeGreaterThan(0);
+    expect(androidStates.length).toBeGreaterThan(0);
+    expect(iosStates.length).toBeGreaterThan(0);
   });
 });

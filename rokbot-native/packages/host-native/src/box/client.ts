@@ -50,7 +50,7 @@ export interface ForeverBoxStatus {
   agentId: string;
   state: 'running' | 'starting' | 'stopped' | 'error';
   vncUrl: string;
-  windows: { windowIndex: number; vncUrl: string }[];
+  windows: { windowIndex: number; vncUrl: string; width?: number; height?: number }[];
   imageUpdateAvailable: boolean;
   hostVersion: string;
   hostUpdateAvailable: boolean;
@@ -381,7 +381,7 @@ export class BoxManager {
       slot === 'fork' && vncToken
         ? `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}&token=${encodeURIComponent(vncToken)}`
         : `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}`;
-    return `/vnc/${slot}/vnc.html?path=${encodeURIComponent(wsPath)}&autoconnect=1&resize=remote`;
+    return `/vnc/${slot}/vnc.html?path=${encodeURIComponent(wsPath)}&autoconnect=true&resize=scale`;
   }
 
   async getStatus(agentId: string): Promise<ForeverBoxStatus> {
@@ -408,7 +408,7 @@ export class BoxManager {
       agentId,
       state,
       vncUrl,
-      windows: [{ windowIndex: 1, vncUrl }],
+      windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
       hostVersion: this.opts.hostVersion,
       hostUpdateAvailable: false,
@@ -534,7 +534,7 @@ export class BoxManager {
       agentId,
       state,
       vncUrl,
-      windows: [{ windowIndex: 1, vncUrl }],
+      windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
       hostVersion: this.opts.hostVersion,
       hostUpdateAvailable: false,

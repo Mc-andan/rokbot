@@ -11,6 +11,11 @@
         <command>/usr/local/bin/chromium-box</command>
       </action>
     </item>
+    <item label="Files">
+      <action name="Execute">
+        <command>pcmanfm</command>
+      </action>
+    </item>
     <separator />
     <item label="Reconfigure Openbox">
       <action name="Reconfigure" />

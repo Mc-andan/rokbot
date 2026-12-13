@@ -32,7 +32,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 
 RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
-      sed -i "s|http://deb.debian.org/debian-security|${DEBIAN_MIRROR}/debian-security|g; s|http://deb.debian.org/debian|${DEBIAN_MIRROR}/debian|g" /etc/apt/sources.list.d/debian.sources; \
+      MIRROR_URL="${DEBIAN_MIRROR}"; \
+      case "${MIRROR_URL}" in http://*|https://*) ;; *) MIRROR_URL="http://${MIRROR_URL}" ;; esac; \
+      sed -i "s|http://deb.debian.org/debian-security|${MIRROR_URL}/debian-security|g; s|http://deb.debian.org/debian|${MIRROR_URL}/debian|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -52,6 +54,11 @@ RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
       x11-utils \
       x11-xserver-utils \
       xterm \
+      tint2 \
+      feh \
+      pcmanfm \
+      adwaita-icon-theme \
+      hicolor-icon-theme \
       chromium \
       nodejs \
       npm \
@@ -77,7 +84,12 @@ COPY docker/chromium-box /usr/local/bin/chromium-box
 COPY docker/start-openbox.sh /usr/local/bin/start-openbox.sh
 COPY docker/openbox/autostart /etc/xdg/openbox/autostart
 COPY docker/openbox/menu.xml /etc/xdg/openbox/menu.xml
-RUN chmod +x /usr/local/bin/boxd /usr/local/bin/boxd-entrypoint.sh /usr/local/bin/chromium-box /usr/local/bin/start-openbox.sh /etc/xdg/openbox/autostart
+COPY docker/tint2/tint2rc /etc/xdg/tint2/tint2rc
+COPY docker/applications/*.desktop /usr/share/applications/
+COPY docker/make-wallpaper.py /usr/local/share/rokbot/make-wallpaper.py
+RUN chmod +x /usr/local/bin/boxd /usr/local/bin/boxd-entrypoint.sh /usr/local/bin/chromium-box /usr/local/bin/start-openbox.sh /etc/xdg/openbox/autostart /usr/local/share/rokbot/make-wallpaper.py \
+    && python3 /usr/local/share/rokbot/make-wallpaper.py /usr/share/rokbot/wallpaper.png \
+    && chmod 0644 /etc/xdg/tint2/tint2rc /usr/share/applications/rokbot-*.desktop /usr/share/rokbot/wallpaper.png
 
 EXPOSE 1337 1339 6080 6081 14001 14002 14003 14004 14005 14006 14007 14008
 

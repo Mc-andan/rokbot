@@ -12,4 +12,6 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
+feh --no-fehbg --bg-scale /usr/share/rokbot/wallpaper.png || xsetroot -solid "#1e293b"
+
 exec /usr/bin/openbox-session

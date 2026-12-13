@@ -1,2 +1,8 @@
-# Set a clean slate background so blank desktops are not solid black.
-xsetroot -solid "#1e293b" &
+# Set studio gradient wallpaper before starting the dock so root pixmap is ready.
+feh --no-fehbg --bg-scale /usr/share/rokbot/wallpaper.png || xsetroot -solid "#1e293b"
+
+# Ensure no stale tint2 instance remains if openbox-session restarts.
+pkill -u "$(id -u)" -x tint2 >/dev/null 2>&1 || true
+
+# Launch minimal centered floating bottom dock.
+tint2 -c /etc/xdg/tint2/tint2rc >/tmp/tint2.log 2>&1 &

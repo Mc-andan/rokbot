@@ -45,7 +45,6 @@ private struct ChatContentView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.botTint) private var botTint
 
-    @State private var showAttachSheet = false
     @State private var showPhotosPicker = false
     @State private var showCameraPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -527,11 +526,6 @@ private struct ChatContentView: View {
             localGhostTask?.cancel()
             endVoiceCall()
             vm.onDisappear()
-        }
-        .sheet(isPresented: $showAttachSheet) {
-            attachSheet(palette: p)
-                .presentationDetents([.height(260)])
-                .presentationCornerRadius(RokBotRadius.sheet)
         }
         .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
         .onChange(of: selectedPhotoItems) { _, items in
@@ -1722,9 +1716,31 @@ private struct ChatContentView: View {
 
             HStack(alignment: .bottom, spacing: 8) {
                 if editingEntry == nil {
-                    Button {
-                        RokBotHaptics.lightClick()
-                        showAttachSheet = true
+                    Menu {
+                        Button {
+                            RokBotHaptics.lightClick()
+                            showPhotosPicker = true
+                        } label: {
+                            Label(L10n.t("照片或视频", "Photo or video"), systemImage: "photo.on.rectangle")
+                        }
+
+                        Button {
+                            RokBotHaptics.lightClick()
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                showCameraPicker = true
+                            } else {
+                                session.showToast(L10n.t("当前设备不支持相机", "Camera unavailable on this device"))
+                            }
+                        } label: {
+                            Label(L10n.t("拍照", "Take photo"), systemImage: "camera")
+                        }
+
+                        Button {
+                            RokBotHaptics.lightClick()
+                            showFileImporter = true
+                        } label: {
+                            Label(L10n.t("选择文件", "Choose file"), systemImage: "doc")
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 18, weight: .medium))
@@ -1733,7 +1749,7 @@ private struct ChatContentView: View {
                             .background(p.bgSurface2)
                             .clipShape(Circle())
                     }
-                    .accessibilityLabel(L10n.t("添加附件或通话", "Attach or voice call"))
+                    .accessibilityLabel(L10n.t("添加附件", "Add attachment"))
                 }
 
                 // TextField with inline gray ghost completion suffix overlay
@@ -1963,63 +1979,6 @@ private struct ChatContentView: View {
                 .clipShape(Circle())
         }
         .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
-    }
-
-    private func attachSheet(palette p: RokBotPalette) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.t("更多操作", "More"))
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(p.textPrimary)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
-                attachTile(icon: "photo", label: L10n.t("照片", "Photos"), palette: p) {
-                    showAttachSheet = false
-                    showPhotosPicker = true
-                }
-                attachTile(icon: "camera.fill", label: L10n.t("拍照", "Camera"), palette: p) {
-                    showAttachSheet = false
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        showCameraPicker = true
-                    } else {
-                        session.showToast(L10n.t("当前设备不支持相机", "Camera unavailable on this device"))
-                    }
-                }
-                attachTile(icon: "doc", label: L10n.t("文件", "Files"), palette: p) {
-                    showAttachSheet = false
-                    showFileImporter = true
-                }
-                attachTile(icon: "phone.fill", label: L10n.t("语音通话", "Voice call"), palette: p) {
-                    showAttachSheet = false
-                    showVoiceCall = true
-                }
-                if agent?.isGroup != true {
-                    attachTile(icon: "desktopcomputer", label: L10n.t("电脑", "Computer"), palette: p) {
-                        showAttachSheet = false
-                        Task { await openComputerVNC() }
-                    }
-                }
-            }
-            Spacer()
-        }
-        .padding(20)
-        .background(p.bgPaper.ignoresSafeArea())
-    }
-
-    private func attachTile(icon: String, label: String, palette p: RokBotPalette, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 22))
-                    .foregroundStyle(p.textPrimary)
-                    .frame(width: 56, height: 56)
-                    .background(p.bgCard)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
-                Text(label)
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.textSecondary)
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     private func shouldShowTimestamp(entry: TranscriptEntry, previous: TranscriptEntry?) -> Bool {
@@ -3603,6 +3562,38 @@ private struct AttachmentBubbleList: View {
     }
 }
 
+@MainActor
+private final class VideoThumbnailCache {
+    static let shared = VideoThumbnailCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func setImage(_ image: UIImage, for key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+}
+
+private func generateVideoPosterThumbnail(url: URL, headers: [String: String]) async -> UIImage? {
+    let options: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+    let asset = AVURLAsset(url: url, options: options)
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 640, height: 640)
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = CMTime(seconds: 1.5, preferredTimescale: 600)
+
+    for time in [CMTime(seconds: 0.1, preferredTimescale: 600), CMTime.zero] {
+        if Task.isCancelled { return nil }
+        if let result = try? await generator.image(at: time) {
+            return UIImage(cgImage: result.image)
+        }
+    }
+    return nil
+}
+
 private struct VideoAttachmentBubbleView: View {
     let att: AttachmentRef
     let agentId: String
@@ -3611,7 +3602,12 @@ private struct VideoAttachmentBubbleView: View {
     let palette: RokBotPalette
 
     @State private var player: AVPlayer?
+    @State private var thumbnail: UIImage?
     @State private var showFullscreen = false
+
+    private var cacheKey: String {
+        "\(agentId)|\(att.path ?? att.id)|\(att.name)"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3642,16 +3638,48 @@ private struct VideoAttachmentBubbleView: View {
                     }
                 } label: {
                     ZStack {
-                        Color.black.opacity(0.88)
-                        VStack(spacing: 8) {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 42))
-                                .foregroundStyle(.white)
-                            Text(att.name)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .lineLimit(1)
-                                .padding(.horizontal, 12)
+                        palette.bgSurface2
+                        if let thumbnail {
+                            Image(uiImage: thumbnail)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 256, height: 156)
+                                .clipped()
+                        } else {
+                            Color.black.opacity(0.72)
+                        }
+
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 52, height: 52)
+                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                            .overlay(
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 1.5)
+                            )
+                            .shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
+
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Text(att.name)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .lineLimit(1)
+                                    .shadow(color: Color.black.opacity(0.55), radius: 3, y: 1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                LinearGradient(
+                                    colors: [Color.clear, Color.black.opacity(0.65)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                         }
                     }
                     .frame(width: 256, height: 156)
@@ -3661,6 +3689,19 @@ private struct VideoAttachmentBubbleView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
+        .task(id: cacheKey) {
+            if let cached = VideoThumbnailCache.shared.image(for: cacheKey) {
+                thumbnail = cached
+                return
+            }
+            guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
+                return
+            }
+            if let generated = await generateVideoPosterThumbnail(url: spec.url, headers: spec.headers) {
+                VideoThumbnailCache.shared.setImage(generated, for: cacheKey)
+                thumbnail = generated
+            }
+        }
         .onDisappear { player?.pause() }
         .fullScreenCover(isPresented: $showFullscreen) {
             if let player {
@@ -3698,16 +3739,14 @@ private struct AudioWaveformBubbleView: View {
     @State private var speed: Float = 1.0
     @State private var timeObserver: Any?
 
-    private let bars: [CGFloat] = [
-        0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38,
-        0.79, 0.95, 0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46,
-    ]
+    private func waveformAmplitude(index: Int, total: Int) -> CGFloat {
+        let seed = att.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let phase = Double(index) * 0.62 + Double(abs(seed % 97)) * 0.13
+        let harmonic = (sin(phase) * 0.5 + 0.5) * 0.55 + (cos(phase * 1.7 + 0.8) * 0.5 + 0.5) * 0.45
+        return CGFloat(min(1.0, max(0.0, harmonic)))
+    }
 
     var body: some View {
-        let fg = isUser ? palette.userBubbleText : palette.textPrimary
-        let sub = isUser ? palette.userBubbleText.opacity(0.75) : palette.textSecondary
-        let activeBar = isUser ? palette.userBubbleText : palette.blueAccent
-        let idleBar = isUser ? palette.userBubbleText.opacity(0.35) : palette.textMuted.opacity(0.35)
         let progress = duration > 0 ? min(1.0, currentTime / duration) : 0.0
 
         HStack(spacing: 10) {
@@ -3716,32 +3755,39 @@ private struct AudioWaveformBubbleView: View {
             } label: {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(isUser ? palette.userBubble : .white)
+                    .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(isUser ? palette.userBubbleText : palette.blueAccent)
+                    .background(palette.blueAccent)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 2.5) {
-                    ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
-                        let lit = Double(idx) / Double(bars.count) <= progress
-                        Capsule()
-                            .fill(lit ? activeBar : idleBar)
-                            .frame(width: 3, height: 6 + amp * 16)
-                            .onTapGesture {
-                                seek(fraction: (Double(idx) + 0.5) / Double(bars.count))
-                            }
+                GeometryReader { geo in
+                    let barCount = max(14, Int((geo.size.width + 2) / 4))
+                    HStack(spacing: 2) {
+                        ForEach(0..<barCount, id: \.self) { idx in
+                            let amp = waveformAmplitude(index: idx, total: barCount)
+                            let lit = Double(idx) / Double(barCount) <= progress
+                            Capsule()
+                                .fill(lit ? palette.blueAccent : palette.textMuted.opacity(0.35))
+                                .frame(width: 2, height: 3 + amp * 17)
+                                .contentShape(Rectangle().size(width: 4, height: 20))
+                                .onTapGesture {
+                                    seek(fraction: (Double(idx) + 0.5) / Double(barCount))
+                                }
+                        }
                     }
+                    .frame(width: geo.size.width, height: 20, alignment: .leading)
                 }
-                .frame(height: 24)
+                .frame(height: 20)
 
                 Text(duration > 0 ? "\(formatClock(currentTime)) / \(formatClock(duration))" : att.name)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(sub)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
+            .frame(minWidth: 112, maxWidth: .infinity, alignment: .leading)
 
             Button {
                 let next: Float = speed == 1.0 ? 1.5 : (speed == 1.5 ? 2.0 : 1.0)
@@ -3752,19 +3798,19 @@ private struct AudioWaveformBubbleView: View {
             } label: {
                 Text(speed == 1.5 ? "1.5x" : "\(Int(speed))x")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(fg)
+                    .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background((isUser ? Color.white : palette.bgSurface2).opacity(0.2))
+                    .background(palette.bgSurface2)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(isUser ? palette.userBubble : palette.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: isUser ? 0 : 1))
+        .padding(9)
+        .frame(maxWidth: 276)
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(palette.border, lineWidth: 1))
         .onDisappear { cleanupPlayer() }
     }
 
@@ -3834,38 +3880,59 @@ private struct ClickableFileAttachmentBubbleView: View {
     @State private var loading = false
     @State private var previewURL: URL?
 
+    private var fileSubtitle: String {
+        let ext = (att.name as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        var parts: [String] = []
+        if !ext.isEmpty {
+            parts.append(ext)
+        }
+        if let sz = att.sizeBytes, sz > 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         Button {
             Task { await openPreview() }
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.fill")
-                    .foregroundStyle(isUser ? palette.userBubbleText : palette.blueAccent)
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.blueAccent.opacity(0.12))
+                    .frame(width: 34, height: 34)
+                    .overlay(
+                        Image(systemName: "doc.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.blueAccent)
+                    )
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(att.name)
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(isUser ? palette.userBubbleText : palette.textPrimary)
+                        .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    if let sz = att.sizeBytes, sz > 0 {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file))
-                            .font(.system(size: 11))
-                            .foregroundStyle(isUser ? palette.userBubbleText.opacity(0.75) : palette.textSecondary)
+                    if !fileSubtitle.isEmpty {
+                        Text(fileSubtitle)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
                     }
                 }
+
                 if loading {
                     ProgressView()
                         .scaleEffect(0.75)
                 } else {
                     Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isUser ? palette.userBubbleText.opacity(0.8) : palette.textSecondary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.textSecondary)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(isUser ? palette.userBubble : palette.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: isUser ? 0 : 1))
+            .padding(9)
+            .frame(maxWidth: 276, alignment: .leading)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {

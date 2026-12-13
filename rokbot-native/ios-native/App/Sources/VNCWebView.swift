@@ -694,16 +694,19 @@ struct VNCWebViewSheet: View {
         stickyMeta = false
     }
 
-    private func quickKeyChip(_ label: String, action: @escaping () -> Void) -> some View {
+    private func quickKeyChip(_ label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(WorkstationColors.textPrimary)
-                .padding(.horizontal, 11)
+                .foregroundStyle(active ? .white : WorkstationColors.textPrimary)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(WorkstationColors.bgSurface)
+                .background(active ? WorkstationColors.accentBlue : WorkstationColors.bgSurface)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WorkstationColors.border, lineWidth: 1))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(active ? WorkstationColors.accentBlueLight : WorkstationColors.border, lineWidth: 1)
+                )
         }
         .buttonStyle(.plain)
     }
@@ -737,9 +740,31 @@ struct VNCWebViewSheet: View {
                         }
                     }
 
+                    quickKeyChip(
+                        "Fit",
+                        active: controller.resizeMode == "scale" && controller.zoomScale <= 1.01
+                    ) {
+                        controller.setResizeMode("scale")
+                        controller.resetZoom()
+                    }
                     quickKeyChip("−") { controller.zoomOut() }
-                    quickKeyChip("Fit") { controller.resetZoom() }
+                    quickKeyChip(
+                        "\(Int((controller.zoomScale * 100.0).rounded()))%",
+                        active: controller.zoomScale > 1.01 && abs(controller.zoomScale - 2.0) >= 0.05
+                    ) {
+                        controller.resetZoom()
+                    }
                     quickKeyChip("+") { controller.zoomIn() }
+                    quickKeyChip(
+                        "200%",
+                        active: abs(controller.zoomScale - 2.0) < 0.05
+                    ) {
+                        if abs(controller.zoomScale - 2.0) < 0.05 {
+                            controller.resetZoom()
+                        } else {
+                            controller.setZoom(2.0)
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
             }
@@ -975,6 +1000,25 @@ struct VNCWebRepresentable: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
         config.userContentController.add(proxy, name: "rokbotVnc")
+        // Suppress benign ResizeObserver loop notifications before noVNC registers global error handlers.
+        let resizeGuardScript = WKUserScript(
+            source: """
+            (function() {
+              if (window.__rokbotResizeGuard) return;
+              window.__rokbotResizeGuard = true;
+              window.addEventListener('error', function(e) {
+                var msg = e && e.message ? String(e.message) : '';
+                if (msg.indexOf('ResizeObserver loop') !== -1) {
+                  e.stopImmediatePropagation();
+                  e.preventDefault();
+                }
+              }, true);
+            })();
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(resizeGuardScript)
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
@@ -987,6 +1031,7 @@ struct VNCWebRepresentable: UIViewRepresentable {
         web.scrollView.minimumZoomScale = 1.0
         web.scrollView.maximumZoomScale = 1.0
         web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
 
         controller.webView = web
         context.coordinator.loadedURL = url
@@ -1009,6 +1054,7 @@ struct VNCWebRepresentable: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "rokbotVnc")
         uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
         coordinator.controller?.webView = nil
     }
 
@@ -1021,7 +1067,7 @@ struct VNCWebRepresentable: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         weak var controller: VNCWebController?
         var loadedURL: URL?
         var lastReloadNonce: Int = 0
@@ -1052,7 +1098,7 @@ struct VNCWebRepresentable: UIViewRepresentable {
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationResponse: WKNavigationResponse,
-            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+            decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
         ) {
             if navigationResponse.isForMainFrame,
                let http = navigationResponse.response as? HTTPURLResponse,
@@ -1078,6 +1124,16 @@ struct VNCWebRepresentable: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             controller?.isLoading = false
             controller?.loadError = L10n.t("桌面渲染进程已中断，请点击重新加载", "Desktop renderer stopped — tap Reload")
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor () -> Void
+        ) {
+            // Never surface ResizeObserver or stray web alert panels as blocking native dialogs.
+            completionHandler()
         }
 
         private func handleError(_ error: Error) {

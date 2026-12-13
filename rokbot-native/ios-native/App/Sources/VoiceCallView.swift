@@ -226,10 +226,13 @@ struct VoiceCallView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
 
+        let isCollapsedPill = !showInlineOptions && !showTranscriptDrawer && callPhase != .failed
+        let pillRadius: CGFloat = isCollapsedPill ? 32 : 26
+
         VStack(spacing: 8) {
             VStack(spacing: 0) {
                 // Row 1: [ Avatar | Dotted Waveform + Status | ⚙️ | 💬 | 🎤 | 📞 ]
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     VoiceCallAvatarPulse(
                         agent: agent,
                         agentId: agentId,
@@ -257,7 +260,7 @@ struct VoiceCallView: View {
 
                     HStack(spacing: 6) {
                         dockIconButton(
-                            icon: "gearshape.fill",
+                            icon: "gearshape",
                             label: L10n.t("通话设置", "Call settings"),
                             active: showInlineOptions,
                             palette: p
@@ -272,7 +275,7 @@ struct VoiceCallView: View {
                         }
 
                         dockIconButton(
-                            icon: "bubble.left.and.text.bubble.right.fill",
+                            icon: "ellipsis.bubble",
                             label: L10n.t("实时转录", "Transcript"),
                             active: showTranscriptDrawer,
                             palette: p
@@ -284,7 +287,7 @@ struct VoiceCallView: View {
                         }
 
                         dockIconButton(
-                            icon: engine.isMuted ? "mic.slash.fill" : "mic.fill",
+                            icon: engine.isMuted ? "mic.slash.fill" : "mic",
                             label: engine.isMuted ? L10n.t("取消静音", "Unmute") : L10n.t("静音", "Mute"),
                             active: engine.isMuted,
                             dangerActive: true,
@@ -298,9 +301,9 @@ struct VoiceCallView: View {
                             triggerHangup()
                         } label: {
                             Image(systemName: "phone.down.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 33, height: 33)
+                                .frame(width: 35, height: 35)
                                 .background(p.danger)
                                 .clipShape(Circle())
                         }
@@ -309,8 +312,8 @@ struct VoiceCallView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.top, 9)
+                .padding(.bottom, 3)
 
                 if callPhase == .failed {
                     HStack {
@@ -353,7 +356,11 @@ struct VoiceCallView: View {
 
                 // 06b Call Settings Drawer
                 if showInlineOptions {
-                    inlineOptionsSection(palette: p)
+                    ScrollView(showsIndicators: false) {
+                        inlineOptionsSection(palette: p)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 320)
                 }
 
                 // Bottom Grabber Handle -> unfolds smoothly into full-screen VoiceCallPage
@@ -362,10 +369,11 @@ struct VoiceCallView: View {
                     isExpandedPage = true
                 } label: {
                     Capsule()
-                        .fill(p.textMuted.opacity(0.35))
-                        .frame(width: 34, height: 4)
+                        .fill(p.textMuted.opacity(0.32))
+                        .frame(width: 34, height: 3.5)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .padding(.top, 2)
+                        .padding(.bottom, 5)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -381,13 +389,14 @@ struct VoiceCallView: View {
                 .accessibilityLabel(L10n.t("展开通话界面", "Expand voice call"))
             }
             .background(.ultraThinMaterial)
-            .background(p.bgCard.opacity(0.84))
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(p.bgCard.opacity(scheme == .dark ? 0.86 : 0.92))
+            .clipShape(RoundedRectangle(cornerRadius: pillRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(botTint.enabled ? accentColor.opacity(0.32) : p.border.opacity(0.8), lineWidth: RokBotSize.border)
+                RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
+                    .stroke(botTint.enabled ? accentColor.opacity(0.32) : p.border.opacity(0.78), lineWidth: RokBotSize.border)
             )
-            .shadow(color: p.shadowAmbient.opacity(1.5), radius: 12, y: 5)
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.11), radius: 14, y: 5)
+            .animation(.spring(response: 0.3, dampingFraction: 0.84), value: isCollapsedPill)
         }
         .padding(.horizontal, 12)
         .padding(.top, 2)
@@ -501,15 +510,18 @@ struct VoiceCallView: View {
         palette p: RokBotPalette,
         action: @escaping () -> Void
     ) -> some View {
-        let bg: Color = active ? (dangerActive ? p.danger.opacity(0.16) : activeButtonBg) : p.bgSurface2
+        let bg: Color = active ? (dangerActive ? p.danger.opacity(0.16) : activeButtonBg) : p.bgSurface2.opacity(0.9)
         let ink: Color = active ? (dangerActive ? p.danger : activeButtonInk) : p.textPrimary
         return Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(ink)
-                .frame(width: 33, height: 33)
+                .frame(width: 35, height: 35)
                 .background(bg)
                 .clipShape(Circle())
+                .overlay(
+                    Circle().stroke(active ? Color.clear : p.border.opacity(0.55), lineWidth: 0.8)
+                )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -623,36 +635,34 @@ struct VoiceCallView: View {
                 .buttonStyle(.plain)
             }
 
-            // Language selector
+            // Language selector (wrapping flow grid — zero horizontal clipping)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.t("语言", "Language"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(p.textSecondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(iosVoiceLanguages) { langItem in
-                            let selected = selectedLanguage == langItem.id
-                            Button {
-                                RokBotHaptics.tick()
-                                selectedLanguage = langItem.id
-                                UserDefaults.standard.set(langItem.id, forKey: "rokbot.voiceLang.\(agentId)")
-                            } label: {
-                                Text(L10n.t(langItem.zh, langItem.en))
-                                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                                    .foregroundStyle(selected ? accentColor : p.textPrimary)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .background(selected ? accentColor.opacity(0.12) : p.bgCard)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
-                            }
-                            .buttonStyle(.plain)
+                VoiceChipFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(iosVoiceLanguages) { langItem in
+                        let selected = selectedLanguage == langItem.id
+                        Button {
+                            RokBotHaptics.tick()
+                            selectedLanguage = langItem.id
+                            UserDefaults.standard.set(langItem.id, forKey: "rokbot.voiceLang.\(agentId)")
+                        } label: {
+                            Text(L10n.t(langItem.zh, langItem.en))
+                                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? accentColor : p.textPrimary)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(selected ? accentColor.opacity(0.12) : p.bgCard)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
 
-            // Voice selector
+            // Voice selector (wrapping flow grid)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(L10n.t("音色", "Voice"))
@@ -662,12 +672,10 @@ struct VoiceCallView: View {
                         ProgressView().scaleEffect(0.65)
                     }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        voicePill(id: "", name: L10n.t("自动（按 Bot 匹配）", "Auto (match Bot)"), palette: p)
-                        ForEach(mergedVoices, id: \.id) { voice in
-                            voicePill(id: voice.id, name: voice.name, palette: p)
-                        }
+                VoiceChipFlowLayout(spacing: 6, rowSpacing: 6) {
+                    voicePill(id: "", name: L10n.t("自动（按 Bot 匹配）", "Auto (match Bot)"), palette: p)
+                    ForEach(mergedVoices, id: \.id) { voice in
+                        voicePill(id: voice.id, name: voice.name, palette: p)
                     }
                 }
             }
@@ -677,26 +685,24 @@ struct VoiceCallView: View {
                 Text(L10n.t("语速", "Speed"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(p.textSecondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(iosVoiceSpeedPresets, id: \.self) { preset in
-                            let selected = abs(selectedSpeed - preset) < 0.04
-                            Button {
-                                RokBotHaptics.tick()
-                                selectedSpeed = preset
-                                persistVoicePreference()
-                            } label: {
-                                Text(formatSpeedLabel(preset))
-                                    .font(.system(size: 12, weight: selected ? .semibold : .regular, design: .monospaced))
-                                    .foregroundStyle(selected ? accentColor : p.textPrimary)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .background(selected ? accentColor.opacity(0.12) : p.bgCard)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
-                            }
-                            .buttonStyle(.plain)
+                VoiceChipFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(iosVoiceSpeedPresets, id: \.self) { preset in
+                        let selected = abs(selectedSpeed - preset) < 0.04
+                        Button {
+                            RokBotHaptics.tick()
+                            selectedSpeed = preset
+                            persistVoicePreference()
+                        } label: {
+                            Text(formatSpeedLabel(preset))
+                                .font(.system(size: 12, weight: selected ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(selected ? accentColor : p.textPrimary)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(selected ? accentColor.opacity(0.12) : p.bgCard)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1055,6 +1061,52 @@ struct VoiceCallView: View {
             case .callerSpeaking: return p.success
             default: return p.textSecondary
             }
+        }
+    }
+}
+
+private struct VoiceChipFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rawWidth = proposal.width ?? 320
+        let maxWidth = rawWidth.isFinite ? rawWidth : 320
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            x += size.width
+            usedWidth = max(usedWidth, x)
+            x += spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + rowSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

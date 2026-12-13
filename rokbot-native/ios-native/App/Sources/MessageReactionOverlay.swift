@@ -233,10 +233,10 @@ struct MessageActionOverlay: View {
 
         // Group 0: Reply / Mark as unread / Branch thread
         if actions.canReply {
-            all.append(.init(id: "reply", icon: "arrowshape.turn.up.left.fill", title: L10n.t("引用回复", "Reply"), group: 0, run: actions.onReply))
+            all.append(.init(id: "reply", icon: "arrowshape.turn.up.left", title: L10n.t("引用回复", "Reply"), group: 0, run: actions.onReply))
         }
         if actions.canMarkUnread {
-            all.append(.init(id: "mark_unread", icon: "bubble.left.and.exclamationmark.bubble.right.fill", title: L10n.t("标为未读", "Mark as unread"), group: 0, run: actions.onMarkUnread))
+            all.append(.init(id: "mark_unread", icon: "bubble.left.and.exclamationmark.bubble.right", title: L10n.t("标为未读", "Mark as unread"), group: 0, run: actions.onMarkUnread))
         }
         if actions.canBranchThread {
             all.append(.init(id: "branch", icon: "arrow.triangle.branch", title: L10n.t("从此处分支对话", "Branch thread"), group: 0, run: actions.onBranchThread))
@@ -250,7 +250,7 @@ struct MessageActionOverlay: View {
             all.append(.init(id: "select_text", icon: "textformat", title: L10n.t("选择文本", "Select text"), group: 1, run: actions.onSelectText))
         }
         if actions.canReadAloud {
-            all.append(.init(id: "tts", icon: "speaker.wave.2.fill", title: L10n.t("朗读", "Read aloud"), group: 1, run: actions.onReadAloud))
+            all.append(.init(id: "tts", icon: "speaker.wave.2", title: L10n.t("朗读", "Read aloud"), group: 1, run: actions.onReadAloud))
         }
 
         // Group 2: Edit / Regenerate / Resend / Cancel send / Multi-select
@@ -267,7 +267,7 @@ struct MessageActionOverlay: View {
             all.append(.init(id: "cancel_send", icon: "xmark.circle", title: L10n.t("取消发送", "Cancel send"), group: 2, run: actions.onCancelSend))
         }
         if actions.canSelect {
-            all.append(.init(id: "select", icon: "checkmark.circle", title: L10n.t("多选", "Select"), group: 2, run: actions.onSelect))
+            all.append(.init(id: "select", icon: "checklist", title: L10n.t("多选", "Select"), group: 2, run: actions.onSelect))
         }
 
         // Group 3: Destructive single Delete
@@ -348,13 +348,13 @@ struct MessageActionOverlay: View {
         let activeBg = botTint.enabled ? botTint.pale : p.blueAccent.opacity(0.18)
         let activeStroke = botTint.enabled ? botTint.strong.opacity(0.7) : p.blueAccent.opacity(0.7)
 
-        return HStack(spacing: 3) {
+        return HStack(spacing: 4) {
             ForEach(Array(quickLiftReactions.enumerated()), id: \.element) { idx, emoji in
                 let active = mine.contains(emoji)
                 Button { react(emoji) } label: {
                     Text(emoji)
-                        .font(.system(size: 25))
-                        .frame(width: 40, height: 40)
+                        .font(.system(size: 24))
+                        .frame(width: 38, height: 38)
                         .background(Circle().fill(active ? activeBg : Color.clear))
                         .overlay(Circle().stroke(active ? activeStroke : Color.clear, lineWidth: 1.5))
                 }
@@ -391,9 +391,10 @@ struct MessageActionOverlay: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.62).delay(0.03 + 6 * 0.024), value: appeared)
             .accessibilityLabel(L10n.t("更多表情", "More reactions"))
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(p.bgCard.opacity(scheme == .dark ? 0.94 : 0.98), in: Capsule(style: .continuous))
+        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+        .background(p.bgCard.opacity(scheme == .dark ? 0.90 : 0.96), in: Capsule(style: .continuous))
         .overlay(Capsule(style: .continuous).stroke(p.border.opacity(0.75), lineWidth: 0.8))
         .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 16, y: 6)
         .scaleEffect(appeared ? 1 : 0.72, anchor: isUser ? .bottomTrailing : .bottomLeading)
@@ -409,18 +410,27 @@ struct MessageActionOverlay: View {
             if let att = entry.attachments.first { return "📎 \(att.name)" }
             return L10n.t("[消息]", "[Message]")
         }()
+        let isAttachmentOnly = text.isEmpty && !entry.attachments.isEmpty
         let userBg = botTint.enabled ? botTint.strong : p.userBubble
         let userInk = botTint.enabled ? botTint.onSolid : p.userBubbleText
 
         ScrollView(showsIndicators: false) {
             Group {
-                if isUser {
+                if isUser && !isAttachmentOnly {
                     Text(preview)
                         .font(.system(size: 16))
                         .foregroundStyle(userInk)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(userBg)
+                } else if isAttachmentOnly {
+                    Text(preview)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(p.bgCard)
+                        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous).stroke(p.border, lineWidth: 1))
                 } else {
                     MarkdownRenderer(
                         text: preview,
@@ -484,11 +494,12 @@ struct MessageActionOverlay: View {
             }
         }
         .padding(.vertical, 6)
-        .frame(width: 248)
-        .background(p.bgCard.opacity(scheme == .dark ? 0.94 : 0.98), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(width: 244)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(p.bgCard.opacity(scheme == .dark ? 0.90 : 0.96), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(p.border.opacity(0.75), lineWidth: 0.8)
         )
         .shadow(color: Color.black.opacity(scheme == .dark ? 0.38 : 0.16), radius: 18, y: 8)

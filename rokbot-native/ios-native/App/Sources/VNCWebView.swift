@@ -122,15 +122,21 @@ final class VNCWebController: ObservableObject {
     @Published var remoteHeight: Int = 800
     @Published var interactive: Bool
     @Published var resizeMode: String = "scale"
+    @Published var zoomScale: Double = 1.0
+    @Published var pointerMode: String
+    @Published var remoteClipboard: String = ""
     @Published var isLoading: Bool = true
     @Published var loadError: String? = nil
     @Published var reloadNonce: Int = 0
 
     weak var webView: WKWebView?
     private var syncedOnConnect: Bool = false
+    private static let pointerModeStorageKey = "rokbot.vncPointerMode"
 
     init(interactive: Bool = false) {
         self.interactive = interactive
+        let saved = UserDefaults.standard.string(forKey: Self.pointerModeStorageKey)
+        self.pointerMode = (saved == "direct" || saved == "trackpad") ? saved! : "trackpad"
     }
 
     func triggerReload() {
@@ -152,12 +158,40 @@ final class VNCWebController: ObservableObject {
     func setResizeMode(_ mode: String) {
         resizeMode = mode
         execCommand(["rokbotVncCmd": "setResizeMode", "mode": mode])
-        if let webView {
-            let minScale = webView.scrollView.minimumZoomScale
-            webView.scrollView.setZoomScale(minScale, animated: true)
-            webView.scrollView.setContentOffset(.zero, animated: false)
-            webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));", completionHandler: nil)
+    }
+
+    func setPointerMode(_ mode: String) {
+        let normalized = mode == "direct" ? "direct" : "trackpad"
+        pointerMode = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.pointerModeStorageKey)
+        execCommand(["rokbotVncCmd": "setPointerMode", "mode": normalized])
+    }
+
+    func recenter() {
+        execCommand(["rokbotVncCmd": "recenter"])
+    }
+
+    func setZoom(_ scale: Double) {
+        let clamped = max(1.0, min(4.0, (scale * 100.0).rounded() / 100.0))
+        zoomScale = clamped
+        if clamped <= 1.0 {
+            execCommand(["rokbotVncCmd": "resetZoom"])
+        } else {
+            execCommand(["rokbotVncCmd": "setZoom", "scale": clamped])
         }
+    }
+
+    func zoomIn() {
+        setZoom(zoomScale + 0.25)
+    }
+
+    func zoomOut() {
+        setZoom(zoomScale - 0.25)
+    }
+
+    func resetZoom() {
+        zoomScale = 1.0
+        execCommand(["rokbotVncCmd": "resetZoom"])
     }
 
     func sendClipboard(_ text: String) {
@@ -202,6 +236,7 @@ final class VNCWebController: ObservableObject {
     func syncAfterLoad() {
         execCommand(["rokbotVncCmd": "setViewOnly", "value": !interactive])
         execCommand(["rokbotVncCmd": "setResizeMode", "mode": resizeMode])
+        execCommand(["rokbotVncCmd": "setPointerMode", "mode": pointerMode])
         if interactive {
             focus()
         }
@@ -223,6 +258,22 @@ final class VNCWebController: ObservableObject {
            let h = dict["height"] as? Int, h > 0 {
             remoteWidth = w
             remoteHeight = h
+        }
+        if let zNum = dict["zoom"] as? NSNumber {
+            let z = zNum.doubleValue
+            if z.isFinite, z >= 1.0, z <= 4.0 {
+                zoomScale = z
+            }
+        }
+        if let mode = dict["pointerMode"] as? String,
+           mode == "trackpad" || mode == "direct" {
+            if pointerMode != mode {
+                pointerMode = mode
+                UserDefaults.standard.set(mode, forKey: Self.pointerModeStorageKey)
+            }
+        }
+        if let remoteClip = dict["remoteClipboard"] as? String {
+            remoteClipboard = remoteClip
         }
         if (phase == "connected" || phase == "reconnected") && !syncedOnConnect {
             syncedOnConnect = true
@@ -270,9 +321,14 @@ struct VNCWebViewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller: VNCWebController
     @State private var clipboardText: String = ""
-    @State private var showClipboardPrompt = false
+    @State private var showClipboardSheet = false
+    @State private var showHelpSheet = false
     @State private var showKeyboardBar = false
     @State private var typedText: String = ""
+    @State private var stickyCtrl = false
+    @State private var stickyAlt = false
+    @State private var stickyShift = false
+    @State private var stickyMeta = false
     @FocusState private var textInputFocused: Bool
 
     init(
@@ -325,7 +381,7 @@ struct VNCWebViewSheet: View {
             topWorkstationBar
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
 
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .top) {
                 WorkstationColors.bgRoot
 
                 VNCWebRepresentable(
@@ -395,20 +451,20 @@ struct VNCWebViewSheet: View {
                             Circle()
                                 .fill(WorkstationColors.accentGreen)
                                 .frame(width: 7, height: 7)
-                            Text(L10n.t("正在观看 · 点击右上角「接管控制」操作", "Watching · Tap 'Take Control' to operate"))
-                                .font(.system(size: 12, weight: .medium))
+                            Text(L10n.t("观看模式 · 点击「接管控制」以操作", "Watch mode · Tap Take Control to operate"))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(WorkstationColors.textPrimary)
                                 .lineLimit(1)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
                         .background(WorkstationColors.bgRoot.opacity(0.9))
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(WorkstationColors.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    .padding(.top, 10)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -422,15 +478,11 @@ struct VNCWebViewSheet: View {
         }
         .background(WorkstationColors.bgBar.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .alert(L10n.t("远程剪贴板", "Remote Clipboard"), isPresented: $showClipboardPrompt) {
-            TextField(L10n.t("输入要发送到 Linux 剪贴板的文本", "Text for remote X11 clipboard"), text: $clipboardText)
-            Button(L10n.t("发送到云电脑", "Send to Remote")) {
-                controller.sendClipboard(clipboardText)
-            }
-            Button(L10n.t("复制到本机", "Copy Locally")) {
-                UIPasteboard.general.string = clipboardText
-            }
-            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        .sheet(isPresented: $showClipboardSheet) {
+            clipboardSyncSheet
+        }
+        .sheet(isPresented: $showHelpSheet) {
+            usingComputerHelpSheet
         }
     }
 
@@ -468,6 +520,35 @@ struct VNCWebViewSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
+                controller.resetZoom()
+            } label: {
+                Text("\(Int((controller.zoomScale * 100.0).rounded()))%")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(controller.zoomScale > 1.01 ? WorkstationColors.accentBlueLight : WorkstationColors.textPrimary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(WorkstationColors.bgSurface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(controller.zoomScale > 1.01 ? WorkstationColors.accentBlueLight : WorkstationColors.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("重置缩放", "Reset zoom"))
+
+            Button {
+                showHelpSheet = true
+            } label: {
+                Image(systemName: "questionmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(WorkstationColors.textPrimary)
+                    .frame(width: 32, height: 32)
+                    .background(WorkstationColors.bgSurface)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(WorkstationColors.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("使用说明", "Using the computer"))
+
+            Button {
                 if controller.interactive {
                     controller.setViewOnly(true)
                     onHandBack?()
@@ -478,7 +559,7 @@ struct VNCWebViewSheet: View {
                 Text(controller.interactive ? L10n.t("交还给 Bot", "Hand back") : L10n.t("接管控制", "Take Control"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(controller.interactive ? Color(red: 0xFB / 255.0, green: 0xBF / 255.0, blue: 0x24 / 255.0) : .white)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 7)
                     .background(controller.interactive ? WorkstationColors.bgSurface : WorkstationColors.accentBlue)
                     .clipShape(Capsule())
@@ -495,9 +576,9 @@ struct VNCWebViewSheet: View {
                 controller.triggerReload()
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(WorkstationColors.textPrimary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(WorkstationColors.bgSurface)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(WorkstationColors.border, lineWidth: 1))
@@ -516,13 +597,27 @@ struct VNCWebViewSheet: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    quickKeyChip("Esc") { controller.sendKey(key: "Escape", code: "Escape") }
-                    quickKeyChip("Tab") { controller.sendKey(key: "Tab", code: "Tab") }
-                    quickKeyChip("Enter") { controller.sendKey(key: "Enter", code: "Enter") }
-                    quickKeyChip("⌫") { controller.sendKey(key: "Backspace", code: "Backspace") }
-                    quickKeyChip("Ctrl+C") { controller.sendKey(key: "c", code: "KeyC", ctrl: true) }
-                    quickKeyChip("Ctrl+V") { controller.sendKey(key: "v", code: "KeyV", ctrl: true) }
-                    quickKeyChip("Ctrl+Alt+Del") { controller.sendCtrlAltDel() }
+                    stickyModChip("Ctrl", active: $stickyCtrl)
+                    stickyModChip("Alt", active: $stickyAlt)
+                    stickyModChip("Shift", active: $stickyShift)
+                    stickyModChip("Win", active: $stickyMeta)
+                    quickKeyChip("←") { sendWithSticky(key: "ArrowLeft", code: "ArrowLeft") }
+                    quickKeyChip("↑") { sendWithSticky(key: "ArrowUp", code: "ArrowUp") }
+                    quickKeyChip("↓") { sendWithSticky(key: "ArrowDown", code: "ArrowDown") }
+                    quickKeyChip("→") { sendWithSticky(key: "ArrowRight", code: "ArrowRight") }
+                }
+                .padding(.horizontal, 12)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    quickKeyChip("Esc") { sendWithSticky(key: "Escape", code: "Escape") }
+                    quickKeyChip("Tab") { sendWithSticky(key: "Tab", code: "Tab") }
+                    quickKeyChip("Enter") { sendWithSticky(key: "Enter", code: "Enter") }
+                    quickKeyChip("⌫") { sendWithSticky(key: "Backspace", code: "Backspace") }
+                    quickKeyChip("Ctrl+C") { clearStickyMods(); controller.sendKey(key: "c", code: "KeyC", ctrl: true) }
+                    quickKeyChip("Ctrl+V") { clearStickyMods(); controller.sendKey(key: "v", code: "KeyV", ctrl: true) }
+                    quickKeyChip("Ctrl+Alt+Del") { clearStickyMods(); controller.sendCtrlAltDel() }
                 }
                 .padding(.horizontal, 12)
             }
@@ -561,6 +656,44 @@ struct VNCWebViewSheet: View {
         .background(WorkstationColors.bgBar)
     }
 
+    private func stickyModChip(_ label: String, active: Binding<Bool>) -> some View {
+        Button {
+            active.wrappedValue.toggle()
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(active.wrappedValue ? WorkstationColors.accentBlue : WorkstationColors.bgSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(active.wrappedValue ? WorkstationColors.accentBlueLight : WorkstationColors.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sendWithSticky(key: String, code: String) {
+        controller.sendKey(
+            key: key,
+            code: code,
+            ctrl: stickyCtrl,
+            alt: stickyAlt,
+            shift: stickyShift,
+            meta: stickyMeta
+        )
+        clearStickyMods()
+    }
+
+    private func clearStickyMods() {
+        stickyCtrl = false
+        stickyAlt = false
+        stickyShift = false
+        stickyMeta = false
+    }
+
     private func quickKeyChip(_ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
@@ -576,52 +709,216 @@ struct VNCWebViewSheet: View {
     }
 
     private var bottomControlDock: some View {
-        HStack(spacing: 8) {
-            Button {
-                showKeyboardBar.toggle()
-                if showKeyboardBar {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        textInputFocused = true
+        VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Button {
+                        let nextMode = controller.pointerMode == "trackpad" ? "direct" : "trackpad"
+                        controller.setPointerMode(nextMode)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: controller.pointerMode == "trackpad" ? "rectangle.and.hand.point.up.left" : "hand.tap")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(controller.pointerMode == "trackpad" ? L10n.t("触控板", "Trackpad") : L10n.t("直触", "Direct"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(WorkstationColors.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(controller.pointerMode == "trackpad" ? WorkstationColors.accentBlue : WorkstationColors.bgSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(WorkstationColors.border, lineWidth: 1))
                     }
-                } else {
-                    textInputFocused = false
+                    .buttonStyle(.plain)
+
+                    if controller.pointerMode == "trackpad" {
+                        quickKeyChip(L10n.t("回中", "Recenter")) {
+                            controller.recenter()
+                        }
+                    }
+
+                    quickKeyChip("−") { controller.zoomOut() }
+                    quickKeyChip("Fit") { controller.resetZoom() }
+                    quickKeyChip("+") { controller.zoomIn() }
                 }
-            } label: {
-                dockButtonLabel(
-                    icon: "keyboard",
-                    text: L10n.t("键盘", "Keys"),
-                    active: showKeyboardBar
-                )
+                .padding(.horizontal, 12)
             }
-            .buttonStyle(.plain)
 
-            Button {
-                clipboardText = UIPasteboard.general.string ?? ""
-                showClipboardPrompt = true
-            } label: {
-                dockButtonLabel(
-                    icon: "doc.on.clipboard",
-                    text: L10n.t("剪贴板", "Clipboard"),
-                    active: false
-                )
-            }
-            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                Button {
+                    showKeyboardBar.toggle()
+                    if showKeyboardBar {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            textInputFocused = true
+                        }
+                    } else {
+                        textInputFocused = false
+                    }
+                } label: {
+                    dockButtonLabel(
+                        icon: "keyboard",
+                        text: L10n.t("键盘", "Keys"),
+                        active: showKeyboardBar
+                    )
+                }
+                .buttonStyle(.plain)
 
-            Button {
-                let nextMode = controller.resizeMode == "scale" ? "off" : "scale"
-                controller.setResizeMode(nextMode)
-            } label: {
-                dockButtonLabel(
-                    icon: "arrow.up.left.and.arrow.down.right",
-                    text: controller.resizeMode == "scale" ? L10n.t("自适应", "Fit") : "1:1",
-                    active: controller.resizeMode != "scale"
-                )
+                Button {
+                    clipboardText = UIPasteboard.general.string ?? ""
+                    showClipboardSheet = true
+                } label: {
+                    dockButtonLabel(
+                        icon: "doc.on.clipboard",
+                        text: L10n.t("剪贴板", "Clipboard"),
+                        active: false
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    let nextMode = controller.resizeMode == "scale" ? "off" : "scale"
+                    controller.setResizeMode(nextMode)
+                } label: {
+                    dockButtonLabel(
+                        icon: "arrow.up.left.and.arrow.down.right",
+                        text: controller.resizeMode == "scale" ? L10n.t("自适应", "Fit") : "1:1",
+                        active: controller.resizeMode != "scale"
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
         }
-        .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(WorkstationColors.bgBar)
+    }
+
+    private var clipboardSyncSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L10n.t("来自云电脑的剪贴板", "From Remote Computer"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WorkstationColors.textSecondary)
+
+                HStack(spacing: 10) {
+                    Text(controller.remoteClipboard.isEmpty ? L10n.t("（暂无内容）", "(Empty)") : controller.remoteClipboard)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(controller.remoteClipboard.isEmpty ? WorkstationColors.textSecondary : WorkstationColors.textPrimary)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(WorkstationColors.bgSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Button {
+                        guard !controller.remoteClipboard.isEmpty else { return }
+                        UIPasteboard.general.string = controller.remoteClipboard
+                    } label: {
+                        Text(L10n.t("复制到本机", "Copy"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(controller.remoteClipboard.isEmpty ? WorkstationColors.bgSurface : WorkstationColors.accentGreen)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(controller.remoteClipboard.isEmpty)
+                }
+
+                Divider().overlay(WorkstationColors.border)
+
+                Text(L10n.t("发送到云电脑剪贴板", "Paste to Remote Computer"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(WorkstationColors.textSecondary)
+
+                TextEditor(text: $clipboardText)
+                    .font(.system(size: 14))
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
+                    .frame(minHeight: 110, maxHeight: 180)
+                    .background(WorkstationColors.bgSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(WorkstationColors.border, lineWidth: 1))
+
+                Button {
+                    controller.sendClipboard(clipboardText)
+                    showClipboardSheet = false
+                } label: {
+                    Text(L10n.t("发送到云电脑", "Send to Remote"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(WorkstationColors.accentBlue)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+            .padding(18)
+            .background(WorkstationColors.bgBar.ignoresSafeArea())
+            .navigationTitle(L10n.t("双向剪贴板", "Clipboard Sync"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("关闭", "Close")) {
+                        showClipboardSheet = false
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium])
+    }
+
+    private var usingComputerHelpSheet: some View {
+        NavigationStack {
+            List {
+                Section(L10n.t("操作方式", "Moving around")) {
+                    helpRow(icon: "eye", title: L10n.t("接管控制", "Take control"), detail: L10n.t("默认处于观看模式，点击底部或顶部「接管控制」即可操作。", "You start out watching. Tap Take control to click and type."))
+                    helpRow(icon: "arrow.up.arrow.down", title: L10n.t("双指滚动", "Scroll"), detail: L10n.t("100% 缩放下双指滑动可滚动远程窗口。", "Drag with two fingers."))
+                    helpRow(icon: "cursorarrow.click", title: L10n.t("点击与拖拽", "Click and drag"), detail: L10n.t("直触模式下轻点即点击，单指拖动；触控板模式下双击并按住可拖拽。", "Tap to click where you tapped. One finger drags."))
+                    helpRow(icon: "contextualmenu.and.cursorarrow", title: L10n.t("右键菜单", "Right-click"), detail: L10n.t("双指轻点或长按触发右键。", "Tap with two fingers, or press and hold."))
+                    helpRow(icon: "plus.magnifyingglass", title: L10n.t("双指缩放 (1.0x–4.0x)", "Zoom in"), detail: L10n.t("双指捏合围绕中心放大，放大后双指拖拽可平移画布。", "Pinch to zoom. Zoomed in, two fingers pan instead of scrolling."))
+                }
+                Section(L10n.t("触控板、键盘与剪贴板", "Trackpad, keyboard & clipboard")) {
+                    helpRow(icon: "rectangle.and.hand.point.up.left", title: L10n.t("触控板模式", "Trackpad mode"), detail: L10n.t("可在触控板与直触模式间切换，并支持一键回中虚拟光标。", "Switch Trackpad vs Direct Touch and Recenter virtual cursor."))
+                    helpRow(icon: "keyboard", title: L10n.t("键盘与组合键", "Keyboard & shortcuts"), detail: L10n.t("支持 Ctrl/Alt/Shift/Win 粘滞修饰键、方向键和系统输入法。", "Sticky modifiers, arrow keys, shortcuts, and native keyboard."))
+                    helpRow(icon: "doc.on.clipboard", title: L10n.t("双向剪贴板", "Clipboard sync"), detail: L10n.t("支持粘贴到云电脑，也可复制云电脑剪贴板回本机。", "Send text to remote or copy remote clipboard to your device."))
+                }
+            }
+            .navigationTitle(L10n.t("使用说明", "Using the computer"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.t("完成", "Done")) {
+                        showHelpSheet = false
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func helpRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16))
+                .foregroundStyle(WorkstationColors.accentBlueLight)
+                .frame(width: 24)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 3)
     }
 
     private func dockButtonLabel(icon: String, text: String, active: Bool) -> some View {
@@ -686,8 +983,9 @@ struct VNCWebRepresentable: UIViewRepresentable {
         web.allowsBackForwardNavigationGestures = false
         web.scrollView.bounces = false
         web.scrollView.bouncesZoom = false
+        web.scrollView.isScrollEnabled = false
         web.scrollView.minimumZoomScale = 1.0
-        web.scrollView.maximumZoomScale = 4.0
+        web.scrollView.maximumZoomScale = 1.0
         web.navigationDelegate = context.coordinator
 
         controller.webView = web

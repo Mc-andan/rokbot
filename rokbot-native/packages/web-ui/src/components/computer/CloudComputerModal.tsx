@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Clipboard,
+  Copy,
+  Crosshair,
   ExternalLink,
   Hand,
   Keyboard,
@@ -8,12 +14,16 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  MousePointer,
   Play,
   RefreshCw,
   Scaling,
   Send,
+  Touchpad,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { ForeverBoxStatusResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
@@ -22,7 +32,18 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
-import { pickWindowVncUrl, resolveBoxVncBaseUrl, withVncQueryParams } from './vnc-helpers';
+import {
+  clampVncZoom,
+  formatVncZoomPercent,
+  pickWindowVncUrl,
+  readLocalPointerMode,
+  resolveBoxVncBaseUrl,
+  saveLocalPointerMode,
+  VNC_ZOOM_STEP,
+  withVncQueryParams,
+  type VncPointerMode,
+  type VncStickyModifiers,
+} from './vnc-helpers';
 
 type VncScaleMode = 'scale' | 'off';
 
@@ -37,6 +58,7 @@ const QUICK_KEYS: ReadonlyArray<QuickKeyDef> = [
   { id: 'esc', label: 'Esc', keys: ['Escape'], keysyms: [0xff1b] },
   { id: 'tab', label: 'Tab', keys: ['Tab'], keysyms: [0xff09] },
   { id: 'enter', label: 'Enter', keys: ['Return'], keysyms: [0xff0d] },
+  { id: 'backspace', label: '⌫', keys: ['BackSpace'], keysyms: [0xff08] },
   { id: 'ctrl-c', label: 'Ctrl+C', keys: ['Control_L', 'c'], keysyms: [0xffe3, 0x0063] },
   { id: 'ctrl-v', label: 'Ctrl+V', keys: ['Control_L', 'v'], keysyms: [0xffe3, 0x0076] },
   { id: 'alt-tab', label: 'Alt+Tab', keys: ['Alt_L', 'Tab'], keysyms: [0xffe9, 0xff09] },
@@ -47,6 +69,8 @@ const QUICK_KEYS: ReadonlyArray<QuickKeyDef> = [
     keysyms: [0xffe3, 0xffe9, 0xffff],
   },
 ];
+
+const EMPTY_MODS: VncStickyModifiers = { ctrl: false, alt: false, shift: false, meta: false };
 
 function extractRemoteSize(data: Record<string, unknown>): { width: number; height: number } | null {
   const nested =
@@ -103,7 +127,12 @@ export const CloudComputerModal: React.FC = () => {
 
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
+  const [remoteClipboard, setRemoteClipboard] = useState('');
   const [keysOpen, setKeysOpen] = useState(false);
+  const [zoom, setZoom] = useState(1.0);
+  const [pointerMode, setPointerMode] = useState<VncPointerMode>(() => readLocalPointerMode());
+  const [stickyMods, setStickyMods] = useState<VncStickyModifiers>(EMPTY_MODS);
+  const [watchBannerDimmed, setWatchBannerDimmed] = useState(false);
 
   const [stageBounds, setStageBounds] = useState<{ width: number; height: number }>({
     width: 0,
@@ -163,7 +192,12 @@ export const CloudComputerModal: React.FC = () => {
     setVncPhase('connecting');
     setClipboardOpen(false);
     setClipboardText('');
+    setRemoteClipboard('');
     setKeysOpen(false);
+    setZoom(1.0);
+    setPointerMode(readLocalPointerMode());
+    setStickyMods(EMPTY_MODS);
+    setWatchBannerDimmed(false);
     setBox(null);
     setResolvedBaseUrl('');
     void loadStatus(initInteractive);
@@ -204,15 +238,26 @@ export const CloudComputerModal: React.FC = () => {
     };
   }, [computerModal, rawVncUrl]);
 
+  // Auto-fade top watch pill slightly after 4.5s so it stays unobtrusive
+  useEffect(() => {
+    if (!computerModal || interactive) {
+      setWatchBannerDimmed(false);
+      return;
+    }
+    const timer = setTimeout(() => setWatchBannerDimmed(true), 4500);
+    return () => clearTimeout(timer);
+  }, [computerModal, interactive]);
+
   const stageVncSrc = useMemo(() => {
     if (!resolvedBaseUrl) return '';
     return withVncQueryParams(resolvedBaseUrl, {
       resize: scaleMode,
       autoconnect: 'true',
       view_only: initialViewOnlyRef.current ? 'true' : 'false',
+      pointer_mode: pointerMode,
       ...(reloadNonce > 0 ? { _r: reloadNonce } : {}),
     });
-    // Intentionally keep scaleMode out of stageVncSrc deps after mount so scale toggles use postMessage
+    // Intentionally keep scaleMode/pointerMode out of stageVncSrc deps after mount so toggles use postMessage
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedBaseUrl, reloadNonce]);
 
@@ -268,6 +313,18 @@ export const CloudComputerModal: React.FC = () => {
       if (typeof data.viewOnly === 'boolean' && data.connected === true) {
         interactiveRef.current = !data.viewOnly;
         setInteractive(!data.viewOnly);
+      }
+
+      if (typeof data.zoom === 'number' && Number.isFinite(data.zoom)) {
+        setZoom(clampVncZoom(data.zoom));
+      }
+
+      if (data.pointerMode === 'trackpad' || data.pointerMode === 'direct') {
+        setPointerMode(data.pointerMode);
+      }
+
+      if (typeof data.remoteClipboard === 'string') {
+        setRemoteClipboard(data.remoteClipboard);
       }
     };
 
@@ -344,6 +401,27 @@ export const CloudComputerModal: React.FC = () => {
     postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: nextMode });
   };
 
+  const handleSetZoom = (nextZoom: number) => {
+    const clamped = clampVncZoom(nextZoom);
+    setZoom(clamped);
+    if (clamped <= 1.0) {
+      postVncCmd({ rokbotVncCmd: 'resetZoom' });
+    } else {
+      postVncCmd({ rokbotVncCmd: 'setZoom', scale: clamped });
+    }
+  };
+
+  const handleTogglePointerMode = () => {
+    const nextMode: VncPointerMode = pointerMode === 'trackpad' ? 'direct' : 'trackpad';
+    setPointerMode(nextMode);
+    saveLocalPointerMode(nextMode);
+    postVncCmd({ rokbotVncCmd: 'setPointerMode', mode: nextMode });
+  };
+
+  const handleRecenter = () => {
+    postVncCmd({ rokbotVncCmd: 'recenter' });
+  };
+
   const handleSendClipboard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!clipboardText) return;
@@ -353,15 +431,69 @@ export const CloudComputerModal: React.FC = () => {
     setClipboardOpen(false);
   };
 
+  const handlePasteFromLocalClipboard = async () => {
+    try {
+      const text = await navigator.clipboard?.readText();
+      if (text) {
+        setClipboardText(text);
+        postVncCmd({ rokbotVncCmd: 'sendClipboard', text });
+        pushToast(bi('已从本机粘贴并同步', 'Pasted & synced to cloud', lang), 'success');
+      }
+    } catch {
+      pushToast(bi('无法读取系统剪贴板，请手动输入', 'Clipboard read blocked — paste manually', lang), 'info');
+    }
+  };
+
+  const handleCopyRemoteClipboard = async () => {
+    if (!remoteClipboard) return;
+    try {
+      await navigator.clipboard?.writeText(remoteClipboard);
+      pushToast(bi('已复制远程剪贴板到本机', 'Copied remote clipboard locally', lang), 'success');
+    } catch {
+      setClipboardText(remoteClipboard);
+      pushToast(bi('已填入输入框，请手动复制', 'Filled input — copy manually', lang), 'info');
+    }
+  };
+
+  const hasActiveStickyMod = stickyMods.ctrl || stickyMods.alt || stickyMods.shift || stickyMods.meta;
+
   const handleSendQuickKey = (k: QuickKeyDef) => {
-    postVncCmd({
-      rokbotVncCmd: 'sendKey',
-      key: k.label,
-      keys: k.keys,
-      keysyms: k.keysyms,
-    });
+    if (hasActiveStickyMod && k.keys.length === 1) {
+      postVncCmd({
+        rokbotVncCmd: 'sendKey',
+        key: k.keys[0],
+        ctrl: stickyMods.ctrl,
+        alt: stickyMods.alt,
+        shift: stickyMods.shift,
+        meta: stickyMods.meta,
+      });
+      setStickyMods(EMPTY_MODS);
+    } else {
+      postVncCmd({
+        rokbotVncCmd: 'sendKey',
+        key: k.label,
+        keys: k.keys,
+        keysyms: k.keysyms,
+      });
+    }
     postVncCmd({ rokbotVncCmd: 'focus' });
     setKeysOpen(false);
+  };
+
+  const handleSendModifiedKey = (key: string, code: string) => {
+    postVncCmd({
+      rokbotVncCmd: 'sendKey',
+      key,
+      code,
+      ctrl: stickyMods.ctrl,
+      alt: stickyMods.alt,
+      shift: stickyMods.shift,
+      meta: stickyMods.meta,
+    });
+    if (hasActiveStickyMod) {
+      setStickyMods(EMPTY_MODS);
+    }
+    postVncCmd({ rokbotVncCmd: 'focus' });
   };
 
   const handlePopOut = () => {
@@ -516,16 +648,94 @@ export const CloudComputerModal: React.FC = () => {
                 </button>
               ))}
 
+            <div className="inline-flex items-center rounded-full bg-white/8 border border-white/10 overflow-hidden h-8">
+              <button
+                type="button"
+                data-testid="computer-scale-toggle"
+                onClick={handleToggleScale}
+                title={bi('切换自适应 / 1:1', 'Toggle Fit / 1:1', lang)}
+                className="h-full px-2.5 hover:bg-white/15 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition border-r border-white/10"
+              >
+                <Scaling className="w-3.5 h-3.5" />
+                <span>{scaleMode === 'scale' ? bi('自适应', 'Fit', lang) : '1:1'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="computer-zoom-out-btn"
+                onClick={() => handleSetZoom(zoom - VNC_ZOOM_STEP)}
+                disabled={zoom <= 1.0}
+                title={bi('缩小', 'Zoom out', lang)}
+                aria-label={bi('缩小', 'Zoom out', lang)}
+                className="h-full w-7 hover:bg-white/15 flex items-center justify-center cursor-pointer disabled:opacity-35 transition"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="computer-zoom-reset-btn"
+                onClick={() => handleSetZoom(1.0)}
+                title={bi('重置缩放至 100%', 'Reset zoom to 100%', lang)}
+                className="h-full px-2 hover:bg-white/15 text-[11px] font-mono text-slate-200 cursor-pointer transition min-w-[44px]"
+              >
+                {formatVncZoomPercent(zoom)}
+              </button>
+              <button
+                type="button"
+                data-testid="computer-zoom-in-btn"
+                onClick={() => handleSetZoom(zoom + VNC_ZOOM_STEP)}
+                disabled={zoom >= 4.0}
+                title={bi('放大', 'Zoom in', lang)}
+                aria-label={bi('放大', 'Zoom in', lang)}
+                className="h-full w-7 hover:bg-white/15 flex items-center justify-center cursor-pointer disabled:opacity-35 transition"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="computer-zoom-200-btn"
+                onClick={() => handleSetZoom(zoom >= 1.99 ? 1.0 : 2.0)}
+                title={bi('切换 200% 缩放', 'Toggle 200% zoom', lang)}
+                className={`h-full px-2 text-[11px] font-mono border-l border-white/10 cursor-pointer transition ${
+                  zoom >= 1.99 ? 'bg-sky-500/25 text-sky-300 font-semibold' : 'hover:bg-white/15 text-slate-300'
+                }`}
+              >
+                200%
+              </button>
+            </div>
+
             <button
               type="button"
-              data-testid="computer-scale-toggle"
-              onClick={handleToggleScale}
-              title={bi('切换缩放比例', 'Toggle scaling mode', lang)}
-              className="h-8 px-2.5 rounded-full bg-white/8 hover:bg-white/15 border border-white/10 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
+              data-testid="computer-pointer-mode-btn"
+              onClick={handleTogglePointerMode}
+              title={bi('切换指针模式（触控板 / 直触）', 'Toggle pointer mode (Trackpad / Direct)', lang)}
+              className={`h-8 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition ${
+                pointerMode === 'trackpad'
+                  ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                  : 'bg-white/8 hover:bg-white/15 border-white/10 text-slate-200'
+              }`}
             >
-              <Scaling className="w-3.5 h-3.5" />
-              <span>{scaleMode === 'scale' ? bi('自适应', 'Fit', lang) : '1:1'}</span>
+              {pointerMode === 'trackpad' ? (
+                <Touchpad className="w-3.5 h-3.5" />
+              ) : (
+                <MousePointer className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {pointerMode === 'trackpad' ? bi('触控板', 'Trackpad', lang) : bi('直触', 'Direct', lang)}
+              </span>
             </button>
+
+            {pointerMode === 'trackpad' && (
+              <button
+                type="button"
+                data-testid="computer-recenter-btn"
+                onClick={handleRecenter}
+                title={bi('指针回中', 'Recenter pointer', lang)}
+                aria-label={bi('指针回中', 'Recenter pointer', lang)}
+                className="w-8 h-8 rounded-full bg-white/8 hover:bg-white/15 border border-white/10 flex items-center justify-center cursor-pointer transition"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <div className="relative">
               <button
@@ -547,35 +757,67 @@ export const CloudComputerModal: React.FC = () => {
               </button>
 
               {clipboardOpen && (
-                <form
+                <div
                   data-testid="computer-clipboard-popover"
-                  onSubmit={handleSendClipboard}
-                  className="absolute right-0 top-10 w-72 p-2.5 rounded-[14px] bg-[#1E293B] border border-white/15 shadow-2xl z-30 space-y-2"
+                  className="absolute right-0 top-10 w-80 p-3 rounded-[14px] bg-[#1E293B] border border-white/15 shadow-2xl z-30 space-y-2.5"
                 >
-                  <div className="text-[11.5px] font-semibold text-slate-300">
-                    {bi('发送到云电脑剪贴板', 'Send to Cloud Clipboard', lang)}
+                  <form onSubmit={handleSendClipboard} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-semibold text-slate-300">
+                        {bi('发送到云电脑剪贴板', 'Send to Cloud Clipboard', lang)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="computer-clipboard-paste-btn"
+                        onClick={() => void handlePasteFromLocalClipboard()}
+                        className="text-[11px] font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                      >
+                        {bi('从本机粘贴', 'Paste local', lang)}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        data-testid="computer-clipboard-input"
+                        value={clipboardText}
+                        onChange={(e) => setClipboardText(e.target.value)}
+                        placeholder={bi('输入或粘贴文本…', 'Paste or type text…', lang)}
+                        className="flex-1 h-8 px-2.5 rounded-lg bg-[#0F172A] border border-white/10 text-[12px] text-white outline-none focus:border-sky-400/60"
+                        autoFocus
+                      />
+                      <button
+                        type="submit"
+                        data-testid="computer-clipboard-send-btn"
+                        disabled={!clipboardText}
+                        className="h-8 px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>{bi('发送', 'Send', lang)}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        {bi('云电脑剪贴板', 'Remote Clipboard', lang)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="computer-clipboard-copy-remote-btn"
+                        disabled={!remoteClipboard}
+                        onClick={() => void handleCopyRemoteClipboard()}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-200 disabled:opacity-35 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{bi('复制到本机', 'Copy', lang)}</span>
+                      </button>
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-[#0F172A] border border-white/10 text-[11.5px] text-slate-300 font-mono truncate min-h-[28px]">
+                      {remoteClipboard || bi('（暂无远程剪贴板内容）', '(Empty)', lang)}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      data-testid="computer-clipboard-input"
-                      value={clipboardText}
-                      onChange={(e) => setClipboardText(e.target.value)}
-                      placeholder={bi('输入或粘贴文本…', 'Paste or type text…', lang)}
-                      className="flex-1 h-8 px-2.5 rounded-lg bg-[#0F172A] border border-white/10 text-[12px] text-white outline-none focus:border-sky-400/60"
-                      autoFocus
-                    />
-                    <button
-                      type="submit"
-                      data-testid="computer-clipboard-send-btn"
-                      disabled={!clipboardText}
-                      className="h-8 px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                    >
-                      <Send className="w-3 h-3" />
-                      <span>{bi('发送', 'Send', lang)}</span>
-                    </button>
-                  </div>
-                </form>
+                </div>
               )}
             </div>
 
@@ -601,19 +843,92 @@ export const CloudComputerModal: React.FC = () => {
               {keysOpen && (
                 <div
                   data-testid="computer-keys-popover"
-                  className="absolute right-0 top-10 w-44 p-1.5 rounded-[14px] bg-[#1E293B] border border-white/15 shadow-2xl z-30 flex flex-col gap-1"
+                  className="absolute right-0 top-10 w-64 p-2 rounded-[14px] bg-[#1E293B] border border-white/15 shadow-2xl z-30 space-y-2"
                 >
-                  {QUICK_KEYS.map((k) => (
+                  <div className="text-[10.5px] font-semibold text-slate-400 px-1">
+                    {bi('粘滞修饰键', 'Sticky Modifiers', lang)}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        ['ctrl', 'Ctrl'],
+                        ['alt', 'Alt'],
+                        ['shift', 'Shift'],
+                        ['meta', 'Win'],
+                      ] as const
+                    ).map(([modKey, label]) => {
+                      const active = stickyMods[modKey];
+                      return (
+                        <button
+                          key={modKey}
+                          type="button"
+                          data-testid={`computer-mod-${modKey}`}
+                          onClick={() =>
+                            setStickyMods((prev) => ({ ...prev, [modKey]: !prev[modKey] }))
+                          }
+                          className={`h-7 rounded-lg text-[11px] font-mono font-semibold border cursor-pointer transition ${
+                            active
+                              ? 'bg-sky-500 text-slate-950 border-sky-400'
+                              : 'bg-[#0F172A] text-slate-200 border-white/10 hover:bg-white/10'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="text-[10.5px] font-semibold text-slate-400 px-1 pt-0.5">
+                    {bi('方向键', 'Arrows', lang)}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
                     <button
-                      key={k.id}
                       type="button"
-                      data-testid={`computer-key-${k.id}`}
-                      onClick={() => handleSendQuickKey(k)}
-                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-mono text-slate-200 hover:bg-white/10 cursor-pointer transition"
+                      data-testid="computer-key-arrow-left"
+                      onClick={() => handleSendModifiedKey('ArrowLeft', 'ArrowLeft')}
+                      className="h-7 rounded-lg bg-[#0F172A] hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
                     >
-                      {k.label}
+                      <ArrowLeft className="w-3.5 h-3.5" />
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      data-testid="computer-key-arrow-up"
+                      onClick={() => handleSendModifiedKey('ArrowUp', 'ArrowUp')}
+                      className="h-7 rounded-lg bg-[#0F172A] hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="computer-key-arrow-down"
+                      onClick={() => handleSendModifiedKey('ArrowDown', 'ArrowDown')}
+                      className="h-7 rounded-lg bg-[#0F172A] hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="computer-key-arrow-right"
+                      onClick={() => handleSendModifiedKey('ArrowRight', 'ArrowRight')}
+                      className="h-7 rounded-lg bg-[#0F172A] hover:bg-white/10 border border-white/10 flex items-center justify-center cursor-pointer"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="border-t border-white/10 pt-1.5 flex flex-col gap-1">
+                    {QUICK_KEYS.map((k) => (
+                      <button
+                        key={k.id}
+                        type="button"
+                        data-testid={`computer-key-${k.id}`}
+                        onClick={() => handleSendQuickKey(k)}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] font-mono text-slate-200 hover:bg-white/10 cursor-pointer transition"
+                      >
+                        {k.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -670,9 +985,14 @@ export const CloudComputerModal: React.FC = () => {
         <div
           ref={stageRef}
           data-testid="computer-stage"
-          className={`flex-1 min-h-0 relative bg-[#070B14] flex items-center justify-center ${
-            scaleMode === 'off' ? 'overflow-auto p-2' : 'overflow-hidden p-2'
-          }`}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              const factor = Math.exp(-e.deltaY * 0.004);
+              handleSetZoom(zoom * factor);
+            }
+          }}
+          className="flex-1 min-h-0 relative bg-[#070B14] flex items-center justify-center overflow-hidden p-2"
         >
           {isLive ? (
             <div
@@ -689,6 +1009,10 @@ export const CloudComputerModal: React.FC = () => {
                   const wantInteractive = interactiveRef.current;
                   postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !wantInteractive });
                   postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: scaleMode });
+                  postVncCmd({ rokbotVncCmd: 'setPointerMode', mode: pointerMode });
+                  if (zoom > 1.0) {
+                    postVncCmd({ rokbotVncCmd: 'setZoom', scale: zoom });
+                  }
                   if (wantInteractive) {
                     postVncCmd({ rokbotVncCmd: 'focus' });
                   }
@@ -740,13 +1064,15 @@ export const CloudComputerModal: React.FC = () => {
             </div>
           )}
 
-          {/* Bottom floating hint pill when in Watch mode */}
+          {/* Slim fadeable top-center pill in Watch mode (kept clear of X11 bottom taskbar) */}
           {isLive && !interactive && (
             <button
               type="button"
               data-testid="computer-watch-hint"
               onClick={handleTakeControl}
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-[#0F172A]/85 hover:bg-[#1E293B] border border-white/15 backdrop-blur-md text-[12px] text-slate-200 font-medium shadow-lg cursor-pointer transition z-10"
+              className={`absolute top-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-[#0F172A]/85 hover:bg-[#1E293B] border border-white/15 backdrop-blur-md text-[11.5px] text-slate-200 font-medium shadow-lg cursor-pointer transition-opacity duration-300 z-10 ${
+                watchBannerDimmed ? 'opacity-65 hover:opacity-100' : 'opacity-100'
+              }`}
             >
               {bi(
                 '观看模式 · 点击「接管控制」以操作电脑',

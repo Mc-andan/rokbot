@@ -45,6 +45,10 @@ html, body, #noVNC_container, #noVNC_screen {
   overflow: hidden !important;
   background: #0B1120 !important;
   border-radius: 0 !important;
+  touch-action: none !important;
+  overscroll-behavior: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 #noVNC_container > div,
 #noVNC_screen > div {
@@ -57,17 +61,35 @@ html, body, #noVNC_container, #noVNC_screen {
   justify-content: center !important;
   overflow: hidden !important;
   background: #0B1120 !important;
+  touch-action: none !important;
 }
-html[data-rokbot-fit="off"] #noVNC_container > div,
-html[data-rokbot-fit="off"] #noVNC_screen > div {
-  overflow: auto !important;
+#noVNC_container canvas,
+#noVNC_screen canvas {
+  flex: 0 0 auto !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  transform-origin: 50% 50% !important;
+  will-change: transform !important;
+  touch-action: none !important;
 }
-html[data-rokbot-fit="scale"] #noVNC_container canvas,
-html[data-rokbot-fit="scale"] #noVNC_screen canvas {
-  max-width: 100% !important;
-  max-height: 100% !important;
-  object-fit: contain !important;
-  margin: auto !important;
+#rokbot-vnc-cursor-layer {
+  position: fixed !important;
+  inset: 0 !important;
+  pointer-events: none !important;
+  z-index: 9999 !important;
+  overflow: hidden !important;
+}
+#rokbot-vnc-virtual-cursor {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 24px !important;
+  height: 24px !important;
+  pointer-events: none !important;
+  transform: translate3d(-9999px, -9999px, 0) !important;
+  filter: drop-shadow(0 1.5px 2.5px rgba(0, 0, 0, 0.72)) !important;
+  transition: opacity 120ms ease !important;
 }
 #noVNC_control_bar_anchor,
 #noVNC_hint_anchor,
@@ -95,6 +117,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var params = new URLSearchParams(window.location.search || '');
   var resizeParam = params.get('resize');
   var viewOnlyParamRaw = params.get('view_only');
+  var pointerModeParam = params.get('pointer_mode');
   var desiredViewOnly =
     viewOnlyParamRaw === 'true' || viewOnlyParamRaw === '1'
       ? true
@@ -103,6 +126,59 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         : null;
   var desiredResizeMode =
     resizeParam === 'off' ? 'off' : resizeParam === 'remote' ? 'remote' : 'scale';
+
+  var POINTER_MODE_STORAGE_KEY = 'rokbot.vncPointerMode';
+  var MIN_ZOOM = 1.0;
+  var MAX_ZOOM = 4.0;
+  var MOVE_SENSITIVITY = 1.35;
+  var SCROLL_SENSITIVITY = 1.25;
+  var TAP_SLOP_PX = 10;
+  var DOUBLE_TAP_MS = 280;
+  var DOUBLE_TAP_SLOP_PX = 28;
+  var LONG_PRESS_MS = 480;
+  var PINCH_SLOP_PX = 8;
+  var PAN_OVERSCROLL = 48;
+  var COAST_BRAKE_PER_MS = 0.0042;
+  var COAST_REST_SPEED = 0.04;
+
+  function detectTouchDevice() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) return true;
+      if ('ontouchstart' in window) return true;
+    } catch (_e) {}
+    return false;
+  }
+
+  function loadPointerMode() {
+    if (pointerModeParam === 'trackpad' || pointerModeParam === 'direct') {
+      return pointerModeParam;
+    }
+    try {
+      if (window.localStorage) {
+        var saved = window.localStorage.getItem(POINTER_MODE_STORAGE_KEY);
+        if (saved === 'trackpad' || saved === 'direct') return saved;
+      }
+    } catch (_e) {}
+    return detectTouchDevice() ? 'trackpad' : 'direct';
+  }
+
+  function savePointerMode(mode) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(POINTER_MODE_STORAGE_KEY, mode);
+      }
+    } catch (_e) {}
+  }
+
+  var pointerMode = loadPointerMode();
+  var zoomScale = 1.0;
+  var panX = 0;
+  var panY = 0;
+  var cursorFbX = -1;
+  var cursorFbY = -1;
+  var lastRemoteClipboard = '';
+  var lastSentClipboard = null;
+  var activeAnimId = 0;
 
   function applyFitAttr(mode) {
     docEl.setAttribute('data-rokbot-fit', mode === 'off' ? 'off' : mode === 'remote' ? 'remote' : 'scale');
@@ -149,6 +225,294 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var lastConnected = hasConnectedOnce;
   var currentPhase = hasConnectedOnce ? 'connected' : 'disconnected';
 
+  function getStageMetrics() {
+    var canvas = getCanvas();
+    var fbW = canvas && canvas.width ? Number(canvas.width) : 1280;
+    var fbH = canvas && canvas.height ? Number(canvas.height) : 800;
+    if (!fbW || !isFinite(fbW) || fbW < 1) fbW = 1280;
+    if (!fbH || !isFinite(fbH) || fbH < 1) fbH = 800;
+
+    var stage = (canvas && canvas.parentElement) || docEl;
+    var rect = stage && typeof stage.getBoundingClientRect === 'function'
+      ? stage.getBoundingClientRect()
+      : {
+          left: 0,
+          top: 0,
+          width: (typeof window.innerWidth === 'number' && window.innerWidth > 0) ? window.innerWidth : fbW,
+          height: (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : fbH,
+        };
+    var stageW = Math.max(1, rect.width || fbW);
+    var stageH = Math.max(1, rect.height || fbH);
+    var canvasCenterX = (rect.left || 0) + stageW / 2;
+    var canvasCenterY = (rect.top || 0) + stageH / 2;
+    var mode = getResizeMode();
+    var baseScale = mode === 'off' ? 1 : Math.min(stageW / fbW, stageH / fbH);
+    if (!baseScale || !isFinite(baseScale) || baseScale <= 0) baseScale = 1;
+    return {
+      canvas: canvas,
+      fbWidth: fbW,
+      fbHeight: fbH,
+      stageW: stageW,
+      stageH: stageH,
+      canvasCenterX: canvasCenterX,
+      canvasCenterY: canvasCenterY,
+      baseScale: baseScale,
+    };
+  }
+
+  function ensureCursorInitialized(m) {
+    if (cursorFbX < 0 || cursorFbY < 0) {
+      cursorFbX = m.fbWidth / 2;
+      cursorFbY = m.fbHeight / 2;
+    } else {
+      cursorFbX = Math.max(0, Math.min(m.fbWidth - 1, cursorFbX));
+      cursorFbY = Math.max(0, Math.min(m.fbHeight - 1, cursorFbY));
+    }
+  }
+
+  function getMaxPan(m, scale) {
+    var s = scale == null ? zoomScale : scale;
+    var scaledW = m.fbWidth * m.baseScale * s;
+    var scaledH = m.fbHeight * m.baseScale * s;
+    return {
+      x: Math.max(0, (scaledW - m.stageW) / 2),
+      y: Math.max(0, (scaledH - m.stageH) / 2),
+    };
+  }
+
+  function clampPan(x, y, scale, allowOverscroll) {
+    var m = getStageMetrics();
+    var max = getMaxPan(m, scale);
+    if (!allowOverscroll) {
+      return {
+        x: Math.max(-max.x, Math.min(max.x, x)),
+        y: Math.max(-max.y, Math.min(max.y, y)),
+      };
+    }
+    var overX = x > max.x ? max.x + Math.min(PAN_OVERSCROLL, (x - max.x) * 0.35)
+      : x < -max.x ? -max.x - Math.min(PAN_OVERSCROLL, (-max.x - x) * 0.35) : x;
+    var overY = y > max.y ? max.y + Math.min(PAN_OVERSCROLL, (y - max.y) * 0.35)
+      : y < -max.y ? -max.y - Math.min(PAN_OVERSCROLL, (-max.y - y) * 0.35) : y;
+    return { x: overX, y: overY };
+  }
+
+  function clientToFb(clientX, clientY) {
+    var m = getStageMetrics();
+    var effScale = m.baseScale * zoomScale;
+    var fbX = (clientX - m.canvasCenterX - panX) / effScale + m.fbWidth / 2;
+    var fbY = (clientY - m.canvasCenterY - panY) / effScale + m.fbHeight / 2;
+    return {
+      x: Math.max(0, Math.min(m.fbWidth - 1, fbX)),
+      y: Math.max(0, Math.min(m.fbHeight - 1, fbY)),
+      rawX: fbX,
+      rawY: fbY,
+    };
+  }
+
+  function fbToClient(fbX, fbY) {
+    var m = getStageMetrics();
+    var effScale = m.baseScale * zoomScale;
+    return {
+      x: m.canvasCenterX + panX + (fbX - m.fbWidth / 2) * effScale,
+      y: m.canvasCenterY + panY + (fbY - m.fbHeight / 2) * effScale,
+    };
+  }
+
+  var cursorEl = null;
+  function ensureCursorEl() {
+    if (cursorEl) return cursorEl;
+    if (typeof document.createElement !== 'function' || !document.body) return null;
+    var existing = document.getElementById('rokbot-vnc-virtual-cursor');
+    if (existing) {
+      cursorEl = existing;
+      return cursorEl;
+    }
+    var layer = document.getElementById('rokbot-vnc-cursor-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'rokbot-vnc-cursor-layer';
+      document.body.appendChild(layer);
+    }
+    var wrap = document.createElement('div');
+    wrap.id = 'rokbot-vnc-virtual-cursor';
+    wrap.innerHTML =
+      '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+      '<path d="M4 2.5L4 19.5L8.6 15.2L12.1 21.8L14.8 20.4L11.3 13.8L17.6 13.5L4 2.5Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.65" stroke-linejoin="round"/>' +
+      '</svg>';
+    layer.appendChild(wrap);
+    cursorEl = wrap;
+    return cursorEl;
+  }
+
+  function renderCursorOverlay() {
+    var el = ensureCursorEl();
+    if (!el || !el.style) return;
+    var m = getStageMetrics();
+    ensureCursorInitialized(m);
+    var show = pointerMode === 'trackpad' && !getViewOnly() && isConnected() && Boolean(m.canvas);
+    el.style.opacity = show ? '1' : '0';
+    if (!show) {
+      el.style.transform = 'translate3d(-9999px, -9999px, 0)';
+      return;
+    }
+    var pt = fbToClient(cursorFbX, cursorFbY);
+    // Arrow tip is at (4, 2.5) inside the 24x24 SVG viewBox
+    el.style.transform = 'translate3d(' + Math.round(pt.x - 4) + 'px, ' + Math.round(pt.y - 2.5) + 'px, 0)';
+  }
+
+  function applyViewportTransform() {
+    var m = getStageMetrics();
+    if (m.canvas && m.canvas.style) {
+      var baseW = Math.round(m.fbWidth * m.baseScale);
+      var baseH = Math.round(m.fbHeight * m.baseScale);
+      m.canvas.style.width = baseW + 'px';
+      m.canvas.style.height = baseH + 'px';
+      m.canvas.style.transformOrigin = '50% 50%';
+      m.canvas.style.transform =
+        'translate3d(' + panX.toFixed(2) + 'px, ' + panY.toFixed(2) + 'px, 0) scale(' + zoomScale.toFixed(4) + ')';
+    }
+    renderCursorOverlay();
+  }
+
+  function cancelViewportAnim() {
+    if (activeAnimId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(activeAnimId);
+    }
+    activeAnimId = 0;
+  }
+
+  function animateSnapBack() {
+    cancelViewportAnim();
+    var target = clampPan(panX, panY, zoomScale, false);
+    if (Math.abs(target.x - panX) < 0.5 && Math.abs(target.y - panY) < 0.5) {
+      panX = target.x;
+      panY = target.y;
+      applyViewportTransform();
+      return;
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+      panX = target.x;
+      panY = target.y;
+      applyViewportTransform();
+      return;
+    }
+    var startX = panX;
+    var startY = panY;
+    var startTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    var dur = 180;
+    function step(now) {
+      var t = Math.min(1, ((now || Date.now()) - startTs) / dur);
+      var ease = 1 - Math.pow(1 - t, 3);
+      panX = startX + (target.x - startX) * ease;
+      panY = startY + (target.y - startY) * ease;
+      applyViewportTransform();
+      if (t < 1) {
+        activeAnimId = requestAnimationFrame(step);
+      } else {
+        activeAnimId = 0;
+        emitState();
+      }
+    }
+    activeAnimId = requestAnimationFrame(step);
+  }
+
+  function startInertiaCoast(vx, vy) {
+    cancelViewportAnim();
+    var clamped = clampPan(panX, panY, zoomScale, false);
+    if (Math.abs(clamped.x - panX) > 0.5 || Math.abs(clamped.y - panY) > 0.5) {
+      animateSnapBack();
+      return;
+    }
+    var speed = Math.hypot(vx, vy);
+    if (speed < COAST_REST_SPEED || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+    var lastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    function step(now) {
+      var curTs = now || Date.now();
+      var dt = Math.max(1, Math.min(40, curTs - lastTs));
+      lastTs = curTs;
+      var decay = Math.exp(-COAST_BRAKE_PER_MS * dt);
+      vx *= decay;
+      vy *= decay;
+      var nextX = panX + vx * dt;
+      var nextY = panY + vy * dt;
+      var nextClamped = clampPan(nextX, nextY, zoomScale, false);
+      if (nextClamped.x !== nextX) vx = 0;
+      if (nextClamped.y !== nextY) vy = 0;
+      panX = nextClamped.x;
+      panY = nextClamped.y;
+      applyViewportTransform();
+      if (Math.hypot(vx, vy) >= COAST_REST_SPEED) {
+        activeAnimId = requestAnimationFrame(step);
+      } else {
+        activeAnimId = 0;
+        emitState();
+      }
+    }
+    activeAnimId = requestAnimationFrame(step);
+  }
+
+  function setZoomAt(nextZoom, focalClientX, focalClientY, opts) {
+    cancelViewportAnim();
+    var m = getStageMetrics();
+    var z0 = zoomScale;
+    var z1 = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoom) || 1.0));
+    z1 = Math.round(z1 * 1000) / 1000;
+    var fx = typeof focalClientX === 'number' && isFinite(focalClientX) ? focalClientX : m.canvasCenterX;
+    var fy = typeof focalClientY === 'number' && isFinite(focalClientY) ? focalClientY : m.canvasCenterY;
+    var dx = fx - m.canvasCenterX;
+    var dy = fy - m.canvasCenterY;
+    var u = (dx - panX) / z0;
+    var v = (dy - panY) / z0;
+    zoomScale = z1;
+    var rawPanX = dx - u * z1;
+    var rawPanY = dy - v * z1;
+    var clamped = clampPan(rawPanX, rawPanY, z1, Boolean(opts && opts.allowOverscroll));
+    panX = clamped.x;
+    panY = clamped.y;
+    applyViewportTransform();
+    if (!opts || !opts.silent) {
+      emitState();
+    }
+    return zoomScale;
+  }
+
+  function resetZoom() {
+    cancelViewportAnim();
+    zoomScale = 1.0;
+    panX = 0;
+    panY = 0;
+    applyViewportTransform();
+    emitState();
+    return zoomScale;
+  }
+
+  function setPointerMode(mode) {
+    var normalized = mode === 'trackpad' ? 'trackpad' : 'direct';
+    pointerMode = normalized;
+    savePointerMode(normalized);
+    if (normalized === 'trackpad') {
+      var m = getStageMetrics();
+      ensureCursorInitialized(m);
+    }
+    applyViewportTransform();
+    emitState();
+    return pointerMode;
+  }
+
+  function recenterCursor() {
+    var m = getStageMetrics();
+    cursorFbX = m.fbWidth / 2;
+    cursorFbY = m.fbHeight / 2;
+    if (!getViewOnly() && m.canvas) {
+      dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
+    }
+    renderCursorOverlay();
+    emitState();
+    return { x: cursorFbX, y: cursorFbY };
+  }
+
   function buildState() {
     var canvas = getCanvas();
     var width = canvas && canvas.width ? canvas.width : 0;
@@ -164,11 +528,39 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     };
   }
 
+  function syncRemoteClipboardValue() {
+    var cb = getClipboardInput();
+    if (!cb) return false;
+    var val = typeof cb.value === 'string' ? cb.value : '';
+    if (val !== lastRemoteClipboard) {
+      if (lastSentClipboard !== null && val === lastSentClipboard) {
+        lastSentClipboard = null;
+        lastRemoteClipboard = val;
+        return false;
+      }
+      lastRemoteClipboard = val;
+      return true;
+    }
+    return false;
+  }
+
+  function buildFullState() {
+    syncRemoteClipboardValue();
+    var base = buildState();
+    base.zoom = Math.round(zoomScale * 100) / 100;
+    base.zoomPercent = Math.round(zoomScale * 100);
+    base.panX = Math.round(panX * 10) / 10;
+    base.panY = Math.round(panY * 10) / 10;
+    base.pointerMode = pointerMode;
+    base.remoteClipboard = lastRemoteClipboard;
+    return base;
+  }
+
   function emitState() {
     if (!controlsSyncedOnce && (getViewOnlyInput() || getResizeSelect())) {
       syncControls();
     }
-    var state = buildState();
+    var state = buildFullState();
     try {
       if (window.parent && window.parent !== window) {
         window.parent.postMessage(state, '*');
@@ -221,6 +613,80 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       rs.dispatchEvent(new Event('change', { bubbles: true }));
     }
     applyFitAttr(desiredResizeMode);
+    applyViewportTransform();
+  }
+
+  var KEYSYM_MAP = {
+    0xff1b: { key: 'Escape', code: 'Escape' },
+    0xff09: { key: 'Tab', code: 'Tab' },
+    0xff0d: { key: 'Enter', code: 'Enter' },
+    0xff8d: { key: 'Enter', code: 'NumpadEnter' },
+    0xff08: { key: 'Backspace', code: 'Backspace' },
+    0xffff: { key: 'Delete', code: 'Delete' },
+    0xff50: { key: 'Home', code: 'Home' },
+    0xff57: { key: 'End', code: 'End' },
+    0xff55: { key: 'PageUp', code: 'PageUp' },
+    0xff56: { key: 'PageDown', code: 'PageDown' },
+    0xff51: { key: 'ArrowLeft', code: 'ArrowLeft' },
+    0xff52: { key: 'ArrowUp', code: 'ArrowUp' },
+    0xff53: { key: 'ArrowRight', code: 'ArrowRight' },
+    0xff54: { key: 'ArrowDown', code: 'ArrowDown' },
+    0xffe1: { key: 'Shift', code: 'ShiftLeft' },
+    0xffe2: { key: 'Shift', code: 'ShiftRight' },
+    0xffe3: { key: 'Control', code: 'ControlLeft' },
+    0xffe4: { key: 'Control', code: 'ControlRight' },
+    0xffe9: { key: 'Alt', code: 'AltLeft' },
+    0xffea: { key: 'Alt', code: 'AltRight' },
+    0xffeb: { key: 'Meta', code: 'MetaLeft' },
+    0xffec: { key: 'Meta', code: 'MetaRight' },
+    0xffbe: { key: 'F1', code: 'F1' },
+    0xffbf: { key: 'F2', code: 'F2' },
+    0xffc0: { key: 'F3', code: 'F3' },
+    0xffc1: { key: 'F4', code: 'F4' },
+    0xffc2: { key: 'F5', code: 'F5' },
+    0xffc3: { key: 'F6', code: 'F6' },
+    0xffc4: { key: 'F7', code: 'F7' },
+    0xffc5: { key: 'F8', code: 'F8' },
+    0xffc6: { key: 'F9', code: 'F9' },
+    0xffc7: { key: 'F10', code: 'F10' },
+    0xffc8: { key: 'F11', code: 'F11' },
+    0xffc9: { key: 'F12', code: 'F12' },
+    0x0020: { key: ' ', code: 'Space' },
+  };
+
+  var X11_KEY_ALIASES = {
+    Return: 'Enter',
+    BackSpace: 'Backspace',
+    Control_L: 'Control',
+    Control_R: 'Control',
+    Alt_L: 'Alt',
+    Alt_R: 'Alt',
+    Shift_L: 'Shift',
+    Shift_R: 'Shift',
+    Super_L: 'Meta',
+    Super_R: 'Meta',
+    Meta_L: 'Meta',
+    Meta_R: 'Meta',
+    Left: 'ArrowLeft',
+    Up: 'ArrowUp',
+    Right: 'ArrowRight',
+    Down: 'ArrowDown',
+    Prior: 'PageUp',
+    Next: 'PageDown',
+  };
+
+  function resolveKeyInfo(keyOrSym, explicitCode) {
+    if (typeof keyOrSym === 'number') {
+      if (KEYSYM_MAP[keyOrSym]) return KEYSYM_MAP[keyOrSym];
+      if (keyOrSym >= 0x0020 && keyOrSym <= 0x007e) {
+        var ch = String.fromCharCode(keyOrSym);
+        return { key: ch, code: resolveKeyCode(ch, explicitCode) };
+      }
+      return { key: '', code: explicitCode || '' };
+    }
+    var raw = typeof keyOrSym === 'string' ? keyOrSym : '';
+    var normalized = X11_KEY_ALIASES[raw] || raw;
+    return { key: normalized, code: resolveKeyCode(normalized, explicitCode) };
   }
 
   function resolveKeyCode(key, explicitCode) {
@@ -245,6 +711,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       Alt: 'AltLeft',
       Shift: 'ShiftLeft',
       Meta: 'MetaLeft',
+      F1: 'F1', F2: 'F2', F3: 'F3', F4: 'F4',
+      F5: 'F5', F6: 'F6', F7: 'F7', F8: 'F8',
+      F9: 'F9', F10: 'F10', F11: 'F11', F12: 'F12',
     };
     if (map[key]) return map[key];
     if (typeof key === 'string' && key.length === 1) {
@@ -269,8 +738,107 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     return target.dispatchEvent(evt);
   }
 
+  function sendKeySym(keysymOrKey, downOrOpts) {
+    var info = resolveKeyInfo(keysymOrKey);
+    if (!info.key) return { ok: false };
+    var target = getCanvas() || getKeyboardInput() || document;
+    var modFlags = {
+      ctrlKey: info.key === 'Control',
+      altKey: info.key === 'Alt',
+      shiftKey: info.key === 'Shift',
+      metaKey: info.key === 'Meta',
+    };
+    if (downOrOpts === true) {
+      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
+    } else if (downOrOpts === false) {
+      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+    } else {
+      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
+      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+    }
+    emitState();
+    return { ok: true };
+  }
+
+  function sendCombo(keysList, modifiers) {
+    var target = getCanvas() || getKeyboardInput() || document;
+    var list = Array.isArray(keysList) ? keysList : [];
+    if (typeof keysList === 'string' && keysList.length > 0) {
+      list = keysList.split('+').map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+    var ctrl = Boolean(modifiers && modifiers.ctrl);
+    var alt = Boolean(modifiers && modifiers.alt);
+    var shift = Boolean(modifiers && modifiers.shift);
+    var meta = Boolean(modifiers && modifiers.meta);
+
+    var resolved = [];
+    for (var i = 0; i < list.length; i++) {
+      var info = resolveKeyInfo(list[i]);
+      if (!info.key) continue;
+      if (info.key === 'Control') ctrl = true;
+      else if (info.key === 'Alt') alt = true;
+      else if (info.key === 'Shift') shift = true;
+      else if (info.key === 'Meta') meta = true;
+      resolved.push(info);
+    }
+
+    // Prepend any modifier flags that were passed in modifiers object without being in list
+    var hasCtrl = resolved.some(function (r) { return r.key === 'Control'; });
+    var hasAlt = resolved.some(function (r) { return r.key === 'Alt'; });
+    var hasShift = resolved.some(function (r) { return r.key === 'Shift'; });
+    var hasMeta = resolved.some(function (r) { return r.key === 'Meta'; });
+    var seq = [];
+    if (ctrl && !hasCtrl) seq.push({ key: 'Control', code: 'ControlLeft' });
+    if (alt && !hasAlt) seq.push({ key: 'Alt', code: 'AltLeft' });
+    if (shift && !hasShift) seq.push({ key: 'Shift', code: 'ShiftLeft' });
+    if (meta && !hasMeta) seq.push({ key: 'Meta', code: 'MetaLeft' });
+    for (var k = 0; k < resolved.length; k++) seq.push(resolved[k]);
+
+    if (seq.length === 0) return { ok: false };
+
+    var activeCtrl = false, activeAlt = false, activeShift = false, activeMeta = false;
+    for (var d = 0; d < seq.length; d++) {
+      var item = seq[d];
+      if (item.key === 'Control') activeCtrl = true;
+      if (item.key === 'Alt') activeAlt = true;
+      if (item.key === 'Shift') activeShift = true;
+      if (item.key === 'Meta') activeMeta = true;
+      dispatchKeyEvt(target, 'keydown', {
+        key: item.key,
+        code: item.code,
+        ctrlKey: activeCtrl,
+        altKey: activeAlt,
+        shiftKey: activeShift,
+        metaKey: activeMeta,
+      });
+    }
+    for (var u = seq.length - 1; u >= 0; u--) {
+      var rel = seq[u];
+      if (rel.key === 'Control') activeCtrl = false;
+      if (rel.key === 'Alt') activeAlt = false;
+      if (rel.key === 'Shift') activeShift = false;
+      if (rel.key === 'Meta') activeMeta = false;
+      dispatchKeyEvt(target, 'keyup', {
+        key: rel.key,
+        code: rel.code,
+        ctrlKey: activeCtrl,
+        altKey: activeAlt,
+        shiftKey: activeShift,
+        metaKey: activeMeta,
+      });
+    }
+    emitState();
+    return { ok: true };
+  }
+
   function sendKey(cmd) {
-    var key = typeof cmd.key === 'string' ? cmd.key : '';
+    if (Array.isArray(cmd.keys) && cmd.keys.length > 0) {
+      return sendCombo(cmd.keys, { ctrl: cmd.ctrl, alt: cmd.alt, shift: cmd.shift, meta: cmd.meta });
+    }
+    if (Array.isArray(cmd.keysyms) && cmd.keysyms.length > 0) {
+      return sendCombo(cmd.keysyms, { ctrl: cmd.ctrl, alt: cmd.alt, shift: cmd.shift, meta: cmd.meta });
+    }
+    var key = typeof cmd.key === 'string' ? (X11_KEY_ALIASES[cmd.key] || cmd.key) : '';
     if (!key) return { ok: false };
     var target = getCanvas() || getKeyboardInput() || document;
     var code = resolveKeyCode(key, cmd.code);
@@ -348,20 +916,461 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     return { ok: Boolean(canvas || kbi), length: text.length };
   }
 
+  function dispatchCanvasMouse(type, fbX, fbY, button, buttons) {
+    var canvas = getCanvas();
+    if (!canvas || typeof MouseEvent !== 'function') return;
+    var pt = fbToClient(fbX, fbY);
+    var evt = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: pt.x,
+      clientY: pt.y,
+      screenX: pt.x,
+      screenY: pt.y,
+      button: button || 0,
+      buttons: buttons != null ? buttons : (type === 'mouseup' || type === 'mousemove' ? 0 : (button === 2 ? 2 : 1)),
+    });
+    canvas.dispatchEvent(evt);
+  }
+
+  function dispatchCanvasWheel(fbX, fbY, deltaX, deltaY) {
+    var canvas = getCanvas();
+    if (!canvas || typeof WheelEvent !== 'function') return;
+    var pt = fbToClient(fbX, fbY);
+    var evt = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: pt.x,
+      clientY: pt.y,
+      deltaX: deltaX,
+      deltaY: deltaY,
+      deltaMode: 0,
+    });
+    canvas.dispatchEvent(evt);
+  }
+
+  function setViewOnly(value) {
+    desiredViewOnly = Boolean(value);
+    var vo = getViewOnlyInput();
+    if (vo) {
+      vo.checked = desiredViewOnly;
+      vo.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (!desiredViewOnly) focusCanvas();
+    renderCursorOverlay();
+    return emitState();
+  }
+
+  // Track remote clipboard updates from #noVNC_clipboard_text
+  var hookedClipboardEl = null;
+  function checkRemoteClipboard() {
+    if (syncRemoteClipboardValue()) {
+      emitState();
+    }
+  }
+
+  function ensureClipboardObserved() {
+    var cb = getClipboardInput();
+    if (!cb || cb === hookedClipboardEl) return;
+    hookedClipboardEl = cb;
+    if (typeof cb.addEventListener === 'function') {
+      cb.addEventListener('input', checkRemoteClipboard);
+      cb.addEventListener('change', checkRemoteClipboard);
+    }
+    try {
+      var proto = Object.getPrototypeOf(cb);
+      var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.configurable !== false && desc.set && desc.get) {
+        Object.defineProperty(cb, 'value', {
+          configurable: true,
+          get: function () { return desc.get.call(cb); },
+          set: function (v) {
+            desc.set.call(cb, v);
+            checkRemoteClipboard();
+          },
+        });
+      }
+    } catch (_e) {}
+  }
+
+  // Gesture Engine (Trackpad virtual cursor, Direct Touch, Focal Pinch-to-Zoom, Inertial Pan)
+  var gestureInstalled = false;
+  function installGestureHandlers() {
+    if (gestureInstalled || typeof document.addEventListener !== 'function') return;
+    gestureInstalled = true;
+
+    var g = {
+      mode: 'idle', // 'idle' | 'one' | 'two'
+      startTime: 0,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      moved: false,
+      dragLocked: false,
+      directDownSent: false,
+      longPressFired: false,
+      longPressTimer: 0,
+      lastTapTime: 0,
+      lastTapX: 0,
+      lastTapY: 0,
+      // 2-finger state
+      twoStartDist: 0,
+      twoLastDist: 0,
+      twoStartZoom: 1,
+      twoLastMidX: 0,
+      twoLastMidY: 0,
+      twoStartTime: 0,
+      twoMoved: false,
+      twoPinching: false,
+      velX: 0,
+      velY: 0,
+      lastMoveTs: 0,
+    };
+
+    function clearLongPress() {
+      if (g.longPressTimer) {
+        clearTimeout(g.longPressTimer);
+        g.longPressTimer = 0;
+      }
+    }
+
+    function cancelDirectPending() {
+      clearLongPress();
+      if (g.directDownSent && !getViewOnly()) {
+        dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+      }
+      g.directDownSent = false;
+      g.dragLocked = false;
+    }
+
+    function getTouchCenterAndDist(t0, t1) {
+      var midX = (t0.clientX + t1.clientX) / 2;
+      var midY = (t0.clientY + t1.clientY) / 2;
+      var dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      return { midX: midX, midY: midY, dist: Math.max(1, dist) };
+    }
+
+    function isStageEvent(e) {
+      var canvas = getCanvas();
+      if (!canvas) return false;
+      var target = e.target;
+      if (target === canvas) return true;
+      var container = document.getElementById('noVNC_container') || document.getElementById('noVNC_screen');
+      if (container && typeof container.contains === 'function' && container.contains(target)) {
+        return true;
+      }
+      return false;
+    }
+
+    // Capture pointer touch events so noVNC does not double-handle touches
+    var pointerCaptureTypes = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
+    for (var pi = 0; pi < pointerCaptureTypes.length; pi++) {
+      document.addEventListener(pointerCaptureTypes[pi], function (e) {
+        if (!e || !e.isTrusted) return;
+        if (e.pointerType === 'touch' && isStageEvent(e)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, { capture: true, passive: false });
+    }
+
+    document.addEventListener('touchstart', function (e) {
+      if (!e || !e.touches || !isStageEvent(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cancelViewportAnim();
+
+      var touches = e.touches;
+      var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      var m = getStageMetrics();
+      ensureCursorInitialized(m);
+
+      if (touches.length === 1) {
+        var t = touches[0];
+        clearLongPress();
+        g.mode = 'one';
+        g.startTime = now;
+        g.startX = t.clientX;
+        g.startY = t.clientY;
+        g.lastX = t.clientX;
+        g.lastY = t.clientY;
+        g.lastMoveTs = now;
+        g.velX = 0;
+        g.velY = 0;
+        g.moved = false;
+        g.dragLocked = false;
+        g.directDownSent = false;
+        g.longPressFired = false;
+
+        if (!getViewOnly()) {
+          if (pointerMode === 'trackpad') {
+            var isDoubleTapArm =
+              (now - g.lastTapTime) <= DOUBLE_TAP_MS &&
+              Math.hypot(t.clientX - g.lastTapX, t.clientY - g.lastTapY) <= DOUBLE_TAP_SLOP_PX;
+            if (isDoubleTapArm) {
+              g.dragLocked = true;
+              dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 0, 1);
+            }
+          } else {
+            var pt = clientToFb(t.clientX, t.clientY);
+            cursorFbX = pt.x;
+            cursorFbY = pt.y;
+            g.longPressTimer = setTimeout(function () {
+              if (g.mode === 'one' && !g.moved && !getViewOnly() && !g.directDownSent) {
+                g.longPressFired = true;
+                var lpPt = clientToFb(g.startX, g.startY);
+                dispatchCanvasMouse('mousemove', lpPt.x, lpPt.y, 0, 0);
+                dispatchCanvasMouse('mousedown', lpPt.x, lpPt.y, 2, 2);
+                dispatchCanvasMouse('mouseup', lpPt.x, lpPt.y, 2, 0);
+                dispatchCanvasMouse('contextmenu', lpPt.x, lpPt.y, 2, 0);
+                try { if (navigator.vibrate) navigator.vibrate(15); } catch (_v) {}
+              }
+            }, LONG_PRESS_MS);
+          }
+        }
+      } else if (touches.length >= 2) {
+        // Multi-finger gesture mutes any pending single-finger tap/drag/long-press
+        if (g.dragLocked && !getViewOnly()) {
+          dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+        }
+        cancelDirectPending();
+        g.mode = 'two';
+        var pair = getTouchCenterAndDist(touches[0], touches[1]);
+        g.twoStartDist = pair.dist;
+        g.twoLastDist = pair.dist;
+        g.twoStartZoom = zoomScale;
+        g.twoLastMidX = pair.midX;
+        g.twoLastMidY = pair.midY;
+        g.twoStartTime = now;
+        g.twoMoved = false;
+        g.twoPinching = false;
+        g.velX = 0;
+        g.velY = 0;
+        g.lastMoveTs = now;
+      }
+    }, { capture: true, passive: false });
+
+    document.addEventListener('touchmove', function (e) {
+      if (!e || !e.touches || !isStageEvent(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      var touches = e.touches;
+      var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      var dt = Math.max(1, now - g.lastMoveTs);
+      var m = getStageMetrics();
+      ensureCursorInitialized(m);
+
+      if (touches.length === 1 && g.mode === 'one') {
+        var t = touches[0];
+        var dx = t.clientX - g.lastX;
+        var dy = t.clientY - g.lastY;
+        var totalMove = Math.hypot(t.clientX - g.startX, t.clientY - g.startY);
+        if (totalMove > TAP_SLOP_PX) {
+          g.moved = true;
+          clearLongPress();
+        }
+
+        if (getViewOnly()) {
+          if (zoomScale > 1.01 || getResizeMode() === 'off') {
+            var nextP = clampPan(panX + dx, panY + dy, zoomScale, true);
+            panX = nextP.x;
+            panY = nextP.y;
+            g.velX = dx / dt;
+            g.velY = dy / dt;
+            applyViewportTransform();
+          }
+        } else if (pointerMode === 'trackpad') {
+          var effScale = m.baseScale * zoomScale;
+          var dfbX = (dx / effScale) * MOVE_SENSITIVITY;
+          var dfbY = (dy / effScale) * MOVE_SENSITIVITY;
+          cursorFbX = Math.max(0, Math.min(m.fbWidth - 1, cursorFbX + dfbX));
+          cursorFbY = Math.max(0, Math.min(m.fbHeight - 1, cursorFbY + dfbY));
+          dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, g.dragLocked ? 1 : 0);
+          renderCursorOverlay();
+        } else if (!g.longPressFired) {
+          var fb = clientToFb(t.clientX, t.clientY);
+          cursorFbX = fb.x;
+          cursorFbY = fb.y;
+          if (!g.directDownSent && (g.moved || (now - g.startTime) > 45)) {
+            g.directDownSent = true;
+            var startFb = clientToFb(g.startX, g.startY);
+            dispatchCanvasMouse('mousemove', startFb.x, startFb.y, 0, 0);
+            dispatchCanvasMouse('mousedown', startFb.x, startFb.y, 0, 1);
+          }
+          if (g.directDownSent) {
+            dispatchCanvasMouse('mousemove', fb.x, fb.y, 0, 1);
+          }
+        }
+
+        g.lastX = t.clientX;
+        g.lastY = t.clientY;
+        g.lastMoveTs = now;
+      } else if (touches.length >= 2) {
+        g.mode = 'two';
+        var pair = getTouchCenterAndDist(touches[0], touches[1]);
+        var dMidX = pair.midX - g.twoLastMidX;
+        var dMidY = pair.midY - g.twoLastMidY;
+        if (Math.abs(pair.dist - g.twoStartDist) > PINCH_SLOP_PX) {
+          g.twoPinching = true;
+          g.twoMoved = true;
+        }
+        if (Math.hypot(dMidX, dMidY) > 2) {
+          g.twoMoved = true;
+        }
+
+        if (g.twoPinching) {
+          var ratio = pair.dist / g.twoStartDist;
+          var targetZoom = g.twoStartZoom * ratio;
+          panX += dMidX;
+          panY += dMidY;
+          setZoomAt(targetZoom, pair.midX, pair.midY, { allowOverscroll: true, silent: true });
+          g.velX = dMidX / dt;
+          g.velY = dMidY / dt;
+        } else if (zoomScale > 1.01 || getResizeMode() === 'off' || getViewOnly()) {
+          var nextPan = clampPan(panX + dMidX, panY + dMidY, zoomScale, true);
+          panX = nextPan.x;
+          panY = nextPan.y;
+          g.velX = dMidX / dt;
+          g.velY = dMidY / dt;
+          applyViewportTransform();
+        } else if (!getViewOnly()) {
+          var scrollFb = pointerMode === 'trackpad'
+            ? { x: cursorFbX, y: cursorFbY }
+            : clientToFb(pair.midX, pair.midY);
+          dispatchCanvasWheel(scrollFb.x, scrollFb.y, -dMidX * SCROLL_SENSITIVITY, -dMidY * SCROLL_SENSITIVITY);
+        }
+
+        g.twoLastDist = pair.dist;
+        g.twoLastMidX = pair.midX;
+        g.twoLastMidY = pair.midY;
+        g.lastMoveTs = now;
+      }
+    }, { capture: true, passive: false });
+
+    function handleTouchEnd(e) {
+      if (!e || !isStageEvent(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      var remaining = e.touches ? e.touches.length : 0;
+      var now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      var m = getStageMetrics();
+      ensureCursorInitialized(m);
+
+      if (g.mode === 'one' && remaining === 0) {
+        clearLongPress();
+        if (getViewOnly()) {
+          if (g.moved && (zoomScale > 1.01 || getResizeMode() === 'off')) {
+            startInertiaCoast(g.velX, g.velY);
+          }
+        } else if (pointerMode === 'trackpad') {
+          if (g.dragLocked) {
+            dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+            g.dragLocked = false;
+            g.lastTapTime = 0;
+          } else if (!g.moved && (now - g.startTime) < DOUBLE_TAP_MS) {
+            dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
+            dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 0, 1);
+            dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+            if ((now - g.lastTapTime) <= DOUBLE_TAP_MS &&
+                Math.hypot(g.startX - g.lastTapX, g.startY - g.lastTapY) <= DOUBLE_TAP_SLOP_PX) {
+              dispatchCanvasMouse('dblclick', cursorFbX, cursorFbY, 0, 0);
+              g.lastTapTime = 0;
+            } else {
+              g.lastTapTime = now;
+              g.lastTapX = g.startX;
+              g.lastTapY = g.startY;
+            }
+          }
+        } else {
+          if (!g.longPressFired) {
+            if (g.directDownSent) {
+              var endFb = clientToFb(g.lastX, g.lastY);
+              dispatchCanvasMouse('mouseup', endFb.x, endFb.y, 0, 0);
+              g.directDownSent = false;
+            } else if (!g.moved && (now - g.startTime) < LONG_PRESS_MS) {
+              var tapFb = clientToFb(g.startX, g.startY);
+              dispatchCanvasMouse('mousemove', tapFb.x, tapFb.y, 0, 0);
+              dispatchCanvasMouse('mousedown', tapFb.x, tapFb.y, 0, 1);
+              dispatchCanvasMouse('mouseup', tapFb.x, tapFb.y, 0, 0);
+            }
+          }
+          g.longPressFired = false;
+        }
+        g.mode = 'idle';
+      } else if (g.mode === 'two' && remaining === 0) {
+        if (!g.twoMoved && !g.twoPinching && (now - g.twoStartTime) <= DOUBLE_TAP_MS && !getViewOnly()) {
+          var rcFb = pointerMode === 'trackpad'
+            ? { x: cursorFbX, y: cursorFbY }
+            : clientToFb(g.twoLastMidX, g.twoLastMidY);
+          dispatchCanvasMouse('mousemove', rcFb.x, rcFb.y, 0, 0);
+          dispatchCanvasMouse('mousedown', rcFb.x, rcFb.y, 2, 2);
+          dispatchCanvasMouse('mouseup', rcFb.x, rcFb.y, 2, 0);
+          dispatchCanvasMouse('contextmenu', rcFb.x, rcFb.y, 2, 0);
+        } else {
+          startInertiaCoast(g.velX, g.velY);
+        }
+        emitState();
+        g.mode = 'idle';
+      } else if (g.mode === 'two' && remaining === 1) {
+        // One finger lifted during 2-finger gesture: keep muted until all fingers lift
+        g.twoMoved = true;
+      }
+    }
+
+    document.addEventListener('touchend', handleTouchEnd, { capture: true, passive: false });
+    document.addEventListener('touchcancel', handleTouchEnd, { capture: true, passive: false });
+
+    // Desktop Ctrl/Cmd + Wheel focal zoom (also handles trackpad pinch-to-zoom)
+    document.addEventListener('wheel', function (e) {
+      if (!e || !isStageEvent(e)) return;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        var delta = -e.deltaY;
+        var factor = Math.exp(delta * 0.004);
+        setZoomAt(zoomScale * factor, e.clientX, e.clientY);
+        return;
+      }
+      if (getViewOnly() && (zoomScale > 1.01 || getResizeMode() === 'off')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        var next = clampPan(panX - e.deltaX, panY - e.deltaY, zoomScale, false);
+        panX = next.x;
+        panY = next.y;
+        applyViewportTransform();
+        emitState();
+      }
+    }, { capture: true, passive: false });
+  }
+
+  window.__rokbotVnc = {
+    setMode: setPointerMode,
+    getMode: function () { return pointerMode; },
+    setZoom: function (scale, focalX, focalY) { return setZoomAt(scale, focalX, focalY); },
+    zoomIn: function (step) { return setZoomAt(zoomScale + (typeof step === 'number' ? step : 0.25)); },
+    zoomOut: function (step) { return setZoomAt(zoomScale - (typeof step === 'number' ? step : 0.25)); },
+    resetZoom: resetZoom,
+    recenter: recenterCursor,
+    setViewOnly: setViewOnly,
+    sendKeySym: sendKeySym,
+    sendText: function (text) { return typeText({ text: text }); },
+    sendCombo: sendCombo,
+    getState: buildFullState,
+    clientToFb: clientToFb,
+    fbToClient: fbToClient,
+  };
+
   window.__rokbotVncExec = function (cmd) {
     if (!cmd || typeof cmd !== 'object') return { ok: false };
     var action = cmd.rokbotVncCmd || cmd.cmd || cmd.type;
     switch (action) {
-      case 'setViewOnly': {
-        desiredViewOnly = Boolean(cmd.value);
-        var vo = getViewOnlyInput();
-        if (vo) {
-          vo.checked = desiredViewOnly;
-          vo.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        if (!desiredViewOnly) focusCanvas();
-        return emitState();
-      }
+      case 'setViewOnly':
+        return setViewOnly(cmd.value);
       case 'setResizeMode': {
         var normalized = cmd.mode === 'off' ? 'off' : cmd.mode === 'remote' ? 'remote' : 'scale';
         desiredResizeMode = normalized;
@@ -371,18 +1380,42 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           rs.value = normalized;
           rs.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        panX = 0;
+        panY = 0;
+        applyViewportTransform();
         try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
         if (typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(function () {
             try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
+            applyViewportTransform();
             emitState();
           });
         }
         return emitState();
       }
+      case 'setMode':
+      case 'setPointerMode':
+        setPointerMode(cmd.mode || cmd.value);
+        return buildFullState();
+      case 'setZoom':
+        setZoomAt(cmd.scale != null ? cmd.scale : cmd.zoom, cmd.focalX, cmd.focalY);
+        return buildFullState();
+      case 'zoomIn':
+        setZoomAt(zoomScale + (typeof cmd.step === 'number' ? cmd.step : 0.25));
+        return buildFullState();
+      case 'zoomOut':
+        setZoomAt(zoomScale - (typeof cmd.step === 'number' ? cmd.step : 0.25));
+        return buildFullState();
+      case 'resetZoom':
+        resetZoom();
+        return buildFullState();
+      case 'recenter':
+        recenterCursor();
+        return buildFullState();
       case 'sendClipboard': {
         var str = typeof cmd.text === 'string' ? cmd.text : String(cmd.text == null ? '' : cmd.text);
         var cb = getClipboardInput();
+        lastSentClipboard = str;
         if (cb) {
           cb.value = str;
           cb.dispatchEvent(new Event('input', { bubbles: true }));
@@ -406,9 +1439,16 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         return { ok: focused };
       }
       case 'typeText':
+      case 'sendText':
         return typeText(cmd);
       case 'sendKey':
         return sendKey(cmd);
+      case 'sendKeySym':
+        return sendKeySym(cmd.keysym != null ? cmd.keysym : cmd.key, cmd.down);
+      case 'sendCombo':
+        return sendCombo(cmd.keys || cmd.keysyms || cmd.combo, cmd);
+      case 'getFullState':
+        return buildFullState();
       case 'getState':
         return buildState();
       default:
@@ -431,8 +1471,10 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     for (var i = 0; i < delays.length; i++) {
       setTimeout(function () {
         syncControls();
+        ensureClipboardObserved();
         try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
         focusCanvas();
+        applyViewportTransform();
         emitState();
       }, delays[i]);
     }
@@ -442,6 +1484,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var resizeObserver = typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver(function () {
         try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
+        applyViewportTransform();
         if (document.readyState !== 'loading' || isConnected()) {
           emitState();
         }
@@ -458,6 +1501,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     if (canvas && canvas !== observedCanvas) {
       observedCanvas = canvas;
       resizeObserver.observe(canvas);
+      applyViewportTransform();
     }
   }
 
@@ -470,6 +1514,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         hasConnectedOnce = true;
         syncControls();
         ensureCanvasObserved();
+        ensureClipboardObserved();
         schedulePostConnectAdjust();
       } else {
         currentPhase = 'disconnected';
@@ -480,11 +1525,14 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   classObserver.observe(docEl, { attributes: true, attributeFilter: ['class'] });
 
   function onReady() {
+    installGestureHandlers();
     syncControls();
     ensureCanvasObserved();
+    ensureClipboardObserved();
     if (document.body) {
       var domObserver = new MutationObserver(function () {
         ensureCanvasObserved();
+        ensureClipboardObserved();
       });
       domObserver.observe(document.body, { childList: true, subtree: true });
     }

@@ -62,3 +62,54 @@ export function pickWindowVncUrl(
   }
   return box.vncUrl ?? box.windows?.[0]?.vncUrl ?? null;
 }
+
+export type VncPointerMode = 'trackpad' | 'direct';
+
+export const VNC_POINTER_MODE_STORAGE_KEY = 'rokbot.vncPointerMode';
+export const VNC_MIN_ZOOM = 1.0;
+export const VNC_MAX_ZOOM = 4.0;
+export const VNC_ZOOM_STEP = 0.25;
+
+export interface VncStickyModifiers {
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+}
+
+export function clampVncZoom(scale: number): number {
+  if (!Number.isFinite(scale)) return VNC_MIN_ZOOM;
+  return Math.round(Math.max(VNC_MIN_ZOOM, Math.min(VNC_MAX_ZOOM, scale)) * 100) / 100;
+}
+
+export function formatVncZoomPercent(scale: number): string {
+  return `${Math.round(clampVncZoom(scale) * 100)}%`;
+}
+
+export function detectDefaultPointerMode(): VncPointerMode {
+  if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) {
+    return 'trackpad';
+  }
+  if (typeof window !== 'undefined' && 'ontouchstart' in window) {
+    return 'trackpad';
+  }
+  return 'direct';
+}
+
+export function readLocalPointerMode(): VncPointerMode {
+  try {
+    const saved = window.localStorage.getItem(VNC_POINTER_MODE_STORAGE_KEY);
+    if (saved === 'trackpad' || saved === 'direct') return saved;
+  } catch {
+    // ignore storage failures in restricted contexts
+  }
+  return detectDefaultPointerMode();
+}
+
+export function saveLocalPointerMode(mode: VncPointerMode): void {
+  try {
+    window.localStorage.setItem(VNC_POINTER_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage failures in restricted contexts
+  }
+}

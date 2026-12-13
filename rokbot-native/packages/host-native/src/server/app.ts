@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
@@ -19,6 +19,7 @@ import { uuid } from '../util/ids.js';
 import { handleAdminApi } from './admin-routes.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { AttachmentService } from './attachments.js';
+import { handleExtRoutes } from './ext-routes.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { handleLocalRoute } from './local-routes.js';
 import { HOST_VERSION, RpcRouter } from './rpc.js';
@@ -46,6 +47,25 @@ const STATIC_MIME: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.map': 'application/json',
 };
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => {
+      if (part === '*') return true;
+      const normalized = part.startsWith('W/') ? part.slice(2).trim() : part;
+      return normalized === etag;
+    });
+}
+
+function isHashedStaticAsset(relPath: string, ext: string): boolean {
+  if (ext === '.html' || ext === '') return false;
+  if (relPath.startsWith('assets/')) return true;
+  return /(?:^|\/)[^/]+[-.][a-f0-9A-F_-]{8,}\.[a-z0-9]+$/i.test(relPath);
+}
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -425,8 +445,8 @@ export class HostServer {
         return;
       }
 
-      if (pathname.startsWith('/web/')) {
-        this.serveWebUi(res, pathname);
+      if (pathname.startsWith('/web/') && (method === 'GET' || method === 'HEAD')) {
+        this.serveWebUi(req, res, pathname);
         return;
       }
 
@@ -463,6 +483,9 @@ export class HostServer {
           | Record<string, unknown>
           | undefined;
         if (!row || !row.enabled) throw notFound('webhook not found');
+        if (row.direction === 'outbound') {
+          throw badRequest('webhook is configured as outbound-only');
+        }
         const rawBody = await readBody(req, 256 * 1024);
         const sigHeader = req.headers['x-rokbot-signature-256'] ?? req.headers['x-rokbot-signature'];
         const sigStr = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
@@ -481,12 +504,36 @@ export class HostServer {
         } catch {
           // ignore non-json payload
         }
+        let dispatchedAgentId: string | null = null;
         if (row.agent_id && row.automation_id) {
-          await this.scheduler.triggerNow(String(row.agent_id), String(row.automation_id));
-        } else if (row.agent_id && typeof parsed.prompt === 'string') {
-          const ag = this.db.getAgentRecord(String(row.agent_id));
+          dispatchedAgentId = String(row.agent_id);
+          await this.scheduler.triggerNow(dispatchedAgentId, String(row.automation_id));
+        } else {
+          const targetAgentId = row.agent_id
+            ? String(row.agent_id)
+            : typeof parsed.agentId === 'string' && parsed.agentId.trim()
+              ? parsed.agentId.trim()
+              : 'main';
+          const ag =
+            this.db.getAgentRecord(targetAgentId) ??
+            (!row.agent_id ? this.db.listAgentRecordsForUser('', 'admin')[0] ?? null : null);
           if (ag) {
-            this.kernel.sendPrompt({ agentId: ag.id, userId: ag.ownerUserId, clientNonce: uuid(), prompt: parsed.prompt });
+            const rawPrompt =
+              typeof parsed.prompt === 'string' && parsed.prompt.trim()
+                ? parsed.prompt.trim()
+                : typeof parsed.message === 'string' && parsed.message.trim()
+                  ? parsed.message.trim()
+                  : typeof parsed.text === 'string' && parsed.text.trim()
+                    ? parsed.text.trim()
+                    : `[Webhook "${String(row.name)}" triggered]\n${rawBody.length > 0 ? rawBody.toString('utf8').slice(0, 2000) : '{}'}`;
+            this.kernel.sendPrompt({
+              agentId: ag.id,
+              userId: ag.ownerUserId,
+              clientNonce: uuid(),
+              prompt: rawPrompt,
+              recordHabit: false,
+            });
+            dispatchedAgentId = ag.id;
           }
         }
         const nowHook = Date.now();
@@ -499,7 +546,12 @@ export class HostServer {
              VALUES (?, ?, ?, 200, 1, ?, 1, ?, ?)`,
           )
           .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, rawBody.toString('utf8').slice(0, 4096), nowHook);
-        sendJson(res, 200, { ok: true, triggered: true });
+        sendJson(res, 200, {
+          ok: true,
+          triggered: true,
+          dispatched: Boolean(dispatchedAgentId),
+          ...(dispatchedAgentId ? { agentId: dispatchedAgentId } : {}),
+        });
         return;
       }
 
@@ -511,7 +563,7 @@ export class HostServer {
 
       /* ---------------------- 6b. Public/Cookie Agent Avatars ---------------------- */
       const avatarMatch = /^\/avatars\/([^/]+)$/.exec(pathname);
-      if (avatarMatch && method === 'GET') {
+      if (avatarMatch && (method === 'GET' || method === 'HEAD')) {
         let agentId: string;
         try {
           agentId = decodeURIComponent(avatarMatch[1]!);
@@ -528,7 +580,7 @@ export class HostServer {
           throw notFound('avatar not found');
         }
         const etag = `"av-${rec.avatarVersion}"`;
-        if (req.headers['if-none-match'] === etag) {
+        if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
           res.writeHead(304, {
             'Cache-Control': 'private, max-age=3600',
             ETag: etag,
@@ -543,7 +595,7 @@ export class HostServer {
           'Cache-Control': 'private, max-age=3600',
           ETag: etag,
         });
-        res.end(buf);
+        res.end(method === 'HEAD' ? undefined : buf);
         return;
       }
 
@@ -583,6 +635,11 @@ export class HostServer {
       }
 
       if (pathname.startsWith('/local/')) {
+        const handledExt = await handleExtRoutes(req, res, url, auth, {
+          db: this.db,
+          auth: this.auth,
+        });
+        if (handledExt) return;
         const handled = await handleLocalRoute(
           req,
           res,
@@ -720,7 +777,7 @@ export class HostServer {
     }
   }
 
-  private serveWebUi(res: ServerResponse, pathname: string): void {
+  private serveWebUi(req: IncomingMessage, res: ServerResponse, pathname: string): void {
     const rel = pathname === '/web' || pathname === '/web/' ? 'index.html' : pathname.slice('/web/'.length);
     const cleaned = rel.split('?')[0]!;
     if (cleaned.includes('..')) {
@@ -728,21 +785,45 @@ export class HostServer {
       return;
     }
 
+    const sendCachedStatic = (filePath: string, relKey: string): void => {
+      const ext = path.extname(filePath).toLowerCase();
+      const buf = fs.readFileSync(filePath);
+      const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+      const etag = `"web-${hash}"`;
+      const hashed = isHashedStaticAsset(relKey, ext);
+      const cacheControl = hashed
+        ? 'public, max-age=31536000, immutable'
+        : ext === '.html'
+          ? 'no-cache, must-revalidate'
+          : 'public, max-age=3600, must-revalidate';
+
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+        res.writeHead(304, {
+          'Cache-Control': cacheControl,
+          ETag: etag,
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': STATIC_MIME[ext] ?? 'application/octet-stream',
+        'Content-Length': buf.length,
+        'Cache-Control': cacheControl,
+        ETag: etag,
+      });
+      res.end(req.method === 'HEAD' ? undefined : buf);
+    };
+
     if (fs.existsSync(this.webDistDir)) {
       const candidate = path.resolve(this.webDistDir, cleaned || 'index.html');
       if (candidate.startsWith(this.webDistDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        const ext = path.extname(candidate).toLowerCase();
-        const buf = fs.readFileSync(candidate);
-        res.writeHead(200, { 'Content-Type': STATIC_MIME[ext] ?? 'application/octet-stream', 'Content-Length': buf.length });
-        res.end(buf);
+        sendCachedStatic(candidate, cleaned || 'index.html');
         return;
       }
       // SPA fallback to index.html for /web/login, /web/chat/...
       const indexHtml = path.join(this.webDistDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
-        const buf = fs.readFileSync(indexHtml);
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': buf.length });
-        res.end(buf);
+        sendCachedStatic(indexHtml, 'index.html');
         return;
       }
     }
@@ -755,8 +836,8 @@ export class HostServer {
   <p>Web UI dist was not found at <code>${this.webDistDir}</code>.</p>
   <p>Build <code>@rokbot/web-ui</code> or set <code>ROKBOT_WEB_DIST</code>, or open <a href="/admin/">Host Admin</a>.</p>
 </body></html>`;
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(placeholder);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : placeholder);
   }
 }
 

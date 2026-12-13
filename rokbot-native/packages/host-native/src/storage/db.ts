@@ -422,6 +422,7 @@ export class HostDatabase {
   readonly linkPreviewCacheDir: string;
   readonly snapshotEpoch: number = Date.now();
   private snapshotSeqCounter = 0;
+  onTaskCompleted?: (agentId: string, task: { id: string; title: string; status: string }) => void;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -434,7 +435,37 @@ export class HostDatabase {
     fs.mkdirSync(this.linkPreviewCacheDir, { recursive: true });
     this.dbPath = path.join(this.dataDir, 'host.db');
     this.db = openSqlite(this.dbPath);
+    this.ensureR14SchemaAndIndexes();
     this.seedDefaults();
+  }
+
+  private ensureR14SchemaAndIndexes(): void {
+    try {
+      const cols = this.db.prepare('PRAGMA table_info(webhooks)').all() as { name: string }[];
+      if (!cols.some((c) => c.name === 'direction')) {
+        this.db.exec("ALTER TABLE webhooks ADD COLUMN direction TEXT NOT NULL DEFAULT 'both'");
+      }
+      if (!cols.some((c) => c.name === 'events_json')) {
+        this.db.exec('ALTER TABLE webhooks ADD COLUMN events_json TEXT NOT NULL DEFAULT \'["*"]\'');
+      }
+    } catch {
+      // ignore for schema compatibility
+    }
+
+    const indexStatements = [
+      'CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at_ms)',
+      'CREATE INDEX IF NOT EXISTS idx_webhooks_agent_enabled ON webhooks(agent_id, enabled)',
+      'CREATE INDEX IF NOT EXISTS idx_plugins_enabled ON plugins(enabled)',
+      'CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at_ms)',
+      'CREATE INDEX IF NOT EXISTS idx_transcript_agent_ts ON transcript_entries(agent_id, timestamp_ms)',
+    ];
+    for (const ddl of indexStatements) {
+      try {
+        this.db.exec(ddl);
+      } catch {
+        // table/column may not exist in older or partial schemas
+      }
+    }
   }
 
   close(): void {
@@ -1565,6 +1596,8 @@ export class HostDatabase {
       return undefined;
     };
 
+    let completedTask: { id: string; title: string; status: string } | null = null;
+
     if (op === 'create') {
       const title = String(payload.title ?? '').trim();
       if (!title) throw badRequest('task title is required');
@@ -1581,6 +1614,9 @@ export class HostDatabase {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?)`,
         )
         .run(id, agentId, key, title, done ? 'done' : status, notes, done, read, pinned, now, now);
+      if (done === 1) {
+        completedTask = { id, title, status: 'done' };
+      }
     } else if (op === 'update') {
       const cur = findTask();
       if (!cur) throw badRequest('task not found');
@@ -1601,6 +1637,9 @@ export class HostDatabase {
           `UPDATE agent_tasks SET title = ?, status = ?, notes = ?, done = ?, read = ?, pinned = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`,
         )
         .run(nextTitle, nextStatus, nextNotes, nextDone ? 1 : 0, nextRead, nextPinned, now, String(cur.id), agentId);
+      if (!curDone && nextDone) {
+        completedTask = { id: String(cur.id), title: nextTitle, status: nextStatus };
+      }
     } else if (op === 'delete') {
       const cur = findTask();
       if (cur) {
@@ -1614,6 +1653,9 @@ export class HostDatabase {
         this.db
           .prepare('UPDATE agent_tasks SET done = ?, status = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
           .run(done ? 1 : 0, nextStatus, now, String(cur.id), agentId);
+        if (!Boolean(cur.done) && done) {
+          completedTask = { id: String(cur.id), title: String(cur.title ?? ''), status: nextStatus };
+        }
       }
     } else if (op === 'mark_read') {
       const cur = findTask();
@@ -1629,6 +1671,14 @@ export class HostDatabase {
         .run(agentId);
     } else {
       throw badRequest(`unsupported task mutation op: ${op}`);
+    }
+
+    if (completedTask && this.onTaskCompleted) {
+      try {
+        this.onTaskCompleted(agentId, completedTask);
+      } catch {
+        // non-blocking hook
+      }
     }
 
     return this.getAgentProgressSnapshot(agentId)!;

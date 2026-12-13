@@ -8,9 +8,146 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import type { CuaRelay } from './cua-relay.js';
-import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
+import type { ChatMessage, FetchLike, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
+import { signWebhookHmac } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, ToolRunner, type ToolExecutionResult } from './tools.js';
+
+export const WEBHOOK_EVENT_NAMES = [
+  'message.created',
+  'reply.completed',
+  'approval.requested',
+  'task.completed',
+] as const;
+
+export type WebhookEventName = (typeof WEBHOOK_EVENT_NAMES)[number] | 'test';
+
+export function validateWebhookTargetUrl(
+  rawUrl: string,
+): { ok: true; url: URL } | { ok: false; reason: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: 'invalid webhook targetUrl' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'webhook targetUrl must use http or https' };
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) {
+    return { ok: false, reason: 'webhook targetUrl missing hostname' };
+  }
+  // Block link-local / cloud metadata endpoints (169.254.169.254, 169.254.0.0/16, fe80::, metadata.*)
+  // while permitting localhost / 127.0.0.1 / ::1 for local dev & tests.
+  if (
+    host === '169.254.169.254' ||
+    host.startsWith('169.254.') ||
+    host.startsWith('::ffff:169.254.') ||
+    host.startsWith('fe80:') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata'
+  ) {
+    return { ok: false, reason: `blocked link-local metadata address: ${host}` };
+  }
+  return { ok: true, url: parsed };
+}
+
+export async function deliverOutboundWebhook(
+  db: HostDatabase,
+  hook: { id: string; automation_id?: unknown; target_url: string; secret: string },
+  eventName: string,
+  payload: unknown,
+  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+): Promise<{
+  id: string;
+  webhookId: string;
+  statusCode: number;
+  ok: boolean;
+  latencyMs: number;
+  error: string | null;
+}> {
+  const started = Date.now();
+  const deliveryId = uuid();
+  const automationId = hook.automation_id ? String(hook.automation_id) : null;
+  const payloadPreview = JSON.stringify({ event: eventName, payload }).slice(0, 4096);
+
+  const check = validateWebhookTargetUrl(hook.target_url);
+  if (!check.ok) {
+    const now = Date.now();
+    const latencyMs = Math.max(1, now - started);
+    if (db.db.open) {
+      db.db
+        .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = ? WHERE id = ?')
+        .run(now, 0, hook.id);
+      db.db
+        .prepare(
+          `INSERT INTO webhook_deliveries
+           (id, webhook_id, automation_id, status_code, ok, signature_valid, latency_ms, error, payload_json, received_at_ms)
+           VALUES (?, ?, ?, 0, 0, 0, ?, ?, ?, ?)`,
+        )
+        .run(deliveryId, hook.id, automationId, latencyMs, check.reason, payloadPreview, now);
+    }
+    return { id: deliveryId, webhookId: hook.id, statusCode: 0, ok: false, latencyMs, error: check.reason };
+  }
+
+  const bodyStr = JSON.stringify({
+    id: deliveryId,
+    event: eventName,
+    timestampMs: started,
+    payload,
+  });
+  const sig = signWebhookHmac(hook.secret, bodyStr);
+
+  let statusCode = 0;
+  let ok = false;
+  let error: string | null = null;
+
+  try {
+    const res = await fetchImpl(check.url.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-RokBot-Event': eventName,
+        'X-RokBot-Signature': `sha256=${sig}`,
+        'X-RokBot-Signature-256': `sha256=${sig}`,
+        'X-RokBot-Delivery': deliveryId,
+      },
+      body: bodyStr,
+      signal: AbortSignal.timeout(5000),
+    });
+    statusCode = res.status;
+    ok = res.ok;
+    if (!ok) {
+      error = `Outbound delivery returned status ${statusCode}`;
+    }
+  } catch (err) {
+    statusCode = 0;
+    ok = false;
+    error = err instanceof Error ? err.message : String(err);
+  }
+
+  const finished = Date.now();
+  const latencyMs = Math.max(1, finished - started);
+  if (db.db.open) {
+    try {
+      db.db
+        .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = ? WHERE id = ?')
+        .run(finished, statusCode, hook.id);
+      db.db
+        .prepare(
+          `INSERT INTO webhook_deliveries
+           (id, webhook_id, automation_id, status_code, ok, signature_valid, latency_ms, error, payload_json, received_at_ms)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        )
+        .run(deliveryId, hook.id, automationId, statusCode, ok ? 1 : 0, latencyMs, error, payloadPreview, finished);
+    } catch {
+      // ignore if webhook row was concurrently deleted or DB closed
+    }
+  }
+
+  return { id: deliveryId, webhookId: hook.id, statusCode, ok, latencyMs, error };
+}
 
 export interface SendPromptInput {
   agentId: string;
@@ -87,6 +224,7 @@ export class AgentKernel {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly activeAborts = new Map<string, AbortController>();
   private readonly compactTimestamps = new Map<string, number[]>();
+  private readonly pendingWebhooks = new Set<Promise<void>>();
   readonly tools: ToolRunner;
 
   constructor(
@@ -97,8 +235,79 @@ export class AgentKernel {
     connectors?: ConnectorsManager,
     cuaRelay?: CuaRelay,
     private readonly attachments?: AttachmentReader,
+    private readonly webhookFetchImpl?: FetchLike,
   ) {
     this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay);
+    this.db.onTaskCompleted = (agentId, task) => {
+      this.emitWebhookEvent(agentId, 'task.completed', { agentId, task });
+    };
+  }
+
+  emitWebhookEvent(agentId: string | null, eventName: WebhookEventName, payload: Record<string, unknown>): void {
+    if (!this.db.db.open) return;
+    let rows: Record<string, unknown>[] = [];
+    try {
+      rows = agentId
+        ? (this.db.db
+            .prepare(
+              `SELECT id, automation_id, target_url, secret, direction, events_json
+               FROM webhooks
+               WHERE enabled = 1
+                 AND target_url != ''
+                 AND (direction IS NULL OR direction IN ('outbound', 'both'))
+                 AND (agent_id IS NULL OR agent_id = ?)`,
+            )
+            .all(agentId) as Record<string, unknown>[])
+        : (this.db.db
+            .prepare(
+              `SELECT id, automation_id, target_url, secret, direction, events_json
+               FROM webhooks
+               WHERE enabled = 1
+                 AND target_url != ''
+                 AND (direction IS NULL OR direction IN ('outbound', 'both'))
+                 AND agent_id IS NULL`,
+            )
+            .all() as Record<string, unknown>[]);
+    } catch {
+      return;
+    }
+
+    for (const row of rows) {
+      let subscribed: string[] = [];
+      try {
+        const parsed = JSON.parse(String(row.events_json ?? '["*"]'));
+        if (Array.isArray(parsed)) subscribed = parsed.map(String);
+      } catch {
+        subscribed = ['*'];
+      }
+      if (subscribed.length > 0 && !subscribed.includes('*') && !subscribed.includes(eventName)) {
+        continue;
+      }
+
+      const p = deliverOutboundWebhook(
+        this.db,
+        {
+          id: String(row.id),
+          automation_id: row.automation_id,
+          target_url: String(row.target_url),
+          secret: String(row.secret),
+        },
+        eventName,
+        payload,
+        this.webhookFetchImpl,
+      )
+        .then(() => undefined, () => undefined)
+        .finally(() => {
+          this.pendingWebhooks.delete(p);
+        });
+      this.pendingWebhooks.add(p);
+    }
+  }
+
+  async drainWebhooks(): Promise<void> {
+    while (this.pendingWebhooks.size > 0) {
+      await Promise.allSettled([...this.pendingWebhooks]);
+    }
   }
 
   sendPrompt(input: SendPromptInput): { accepted: true } {
@@ -144,6 +353,7 @@ export class AgentKernel {
       appended.push(entry);
     }
 
+    let createdUserEntry: TolerantTranscriptEntry | null = null;
     if (promptText.length > 0 || paths.length === 0) {
       const userEntry = this.db.appendTranscriptEntry(input.agentId, {
         kind: 'message',
@@ -156,6 +366,7 @@ export class AgentKernel {
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
         timestampMs: now + paths.length,
       });
+      createdUserEntry = userEntry;
       appended.push(userEntry);
     }
 
@@ -180,6 +391,17 @@ export class AgentKernel {
         { type: 'appended', agentId: input.agentId, entry },
         { ownerUserId: agent.ownerUserId, agentId: agent.id },
       );
+    }
+
+    if (createdUserEntry) {
+      this.emitWebhookEvent(input.agentId, 'message.created', {
+        agentId: input.agentId,
+        userId: input.userId,
+        entryId: createdUserEntry.id,
+        role: 'user',
+        content: promptText.slice(0, 2000),
+        timestampMs: createdUserEntry.timestampMs ?? now,
+      });
     }
 
     if (input.recordHabit !== false && isUserVoiceHabitCandidate(promptText)) {
@@ -378,6 +600,19 @@ export class AgentKernel {
         { activeAgentId: agentId, agent: summary },
         { ownerUserId: finalRec.ownerUserId, agentId },
       );
+
+      if (status === 'completed') {
+        this.emitWebhookEvent(agentId, 'reply.completed', {
+          agentId,
+          turnId,
+          requestId,
+          status,
+          preview: summary.lastMessagePreview ?? '',
+          durationMs: endMs - turnStart,
+          usage: totalUsage,
+          timestampMs: endMs,
+        });
+      }
 
       if (finalRec.notifyOnUpdatesEnabled && status === 'completed' && summary.lastMessagePreview) {
         const notifId = uuid();
@@ -1098,6 +1333,16 @@ export class AgentKernel {
             { type: 'appended', agentId: convId, entry: cardEntry },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
+          this.emitWebhookEvent(convId, 'approval.requested', {
+            agentId: convId,
+            entryId: cardId,
+            requestId,
+            approvalType,
+            toolName: tc.name,
+            reason: review.reason ?? String(tc.arguments.reason ?? ''),
+            expiresAtMs,
+            timestampMs: now,
+          });
           pauseForCard = true;
           continue;
         }

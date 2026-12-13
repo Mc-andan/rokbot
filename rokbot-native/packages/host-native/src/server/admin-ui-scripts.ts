@@ -89,6 +89,7 @@ export const ADMIN_SCRIPTS = `
     selectedBotId: null,
     botPermissionsById: {},
     modelResp: null,
+    modelPresets: [],
     routingLog: [],
     routingLogOpen: false,
     profileTestResults: {},
@@ -97,6 +98,10 @@ export const ADMIN_SCRIPTS = `
     connectorCatalog: BUILTIN_CONNECTOR_CATALOG,
     connectorCategory: 'all',
     connectorSearch: '',
+    plugins: [],
+    pluginCatalog: [],
+    pluginCategory: 'all',
+    pluginSearch: '',
     computers: [],
     devices: [],
     autoApprove: { enabled: false, rules: [], audit: [] },
@@ -306,6 +311,8 @@ export const ADMIN_SCRIPTS = `
         await loadMedia();
       } else if (page === 'connectors') {
         await loadConnectors();
+      } else if (page === 'plugins') {
+        await loadPlugins();
       } else if (page === 'devices') {
         await loadDevices();
       } else if (page === 'audit') {
@@ -355,8 +362,12 @@ export const ADMIN_SCRIPTS = `
   }
 
   async function loadModels() {
-    var r = await api('/model');
-    state.modelResp = r;
+    var results = await Promise.all([
+      api('/model'),
+      api('/models/presets').catch(function () { return { presets: [] }; })
+    ]);
+    state.modelResp = results[0];
+    state.modelPresets = results[1].presets || [];
     if (state.routingLogOpen) {
       var logRes = await api('/model/routing-log').catch(function () { return { entries: [] }; });
       state.routingLog = logRes.entries || [];
@@ -393,6 +404,21 @@ export const ADMIN_SCRIPTS = `
       state.connectorCatalog = Object.keys(byId).map(function (k) { return byId[k]; });
     }
     state.computers = res[2].computers || res[2].boxes || [];
+  }
+
+  function isMcpConnectorDuplicate(id) {
+    if (!id || id === 'cua-driver') return false;
+    if (id.indexOf('mcp-') === 0) return true;
+    return BUILTIN_CONNECTOR_CATALOG.some(function (c) { return c.id === id; });
+  }
+
+  async function loadPlugins() {
+    var res = await Promise.all([
+      api('/plugins').catch(function () { return { plugins: [] }; }),
+      api('/plugins/marketplace').catch(function () { return { items: [] }; })
+    ]);
+    state.plugins = (res[0].plugins || []).filter(function (p) { return !isMcpConnectorDuplicate(p.id); });
+    state.pluginCatalog = (res[1].items || []).filter(function (p) { return !isMcpConnectorDuplicate(p.id); });
   }
 
   async function loadBots() {
@@ -581,7 +607,8 @@ export const ADMIN_SCRIPTS = `
         items: [
           { id: 'models', icon: 'models', label: t('模型与路由', 'Models & Routing') },
           { id: 'media', icon: 'media', label: t('语音与媒体', 'Voice & Media') },
-          { id: 'connectors', icon: 'connectors', label: t('连接器与 CUA', 'Connectors & CUA') }
+          { id: 'connectors', icon: 'connectors', label: t('连接器与 CUA', 'Connectors & CUA') },
+          { id: 'plugins', icon: 'connectors', label: t('插件扩展平台', 'Plugins & UI Slots') }
         ]
       },
       {
@@ -703,6 +730,7 @@ export const ADMIN_SCRIPTS = `
     if (state.page === 'models') return renderModelsPage();
     if (state.page === 'media') return renderMediaPage();
     if (state.page === 'connectors') return renderConnectorsPage();
+    if (state.page === 'plugins') return renderPluginsPage();
     if (state.page === 'devices') return renderDevicesPage();
     if (state.page === 'audit') return renderAuditPage();
     if (state.page === 'users') return renderUsersPage();
@@ -1177,11 +1205,46 @@ export const ADMIN_SCRIPTS = `
       return '<tr><td>' + esc(fmtTime(e.atMs)) + '</td><td class="mono">' + esc(e.agentId) + '</td><td>' + esc(e.scenario || 'chat') + '</td><td class="mono">' + esc(e.model) + '</td><td>' + esc(String(e.attempt || 1)) + '</td><td>' + (e.ok ? '<span class="badge badge-success">OK</span>' : '<span class="badge badge-danger">' + esc(e.error || 'ERR') + '</span>') + '</td></tr>';
     }).join('');
 
+    var presetsHtml = (state.modelPresets || []).map(function (pr) {
+      var provId = 'prov-' + pr.id;
+      var existingProv = providers.find(function (p) { return p.id === provId; });
+      var connected = Boolean(existingProv && (!pr.requiresKey || existingProv.hasApiKey));
+      var keyBadge = pr.requiresKey
+        ? '<span class="badge">' + t('需 API Key', 'API Key') + '</span>'
+        : '<span class="badge badge-success">' + t('免 Key 本地', 'No Key') + '</span>';
+      var connBadge = connected
+        ? '<span class="badge badge-success">' + t('已接入', 'Connected') + '</span>'
+        : (pr.badge ? '<span class="badge badge-info">' + esc(pr.badge) + '</span>' : '');
+      var modelChips = (pr.models || []).slice(0, 4).map(function (m) {
+        return '<span class="tool-chip">' + esc(m) + '</span>';
+      }).join('');
+      return (
+        '<div class="connector-card">' +
+        '<div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">' +
+        '<div style="min-width:0">' +
+        '<div class="row" style="gap:6px"><strong>' + esc(pr.name) + '</strong>' + connBadge + keyBadge + '</div>' +
+        '<div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis">' + esc(pr.baseUrl) + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t(pr.descriptionZh || pr.description || '', pr.description || '')) + '</div>' +
+        (modelChips ? '<div class="tool-chips">' + modelChips + '</div>' : '') +
+        '<div class="row" style="margin-top:auto;padding-top:6px;justify-content:flex-end">' +
+        '<button type="button" class="btn btn-sm" data-quick-connect-preset="' + esc(pr.id) + '">' + (connected ? t('更新 / 添加模型', 'Configure') : t('一键接入', 'Quick Connect')) + '</button>' +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
+
     return (
       '<section data-page="models">' +
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + t('模型与路由', 'Models & Routing') + '</h1><p class="page-sub">' + t('管理上游供应商、同步模型目录、测试连通性与回退路由', 'Manage LLM providers, sync catalogs, test connectivity & fallback routing') + '</p></div>' +
       '<button type="button" class="btn" id="saveRoutingBtn">' + t('保存路由配置', 'Save Routing') + '</button>' +
+      '</div>' +
+
+      '<div class="section-head"><span class="section-title">' + t('免费 / 本地模型一键接入', 'Free & Local Model Quick-Connect') + '</span><span style="font-size:12px;color:var(--text-muted)">' + t('安全追加服务与档案，不会覆盖现有默认主模型（除非勾选设为默认）', 'Safely adds providers & profiles without clobbering active defaultRoute') + '</span></div>' +
+      '<div class="connector-grid" style="margin-bottom:18px">' +
+      (presetsHtml || '<div class="card" style="grid-column:1/-1;color:var(--text-muted)">' + t('暂无预设列表', 'No presets available') + '</div>') +
       '</div>' +
 
       '<div class="section-head"><span class="section-title">' + t('模型服务', 'Model Providers') + '</span><button type="button" class="btn btn-secondary btn-sm" id="addProviderBtn">+ ' + t('添加服务', 'Add Provider') + '</button></div>' +
@@ -1349,8 +1412,9 @@ export const ADMIN_SCRIPTS = `
     return (
       '<section data-page="connectors">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('连接器与 CUA', 'Connectors & CUA') + '</h1><p class="page-sub">' + t('管理桌面 CUA 图形驱动、本地沙箱 MCP、OAuth 应用与自定义 MCP 服务', 'Manage Desktop CUA GUI Driver, local MCP presets, OAuth apps & custom MCP servers') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('连接器与 CUA', 'Connectors & CUA') + '</h1><p class="page-sub">' + t('连接器 (Connectors/MCP) 专注外部服务 OAuth/API、MCP 工具与桌面 CUA 驱动；UI 槽位与功能扩展请使用「插件扩展平台」。', 'Connectors/MCP handle external OAuth/API integrations, MCP servers & Desktop CUA; UI slots & extensions live in Plugins Platform.') + '</p></div>' +
       '<div class="row">' +
+      '<button type="button" class="btn btn-secondary" id="connGoPluginsBtn">' + t('前往插件扩展平台', 'Open Plugins Platform') + '</button>' +
       '<button type="button" class="btn btn-secondary" id="importRokAppBtn">' + t('导入 rokbot-app', 'Import rokbot-app') + '</button>' +
       '<button type="button" class="btn" id="addCustomMcpBtn">+ ' + t('添加自定义 MCP', 'Add Custom MCP') + '</button>' +
       '</div>' +
@@ -1390,6 +1454,109 @@ export const ADMIN_SCRIPTS = `
 
       '<div class="connector-grid">' +
       (cardsHtml || '<div class="card" style="grid-column:1/-1;color:var(--text-muted)">' + t('没有匹配的连接器', 'No matching connectors') + '</div>') +
+      '</div>' +
+      '</section>'
+    );
+  }
+
+  /* ========================== 4B. PLUGINS & UI EXTENSIONS PAGE ========================== */
+  var PLUGIN_CATEGORIES = [
+    { id: 'all', zh: '全部', en: 'All' },
+    { id: 'ui', zh: 'UI 槽位与主题', en: 'UI & Themes' },
+    { id: 'productivity', zh: '效率工具', en: 'Productivity' },
+    { id: 'development', zh: '研发扩展', en: 'Development' },
+    { id: 'automation', zh: '自动化', en: 'Automation' },
+    { id: 'ai', zh: 'AI 能力', en: 'AI' }
+  ];
+
+  function renderPluginsPage() {
+    var installed = (state.plugins || []).filter(function (p) { return !isMcpConnectorDuplicate(p.id); });
+    var catalog = (state.pluginCatalog || []).filter(function (p) { return !isMcpConnectorDuplicate(p.id); });
+    var q = (state.pluginSearch || '').trim().toLowerCase();
+
+    var catPills = PLUGIN_CATEGORIES.map(function (c) {
+      return '<button type="button" class="pill-btn' + (state.pluginCategory === c.id ? ' active' : '') + '" data-plugin-cat="' + esc(c.id) + '">' + esc(t(c.zh, c.en)) + '</button>';
+    }).join('');
+
+    var installedHtml = installed.map(function (p) {
+      var caps = (p.capabilities || []).map(function (c) { return '<span class="badge">' + esc(c) + '</span>'; }).join('');
+      return (
+        '<div class="list-row">' +
+        '<div class="row" style="gap:12px;min-width:0;flex:1">' +
+        '<div class="icon-tile">' + RokBotSvg.icon('connectors', 16) + '</div>' +
+        '<div style="min-width:0;flex:1">' +
+        '<div class="row" style="gap:6px"><strong>' + esc(p.name) + '</strong><span class="badge">v' + esc(p.version || '1.0.0') + '</span><span class="badge badge-info">' + esc(p.source || 'marketplace') + '</span>' + caps + '</div>' +
+        '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px">' + esc(p.description || '') + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div class="row" style="gap:8px">' +
+        switchHtml('', Boolean(p.enabled), 'data-plugin-toggle="' + esc(p.id) + '"') +
+        (p.removable !== false ? '<button type="button" class="btn btn-danger btn-sm" data-plugin-uninstall="' + esc(p.id) + '">' + t('卸载', 'Uninstall') + '</button>' : '') +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    var filteredMarket = catalog.filter(function (item) {
+      if (state.pluginCategory !== 'all' && item.category !== state.pluginCategory) return false;
+      if (q) {
+        var nm = typeof item.name === 'object' ? (item.name.zh + ' ' + item.name.en) : String(item.name || '');
+        var ds = typeof item.description === 'object' ? (item.description.zh + ' ' + item.description.en) : String(item.description || '');
+        if ((item.id + ' ' + nm + ' ' + ds).toLowerCase().indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
+    var marketHtml = filteredMarket.map(function (item) {
+      var nm = typeof item.name === 'object' ? t(item.name.zh || item.name.en, item.name.en || item.name.zh) : String(item.name || item.id);
+      var ds = typeof item.description === 'object' ? t(item.description.zh || item.description.en, item.description.en || item.description.zh) : String(item.description || '');
+      var slotChips = (item.slots || []).map(function (s) { return '<span class="tool-chip">' + esc(s) + '</span>'; }).join('');
+      return (
+        '<div class="connector-card">' +
+        '<div class="row" style="justify-content:space-between;align-items:flex-start">' +
+        '<div style="min-width:0">' +
+        '<div class="row" style="gap:6px"><strong>' + esc(nm) + '</strong><span class="badge">' + esc(item.category || 'ui') + '</span>' + (item.installed ? '<span class="badge badge-success">' + t('已安装', 'Installed') + '</span>' : '') + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px">v' + esc(item.version || '1.0.0') + ' · ' + esc(item.author || 'RokBot') + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div style="font-size:12.5px;color:var(--text-secondary)">' + esc(ds) + '</div>' +
+        (slotChips ? '<div class="tool-chips">' + slotChips + '</div>' : '') +
+        '<div class="row" style="margin-top:auto;padding-top:6px;justify-content:flex-end">' +
+        (item.installed
+          ? '<span style="font-size:12px;color:var(--text-muted)">' + t('已在上方启用管理', 'Manage above') + '</span>'
+          : '<button type="button" class="btn btn-sm" data-plugin-install="' + esc(item.id) + '">' + t('安装插件', 'Install') + '</button>') +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      '<section data-page="plugins">' +
+      '<div class="page-header">' +
+      '<div><h1 class="page-title">' + t('插件扩展平台 (Plugins & UI Slots)', 'Plugins & UI Extensions') + '</h1><p class="page-sub">' + t('支持声明式 UI 槽位、主题 Token、斜杠命令与自定义插件 JSON 安装（不包含重复 MCP 连接器）', 'Declarative UI slots, theme tokens, slash commands & custom plugin JSON installer (distinct from Connectors/MCP)') + '</p></div>' +
+      '<div class="row">' +
+      '<button type="button" class="btn btn-secondary" id="pluginsGoConnectorsBtn">' + t('前往连接器 (Connectors/MCP)', 'Connectors/MCP') + '</button>' +
+      '<button type="button" class="btn" id="installCustomPluginBtn">+ ' + t('安装自定义插件 JSON', 'Install Custom Plugin JSON') + '</button>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="grid-2" style="margin-bottom:16px">' +
+      '<div class="card"><div style="font-weight:600;margin-bottom:4px">' + t('连接器 (Connectors/MCP)', 'Connectors / MCP') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('负责 Gmail、GitHub、Notion、Filesystem/SQLite MCP 等外部服务授权与桌面 CUA 驱动，已归口至「连接器与 CUA」页管理。', 'External OAuth/API integrations, MCP stdio/HTTP servers & Desktop CUA live cleanly in Connectors & CUA.') + '</div></div>' +
+      '<div class="card"><div style="font-weight:600;margin-bottom:4px">' + t('插件扩展平台 (Plugins & UI Slots)', 'Plugins & UI Slots') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('通过 Manifest 扩展首页/聊天 UI 槽位、主题色、斜杠命令与内置 AI 工具，支持导入自定义插件 JSON（自动清洗 XSS）。', 'Extends home/chat UI slots, theme tokens, slash commands & LLM tools via sanitized JSON manifests.') + '</div></div>' +
+      '</div>' +
+
+      '<div class="section-head"><span class="section-title">' + t('已安装插件', 'Installed Plugins') + '</span></div>' +
+      '<div class="card-flush" style="margin-bottom:18px">' +
+      (installedHtml || '<div class="list-row" style="color:var(--text-muted)">' + t('暂无已安装扩展插件', 'No plugins installed yet') + '</div>') +
+      '</div>' +
+
+      '<div class="section-head"><span class="section-title">' + t('插件市场 (Plugins Marketplace)', 'Plugins Marketplace') + '</span></div>' +
+      '<div class="row" style="margin-bottom:14px;gap:10px">' +
+      '<input class="input" id="pluginSearchInput" style="max-width:260px" placeholder="' + t('搜索插件与 UI 扩展...', 'Search plugins...') + '" value="' + esc(state.pluginSearch) + '" />' +
+      '<div class="row" style="gap:6px;flex:1">' + catPills + '</div>' +
+      '</div>' +
+      '<div class="connector-grid">' +
+      (marketHtml || '<div class="card" style="grid-column:1/-1;color:var(--text-muted)">' + t('没有匹配的插件', 'No matching plugins') + '</div>') +
       '</div>' +
       '</section>'
     );
@@ -1770,6 +1937,10 @@ export const ADMIN_SCRIPTS = `
       bindConnectorEvents();
     }
 
+    if (state.page === 'plugins') {
+      bindPluginsEvents();
+    }
+
     if (state.page === 'devices') {
       bindDevicesEvents();
     }
@@ -1933,6 +2104,68 @@ export const ADMIN_SCRIPTS = `
       }
       render();
     };
+
+    var qcBtns = document.querySelectorAll('[data-quick-connect-preset]');
+    for (var q = 0; q < qcBtns.length; q++) {
+      qcBtns[q].onclick = function () {
+        var pid = this.getAttribute('data-quick-connect-preset');
+        var preset = (state.modelPresets || []).find(function (p) { return p.id === pid; });
+        if (preset) openQuickConnectModal(preset);
+      };
+    }
+  }
+
+  function openQuickConnectModal(preset) {
+    var modelOpts = (preset.models || []).map(function (m) {
+      return '<option value="' + esc(m) + '">' + esc(m) + '</option>';
+    }).join('');
+    var providers = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
+    var existingProv = providers.find(function (p) { return p.id === ('prov-' + preset.id); });
+    var keyPlaceholder = preset.requiresKey
+      ? (existingProv && existingProv.hasApiKey ? t('已配置（留空保持不变）', 'Configured (leave blank to keep)') : 'sk-... / API Key')
+      : t('本地模型无需 API Key（可留空）', 'Optional for local servers');
+    var keyRequired = preset.requiresKey && !(existingProv && existingProv.hasApiKey);
+
+    var body =
+      '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px">' +
+      esc(t(preset.descriptionZh || preset.description || '', preset.description || '')) +
+      '<div class="mono" style="font-size:11.5px;margin-top:4px">' + esc(preset.baseUrl) + '</div>' +
+      '</div>' +
+      '<form id="quickConnectForm">' +
+      '<div class="field-group"><label class="field-label">' + t('选择模型 (Model)', 'Select Model') + '</label><select class="select mono" id="qcModel">' + modelOpts + '</select></div>' +
+      '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="qcApiKey" type="password" placeholder="' + esc(keyPlaceholder) + '"' + (keyRequired ? ' required' : '') + ' /></div>' +
+      '<div class="field-group"><label class="row" style="gap:10px;font-size:13px">' + switchHtml('qcSetAsDefault', false) + '<span>' + t('设为当前默认主模型 (不勾选则保留现有默认路由)', 'Set as default primary model (preserves existing defaultRoute if off)') + '</span></label></div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:16px"><button type="submit" class="btn">' + t('立即接入', 'Connect Now') + '</button></div>' +
+      '</form>';
+
+    openModal(t('一键接入: ', 'Quick Connect: ') + preset.name, body, function (close) {
+      document.getElementById('quickConnectForm').onsubmit = async function (e) {
+        e.preventDefault();
+        var model = document.getElementById('qcModel').value;
+        var apiKey = document.getElementById('qcApiKey').value.trim();
+        var setAsDefault = Boolean(document.getElementById('qcSetAsDefault') && document.getElementById('qcSetAsDefault').checked);
+        try {
+          var res = await api('/models/quick-connect', {
+            method: 'POST',
+            body: JSON.stringify({
+              presetId: preset.id,
+              model: model,
+              apiKey: apiKey || undefined,
+              setAsDefault: setAsDefault
+            })
+          });
+          state.modelResp = {
+            ok: true,
+            config: res.config,
+            configured: res.configured,
+            reload: res.reload
+          };
+          close();
+          toast(t('模型接入成功: ', 'Connected: ') + preset.name + ' (' + model + ')', 'success');
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    });
   }
 
   function openProviderModal(existing) {
@@ -2158,6 +2391,128 @@ export const ADMIN_SCRIPTS = `
     if (addMcpBtn) addMcpBtn.onclick = function () { openCustomMcpModal(); };
     var impBtn = document.getElementById('importRokAppBtn');
     if (impBtn) impBtn.onclick = function () { openImportAppModal(); };
+    var goPluginsBtn = document.getElementById('connGoPluginsBtn');
+    if (goPluginsBtn) goPluginsBtn.onclick = function () {
+      state.page = 'plugins';
+      try { localStorage.setItem(NAV_KEY, 'plugins'); } catch (e) {}
+      render();
+      loadPageData('plugins');
+    };
+  }
+
+  function bindPluginsEvents() {
+    var goConnBtn = document.getElementById('pluginsGoConnectorsBtn');
+    if (goConnBtn) goConnBtn.onclick = function () {
+      state.page = 'connectors';
+      try { localStorage.setItem(NAV_KEY, 'connectors'); } catch (e) {}
+      render();
+      loadPageData('connectors');
+    };
+
+    var searchEl = document.getElementById('pluginSearchInput');
+    if (searchEl) searchEl.oninput = function () {
+      state.pluginSearch = this.value;
+      render();
+      var nextInput = document.getElementById('pluginSearchInput');
+      if (nextInput) { nextInput.focus(); nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length); }
+    };
+
+    var catBtns = document.querySelectorAll('[data-plugin-cat]');
+    for (var i = 0; i < catBtns.length; i++) {
+      catBtns[i].onclick = function () {
+        state.pluginCategory = this.getAttribute('data-plugin-cat');
+        render();
+      };
+    }
+
+    var instBtns = document.querySelectorAll('[data-plugin-install]');
+    for (var j = 0; j < instBtns.length; j++) {
+      instBtns[j].onclick = async function () {
+        var pid = this.getAttribute('data-plugin-install');
+        try {
+          await api('/plugins/install', { method: 'POST', body: JSON.stringify({ pluginId: pid }) });
+          toast(t('插件已安装: ', 'Installed plugin: ') + pid, 'success');
+          await loadPlugins();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    }
+
+    var togEls = document.querySelectorAll('[data-plugin-toggle]');
+    for (var k = 0; k < togEls.length; k++) {
+      togEls[k].onchange = async function () {
+        var pid = this.getAttribute('data-plugin-toggle');
+        try {
+          await api('/plugins/toggle', { method: 'POST', body: JSON.stringify({ pluginId: pid, enabled: this.checked }) });
+          toast(this.checked ? t('插件已启用', 'Plugin enabled') : t('插件已停用', 'Plugin disabled'), 'success');
+          await loadPlugins();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    }
+
+    var uninstBtns = document.querySelectorAll('[data-plugin-uninstall]');
+    for (var u = 0; u < uninstBtns.length; u++) {
+      uninstBtns[u].onclick = async function () {
+        var pid = this.getAttribute('data-plugin-uninstall');
+        try {
+          await api('/plugins/uninstall', { method: 'POST', body: JSON.stringify({ pluginId: pid }) });
+          toast(t('插件已卸载', 'Plugin uninstalled'), 'success');
+          await loadPlugins();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    }
+
+    var customBtn = document.getElementById('installCustomPluginBtn');
+    if (customBtn) customBtn.onclick = function () { openCustomPluginModal(); };
+  }
+
+  function openCustomPluginModal() {
+    var starter = JSON.stringify({
+      id: 'custom-hello-slot',
+      name: { zh: '自定义欢迎扩展', en: 'Custom Greeting Plugin' },
+      description: { zh: '在聊天顶部展示自定义状态横幅', en: 'Adds a custom banner slot in chat' },
+      version: '1.0.0',
+      category: 'ui',
+      ui: {
+        slots: [
+          {
+            id: 'greeting-badge',
+            slot: 'chat.banner',
+            title: { zh: '自定义扩展就绪', en: 'Custom Extension Ready' },
+            kind: 'badge'
+          }
+        ]
+      }
+    }, null, 2);
+    var body =
+      '<form id="customPluginForm">' +
+      '<div class="field-group"><label class="field-label">' + t('选择或粘贴插件 Manifest JSON', 'Upload or paste Plugin Manifest JSON') + '</label>' +
+      '<input type="file" id="cpFilePick" accept=".json,application/json" style="margin-bottom:8px" />' +
+      '<textarea class="textarea mono" id="cpJsonText" style="min-height:220px">' + esc(starter) + '</textarea></div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit" class="btn">' + t('安装自定义插件', 'Install Custom Plugin') + '</button></div>' +
+      '</form>';
+    openModal(t('安装自定义插件 JSON', 'Install Custom Plugin JSON'), body, function (close) {
+      document.getElementById('cpFilePick').onchange = function () {
+        var f = this.files && this.files[0];
+        if (!f) return;
+        var reader = new FileReader();
+        reader.onload = function () { document.getElementById('cpJsonText').value = String(reader.result || ''); };
+        reader.readAsText(f);
+      };
+      document.getElementById('customPluginForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          var parsed = JSON.parse(document.getElementById('cpJsonText').value);
+          await api('/plugins/custom', { method: 'POST', body: JSON.stringify({ manifest: parsed }) });
+          close();
+          toast(t('自定义插件已安装', 'Custom plugin installed'), 'success');
+          await loadPlugins();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    });
   }
 
   function openConnectorConfigModal(cid) {

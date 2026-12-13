@@ -9,6 +9,8 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
+import { deliverOutboundWebhook } from '../kernel/kernel.js';
+import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
@@ -28,6 +30,86 @@ export interface AdminDeps {
   cuaRelay: CuaRelay;
   origin?: string;
   webDistDir?: string;
+}
+
+const ADMIN_BUILTIN_PLUGIN_CATALOG = [
+  {
+    id: 'ui-aurora-theme',
+    name: { zh: '极光主题扩展', en: 'Aurora Theme Extension' },
+    description: { zh: '动态覆盖客户端主题色 Token 并在聊天顶部展示状态徽章。', en: 'Live UI theme token overrides and chat.banner status badge.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'sparkles',
+    category: 'ui',
+    slots: ['chat.banner'],
+  },
+  {
+    id: 'prompt-studio',
+    name: { zh: '提示词工坊', en: 'Prompt Studio' },
+    description: { zh: '在输入框添加快捷提示词按钮与 /prompt 斜杠命令。', en: 'Adds chat.composer.actions button, /prompt slash command & curated templates.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'wand',
+    category: 'productivity',
+    slots: ['chat.composer.actions'],
+  },
+  {
+    id: 'workspace-metrics',
+    name: { zh: '工作区统计面板', en: 'Workspace Metrics' },
+    description: { zh: '在首页与 Bot 详情动态展示 SQLite 实时统计卡片。', en: 'Renders live SQLite stat_grid & progress widgets on home.banner & botDetail.sections.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'chart',
+    category: 'productivity',
+    slots: ['home.banner', 'botDetail.sections'],
+  },
+  {
+    id: 'quick-translate',
+    name: { zh: '快捷翻译工具', en: 'Quick Translate' },
+    description: { zh: '注册 plugin_translate_text 工具与 /tr 翻译命令。', en: 'Registers plugin_translate_text LLM tool and /tr slash command.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'globe',
+    category: 'ai',
+    slots: [],
+  },
+  {
+    id: 'markdown-exporter',
+    name: { zh: '对话 Markdown 导出', en: 'Markdown Exporter' },
+    description: { zh: '在聊天顶栏添加一键导出干净 Markdown 对话记录按钮。', en: 'Adds chat.header.actions button to export clean Markdown transcripts.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'file',
+    category: 'development',
+    slots: ['chat.header.actions'],
+  },
+  {
+    id: 'webhook-automator',
+    name: { zh: 'Webhook 自动化触发器', en: 'Webhook Automator' },
+    description: { zh: '提供 composer 快捷触发按钮与 plugin_fire_webhook 工具。', en: 'Adds chat.composer.actions trigger button and SSRF-guarded plugin_fire_webhook tool.' },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'webhook',
+    category: 'automation',
+    slots: ['chat.composer.actions'],
+  },
+];
+
+function sanitizePluginHtml(raw: string): string {
+  return raw
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+
+function getPluginTableColumns(deps: AdminDeps): Set<string> {
+  const cols = deps.db.db.prepare('PRAGMA table_info(plugins)').all() as { name: string }[];
+  return new Set(cols.map((c) => c.name));
+}
+
+function isMcpConnectorId(deps: AdminDeps, id: string): boolean {
+  if (id === 'cua-driver') return false;
+  if (id.startsWith('mcp-')) return true;
+  return deps.connectors.listCatalog().some((c) => c.id === id);
 }
 
 export async function handleAdminApi(
@@ -365,6 +447,240 @@ export async function handleAdminApi(
       model: typeof body.model === 'string' ? body.model : undefined,
     });
     sendJson(res, 200, result);
+    return true;
+  }
+
+  if (sub === '/models/presets' && method === 'GET') {
+    sendJson(res, 200, { ok: true, presets: FREE_MODEL_PRESETS });
+    return true;
+  }
+
+  if (sub === '/models/quick-connect' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as QuickConnectBody;
+    const result = quickConnectPreset(deps.db, body);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (sub === '/plugins' && method === 'GET') {
+    const rows = deps.db.db.prepare('SELECT * FROM plugins ORDER BY name ASC').all() as Record<string, unknown>[];
+    const plugins = rows
+      .filter((r) => !isMcpConnectorId(deps, String(r.id)))
+      .map((r) => {
+        let manifest: Record<string, unknown> | null = null;
+        if (typeof r.manifest_json === 'string' && r.manifest_json.trim() && r.manifest_json !== '{}') {
+          try {
+            manifest = JSON.parse(r.manifest_json) as Record<string, unknown>;
+          } catch {
+            manifest = null;
+          }
+        }
+        let capabilities: string[] = [];
+        try {
+          capabilities = JSON.parse(String(r.capabilities_json ?? '[]')) as string[];
+        } catch {
+          capabilities = [];
+        }
+        return {
+          id: String(r.id),
+          name: String(r.name),
+          description: String(r.description ?? ''),
+          icon: String(r.icon ?? 'puzzle'),
+          category: String(r.category ?? 'general'),
+          version: String(r.version ?? '0.1.0'),
+          removable: Boolean(r.removable ?? 1),
+          enabled: Boolean(r.enabled),
+          running: Boolean(r.running),
+          hasUi: Boolean(r.has_ui),
+          source: typeof r.source === 'string' ? r.source : 'marketplace',
+          capabilities,
+          ...(manifest ? { manifest } : {}),
+        };
+      });
+    sendJson(res, 200, { ok: true, plugins });
+    return true;
+  }
+
+  if (sub === '/plugins/marketplace' && method === 'GET') {
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const cat = (url.searchParams.get('category') ?? 'all').trim().toLowerCase();
+    const installedRows = deps.db.db.prepare('SELECT * FROM plugins').all() as Record<string, unknown>[];
+    const installedById = new Map(installedRows.map((r) => [String(r.id), r]));
+
+    const items = ADMIN_BUILTIN_PLUGIN_CATALOG.filter((item) => {
+      if (isMcpConnectorId(deps, item.id)) return false;
+      if (cat && cat !== 'all' && item.category !== cat) return false;
+      if (q) {
+        const hay = `${item.id} ${item.name.en} ${item.name.zh} ${item.description.en} ${item.description.zh}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).map((item) => {
+      const inst = installedById.get(item.id);
+      return {
+        ...item,
+        installed: Boolean(inst),
+        enabled: inst ? Boolean(inst.enabled) : false,
+      };
+    });
+
+    sendJson(res, 200, {
+      ok: true,
+      items,
+      categories: ['all', 'ui', 'productivity', 'development', 'automation', 'ai'],
+    });
+    return true;
+  }
+
+  if ((sub === '/plugins/install' || sub === '/plugins/custom') && method === 'POST') {
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const rawManifest =
+      body.manifest && typeof body.manifest === 'object' && !Array.isArray(body.manifest)
+        ? (body.manifest as Record<string, unknown>)
+        : body;
+    const isCustom = sub === '/plugins/custom' || Boolean(body.manifest);
+    const pluginId = String(rawManifest.id ?? body.pluginId ?? '').trim();
+    if (!pluginId) throw badRequest('plugin id is required');
+    if (isMcpConnectorId(deps, pluginId)) {
+      throw badRequest('MCP connectors belong in Connectors & CUA, not Plugins Marketplace');
+    }
+
+    const catEntry = ADMIN_BUILTIN_PLUGIN_CATALOG.find((c) => c.id === pluginId);
+    const nameObj = rawManifest.name && typeof rawManifest.name === 'object' ? (rawManifest.name as Record<string, unknown>) : null;
+    const descObj =
+      rawManifest.description && typeof rawManifest.description === 'object'
+        ? (rawManifest.description as Record<string, unknown>)
+        : null;
+    const pluginName =
+      typeof rawManifest.name === 'string'
+        ? rawManifest.name.trim()
+        : nameObj
+          ? String(nameObj.zh ?? nameObj.en ?? pluginId)
+          : catEntry
+            ? catEntry.name.zh
+            : pluginId;
+    const pluginDesc =
+      typeof rawManifest.description === 'string'
+        ? rawManifest.description.trim()
+        : descObj
+          ? String(descObj.zh ?? descObj.en ?? '')
+          : catEntry
+            ? catEntry.description.zh
+            : 'Custom RokBot plugin';
+    const version = typeof rawManifest.version === 'string' && rawManifest.version.trim() ? rawManifest.version.trim() : '1.0.0';
+    const category =
+      typeof rawManifest.category === 'string' && rawManifest.category.trim()
+        ? rawManifest.category.trim()
+        : catEntry?.category ?? 'ui';
+    const icon = typeof rawManifest.icon === 'string' && rawManifest.icon.trim() ? rawManifest.icon.trim() : catEntry?.icon ?? 'puzzle';
+
+    const sanitizedManifest: Record<string, unknown> = { ...rawManifest, id: pluginId };
+    if (sanitizedManifest.ui && typeof sanitizedManifest.ui === 'object' && !Array.isArray(sanitizedManifest.ui)) {
+      const uiObj = { ...(sanitizedManifest.ui as Record<string, unknown>) };
+      if (typeof uiObj.panelHtml === 'string') {
+        uiObj.panelHtml = sanitizePluginHtml(uiObj.panelHtml);
+      }
+      sanitizedManifest.ui = uiObj;
+    }
+
+    const uiRaw = sanitizedManifest.ui as Record<string, unknown> | undefined;
+    const hasUi = Boolean(uiRaw && (uiRaw.slots || uiRaw.themeTokens || uiRaw.panelHtml));
+    const caps: string[] = [];
+    if (uiRaw?.slots && Array.isArray(uiRaw.slots)) caps.push('ui-slots');
+    if (uiRaw?.themeTokens) caps.push('theme-tokens');
+    if (Array.isArray(sanitizedManifest.tools) && sanitizedManifest.tools.length > 0) caps.push('tools');
+    if (Array.isArray(sanitizedManifest.slashCommands) && sanitizedManifest.slashCommands.length > 0) {
+      caps.push('slash-commands');
+    }
+
+    const now = Date.now();
+    const cols = getPluginTableColumns(deps);
+    if (cols.has('manifest_json') && cols.has('source')) {
+      deps.db.db
+        .prepare(
+          `INSERT INTO plugins (id, machine_id, name, description, icon, category, version, removable, enabled, available, running, has_ui, ui_json, capabilities_json, manifest_json, source, created_at_ms, updated_at_ms)
+           VALUES (?, 'local', ?, ?, ?, ?, ?, 1, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             description = excluded.description,
+             category = excluded.category,
+             version = excluded.version,
+             enabled = 1,
+             has_ui = excluded.has_ui,
+             ui_json = excluded.ui_json,
+             capabilities_json = excluded.capabilities_json,
+             manifest_json = excluded.manifest_json,
+             source = excluded.source,
+             updated_at_ms = excluded.updated_at_ms`,
+        )
+        .run(
+          pluginId,
+          pluginName,
+          pluginDesc,
+          icon,
+          category,
+          version,
+          hasUi ? 1 : 0,
+          uiRaw ? JSON.stringify(uiRaw) : null,
+          JSON.stringify(caps),
+          JSON.stringify(sanitizedManifest),
+          isCustom ? 'custom' : 'marketplace',
+          now,
+          now,
+        );
+    } else {
+      deps.db.db
+        .prepare(
+          `INSERT INTO plugins (id, machine_id, name, description, icon, category, version, removable, enabled, available, running, has_ui, ui_json, capabilities_json, created_at_ms)
+           VALUES (?, 'local', ?, ?, ?, ?, ?, 1, 1, 1, 1, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             description = excluded.description,
+             category = excluded.category,
+             version = excluded.version,
+             enabled = 1,
+             has_ui = excluded.has_ui,
+             ui_json = excluded.ui_json,
+             capabilities_json = excluded.capabilities_json`,
+        )
+        .run(
+          pluginId,
+          pluginName,
+          pluginDesc,
+          icon,
+          category,
+          version,
+          hasUi ? 1 : 0,
+          uiRaw ? JSON.stringify(uiRaw) : null,
+          JSON.stringify(caps),
+          now,
+        );
+    }
+
+    deps.bus.publishPluginEvent({ ok: true, installed: pluginId });
+    sendJson(res, 200, { ok: true, id: pluginId, manifest: sanitizedManifest });
+    return true;
+  }
+
+  if (sub === '/plugins/toggle' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const pluginId = String(body.pluginId ?? '').trim();
+    if (!pluginId) throw badRequest('pluginId is required');
+    const enabled = body.enabled ? 1 : 0;
+    const upd = deps.db.db.prepare('UPDATE plugins SET enabled = ? WHERE id = ?').run(enabled, pluginId);
+    if (upd.changes === 0) throw notFound(`plugin not found: ${pluginId}`);
+    deps.bus.publishPluginEvent({ ok: true, toggled: pluginId, enabled: Boolean(enabled) });
+    sendJson(res, 200, { ok: true, id: pluginId, enabled: Boolean(enabled) });
+    return true;
+  }
+
+  if (sub === '/plugins/uninstall' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const pluginId = String(body.pluginId ?? '').trim();
+    if (!pluginId) throw badRequest('pluginId is required');
+    deps.db.db.prepare('DELETE FROM plugins WHERE id = ? AND removable = 1').run(pluginId);
+    deps.bus.publishPluginEvent({ ok: true, uninstalled: pluginId });
+    sendJson(res, 200, { ok: true, id: pluginId });
     return true;
   }
 
@@ -843,7 +1159,7 @@ export async function handleAdminApi(
 
   if (sub === '/webhooks' && method === 'GET') {
     const rows = deps.db.db
-      .prepare('SELECT id, agent_id, automation_id, name, target_url, enabled, last_delivery_at_ms, last_status, created_at_ms FROM webhooks ORDER BY created_at_ms DESC')
+      .prepare('SELECT id, agent_id, automation_id, name, direction, target_url, events_json, enabled, last_delivery_at_ms, last_status, created_at_ms FROM webhooks ORDER BY created_at_ms DESC')
       .all();
     sendJson(res, 200, { ok: true, webhooks: rows });
     return true;
@@ -856,9 +1172,18 @@ export async function handleAdminApi(
     const name = String(body.name ?? 'Webhook');
     const targetUrl = String(body.targetUrl ?? '');
     const agentId = typeof body.agentId === 'string' && body.agentId ? body.agentId : null;
+    const direction =
+      body.direction === 'outbound' || body.direction === 'inbound' || body.direction === 'both'
+        ? body.direction
+        : targetUrl
+          ? 'both'
+          : 'inbound';
+    const eventsJson = Array.isArray(body.events)
+      ? JSON.stringify(body.events.map(String))
+      : JSON.stringify(['*']);
     deps.db.db
-      .prepare('INSERT INTO webhooks (id, agent_id, name, target_url, secret, enabled, created_at_ms) VALUES (?, ?, ?, ?, ?, 1, ?)')
-      .run(id, agentId, name, targetUrl, secret, Date.now());
+      .prepare('INSERT INTO webhooks (id, agent_id, name, direction, target_url, events_json, secret, enabled, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)')
+      .run(id, agentId, name, direction, targetUrl, eventsJson, secret, Date.now());
     sendJson(res, 201, { ok: true, id, secret });
     return true;
   }
@@ -896,29 +1221,33 @@ export async function handleAdminApi(
       | Record<string, unknown>
       | undefined;
     if (!hook) throw notFound(`webhook not found: ${webhookId}`);
-    const start = Date.now();
-    let statusCode = 200;
-    let ok = true;
-    let error: string | null = null;
     if (hook.target_url) {
-      const resDel = await deps.scheduler.deliverOutboundWebhook(webhookId, 'test', { test: true });
-      statusCode = resDel.status ?? 0;
-      ok = resDel.delivered;
-      if (!ok) error = `Outbound delivery returned status ${statusCode}`;
-    } else {
-      deps.db.db
-        .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = 200 WHERE id = ?')
-        .run(start, webhookId);
+      const delivery = await deliverOutboundWebhook(
+        deps.db,
+        {
+          id: webhookId,
+          automation_id: hook.automation_id,
+          target_url: String(hook.target_url),
+          secret: String(hook.secret),
+        },
+        'test',
+        { test: true },
+      );
+      sendJson(res, 200, { ok: delivery.ok, delivery });
+      return true;
     }
-    const latencyMs = Math.max(1, Date.now() - start);
+    const start = Date.now();
+    deps.db.db
+      .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = 200 WHERE id = ?')
+      .run(start, webhookId);
     const deliveryId = uuid();
     deps.db.db
       .prepare(
         `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, signature_valid, latency_ms, error, received_at_ms)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+         VALUES (?, ?, ?, 200, 1, 1, 1, NULL, ?)`,
       )
-      .run(deliveryId, webhookId, hook.automation_id ? String(hook.automation_id) : null, statusCode, ok ? 1 : 0, latencyMs, error, Date.now());
-    sendJson(res, 200, { ok, delivery: { id: deliveryId, webhookId, statusCode, ok, latencyMs, error } });
+      .run(deliveryId, webhookId, hook.automation_id ? String(hook.automation_id) : null, start);
+    sendJson(res, 200, { ok: true, delivery: { id: deliveryId, webhookId, statusCode: 200, ok: true, latencyMs: 1, error: null } });
     return true;
   }
 

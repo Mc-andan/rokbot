@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -52,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.text.TextRange
@@ -136,7 +138,17 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val hostView = LocalView.current
+    var composerImeFocusNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(composerImeFocusNonce) {
+        if (composerImeFocusNonce > 0) {
+            delay(32L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     val agent = remember(homeState.agents, agentId) {
         homeState.agents.find { it.id == agentId } ?: AgentSummary(id = agentId, name = agentId)
@@ -629,13 +641,16 @@ fun ChatScreen(
             try {
                 val (metaName, metaSize, metaMime) = withContext(Dispatchers.IO) {
                     val cr = context.contentResolver
-                    var name = uri.lastPathSegment ?: "file"
+                    var name = resolveAttachmentDisplayName(context, uri)
                     var size = 0L
                     cr.query(uri, null, null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
                             val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                             val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                            if (nIdx >= 0) name = c.getString(nIdx) ?: name
+                            if (nIdx >= 0) {
+                                val queried = c.getString(nIdx)?.trim()
+                                if (!queried.isNullOrEmpty()) name = queried
+                            }
                             if (sIdx >= 0) size = c.getLong(sIdx)
                         }
                     }
@@ -945,6 +960,7 @@ fun ChatScreen(
         showFindBar = false
         findQuery = ""
         findRemoteHits = emptyList()
+        keyboardController?.hide()
     }
     BackHandler(enabled = actionMenuItem == null && !showFindBar && isMultiSelect) {
         isMultiSelect = false
@@ -971,6 +987,12 @@ fun ChatScreen(
             deleteError = null
         }
         showStartFreshConfirm = false
+    }
+    BackHandler(
+        enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
+            pendingDeleteIds.isEmpty() && !showStartFreshConfirm && showVoiceCall
+    ) {
+        showVoiceCall = false
     }
 
     // Trigger older page load when approaching top (end of reversed LazyColumn)
@@ -1130,6 +1152,7 @@ fun ChatScreen(
                                     findQuery = ""
                                     findRemoteHits = emptyList()
                                     findJob?.cancel()
+                                    keyboardController?.hide()
                                 }
                             )
                         }
@@ -1323,6 +1346,8 @@ fun ChatScreen(
                                                         quoteState = QuoteState(row.item.entryId, excerpt, author)
                                                         triggerDraftSave()
                                                         runCatching { focusRequester.requestFocus() }
+                                                        keyboardController?.show()
+                                                        composerImeFocusNonce += 1
                                                     }
                                                 },
                                                 onRetryFailed = {
@@ -1533,7 +1558,7 @@ fun ChatScreen(
                                 val initial = ComposerAttachmentItem(
                                     id = itemId,
                                     localUri = uri.toString(),
-                                    name = uri.lastPathSegment ?: "file",
+                                    name = resolveAttachmentDisplayName(context, uri),
                                     mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
                                 )
                                 composerAttachments.add(initial)
@@ -1576,6 +1601,8 @@ fun ChatScreen(
                                 textValue = TextFieldValue(chip, TextRange(chip.length))
                                 triggerDraftSave()
                                 runCatching { focusRequester.requestFocus() }
+                                keyboardController?.show()
+                                composerImeFocusNonce += 1
                             },
                             onTapLocalMatchFill = { chip ->
                                 inlineCompletion = ""
@@ -1631,7 +1658,8 @@ fun ChatScreen(
                             },
                             onOpenVoiceCall = { showVoiceCall = true },
                             focusRequester = focusRequester,
-                            repository = repository
+                            repository = repository,
+                            imePaddingEnabled = !showFindBar
                         )
                     }
                 }
@@ -1711,7 +1739,7 @@ fun ChatScreen(
                                         }
                                         quoteState = QuoteState(liveItem.entryId, excerpt, author)
                                         triggerDraftSave()
-                                        runCatching { focusRequester.requestFocus() }
+                                        composerImeFocusNonce += 1
                                     }
                                 }
                                 OverlayActions.MarkUnread.id -> {
@@ -1752,7 +1780,7 @@ fun ChatScreen(
                                         quoteState = null
                                         editingState = EditingMessageState(bubble.entryId, bubble.content)
                                         textValue = TextFieldValue(bubble.content, TextRange(bubble.content.length))
-                                        runCatching { focusRequester.requestFocus() }
+                                        composerImeFocusNonce += 1
                                     }
                                 }
                                 OverlayActions.Resend.id -> {
@@ -1920,7 +1948,7 @@ fun ChatScreen(
                                     val prefix = if (cur.isEmpty() || cur.endsWith(" ") || cur.endsWith("\n")) cur else "$cur "
                                     val updated = "$prefix@$resolvedName "
                                     textValue = TextFieldValue(updated, TextRange(updated.length))
-                                    runCatching { focusRequester.requestFocus() }
+                                    composerImeFocusNonce += 1
                                 }
                             )
                             if (memberBot != null) {
@@ -3447,6 +3475,27 @@ private fun extractItemCopyText(item: NormalizedChatItem): String {
             ?: item.turns.joinToString("\n") { "${it.speaker}: ${it.text}" }
         else -> ""
     }
+}
+
+private fun resolveAttachmentDisplayName(context: Context, uri: Uri): String {
+    var displayName: String? = null
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    displayName = cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+    }
+    val base = displayName
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "file"
+    if (base.contains('.')) return base
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }?.takeIf { it.isNotBlank() }
+    return if (ext != null) "$base.$ext" else base
 }
 
 private fun trCtxToast(isZh: Boolean): String = if (isZh) "最多选择 500 条消息" else "Maximum 500 messages"

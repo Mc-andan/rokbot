@@ -9,9 +9,8 @@ object NativeActivityLauncher {
     fun launchPairing(context: Context, fromModal: Boolean = true) {
         val intent = Intent(context, PairingActivity::class.java).apply {
             putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, fromModal)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
     fun launchCreateGroup(context: Context) {
@@ -48,44 +47,40 @@ object NativeActivityLauncher {
             putExtra("agentId", agentId)
             if (!agentName.isNullOrBlank()) putExtra("agentName", agentName)
             putExtra(ComputerViewerActivity.EXTRA_INTERACTIVE, interactive)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
     fun launchLibrary(context: Context, agentId: String? = null, agentName: String? = null) {
         val intent = Intent(context, LibraryActivity::class.java).apply {
             if (!agentId.isNullOrBlank()) putExtra(LibraryActivity.EXTRA_AGENT_ID, agentId)
             if (!agentName.isNullOrBlank()) putExtra(LibraryActivity.EXTRA_AGENT_NAME, agentName)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
-    fun launchCanvas(context: Context, agentId: String? = null) {
+    fun launchCanvas(context: Context, canvasId: String? = null, title: String? = null) {
         val intent = Intent(context, CanvasActivity::class.java).apply {
-            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!canvasId.isNullOrBlank()) putExtra(CanvasActivity.EXTRA_CANVAS_ID, canvasId)
+            if (!title.isNullOrBlank()) putExtra(CanvasActivity.EXTRA_TITLE, title)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
     fun launchBotContext(context: Context, agentId: String, agentName: String? = null) {
         val intent = Intent(context, BotContextActivity::class.java).apply {
             putExtra(BotContextActivity.EXTRA_AGENT_ID, agentId)
             if (!agentName.isNullOrBlank()) putExtra(BotContextActivity.EXTRA_AGENT_NAME, agentName)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
     fun launchTaskProgress(context: Context, agentId: String? = null, agentName: String? = null) {
         val intent = Intent(context, TaskProgressActivity::class.java).apply {
             if (!agentId.isNullOrBlank()) putExtra(TaskProgressActivity.EXTRA_AGENT_ID, agentId)
             if (!agentName.isNullOrBlank()) putExtra(TaskProgressActivity.EXTRA_AGENT_NAME, agentName)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
 
     fun launchProfile(context: Context) = startSimple(context, ProfileActivity::class.java)
@@ -100,9 +95,8 @@ object NativeActivityLauncher {
         val intent = Intent(context, ProactiveSettingsActivity::class.java).apply {
             if (!agentId.isNullOrBlank()) putExtra(ProactiveSettingsActivity.EXTRA_AGENT_ID, agentId)
             if (!agentName.isNullOrBlank()) putExtra(ProactiveSettingsActivity.EXTRA_AGENT_NAME, agentName)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startWithTransition(context, intent)
     }
     fun launchMigrate(context: Context) = startSimple(context, MigrateActivity::class.java)
     fun launchUpdates(context: Context) = startSimple(context, UpdateActivity::class.java)
@@ -120,9 +114,14 @@ object NativeActivityLauncher {
     }
 
     private fun startSimple(context: Context, cls: Class<*>) {
-        val intent = Intent(context, cls).apply {
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        startWithTransition(context, Intent(context, cls))
+    }
+
+    private fun startWithTransition(context: Context, intent: Intent) {
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+        if (context is Activity) {
+            UiChrome.applyEnterTransition(context)
+        }
     }
 }

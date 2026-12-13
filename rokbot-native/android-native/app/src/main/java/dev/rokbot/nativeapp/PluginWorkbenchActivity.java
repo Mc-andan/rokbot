@@ -998,4 +998,12 @@ public class PluginWorkbenchActivity extends Activity {
             }
         } catch (Throwable ignored) {}
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        if (!mDrawerMode) {
+            UiChrome.applyExitTransition(this);
+        }
+    }
 }

@@ -328,4 +328,10 @@ public class AboutActivity extends Activity {
                     "Could not open link"), Toast.LENGTH_SHORT).show();
         }
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

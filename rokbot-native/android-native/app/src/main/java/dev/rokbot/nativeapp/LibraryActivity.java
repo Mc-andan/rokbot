@@ -723,4 +723,10 @@ public class LibraryActivity extends Activity {
         if (b < 1024 * 1024) return String.format(Locale.US, "%.1f KB", b / 1024.0);
         return String.format(Locale.US, "%.2f MB", b / (1024.0 * 1024.0));
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

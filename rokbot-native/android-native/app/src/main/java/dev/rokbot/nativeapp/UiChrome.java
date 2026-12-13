@@ -205,7 +205,7 @@ public final class UiChrome {
             activity.setTheme(dark ? dev.rokbot.app.R.style.Theme_RokBot_Dark : dev.rokbot.app.R.style.Theme_RokBot);
             Window window = activity.getWindow();
             if (window != null) {
-                int bg = dark ? 0xFF141414 : 0xFFFCFCFC;
+                int bg = dark ? 0xFF0A0B0F : 0xFFFFFFFF;
                 window.setBackgroundDrawable(new ColorDrawable(bg));
             }
         } catch (Throwable ignored) {}
@@ -224,6 +224,40 @@ public final class UiChrome {
                 window.setBackgroundDrawable(new ColorDrawable(p.bgPaper));
                 window.getDecorView().setBackgroundColor(p.bgPaper);
             }
+            if (Build.VERSION.SDK_INT >= 34) {
+                activity.overrideActivityTransition(
+                    Activity.OVERRIDE_TRANSITION_OPEN,
+                    dev.rokbot.app.R.anim.rok_slide_in_right,
+                    dev.rokbot.app.R.anim.rok_slide_out_left_parallax
+                );
+                activity.overrideActivityTransition(
+                    Activity.OVERRIDE_TRANSITION_CLOSE,
+                    dev.rokbot.app.R.anim.rok_slide_in_left_parallax,
+                    dev.rokbot.app.R.anim.rok_slide_out_right
+                );
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void applyEnterTransition(Activity activity) {
+        if (activity == null) return;
+        try {
+            activity.overridePendingTransition(
+                dev.rokbot.app.R.anim.rok_slide_in_right,
+                dev.rokbot.app.R.anim.rok_slide_out_left_parallax
+            );
+        } catch (Throwable ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void applyExitTransition(Activity activity) {
+        if (activity == null) return;
+        try {
+            activity.overridePendingTransition(
+                dev.rokbot.app.R.anim.rok_slide_in_left_parallax,
+                dev.rokbot.app.R.anim.rok_slide_out_right
+            );
         } catch (Throwable ignored) {}
     }
 

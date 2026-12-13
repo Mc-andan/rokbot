@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.home
 
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -10,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -30,9 +34,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.SectionLabel
@@ -47,6 +53,7 @@ import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
@@ -159,12 +166,25 @@ fun CreateBotSheet(
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                @Suppress("DEPRECATION")
+                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            onDispose {}
+        }
+
+        val nameBringIntoView = remember { BringIntoViewRequester() }
+        val titleBringIntoView = remember { BringIntoViewRequester() }
+        val instructionsBringIntoView = remember { BringIntoViewRequester() }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .imePadding()
         ) {
             Text(
                 text = tr("新建 Bot", "New Bot"),
@@ -374,7 +394,17 @@ fun CreateBotSheet(
                 singleLine = true,
                 enabled = !creating,
                 shape = RoundedCornerShape(RokBotRadius.input),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(nameBringIntoView)
+                    .onFocusEvent { fs ->
+                        if (fs.isFocused) {
+                            scope.launch {
+                                delay(200L)
+                                nameBringIntoView.bringIntoView()
+                            }
+                        }
+                    }
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -384,7 +414,17 @@ fun CreateBotSheet(
                 singleLine = true,
                 enabled = !creating,
                 shape = RoundedCornerShape(RokBotRadius.input),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(titleBringIntoView)
+                    .onFocusEvent { fs ->
+                        if (fs.isFocused) {
+                            scope.launch {
+                                delay(200L)
+                                titleBringIntoView.bringIntoView()
+                            }
+                        }
+                    }
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -395,7 +435,17 @@ fun CreateBotSheet(
                 maxLines = 6,
                 enabled = !creating,
                 shape = RoundedCornerShape(RokBotRadius.input),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(instructionsBringIntoView)
+                    .onFocusEvent { fs ->
+                        if (fs.isFocused) {
+                            scope.launch {
+                                delay(200L)
+                                instructionsBringIntoView.bringIntoView()
+                            }
+                        }
+                    }
             )
 
             Spacer(Modifier.height(16.dp))

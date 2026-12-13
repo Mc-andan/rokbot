@@ -8,10 +8,14 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -33,6 +37,7 @@ import dev.rokbot.app.ui.detail.BotDetailScreen
 import dev.rokbot.app.ui.home.HomeScreen
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.app.ui.pairing.PairingScreen
+import dev.rokbot.app.ui.pairing.WelcomeScreen
 import dev.rokbot.app.ui.settings.*
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -70,7 +75,19 @@ class MainActivity : ComponentActivity() {
             }
             var resolvedGateway by remember { mutableStateOf(Storage.getGatewayUrl(context)) }
             val navController = rememberNavController()
+            val unpairedNavController = rememberNavController()
             val deepLink by pendingDeepLink.collectAsState()
+            val initialConnectParams = remember {
+                intent?.data?.toString()?.let { ConnectDeepLink.parse(it) }
+            }
+            val unpairedStartRoute = remember(initialConnectParams) {
+                val hasDirectConnect = initialConnectParams != null && (
+                    initialConnectParams.autoPair ||
+                        !initialConnectParams.url.isNullOrBlank() ||
+                        !initialConnectParams.username.isNullOrBlank()
+                    )
+                if (hasDirectConnect) "pairing" else "welcome"
+            }
             var prefillHost by remember { mutableStateOf<String?>(null) }
             var prefillUsername by remember { mutableStateOf<String?>(null) }
             var prefillPassword by remember { mutableStateOf<String?>(null) }
@@ -134,6 +151,10 @@ class MainActivity : ComponentActivity() {
                             val encodedUser = Uri.encode(connectParams.username.orEmpty())
                             val encodedPass = Uri.encode(connectParams.password.orEmpty())
                             navController.navigate("pairing?host=$encodedHost&username=$encodedUser&password=$encodedPass")
+                        } else if (!homeState.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
+                            unpairedNavController.navigate("pairing") {
+                                launchSingleTop = true
+                            }
                         }
                     }
                     return@LaunchedEffect
@@ -150,32 +171,91 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = RokBotPalette.bgPaper
                     ) {
-                        if (!homeState.isPaired) {
-                            PairingScreen(
-                                repository = repository,
-                                isModal = false,
-                                initialHost = prefillHost,
-                                initialUsername = prefillUsername,
-                                initialPassword = prefillPassword,
-                                onPairedSuccess = {
-                                    prefillHost = null
-                                    prefillUsername = null
-                                    prefillPassword = null
-                                    repository.onPairingStateChanged()
-                                },
-                                onOpenAbout = {
-                                    NativeActivityLauncher.launchAbout(this@MainActivity)
+                        AnimatedContent(
+                            targetState = homeState.isPaired,
+                            transitionSpec = {
+                                fadeIn(tween(240, easing = RokNavEasing)) togetherWith
+                                    fadeOut(tween(180, easing = RokNavEasing))
+                            },
+                            label = "root_pairing_transition"
+                        ) { paired ->
+                            if (!paired) {
+                                val isDarkTheme = RokBotPalette.isDark
+                                NavHost(
+                                    navController = unpairedNavController,
+                                    startDestination = unpairedStartRoute,
+                                    enterTransition = {
+                                        slideInHorizontally(tween(300, easing = RokNavEasing)) { it / 3 } +
+                                            fadeIn(tween(260, easing = RokNavEasing))
+                                    },
+                                    exitTransition = {
+                                        slideOutHorizontally(tween(300, easing = RokNavEasing)) { -it / 5 } +
+                                            fadeOut(tween(220), targetAlpha = 0.88f)
+                                    },
+                                    popEnterTransition = {
+                                        slideInHorizontally(tween(300, easing = RokNavEasing)) { -it / 5 } +
+                                            fadeIn(tween(260), initialAlpha = 0.88f)
+                                    },
+                                    popExitTransition = {
+                                        slideOutHorizontally(tween(300, easing = RokNavEasing)) { it / 3 } +
+                                            fadeOut(tween(220))
+                                    }
+                                ) {
+                                    composable("welcome") {
+                                        WelcomeScreen(
+                                            isDark = isDarkTheme,
+                                            isChinese = isChinese,
+                                            onGetStarted = {
+                                                unpairedNavController.navigate("pairing") {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onToggleAppearance = {
+                                                repository.setAppearance(if (isDarkTheme) "light" else "dark")
+                                            },
+                                            onToggleLanguage = {
+                                                repository.setLanguage(if (isChinese) "en" else "zh")
+                                            }
+                                        )
+                                    }
+                                    composable("pairing") {
+                                        PairingScreen(
+                                            repository = repository,
+                                            isModal = false,
+                                            initialHost = prefillHost,
+                                            initialUsername = prefillUsername,
+                                            initialPassword = prefillPassword,
+                                            onPairedSuccess = {
+                                                prefillHost = null
+                                                prefillUsername = null
+                                                prefillPassword = null
+                                                repository.onPairingStateChanged()
+                                            },
+                                            onBack = if (!homeState.isPaired) {
+                                                {
+                                                    if (!unpairedNavController.popBackStack()) {
+                                                        unpairedNavController.navigate("welcome") {
+                                                            launchSingleTop = true
+                                                        }
+                                                    }
+                                                }
+                                            } else null,
+                                            onOpenAbout = {
+                                                NativeActivityLauncher.launchAbout(this@MainActivity)
+                                            }
+                                        )
+                                    }
                                 }
-                            )
-                        } else {
-                            RokBotNavHost(
-                                navController = navController,
-                                repository = repository,
-                                gatewayUrl = resolvedGateway,
-                                onSignedOut = {
-                                    repository.onPairingStateChanged()
-                                }
-                            )
+                            } else {
+                                RokBotNavHost(
+                                    navController = navController,
+                                    repository = repository,
+                                    gatewayUrl = resolvedGateway,
+                                    onSignedOut = {
+                                        repository.onPairingStateChanged()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -321,6 +401,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val RokNavEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 @Composable
 private fun RokBotNavHost(
     navController: NavHostController,
@@ -331,10 +413,20 @@ private fun RokBotNavHost(
     NavHost(
         navController = navController,
         startDestination = "home",
-        enterTransition = { slideInHorizontally { it / 4 } + fadeIn(initialAlpha = 0.96f) },
-        exitTransition = { fadeOut(targetAlpha = 0.96f) },
-        popEnterTransition = { fadeIn(initialAlpha = 0.96f) },
-        popExitTransition = { slideOutHorizontally { it / 4 } + fadeOut(targetAlpha = 0.96f) }
+        enterTransition = {
+            slideInHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { it }
+        },
+        exitTransition = {
+            slideOutHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { -it / 4 } +
+                fadeOut(animationSpec = tween(300), targetAlpha = 0.88f)
+        },
+        popEnterTransition = {
+            slideInHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { -it / 4 } +
+                fadeIn(animationSpec = tween(300), initialAlpha = 0.88f)
+        },
+        popExitTransition = {
+            slideOutHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { it }
+        }
     ) {
         composable("home") {
             val context = LocalContext.current

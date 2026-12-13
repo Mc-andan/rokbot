@@ -1485,4 +1485,10 @@ public class UsageActivity extends Activity {
             });
         }, "rokbot-usage-save").start();
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

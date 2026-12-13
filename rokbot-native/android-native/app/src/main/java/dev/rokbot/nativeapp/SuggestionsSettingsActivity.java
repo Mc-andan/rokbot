@@ -831,4 +831,10 @@ public class SuggestionsSettingsActivity extends Activity {
             }
         }
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

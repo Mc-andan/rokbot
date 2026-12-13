@@ -249,4 +249,10 @@ public class ProfileActivity extends Activity {
         v.setLayoutParams(new LinearLayout.LayoutParams(1, UiChrome.dp(this, dp)));
         parent.addView(v);
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

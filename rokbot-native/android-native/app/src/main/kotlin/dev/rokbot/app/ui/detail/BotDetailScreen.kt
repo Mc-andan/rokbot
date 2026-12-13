@@ -90,7 +90,6 @@ internal fun describeRoutineCron(cron: String, isZh: Boolean): String {
     }
 }
 
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun BotDetailScreen(
     agentId: String,
@@ -522,7 +521,7 @@ fun BotDetailScreen(
                         leadingIcon = Icons.Rounded.Palette,
                         onClick = {
                             haptics.tick()
-                            avatarEditorTab = AvatarEditorTab.BOT
+                            onOpenAvatarStyle(agentId)
                         }
                     )
                 }

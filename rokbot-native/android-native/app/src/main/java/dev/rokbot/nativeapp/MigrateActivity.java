@@ -413,4 +413,10 @@ public class MigrateActivity extends Activity {
         mReview.addView(card);
         Toast.makeText(this, t("导入完成，例程已暂停", "Import finished; routines are paused"), Toast.LENGTH_LONG).show();
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -412,6 +413,7 @@ internal fun HomeSearchOverlay(
     LaunchedEffect(Unit) {
         delay(80)
         runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
     }
 
     // Dismiss software keyboard cleanly when user drags the result list
@@ -627,7 +629,7 @@ internal fun HomeSearchOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgPaper)
-            .imePadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
     ) {
         Column(
             modifier = Modifier
@@ -859,7 +861,6 @@ internal fun HomeSearchOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -885,8 +886,18 @@ internal fun HomeSearchOverlay(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
+                    val searchBoxInteraction = remember { MutableInteractionSource() }
                     Box(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clickable(
+                                interactionSource = searchBoxInteraction,
+                                indication = null
+                            ) {
+                                runCatching { focusRequester.requestFocus() }
+                                keyboardController?.show()
+                            },
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (query.isEmpty()) {
@@ -920,6 +931,7 @@ internal fun HomeSearchOverlay(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 36.dp)
                                 .focusRequester(focusRequester)
                         )
                     }

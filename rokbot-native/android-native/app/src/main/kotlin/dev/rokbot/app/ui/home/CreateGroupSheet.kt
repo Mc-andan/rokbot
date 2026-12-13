@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.home
 
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -7,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,13 +20,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
@@ -39,6 +45,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val GROUP_MIN_MEMBERS = 2
@@ -75,12 +82,22 @@ fun CreateGroupSheet(
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                @Suppress("DEPRECATION")
+                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            onDispose {}
+        }
+        val nameBringIntoView = remember { BringIntoViewRequester() }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.9f)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 16.dp)
-                .imePadding()
         ) {
             Text(
                 text = tr("新建群组", "New Group"),
@@ -128,7 +145,17 @@ fun CreateGroupSheet(
                 singleLine = true,
                 enabled = !creating,
                 shape = RoundedCornerShape(RokBotRadius.input),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(nameBringIntoView)
+                    .onFocusEvent { fs ->
+                        if (fs.isFocused) {
+                            scope.launch {
+                                delay(200L)
+                                nameBringIntoView.bringIntoView()
+                            }
+                        }
+                    }
             )
 
             SectionLabel(tr("选择成员", "Choose members"), modifier = Modifier.padding(top = 12.dp))

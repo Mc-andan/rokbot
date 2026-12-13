@@ -337,4 +337,10 @@ public class ShareTargetActivity extends Activity {
         } catch (Throwable ignored) {}
         return -1L;
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

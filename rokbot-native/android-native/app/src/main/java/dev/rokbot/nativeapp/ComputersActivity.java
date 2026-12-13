@@ -267,4 +267,10 @@ public class ComputersActivity extends Activity {
 
         mContainer.addView(card);
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

@@ -1356,4 +1356,10 @@ public class PluginsActivity extends Activity {
             c.restore();
         }
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

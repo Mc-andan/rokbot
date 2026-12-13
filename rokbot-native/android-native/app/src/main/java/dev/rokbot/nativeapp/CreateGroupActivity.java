@@ -1433,4 +1433,10 @@ public class CreateGroupActivity extends Activity {
         @Override public int getIntrinsicWidth() { return mSizePx; }
         @Override public int getIntrinsicHeight() { return mSizePx; }
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

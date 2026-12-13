@@ -226,4 +226,10 @@ public class CanvasActivity extends Activity {
         }
         super.onDestroy();
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

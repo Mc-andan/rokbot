@@ -12,13 +12,20 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +34,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +53,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -54,6 +64,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -329,13 +343,15 @@ fun ComposerBar(
     onStopRun: () -> Unit,
     onOpenVoiceCall: () -> Unit,
     focusRequester: FocusRequester,
-    repository: ChatRepository
+    repository: ChatRepository,
+    imePaddingEnabled: Boolean = true
 ) {
     val colors = RokBotPalette
     val botTint = LocalBotTint.current
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     val primaryAccent = if (botTint.enabled) botTint.strong else colors.accent
@@ -345,6 +361,16 @@ fun ComposerBar(
     var showAttachSheet by remember { mutableStateOf(false) }
     var isComposerFocused by remember { mutableStateOf(false) }
     var suppressSuggestionsUntilRefocus by remember(agent.id) { mutableStateOf(false) }
+    var dismissedTriggerToken by remember(agent.id) { mutableStateOf<String?>(null) }
+    var focusImeNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(focusImeNonce) {
+        if (focusImeNonce > 0) {
+            delay(32L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     // Dictation state (supports both Tap-to-Dictate and Hold-to-Dictate + Slide-left-to-cancel)
     var isDictating by remember { mutableStateOf(false) }
@@ -549,13 +575,31 @@ fun ComposerBar(
     }
 
     // Detect @ or / mention triggers
-    val activeTrigger = remember(textValue.text) {
-        val lastToken = textValue.text.substringAfterLast(' ').substringAfterLast('\n')
-        when {
-            lastToken.startsWith("@") -> "@" to lastToken.drop(1)
-            lastToken.startsWith("/") -> "/" to lastToken.drop(1)
-            else -> null
+    val rawTriggerToken = remember(textValue.text) {
+        textValue.text.substringAfterLast(' ').substringAfterLast('\n')
+    }
+    LaunchedEffect(rawTriggerToken) {
+        if (dismissedTriggerToken != null && rawTriggerToken != dismissedTriggerToken) {
+            dismissedTriggerToken = null
         }
+    }
+    val activeTrigger = remember(rawTriggerToken, dismissedTriggerToken) {
+        if (rawTriggerToken == dismissedTriggerToken) {
+            null
+        } else {
+            when {
+                rawTriggerToken.startsWith("@") -> "@" to rawTriggerToken.drop(1)
+                rawTriggerToken.startsWith("/") -> "/" to rawTriggerToken.drop(1)
+                else -> null
+            }
+        }
+    }
+
+    BackHandler(enabled = showAttachSheet) {
+        showAttachSheet = false
+    }
+    BackHandler(enabled = !showAttachSheet && activeTrigger != null) {
+        dismissedTriggerToken = rawTriggerToken
     }
 
     val groupMemberIds = remember(agent.isGroup, agent.memberIds) {
@@ -651,12 +695,17 @@ fun ComposerBar(
         activeTrigger == null &&
         localMatchChips.isNotEmpty()
 
+    val bottomInsets = if (imePaddingEnabled) {
+        WindowInsets.navigationBars.union(WindowInsets.ime)
+    } else {
+        WindowInsets.navigationBars
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.bgPaper)
-            .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(bottomInsets)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         // Sticky Failed-Sends Banner above composer
@@ -764,6 +813,8 @@ fun ComposerBar(
                             val updated = "$prefix@$name "
                             onTextChange(TextFieldValue(updated, TextRange(updated.length)))
                             runCatching { focusRequester.requestFocus() }
+                            keyboardController?.show()
+                            focusImeNonce += 1
                         },
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         color = colors.bgCard,
@@ -995,21 +1046,95 @@ fun ComposerBar(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    // Leading + attach button (hidden in Edit Mode)
+                    // Leading + attach button (hidden in Edit Mode) with anchored floating popover
                     if (editingState == null) {
-                        Surface(
-                            onClick = { showAttachSheet = true },
-                            shape = CircleShape,
-                            color = colors.bgSurface2,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = tr("添加附件", "Attach"),
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                        Box {
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    showAttachSheet = !showAttachSheet
+                                },
+                                shape = CircleShape,
+                                color = colors.bgSurface2,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = tr("添加附件", "Attach"),
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            if (showAttachSheet) {
+                                val clipboardImageUri = remember(showAttachSheet) { findClipboardImageUri(context) }
+                                val attachPopTransition = remember {
+                                    MutableTransitionState(false).apply { targetState = true }
+                                }
+                                val popupOffsetY = -with(density) { 48.dp.roundToPx() }
+                                Popup(
+                                    alignment = Alignment.BottomStart,
+                                    offset = IntOffset(0, popupOffsetY),
+                                    onDismissRequest = { showAttachSheet = false },
+                                    properties = PopupProperties(focusable = true)
+                                ) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visibleState = attachPopTransition,
+                                        enter = fadeIn(tween(150)) + scaleIn(
+                                            initialScale = 0.88f,
+                                            transformOrigin = TransformOrigin(0.14f, 1f),
+                                            animationSpec = tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                                        ),
+                                        exit = fadeOut(tween(110)) + scaleOut(
+                                            targetScale = 0.90f,
+                                            transformOrigin = TransformOrigin(0.14f, 1f),
+                                            animationSpec = tween(110)
+                                        )
+                                    ) {
+                                        AttachPopoverCard(
+                                            clipboardImageUri = clipboardImageUri,
+                                            isGroupChat = agent.isGroup,
+                                            onPasteClipboard = { uri ->
+                                                showAttachSheet = false
+                                                onAddAttachment(uri)
+                                            },
+                                            onPickPhotos = {
+                                                showAttachSheet = false
+                                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                            },
+                                            onTakePhoto = {
+                                                showAttachSheet = false
+                                                val values = ContentValues().apply {
+                                                    put(MediaStore.Images.Media.DISPLAY_NAME, "rokbot_${System.currentTimeMillis()}.jpg")
+                                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                                }
+                                                val photoUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                                if (photoUri != null) {
+                                                    cameraUri = photoUri
+                                                    runCatching { cameraLauncher.launch(photoUri) }
+                                                }
+                                            },
+                                            onChooseFile = {
+                                                showAttachSheet = false
+                                                filePicker.launch(arrayOf("*/*"))
+                                            },
+                                            onDictate = {
+                                                showAttachSheet = false
+                                                startDictation(holdMode = false)
+                                            },
+                                            onOpenLibrary = {
+                                                showAttachSheet = false
+                                                NativeActivityLauncher.launchLibrary(context, agent.id)
+                                            },
+                                            onOpenVoiceCall = {
+                                                showAttachSheet = false
+                                                onOpenVoiceCall()
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.width(10.dp))
@@ -1018,10 +1143,18 @@ fun ComposerBar(
                     }
 
                     // Text field with true VisualTransformation inline ghost completion + swipe-right/Tab/ArrowRight accept
+                    val textBoxInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 36.dp)
+                            .clickable(
+                                interactionSource = textBoxInteraction,
+                                indication = null
+                            ) {
+                                runCatching { focusRequester.requestFocus() }
+                                keyboardController?.show()
+                            }
                             .padding(vertical = 6.dp)
                             .pointerInput(inlineCompletion) {
                                 if (inlineCompletion.isNotBlank()) {
@@ -1058,6 +1191,7 @@ fun ComposerBar(
                             maxLines = 6,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 36.dp)
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { fs ->
                                     isComposerFocused = fs.isFocused
@@ -1280,85 +1414,102 @@ fun ComposerBar(
             }
         }
     }
+}
 
-    if (showAttachSheet) {
-        val clipboardImageUri = remember(showAttachSheet) { findClipboardImageUri(context) }
-        ModalBottomSheet(
-            onDismissRequest = { showAttachSheet = false },
-            containerColor = colors.bgHeader,
-            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                InsetGroup {
-                    if (clipboardImageUri != null) {
-                        InsetNavRow(
-                            title = tr("粘贴剪贴板图片", "Paste image from clipboard"),
-                            leadingIcon = Icons.Rounded.ContentPaste,
-                            onClick = {
-                                showAttachSheet = false
-                                onAddAttachment(clipboardImageUri)
-                            }
-                        )
-                        InsetDivider()
-                    }
-                    InsetNavRow(
-                        title = tr("照片图库", "Photos"),
-                        leadingIcon = Icons.Rounded.PhotoLibrary,
-                        onClick = {
-                            showAttachSheet = false
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                        }
-                    )
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("拍照", "Camera"),
-                        leadingIcon = Icons.Rounded.PhotoCamera,
-                        onClick = {
-                            showAttachSheet = false
-                            val values = ContentValues().apply {
-                                put(MediaStore.Images.Media.DISPLAY_NAME, "rokbot_${System.currentTimeMillis()}.jpg")
-                                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                            }
-                            val photoUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                            if (photoUri != null) {
-                                cameraUri = photoUri
-                                runCatching { cameraLauncher.launch(photoUri) }
-                            }
-                        }
-                    )
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("文件", "Files"),
-                        leadingIcon = Icons.Rounded.AttachFile,
-                        onClick = {
-                            showAttachSheet = false
-                            filePicker.launch(arrayOf("*/*"))
-                        }
-                    )
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("资料库文件", "Library file"),
-                        leadingIcon = Icons.Rounded.FolderOpen,
-                        onClick = {
-                            showAttachSheet = false
-                            NativeActivityLauncher.launchLibrary(context, agent.id)
-                        }
-                    )
-                    if (!agent.isGroup) {
-                        InsetDivider()
-                        InsetNavRow(
-                            title = tr("语音通话", "Voice call"),
-                            leadingIcon = Icons.Rounded.Call,
-                            onClick = {
-                                showAttachSheet = false
-                                onOpenVoiceCall()
-                            }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
+@Composable
+private fun AttachPopoverCard(
+    clipboardImageUri: Uri?,
+    isGroupChat: Boolean,
+    onPasteClipboard: (Uri) -> Unit,
+    onPickPhotos: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onChooseFile: () -> Unit,
+    onDictate: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenVoiceCall: () -> Unit
+) {
+    val colors = RokBotPalette
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 6.dp else 10.dp,
+        modifier = Modifier.widthIn(min = 212.dp, max = 252.dp)
+    ) {
+        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+            if (clipboardImageUri != null) {
+                AttachPopoverRow(
+                    icon = Icons.Rounded.ContentPaste,
+                    label = tr("粘贴剪贴板图片", "Paste image"),
+                    onClick = { onPasteClipboard(clipboardImageUri) }
+                )
+            }
+            AttachPopoverRow(
+                icon = Icons.Rounded.PhotoLibrary,
+                label = tr("照片或视频", "Photo or video"),
+                onClick = onPickPhotos
+            )
+            AttachPopoverRow(
+                icon = Icons.Rounded.PhotoCamera,
+                label = tr("拍照", "Take photo"),
+                onClick = onTakePhoto
+            )
+            AttachPopoverRow(
+                icon = Icons.Rounded.FolderOpen,
+                label = tr("选择文件", "Choose file"),
+                onClick = onChooseFile
+            )
+            AttachPopoverRow(
+                icon = Icons.Rounded.Mic,
+                label = tr("语音输入", "Voice input"),
+                onClick = onDictate
+            )
+            AttachPopoverRow(
+                icon = Icons.Rounded.CollectionsBookmark,
+                label = tr("资料库文件", "Library"),
+                onClick = onOpenLibrary
+            )
+            if (!isGroupChat) {
+                AttachPopoverRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = tr("语音通话", "Voice call"),
+                    onClick = onOpenVoiceCall
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun AttachPopoverRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

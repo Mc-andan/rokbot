@@ -590,4 +590,10 @@ public class ProactiveSettingsActivity extends Activity {
             }
         }).start();
     }
+
+    @Override
+    public void finish() {
+        super.finish();
+        UiChrome.applyExitTransition(this);
+    }
 }

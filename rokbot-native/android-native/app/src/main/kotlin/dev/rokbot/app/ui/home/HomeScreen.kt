@@ -401,11 +401,15 @@ fun HomeScreen(
                             val msg = if (nextMode == "lastMessage") {
                                 zhEn(
                                     isZh,
-                                    "会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序",
-                                    "Chats: needs attention → in progress → unread → read, by last message"
+                                    "会话列表：待处理 → 进行中 → 未读 → 已读（长按铃铛打开通知中心）",
+                                    "Chats: needs attention → in progress → unread → read (long-press for notifications)"
                                 )
                             } else {
-                                zhEn(isZh, "会话列表：默认 BOT 分组", "Chats: default Bot grouping")
+                                zhEn(
+                                    isZh,
+                                    "会话列表：默认 BOT 分组（长按铃铛打开通知中心）",
+                                    "Chats: default Bot grouping (long-press for notifications)"
+                                )
                             }
                             activeToast?.cancel()
                             activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
@@ -428,15 +432,20 @@ fun HomeScreen(
                         onSwitchAccount = { showAccountSwitcherSheet = true }
                     )
 
-                    // Unread / Attention filter pills (appears unobtrusively when unreads/attention exist or filter active)
-                    AnimatedVisibility(visible = unreadCount > 0 || pendingCount > 0 || isFiltered) {
+                    // Unread / Attention filter pills (appears unobtrusively when unreads/attention/notifications exist or filter active)
+                    AnimatedVisibility(visible = unreadCount > 0 || pendingCount > 0 || isFiltered || state.unreadNotificationCount > 0) {
                         UnreadFilterBar(
                             activeFilter = state.unreadFilter,
                             unreadCount = unreadCount,
                             attentionCount = pendingCount,
+                            unreadNotificationCount = state.unreadNotificationCount,
                             onSelectFilter = { next ->
                                 rbHaptics.tick()
                                 repository.setUnreadFilter(next)
+                            },
+                            onOpenNotifications = {
+                                rbHaptics.tick()
+                                showNotificationsSheet = true
                             }
                         )
                     }
@@ -786,6 +795,7 @@ fun HomeScreen(
 
     if (showNewSheet) {
         NewChatChooserModal(
+            unreadNotificationCount = state.unreadNotificationCount,
             onDismiss = { showNewSheet = false },
             onNewBot = {
                 showNewSheet = false
@@ -799,6 +809,11 @@ fun HomeScreen(
                 showNewSheet = false
                 createSectionPreselectedAgentId = null
                 showCreateSectionSheet = true
+            },
+            onOpenNotifications = {
+                showNewSheet = false
+                rbHaptics.tick()
+                showNotificationsSheet = true
             }
         )
     }
@@ -1379,7 +1394,9 @@ private fun UnreadFilterBar(
     activeFilter: String,
     unreadCount: Int,
     attentionCount: Int,
-    onSelectFilter: (String) -> Unit
+    unreadNotificationCount: Int = 0,
+    onSelectFilter: (String) -> Unit,
+    onOpenNotifications: () -> Unit = {}
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -1419,6 +1436,35 @@ private fun UnreadFilterBar(
                         color = if (isSelected) colors.accentText else colors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (unreadNotificationCount > 0) {
+            Surface(
+                onClick = onOpenNotifications,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.warning.copy(alpha = if (colors.isDark) 0.2f else 0.14f),
+                border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.45f)),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsNone,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = tr("通知 · $unreadNotificationCount", "Alerts · $unreadNotificationCount"),
+                        color = colors.warning,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }
@@ -2329,10 +2375,12 @@ private fun HomeFloatingBottomBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewChatChooserModal(
+    unreadNotificationCount: Int = 0,
     onDismiss: () -> Unit,
     onNewBot: () -> Unit,
     onNewGroup: () -> Unit,
-    onNewSection: () -> Unit
+    onNewSection: () -> Unit,
+    onOpenNotifications: () -> Unit
 ) {
     val colors = RokBotPalette
     ModalBottomSheet(
@@ -2342,7 +2390,7 @@ private fun NewChatChooserModal(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
-                text = tr("新建", "Create"),
+                text = tr("新建与快捷入口", "Create & Shortcuts"),
                 color = colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -2368,6 +2416,18 @@ private fun NewChatChooserModal(
                     subtitle = tr("创建自定义 Bot 分组，整理会话列表", "Organize Bots into custom groups"),
                     leadingIcon = Icons.Rounded.ViewAgenda,
                     onClick = onNewSection
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("通知中心", "Notification Center"),
+                    subtitle = if (unreadNotificationCount > 0) {
+                        tr("$unreadNotificationCount 条未读通知", "$unreadNotificationCount unread notifications")
+                    } else {
+                        tr("查看任务提醒、审批与历史通知", "View task alerts, approvals & history")
+                    },
+                    trailingText = if (unreadNotificationCount > 0) unreadNotificationCount.toString() else null,
+                    leadingIcon = Icons.Rounded.NotificationsNone,
+                    onClick = onOpenNotifications
                 )
             }
             Spacer(Modifier.height(24.dp))

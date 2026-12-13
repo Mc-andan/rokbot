@@ -16,8 +16,8 @@ import java.util.Locale;
  * to the corresponding native RokBot Activity.
  *
  * Compose-handled settings (appearance, theme, language, timezone, notification-sound,
- * haptics, auto-review, avatar-style, connectors, connection, account, input-suggestions)
- * return {@code null} from {@link #resolveTargetActivity(String)} when owned by Compose.
+ * haptics, auto-review, avatar-style, connectors, connection, account, input-suggestions,
+ * suggestions) return {@code null} from {@link #resolveTargetActivity(String)} when owned by Compose.
  */
 final class SettingsDeepLinkRouter {
     private static final String TAG = "RokBotSettingsDeepLink";
@@ -91,8 +91,6 @@ final class SettingsDeepLinkRouter {
                 return UsageActivity.class;
             case "model":
                 return ModelsActivity.class;
-            case "input-suggestions":
-                return SuggestionsSettingsActivity.class;
             case "proactive-interaction":
                 return ProactiveSettingsActivity.class;
             case "tasks":
@@ -120,6 +118,8 @@ final class SettingsDeepLinkRouter {
             case "sound":
             case "auto-review":
             case "connectors":
+            case "input-suggestions":
+            case "suggestions":
                 return null;
             case "computer":
             case "computers":
@@ -186,6 +186,9 @@ final class SettingsDeepLinkRouter {
         }
         try {
             from.startActivity(intent);
+            if (from instanceof Activity) {
+                UiChrome.applyEnterTransition((Activity) from);
+            }
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "Failed to open settings target " + dest.getSimpleName() + " for anchor=" + anchor, t);

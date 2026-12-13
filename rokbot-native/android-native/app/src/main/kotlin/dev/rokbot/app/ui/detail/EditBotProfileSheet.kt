@@ -1,9 +1,12 @@
 package dev.rokbot.app.ui.detail
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,8 +20,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.VoiceOptionsResponse
 import dev.rokbot.app.data.repo.ChatRepository
@@ -39,6 +45,8 @@ import dev.rokbot.design.tokens.RokBotPad
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Organic Bot silhouettes, shared 1:1 with iOS/Web (canonical id `tile`; legacy `square` still reads as Tile). */
 internal val BOT_PROFILE_SHAPES: List<Pair<String, Pair<String, String>>> = listOf(
@@ -143,6 +151,20 @@ fun EditBotProfileSheet(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                @Suppress("DEPRECATION")
+                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            onDispose {}
+        }
+
+        val scope = rememberCoroutineScope()
+        val nameBringIntoView = remember { BringIntoViewRequester() }
+        val titleBringIntoView = remember { BringIntoViewRequester() }
+        val descBringIntoView = remember { BringIntoViewRequester() }
+
         BackHandler(enabled = !saving) {
             requestClose()
         }
@@ -155,7 +177,7 @@ fun EditBotProfileSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             ) {
                 // Top Bar: [ < Back | "Edit Bot" | Done ]
                 Box(
@@ -302,7 +324,17 @@ fun EditBotProfileSheet(
                                 focusedTextColor = colors.textPrimary,
                                 unfocusedTextColor = colors.textPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(nameBringIntoView)
+                                .onFocusEvent { fs ->
+                                    if (fs.isFocused) {
+                                        scope.launch {
+                                            delay(200L)
+                                            nameBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
                         )
                     }
 
@@ -443,7 +475,17 @@ fun EditBotProfileSheet(
                                 focusedTextColor = colors.textPrimary,
                                 unfocusedTextColor = colors.textPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(titleBringIntoView)
+                                .onFocusEvent { fs ->
+                                    if (fs.isFocused) {
+                                        scope.launch {
+                                            delay(200L)
+                                            titleBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
                         )
                         InsetDivider()
                         TextField(
@@ -465,7 +507,17 @@ fun EditBotProfileSheet(
                                 focusedTextColor = colors.textPrimary,
                                 unfocusedTextColor = colors.textPrimary
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(descBringIntoView)
+                                .onFocusEvent { fs ->
+                                    if (fs.isFocused) {
+                                        scope.launch {
+                                            delay(200L)
+                                            descBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
                         )
                     }
 

@@ -16,6 +16,7 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
+import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
   ModelRoutingConfig,
   ScenarioKey,
@@ -29,6 +30,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { Avatar } from '@/components/common/Avatar';
+import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 
@@ -110,17 +112,38 @@ export const AccountSettingsPanel: React.FC = () => {
   const accounts = useSessionStore((s) => s.accounts);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const routeType = useSessionStore((s) => s.routeType);
+  const appearance = useSessionStore((s) => s.appearance);
+  const localeMode = useSessionStore((s) => s.localeMode);
+  const hostSettings = useSessionStore((s) => s.hostSettings);
+  const setAppearance = useSessionStore((s) => s.setAppearance);
+  const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
+  const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pair = useSessionStore((s) => s.pair);
   const switchAccount = useSessionStore((s) => s.switchAccount);
   const removeAccount = useSessionStore((s) => s.removeAccount);
   const logout = useSessionStore((s) => s.logout);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
+  const listArrangement = useRosterStore((s) => s.listArrangement);
+  const setListArrangement = useRosterStore((s) => s.setListArrangement);
+  const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+  const agents = useRosterStore((s) => s.agents);
+  const upsertAgent = useRosterStore((s) => s.upsertAgent);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [displayName, setDisplayName] = useState(profile.displayName ?? '');
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [accountManageOpen, setAccountManageOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+
+  const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const [selectedStyleChoice, setSelectedStyleChoice] = useState<string>(() => {
+    try {
+      return localStorage.getItem('rokbot.defaultAvatarStyle') || 'orb';
+    } catch {
+      return 'orb';
+    }
+  });
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [curPw, setCurPw] = useState('');
@@ -249,205 +272,489 @@ export const AccountSettingsPanel: React.FC = () => {
     }
   };
 
+  const autoTz = !hostSettings.userTimeZoneOverride;
+  const localTz =
+    typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+
+  const styleCards: Array<{
+    key: string;
+    styleId: BotAvatarStyleId;
+    nameZh: string;
+    nameEn: string;
+    subZh: string;
+    subEn: string;
+    accent: string;
+    isDefault?: boolean;
+  }> = [
+    ...BOT_AVATAR_STYLES.map((st) => ({
+      key: st.id,
+      styleId: st.id,
+      nameZh: st.nameZh,
+      nameEn: st.nameEn,
+      subZh: st.subtitleZh,
+      subEn: st.subtitleEn,
+      accent: st.accent,
+      isDefault: st.default,
+    })),
+    {
+      key: 'official',
+      styleId: 'orb',
+      nameZh: '官方原版',
+      nameEn: 'Official',
+      subZh: '保留官方动态流体球',
+      subEn: 'Official living fluid orb',
+      accent: '#1084FE',
+    },
+  ];
+
+  const handleSelectBotStyle = async (choiceKey: string, styleId: BotAvatarStyleId) => {
+    setSelectedStyleChoice(choiceKey);
+    try {
+      localStorage.setItem('rokbot.defaultAvatarStyle', choiceKey);
+    } catch {
+      // ignore
+    }
+    if (selectedAgent && !selectedAgent.isGroup) {
+      upsertAgent({ ...selectedAgent, avatarStyle: styleId } as typeof selectedAgent);
+      try {
+        const updated = await api.setAgentAvatarStyle(selectedAgent.id, styleId);
+        upsertAgent({ ...updated, avatarStyle: styleId } as typeof selectedAgent);
+      } catch {
+        // keep optimistic preview
+      }
+    }
+    pushToast(bi('Bot 图标风格已更新', 'Bot icon style updated', lang), 'success');
+  };
+
+  const activeStyleKey = selectedAgent && !selectedAgent.isGroup
+    ? resolveAvatarStyle((selectedAgent as { avatarStyle?: string }).avatarStyle)
+    : selectedStyleChoice;
+
   return (
     <div data-testid="settings-panel-account" className="space-y-5">
-      {/* Interactive 56px User Avatar (Tap-to-Edit) */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center gap-3.5">
-        <button
-          type="button"
-          data-testid="account-avatar-edit-btn"
-          onClick={() => setAvatarModalOpen(true)}
-          aria-label={bi('更换个人头像', 'Change profile photo', lang)}
-          title={bi('点击更换或移除个人头像', 'Click to upload or remove photo', lang)}
-          className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
-        >
-          <Avatar
-            id={activeAccount?.deviceId ?? 'user'}
-            name={profile.displayName || activeAccount?.label || 'RokBot'}
-            avatarDataUrl={profile.avatarDataUrl}
-            size={56}
-          />
-          {avatarBusy && (
-            <span className="absolute inset-0 rounded-full bg-black/45 flex items-center justify-center">
-              <Loader2 className="w-5 h-5 text-white animate-spin" />
-            </span>
-          )}
-          <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-sm flex items-center justify-center text-[var(--rok-text-primary)] group-hover:scale-105 transition-transform">
-            <Camera className="w-3 h-3" />
-          </span>
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[16px] font-bold truncate">
-              {profile.displayName || activeAccount?.user?.displayName || 'RokBot User'}
-            </span>
-            {activeAccount?.user?.role && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold shrink-0">
-                {activeAccount.user.role === 'admin'
-                  ? bi('管理员', 'Admin', lang)
-                  : bi('成员', 'Member', lang)}
+      {/* 1. 账户 (Account card matching orig-rokbot-desktop-settings.png) */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('账户', 'Account', lang)}
+        </div>
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              data-testid="account-avatar-edit-btn"
+              onClick={() => setAvatarModalOpen(true)}
+              aria-label={bi('更换个人头像', 'Change profile photo', lang)}
+              title={bi('点击更换或移除个人头像', 'Click to upload or remove photo', lang)}
+              className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
+            >
+              <Avatar
+                id={activeAccount?.deviceId ?? 'user'}
+                name={profile.displayName || activeAccount?.label || 'RokBot'}
+                avatarDataUrl={profile.avatarDataUrl}
+                size={48}
+              />
+              {avatarBusy && (
+                <span className="absolute inset-0 rounded-full bg-black/45 flex items-center justify-center">
+                  <Loader2 className="w-4 h-4 text-white animate-spin" />
+                </span>
+              )}
+              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-text-primary)] opacity-0 group-hover:opacity-100 transition-opacity">
+                <Camera className="w-2.5 h-2.5" />
               </span>
-            )}
-          </div>
-          <div className="text-[12.5px] text-[var(--rok-text-muted)] truncate">
-            {activeAccount?.user?.username ? `@${activeAccount.user.username} · ` : ''}
-            {activeAccount?.gatewayUrl}
-          </div>
-        </div>
+            </button>
 
-        <button
-          type="button"
-          data-testid="account-change-password-btn"
-          onClick={() => setPwModalOpen(true)}
-          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition"
-        >
-          <KeyRound className="w-3.5 h-3.5" />
-          <span>{bi('改密', 'Password', lang)}</span>
-        </button>
-      </div>
-
-      <form
-        onSubmit={handleSaveProfile}
-        className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
-      >
-        <div className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('个人资料', 'Profile', lang)}
-        </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            data-testid="account-display-name-input"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) {
-                e.preventDefault();
-              }
-            }}
-            placeholder={bi('显示名称', 'Display name', lang)}
-            className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-          />
-          <button
-            type="submit"
-            data-testid="account-save-profile-btn"
-            className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
-          >
-            {bi('保存', 'Save', lang)}
-          </button>
-        </div>
-      </form>
-
-      {/* Multi-account switcher with Role badge, Remove, and Add-in-place */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase">
-            {bi('已连接 Host 账号', 'Host Accounts', lang)} ({accounts.length})
-          </span>
-          <button
-            type="button"
-            data-testid="settings-add-account-btn"
-            onClick={() => {
-              setAddError(null);
-              setAddAccountOpen(true);
-            }}
-            className="text-xs font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>{bi('添加账号', 'Add Account', lang)}</span>
-          </button>
-        </div>
-        <div className="divide-y divide-[var(--rok-border)]">
-          {accounts.map((acc) => {
-            const isActive = acc.id === activeAccount?.id;
-            return (
-              <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-sm font-medium truncate">{acc.label}</span>
-                    {acc.user?.role && (
-                      <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
-                        {acc.user.role === 'admin'
-                          ? bi('管理员', 'Admin', lang)
-                          : bi('成员', 'Member', lang)}
-                      </span>
-                    )}
-                    {isActive && routeType && (
-                      <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] shrink-0">
-                        {routeType === 'relay' ? 'Relay' : 'Direct'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs text-[var(--rok-text-muted)] truncate">
-                    {acc.user?.username ? `@${acc.user.username} · ` : ''}
-                    {acc.gatewayUrl}
-                  </div>
-                </div>
-                {isActive ? (
-                  <span className="text-xs font-semibold text-[var(--rok-success)] flex items-center gap-1 shrink-0">
-                    <Check className="w-3.5 h-3.5" />
-                    {bi('当前', 'Active', lang)}
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold text-[var(--rok-text-primary)] truncate">
+                {profile.displayName || activeAccount?.user?.displayName || activeAccount?.label || 'RokBot User'}
+              </div>
+              <div className="flex items-center gap-1.5 text-[12px] text-[var(--rok-text-muted)] mt-0.5 flex-wrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-success)] shrink-0" />
+                <span>{bi('已连接', 'Connected', lang)}</span>
+                <span>·</span>
+                <span className="truncate max-w-[160px]">
+                  {activeAccount?.label || 'RokBot Host'}
+                </span>
+                {activeAccount?.user?.role && (
+                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] font-medium shrink-0">
+                    {activeAccount.user.role === 'admin'
+                      ? bi('管理员', 'Admin', lang)
+                      : bi('成员', 'Member', lang)}
                   </span>
-                ) : (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      data-testid={`account-switch-${acc.id}`}
-                      onClick={() =>
-                        void switchAccount(acc.id).then(() => {
-                          void refreshHostContext();
-                          void useRosterStore.getState().loadAgents();
-                        })
-                      }
-                      className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-                    >
-                      {bi('切换', 'Switch', lang)}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`account-remove-${acc.id}`}
-                      onClick={() =>
-                        void removeAccount(acc.id).then(() =>
-                          pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
-                        )
-                      }
-                      aria-label={bi('移除账号', 'Remove account', lang)}
-                      className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 )}
               </div>
-            );
-          })}
-        </div>
-      </div>
+            </div>
+          </div>
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-testid="settings-logout-btn"
-          onClick={() => {
-            closeSettings();
-            void logout(false);
-          }}
-          className="h-10 px-5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-danger)] text-sm font-semibold flex items-center gap-2 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" />
-          <span>{bi('退出登录', 'Sign out', lang)}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            closeSettings();
-            void logout(true);
-          }}
-          className="h-10 px-5 rounded-full bg-[var(--rok-danger)] text-white text-sm font-semibold cursor-pointer"
-        >
-          {bi('撤销本设备授权', 'Revoke this device', lang)}
-        </button>
-      </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="account-manage-btn"
+              onClick={() => setAccountManageOpen(true)}
+              className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
+            >
+              {bi('账户与连接', 'Accounts & Host', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="settings-logout-btn"
+              onClick={() => {
+                closeSettings();
+                void logout(false);
+              }}
+              className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
+            >
+              {bi('退出登录', 'Sign out', lang)}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Bot 动态图标 (6-style chooser grid matching orig-rokbot-desktop-settings.png) */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('Bot 动态图标', 'Bot Living Icons', lang)}
+        </div>
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3">
+          <div>
+            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('风格选择', 'Style Selection', lang)}
+            </div>
+            <p className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+              {bi(
+                '每个主题均完整保留全部有机轮廓与各自配色（快速添加与外观编辑同步），也可随时切回官方原版。',
+                'Every theme preserves all organic silhouettes & colors and can switch back to the official orb anytime.',
+                lang,
+              )}
+            </p>
+          </div>
+
+          <div data-testid="general-bot-style-grid" className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {styleCards.map((st) => {
+              const selected =
+                activeStyleKey === st.key ||
+                (st.key === 'orb' && selectedStyleChoice === 'official' && !selectedAgent);
+              return (
+                <button
+                  key={st.key}
+                  type="button"
+                  data-testid={`general-bot-style-${st.key}`}
+                  onClick={() => void handleSelectBotStyle(st.key, st.styleId)}
+                  className={`relative p-3 rounded-[14px] border flex flex-col items-center text-center gap-1.5 cursor-pointer transition ${
+                    selected
+                      ? 'border-[var(--rok-text-primary)]/35 bg-[var(--rok-bg-card)] shadow-xs'
+                      : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:border-[var(--rok-border)]'
+                  }`}
+                >
+                  {selected && (
+                    <span className="absolute top-2 right-2 w-4.5 h-4.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center">
+                      <Check className="w-2.5 h-2.5 stroke-[2.5]" />
+                    </span>
+                  )}
+                  <RokBotLivingAvatar
+                    id={`preview-${st.key}`}
+                    name={st.nameZh}
+                    avatarStyle={st.styleId}
+                    avatarColor={st.accent}
+                    size={36}
+                  />
+                  <div className="flex items-center gap-1 mt-0.5">
+                    <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
+                      {lang === 'zh' ? st.nameZh : st.nameEn}
+                    </span>
+                    {st.isDefault && (
+                      <span className="text-[10px] px-1.5 py-0 rounded-full border border-[var(--rok-border)] text-[var(--rok-text-muted)] font-medium">
+                        {bi('默认', 'Default', lang)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[var(--rok-text-muted)] line-clamp-1">
+                    {lang === 'zh' ? st.subZh : st.subEn}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 3. 会话列表 (Conversation list sorting toggle matching orig-rokbot-desktop-settings.png) */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('会话列表', 'Conversation List', lang)}
+        </div>
+        <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]">
+          <div className="p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('按最后消息时间排列', 'Sort by last message time', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '最新消息在前，分为「待处理」「进行中」「未读」「已读」四组，与安卓端一致；关闭后恢复默认排列。',
+                  'Newest first across Needs attention, In progress, Unread, Read groups.',
+                  lang,
+                )}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-list-arrangement-switch"
+              checked={listArrangement === 'lastMessage'}
+              onChange={(checked) => setListArrangement(checked ? 'lastMessage' : 'official')}
+            />
+          </div>
+
+          <div className="p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('在聊天中使用 Bot 主题色', 'Use Bot accent color in chat', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '使用 Bot 头像颜色点缀群聊名称与强调元素',
+                  'Tint speaker accents with each Bot avatar color',
+                  lang,
+                )}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-bot-color-switch"
+              checked={Boolean(hostSettings.botColorInChatEnabled)}
+              onChange={(checked) =>
+                void updateHostSettings({ botColorInChatEnabled: checked })
+              }
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 4. 外观与语言 */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('外观与语言', 'Appearance & Language', lang)}
+        </div>
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <span className="text-[13.5px] font-medium">{bi('外观主题', 'Appearance', lang)}</span>
+            <div className="flex items-center gap-1.5">
+              {(['auto', 'light', 'dark'] as AppearanceMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  data-testid={`settings-theme-${m}`}
+                  onClick={() => setAppearance(m)}
+                  className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
+                    appearance === m
+                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {m === 'auto' ? bi('系统', 'System', lang) : m === 'light' ? bi('浅色', 'Light', lang) : bi('深色', 'Dark', lang)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3 flex-wrap">
+            <span className="text-[13.5px] font-medium">{bi('语言', 'Language', lang)}</span>
+            <div className="flex items-center gap-1.5">
+              {(['zh', 'en', 'auto'] as LocaleMode[]).map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  data-testid={`settings-lang-${l}`}
+                  onClick={() => setLocaleMode(l)}
+                  className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
+                    localeMode === l
+                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {l === 'zh' ? '简体中文' : l === 'en' ? 'English' : bi('自动', 'Auto', lang)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[13.5px] font-medium">
+                {bi('自动设置时区', 'Set time zone automatically', lang)}
+              </span>
+              <RokBotSwitch
+                checked={autoTz}
+                onChange={(checked) =>
+                  void updateHostSettings({
+                    userTimeZoneOverride: !checked,
+                    userTimeZone: localTz,
+                  })
+                }
+              />
+            </div>
+            <select
+              disabled={autoTz}
+              value={hostSettings.userTimeZone || localTz}
+              onChange={(e) =>
+                void updateHostSettings({
+                  userTimeZoneOverride: true,
+                  userTimeZone: e.target.value,
+                })
+              }
+              className="w-full h-8 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none disabled:opacity-50"
+            >
+              {Array.from(new Set([localTz, ...TIMEZONES])).map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {/* Account & Host Connections Modal */}
+      <Modal
+        open={accountManageOpen}
+        onClose={() => setAccountManageOpen(false)}
+        title={bi('账户与连接', 'Accounts & Connections', lang)}
+        testId="account-manage-modal"
+      >
+        <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
+          <form onSubmit={handleSaveProfile} className="space-y-2">
+            <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+              {bi('个人资料', 'Profile', lang)}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                data-testid="account-display-name-input"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) e.preventDefault();
+                }}
+                placeholder={bi('显示名称', 'Display name', lang)}
+                className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+              />
+              <button
+                type="submit"
+                data-testid="account-save-profile-btn"
+                className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+              >
+                {bi('保存', 'Save', lang)}
+              </button>
+            </div>
+          </form>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+                {bi('已连接 Host 账号', 'Host Accounts', lang)} ({accounts.length})
+              </span>
+              <button
+                type="button"
+                data-testid="settings-add-account-btn"
+                onClick={() => {
+                  setAddError(null);
+                  setAddAccountOpen(true);
+                }}
+                className="text-xs font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{bi('添加账号', 'Add Account', lang)}</span>
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--rok-border-subtle)]">
+              {accounts.map((acc) => {
+                const isActive = acc.id === activeAccount?.id;
+                return (
+                  <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm font-medium truncate">{acc.label}</span>
+                        {acc.user?.role && (
+                          <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
+                            {acc.user.role === 'admin'
+                              ? bi('管理员', 'Admin', lang)
+                              : bi('成员', 'Member', lang)}
+                          </span>
+                        )}
+                        {isActive && routeType && (
+                          <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] shrink-0">
+                            {routeType === 'relay' ? 'Relay' : 'Direct'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[var(--rok-text-muted)] truncate">
+                        {acc.user?.username ? `@${acc.user.username} · ` : ''}
+                        {acc.gatewayUrl}
+                      </div>
+                    </div>
+                    {isActive ? (
+                      <span className="text-xs font-semibold text-[var(--rok-success)] flex items-center gap-1 shrink-0">
+                        <Check className="w-3.5 h-3.5" />
+                        {bi('当前', 'Active', lang)}
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`account-switch-${acc.id}`}
+                          onClick={() =>
+                            void switchAccount(acc.id).then(() => {
+                              void refreshHostContext();
+                              void useRosterStore.getState().loadAgents();
+                            })
+                          }
+                          className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                        >
+                          {bi('切换', 'Switch', lang)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`account-remove-${acc.id}`}
+                          onClick={() =>
+                            void removeAccount(acc.id).then(() =>
+                              pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
+                            )
+                          }
+                          aria-label={bi('移除账号', 'Remove account', lang)}
+                          className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="account-change-password-btn"
+              onClick={() => setPwModalOpen(true)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{bi('修改密码', 'Change Password', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAccountManageOpen(false);
+                closeSettings();
+                void logout(true);
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{bi('撤销本设备授权', 'Revoke this device', lang)}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* User Profile Avatar Upload/Crop/Remove Modal */}
       <Modal
@@ -1126,21 +1433,15 @@ export const UsageSettingsPanel: React.FC = () => {
 
 export const AppearanceSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
-  const appearance = useSessionStore((s) => s.appearance);
-  const localeMode = useSessionStore((s) => s.localeMode);
   const soundId = useSessionStore((s) => s.soundId);
   const playNotificationSoundEnabled = useSessionStore((s) => s.playNotificationSound);
   const hapticsEnabled = useSessionStore((s) => s.hapticsEnabled);
   const hostSettings = useSessionStore((s) => s.hostSettings);
 
-  const setAppearance = useSessionStore((s) => s.setAppearance);
-  const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
   const setSoundId = useSessionStore((s) => s.setSoundId);
   const setPlayNotificationSound = useSessionStore((s) => s.setPlayNotificationSound);
   const setHapticsEnabled = useSessionStore((s) => s.setHapticsEnabled);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
-  const listArrangement = useRosterStore((s) => s.listArrangement);
-  const setListArrangement = useRosterStore((s) => s.setListArrangement);
   const pushToast = useUiStore((s) => s.pushToast);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
@@ -1157,105 +1458,140 @@ export const AppearanceSettingsPanel: React.FC = () => {
       .catch(() => undefined);
   }, []);
 
-  const autoTz = !hostSettings.userTimeZoneOverride;
-  const localTz =
-    typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
-
   return (
-    <div data-testid="settings-panel-appearance" className="space-y-4">
-      {/* Theme */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('外观主题', 'Appearance', lang)}
+    <div data-testid="settings-panel-appearance" className="space-y-5">
+      {/* Notification preferences */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('通知设置', 'Notification Preferences', lang)}
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          {(['auto', 'light', 'dark'] as AppearanceMode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              data-testid={`settings-theme-${m}`}
-              onClick={() => setAppearance(m)}
-              className={`h-9 rounded-full text-xs font-semibold cursor-pointer ${
-                appearance === m
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-              }`}
-            >
-              {m === 'auto' ? bi('系统', 'System', lang) : m === 'light' ? bi('浅色', 'Light', lang) : bi('深色', 'Dark', lang)}
-            </button>
-          ))}
-        </div>
-      </div>
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[13.5px] font-medium">{bi('启用通知', 'Notifications enabled', lang)}</div>
+              <div className="text-[12px] text-[var(--rok-text-muted)]">
+                {bi('接收 Bot 回复与任务完成提醒', 'Receive alerts for Bot replies and completed tasks', lang)}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-notifications-enabled-switch"
+              checked={hostSettings.notifications?.isEnabled ?? false}
+              onChange={(checked) =>
+                void updateHostSettings({ notifications: { isEnabled: checked } })
+              }
+            />
+          </div>
 
-      {/* Language */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('语言', 'Language', lang)}
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          {(['zh', 'en', 'auto'] as LocaleMode[]).map((l) => (
-            <button
-              key={l}
-              type="button"
-              data-testid={`settings-lang-${l}`}
-              onClick={() => setLocaleMode(l)}
-              className={`h-9 rounded-full text-xs font-semibold cursor-pointer ${
-                localeMode === l
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-              }`}
-            >
-              {l === 'zh' ? '简体中文' : l === 'en' ? 'English' : bi('自动', 'Auto', lang)}
-            </button>
-          ))}
-        </div>
-      </div>
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[13.5px] font-medium">
+                {bi('播放通知提示音', 'Play notification sound', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)]">
+                {bi('独立控制声音播放，关闭后仅显示静默横幅', 'Control alert audio independently from banners', lang)}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-play-sound-switch"
+              checked={playNotificationSoundEnabled && hostSettings.playNotificationSound !== false}
+              onChange={(checked) => setPlayNotificationSound(checked)}
+            />
+          </div>
 
-      {/* Timezone */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">
-            {bi('自动设置时区', 'Set time zone automatically', lang)}
-          </span>
-          <RokBotSwitch
-            checked={autoTz}
-            onChange={(checked) =>
-              void updateHostSettings({
-                userTimeZoneOverride: !checked,
-                userTimeZone: localTz,
-              })
-            }
-          />
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
+            <span className="text-[13.5px] font-medium">{bi('通知频率', 'Frequency', lang)}</span>
+            <select
+              value={frequency}
+              onChange={(e) => {
+                const f = e.target.value as 'every-reply' | 'task-complete';
+                setFrequency(f);
+                void api.updateNotificationSettings(f);
+              }}
+              className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
+            >
+              <option value="every-reply">{bi('每条回复', 'Every reply', lang)}</option>
+              <option value="task-complete">{bi('仅任务完成', 'Task complete only', lang)}</option>
+            </select>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
+            <span className="text-[13.5px] font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
+            <RokBotSwitch
+              checked={hapticsEnabled}
+              onChange={(checked) => {
+                setHapticsEnabled(checked);
+                if (checked) triggerHaptic();
+              }}
+            />
+          </div>
+
+          {browserNotifPerm !== 'unsupported' && (
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--rok-border-subtle)] text-xs">
+              <span className="text-[var(--rok-text-secondary)]">
+                {bi('浏览器通知权限', 'Browser notification permission', lang)}:{' '}
+                <strong className="text-[var(--rok-text-primary)]">{browserNotifPerm}</strong>
+              </span>
+              {browserNotifPerm !== 'granted' && (
+                <button
+                  type="button"
+                  data-testid="settings-request-browser-notif-btn"
+                  onClick={() => {
+                    if (typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
+                      void Notification.requestPermission().then((p) => setBrowserNotifPerm(p));
+                    }
+                  }}
+                  className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer"
+                >
+                  {bi('请求授权', 'Request permission', lang)}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="pt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="settings-open-notifications-btn"
+              onClick={() => {
+                closeSettings();
+                setNotificationsOpen(true);
+              }}
+              className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 inline mr-1" />
+              {bi('通知中心', 'Notifications Center', lang)}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                void api
+                  .testPush()
+                  .then(() => pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success'))
+                  .catch(() => pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger'))
+              }
+              className="h-8 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
+              {bi('发送测试推送', 'Send test push', lang)}
+            </button>
+          </div>
         </div>
-        <select
-          disabled={autoTz}
-          value={hostSettings.userTimeZone || localTz}
-          onChange={(e) =>
-            void updateHostSettings({
-              userTimeZoneOverride: true,
-              userTimeZone: e.target.value,
-            })
-          }
-          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none disabled:opacity-50"
-        >
-          {Array.from(new Set([localTz, ...TIMEZONES])).map((tz) => (
-            <option key={tz} value={tz}>
-              {tz}
-            </option>
-          ))}
-        </select>
-      </div>
+      </section>
 
       {/* 5 Notification Sounds Preview (from design-tokens assets) */}
-      <div
-        data-testid="settings-sounds-list"
-        className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
-      >
-        <div className="flex items-center gap-2 text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          <Volume2 className="w-3.5 h-3.5" />
-          <span>{bi('提示音预览（5 种）', 'Notification Sounds (5)', lang)}</span>
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('提示音预览（5 种）', 'Notification Sounds (5)', lang)}
         </div>
-        <div className="space-y-1.5">
+        <div
+          data-testid="settings-sounds-list"
+          className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-1.5"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>{bi('选择并试听提醒音效', 'Choose and preview alert sound', lang)}</span>
+          </div>
           {SOUND_OPTIONS.map((s) => (
             <div
               key={s.id}
@@ -1294,153 +1630,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
             </div>
           ))}
         </div>
-      </div>
-
-      {/* Chat display & List arrangement */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-medium">
-              {bi('在聊天中使用 Bot 主题色', 'Bot color in chat', lang)}
-            </div>
-            <div className="text-xs text-[var(--rok-text-muted)]">
-              {bi('使用 Bot 头像颜色点缀群聊名称与强调元素', 'Tint speaker accents with each Bot avatar color', lang)}
-            </div>
-          </div>
-          <RokBotSwitch
-            testId="settings-bot-color-switch"
-            checked={Boolean(hostSettings.botColorInChatEnabled)}
-            onChange={(checked) =>
-              void updateHostSettings({ botColorInChatEnabled: checked })
-            }
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--rok-border-subtle)]">
-          <div>
-            <div className="text-sm font-medium">
-              {bi('按最后消息时间排列（4 状态分组）', 'Group by status (last message)', lang)}
-            </div>
-            <div className="text-xs text-[var(--rok-text-muted)]">
-              {bi('开启后分为「待处理」「进行中」「未读」「已读」四组', 'Group chats into Needs attention, In progress, Unread, Read', lang)}
-            </div>
-          </div>
-          <RokBotSwitch
-            testId="settings-list-arrangement-switch"
-            checked={listArrangement === 'lastMessage'}
-            onChange={(checked) => setListArrangement(checked ? 'lastMessage' : 'official')}
-          />
-        </div>
-      </div>
-
-      {/* Haptics & Notification preferences */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
-          <RokBotSwitch
-            checked={hapticsEnabled}
-            onChange={(checked) => {
-              setHapticsEnabled(checked);
-              if (checked) triggerHaptic();
-            }}
-          />
-        </div>
-
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">{bi('启用通知', 'Notifications enabled', lang)}</span>
-          <RokBotSwitch
-            testId="settings-notifications-enabled-switch"
-            checked={hostSettings.notifications?.isEnabled ?? false}
-            onChange={(checked) =>
-              void updateHostSettings({ notifications: { isEnabled: checked } })
-            }
-          />
-        </div>
-
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-sm font-medium">
-              {bi('播放通知提示音', 'Play notification sound', lang)}
-            </div>
-            <div className="text-xs text-[var(--rok-text-muted)]">
-              {bi('独立控制声音播放，关闭后仅显示静默横幅', 'Control alert audio independently from banners', lang)}
-            </div>
-          </div>
-          <RokBotSwitch
-            testId="settings-play-sound-switch"
-            checked={playNotificationSoundEnabled && hostSettings.playNotificationSound !== false}
-            onChange={(checked) => setPlayNotificationSound(checked)}
-          />
-        </div>
-
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium">{bi('通知频率', 'Frequency', lang)}</span>
-          <select
-            value={frequency}
-            onChange={(e) => {
-              const f = e.target.value as 'every-reply' | 'task-complete';
-              setFrequency(f);
-              void api.updateNotificationSettings(f);
-            }}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
-          >
-            <option value="every-reply">{bi('每条回复', 'Every reply', lang)}</option>
-            <option value="task-complete">{bi('仅任务完成', 'Task complete only', lang)}</option>
-          </select>
-        </div>
-
-        {browserNotifPerm !== 'unsupported' && (
-          <div className="flex items-center justify-between pt-1 border-t border-[var(--rok-border-subtle)] text-xs">
-            <span className="text-[var(--rok-text-secondary)]">
-              {bi('浏览器通知权限', 'Browser notification permission', lang)}:{' '}
-              <strong className="text-[var(--rok-text-primary)]">{browserNotifPerm}</strong>
-            </span>
-            {browserNotifPerm !== 'granted' && (
-              <button
-                type="button"
-                data-testid="settings-request-browser-notif-btn"
-                onClick={() => {
-                  if (typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
-                    void Notification.requestPermission().then((p) => setBrowserNotifPerm(p));
-                  }
-                }}
-                className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer"
-              >
-                {bi('请求授权', 'Request permission', lang)}
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="settings-open-notifications-btn"
-            onClick={() => {
-              closeSettings();
-              setNotificationsOpen(true);
-            }}
-            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
-          >
-            <Bell className="w-3.5 h-3.5 inline mr-1" />
-            {bi('通知中心', 'Notifications Center', lang)}
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              void api
-                .testPush()
-                .then(() => pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success'))
-                .catch(() => pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger'))
-            }
-            className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-          >
-            <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
-            {bi('发送测试推送', 'Send test push', lang)}
-          </button>
-        </div>
-      </div>
+      </section>
     </div>
   );
 };

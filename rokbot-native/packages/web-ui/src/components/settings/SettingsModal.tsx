@@ -1,17 +1,12 @@
 import React from 'react';
 import {
-  Activity,
-  BarChart3,
+  Bell,
   Cpu,
-  FolderSync,
-  HardDrive,
+  Database,
   Info,
-  Palette,
-  Plug,
-  ShieldCheck,
-  Sparkles,
-  User,
-  Wand2,
+  LayoutGrid,
+  Monitor,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
@@ -34,20 +29,95 @@ import {
   UpdatesAboutSettingsPanel,
 } from './SettingsPanelsB';
 
-const NAV_ITEMS: Array<{ id: SettingsAnchor; zh: string; en: string; icon: React.ReactNode }> = [
-  { id: 'account', zh: '账号与资料', en: 'Account', icon: <User className="w-4 h-4" /> },
-  { id: 'models', zh: '模型与路由', en: 'Models', icon: <Cpu className="w-4 h-4" /> },
-  { id: 'usage', zh: '用量统计', en: 'Usage', icon: <BarChart3 className="w-4 h-4" /> },
-  { id: 'appearance', zh: '外观与音效', en: 'Appearance & Sound', icon: <Palette className="w-4 h-4" /> },
-  { id: 'autoreview', zh: '自动审查', en: 'Auto Review', icon: <ShieldCheck className="w-4 h-4" /> },
-  { id: 'connectors', zh: '连接器与插件', en: 'Connectors & Plugins', icon: <Plug className="w-4 h-4" /> },
-  { id: 'suggestions', zh: '建议与常用语', en: 'Suggestions', icon: <Wand2 className="w-4 h-4" /> },
-  { id: 'proactive', zh: '主动互动', en: 'Proactive', icon: <Sparkles className="w-4 h-4" /> },
-  { id: 'computers', zh: '电脑与执行节点', en: 'Computers', icon: <HardDrive className="w-4 h-4" /> },
-  { id: 'migrate', zh: '备份与迁移', en: 'Backup & Migrate', icon: <FolderSync className="w-4 h-4" /> },
-  { id: 'diagnostics', zh: '运行诊断', en: 'Diagnostics', icon: <Activity className="w-4 h-4" /> },
-  { id: 'about', zh: '更新与关于', en: 'Updates & About', icon: <Info className="w-4 h-4" /> },
+interface NavGroupItem {
+  id: SettingsAnchor;
+  zh: string;
+  en: string;
+}
+
+interface NavGroup {
+  key: string;
+  zh: string;
+  en: string;
+  icon: React.ReactNode;
+  showCount?: boolean;
+  items: NavGroupItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    key: 'general',
+    zh: '通用与外观',
+    en: 'General',
+    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+    showCount: true,
+    items: [
+      { id: 'account', zh: '通用', en: 'General' },
+      { id: 'suggestions', zh: '输入建议', en: 'Suggestions' },
+    ],
+  },
+  {
+    key: 'notifications',
+    zh: '通知',
+    en: 'Notifications',
+    icon: <Bell className="w-3.5 h-3.5" />,
+    showCount: true,
+    items: [
+      { id: 'appearance', zh: '通知', en: 'Notifications' },
+      { id: 'proactive', zh: '主动互动', en: 'Proactive' },
+    ],
+  },
+  {
+    key: 'models',
+    zh: '模型与用量',
+    en: 'Models & Usage',
+    icon: <Cpu className="w-3.5 h-3.5" />,
+    showCount: true,
+    items: [
+      { id: 'models', zh: '模型配置', en: 'Models' },
+      { id: 'usage', zh: '模型用量', en: 'Usage' },
+    ],
+  },
+  {
+    key: 'computers',
+    zh: '电脑与连接',
+    en: 'Computers',
+    icon: <Monitor className="w-3.5 h-3.5" />,
+    items: [{ id: 'computers', zh: '电脑', en: 'Computers' }],
+  },
+  {
+    key: 'plugins',
+    zh: '插件',
+    en: 'Plugins',
+    icon: <LayoutGrid className="w-3.5 h-3.5" />,
+    items: [{ id: 'connectors', zh: '插件管理', en: 'Plugins' }],
+  },
+  {
+    key: 'data',
+    zh: '数据与迁移',
+    en: 'Data & Migration',
+    icon: <Database className="w-3.5 h-3.5" />,
+    items: [{ id: 'migrate', zh: '数据与迁移', en: 'Data & Migration' }],
+  },
+  {
+    key: 'about',
+    zh: '关于',
+    en: 'About',
+    icon: <Info className="w-3.5 h-3.5" />,
+    items: [{ id: 'updates', zh: '更新', en: 'Updates' }],
+  },
 ];
+
+function resolveTitle(active: SettingsAnchor, lang: 'zh' | 'en'): string {
+  if (active === 'autoreview') return bi('自动审查', 'Auto Review', lang);
+  if (active === 'diagnostics') return bi('运行诊断', 'Diagnostics', lang);
+  if (active === 'about') return bi('更新', 'Updates', lang);
+  for (const g of NAV_GROUPS) {
+    const found = g.items.find((it) => it.id === active);
+    if (found) return bi(found.zh, found.en, lang);
+  }
+  return bi('通用', 'General', lang);
+}
 
 export const SettingsModal: React.FC = () => {
   const open = useUiStore((s) => s.settingsOpen);
@@ -58,12 +128,12 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === active) ?? NAV_ITEMS[0]!;
+  const activeTitle = resolveTitle(active, lang);
 
   return (
     <div
       data-testid="settings-modal"
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeSettings();
       }}
@@ -71,50 +141,66 @@ export const SettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-[740px] h-[90vh] sm:h-[620px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border)] rounded-t-[28px] sm:rounded-[22px] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full sm:w-[820px] max-w-[94vw] h-[90vh] sm:h-[640px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[20px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
       >
-        {/* Header */}
-        <div className="h-14 px-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between shrink-0">
-          <h2 className="text-[17px] font-bold">
-            {bi('设置中心', 'Settings', lang)} · {bi(activeNav.zh, activeNav.en, lang)}
-          </h2>
-          <button
-            type="button"
-            data-testid="settings-close-btn"
-            onClick={closeSettings}
-            aria-label={bi('关闭设置', 'Close settings', lang)}
-            className="rok-circle-btn !w-8 !h-8"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        {/* Left Rail — 220px grouped navigation matching orig-rokbot-desktop-settings.png */}
+        <nav
+          aria-label={bi('设置导航', 'Settings navigation', lang)}
+          className="w-full sm:w-[220px] bg-[var(--rok-bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--rok-border-subtle)] p-3 flex sm:flex-col gap-2 sm:gap-2.5 overflow-x-auto sm:overflow-y-auto shrink-0"
+        >
+          {NAV_GROUPS.map((group) => (
+            <div key={group.key} className="flex sm:flex-col gap-0.5 shrink-0">
+              <div className="hidden sm:flex items-center justify-between px-2.5 py-1 text-[12px] font-medium text-[var(--rok-text-muted)] select-none">
+                <span className="flex items-center gap-2 min-w-0">
+                  {group.icon}
+                  <span className="truncate">{bi(group.zh, group.en, lang)}</span>
+                </span>
+                {group.showCount && (
+                  <span className="text-[11px] tabular-nums">{group.items.length}</span>
+                )}
+              </div>
 
-        <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-          {/* Nav list (horizontal scroll on mobile, left rail on desktop) */}
-          <nav className="sm:w-52 border-b sm:border-b-0 sm:border-r border-[var(--rok-border)] bg-[var(--rok-bg-paper)] p-2 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto shrink-0">
-            {NAV_ITEMS.map((item) => {
-              const isSelected = active === item.id || (active === 'updates' && item.id === 'about');
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`settings-nav-${item.id}`}
-                  onClick={() => openSettings(item.id)}
-                  className={`px-3 py-2 rounded-[12px] text-[13px] font-medium flex items-center gap-2.5 shrink-0 cursor-pointer transition ${
-                    isSelected
-                      ? 'bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                      : 'text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/50'
-                  }`}
-                >
-                  {item.icon}
-                  <span className="truncate">{bi(item.zh, item.en, lang)}</span>
-                </button>
-              );
-            })}
-          </nav>
+              {group.items.map((item) => {
+                const isSelected =
+                  active === item.id || (item.id === 'updates' && active === 'about');
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`settings-nav-${item.id}`}
+                    onClick={() => openSettings(item.id)}
+                    className={`h-8 px-3 sm:pl-7 sm:pr-2.5 rounded-[9px] text-[13px] flex items-center text-left whitespace-nowrap shrink-0 cursor-pointer transition ${
+                      isSelected
+                        ? 'bg-[var(--rok-ripple)] font-semibold text-[var(--rok-text-primary)]'
+                        : 'text-[var(--rok-text-primary)]/85 hover:bg-[var(--rok-bg-surface-2)]/60 font-medium'
+                    }`}
+                  >
+                    <span className="truncate">{bi(item.zh, item.en, lang)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
 
-          {/* Content pane */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        {/* Right Content Pane — clean section header + bare × close button */}
+        <div className="flex-1 min-w-0 min-h-0 bg-[var(--rok-bg-card)] flex flex-col overflow-hidden">
+          <div className="h-14 px-5 sm:px-7 flex items-center justify-between shrink-0">
+            <h2 className="text-[17px] font-bold text-[var(--rok-text-primary)] truncate">
+              {activeTitle}
+            </h2>
+            <button
+              type="button"
+              data-testid="settings-close-btn"
+              onClick={closeSettings}
+              aria-label={bi('关闭设置', 'Close settings', lang)}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-5 sm:px-7 pb-7 pt-1">
             {active === 'account' && <AccountSettingsPanel />}
             {active === 'models' && <ModelsSettingsPanel />}
             {active === 'usage' && <UsageSettingsPanel />}

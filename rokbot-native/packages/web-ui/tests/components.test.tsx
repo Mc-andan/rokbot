@@ -85,6 +85,8 @@ describe('UI components', () => {
 
     render(<LoginPage />);
     expect(screen.getByTestId('login-page')).toBeInTheDocument();
+    expect(screen.getByTestId('welcome-ambient-glow').className).toContain('z-0');
+    expect(screen.getByTestId('welcome-mascots-layer').className).toContain('z-10');
     expect(screen.queryByTestId('login-code-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-mode-code')).not.toBeInTheDocument();
 
@@ -293,7 +295,7 @@ describe('UI components', () => {
     compSpy.mockRestore();
   });
 
-  it('renders SettingsModal with 6 scenario routes, usage SVG chart, and 5 sounds preview', async () => {
+  it('renders 2-pane SettingsModal with General style chooser, 6 scenario routes, usage SVG chart, 5 sounds, and Computers', async () => {
     const modelCfg: ModelRoutingConfig = {
       ...(GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig),
     };
@@ -308,10 +310,17 @@ describe('UI components', () => {
     const usageSpy = vi
       .spyOn(api, 'getUsageReport')
       .mockResolvedValue(GOLDEN_USAGE_REPORT as UsageReportResponse);
+    const compSpy = vi
+      .spyOn(api, 'getComputers')
+      .mockResolvedValue({ available: true, computers: [] });
 
-    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'account' });
 
     render(<SettingsModal />);
+    expect(screen.getByTestId('general-bot-style-grid')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-list-arrangement-switch')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('settings-nav-models'));
     await waitFor(() => expect(screen.getByTestId('models-scenario-routes')).toBeInTheDocument());
     expect(screen.getByTestId('scenario-route-suggestions')).toBeInTheDocument();
     expect(screen.getByTestId('scenario-route-compaction')).toBeInTheDocument();
@@ -328,8 +337,13 @@ describe('UI components', () => {
     expect(screen.getByTestId('sound-preview-ping-1-open-blip')).toBeInTheDocument();
     expect(screen.getByTestId('sound-preview-ping-5-chime-b')).toBeInTheDocument();
 
+    await userEvent.click(screen.getByTestId('settings-nav-computers'));
+    await waitFor(() => expect(screen.getByTestId('settings-panel-computers')).toBeInTheDocument());
+    expect(screen.getByTestId('computers-local-tool-perm-select')).toBeInTheDocument();
+
     modelSpy.mockRestore();
     usageSpy.mockRestore();
+    compSpy.mockRestore();
   });
 
   it('resolves LightboxModal path images via readAttachmentImage, allows index 0 nav, and closes on Escape', async () => {
@@ -417,7 +431,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('markdown-code-block')).toBeInTheDocument();
   });
 
-  it('renders BotDetailPanel 5-style Appearance Picker (orb default) and 7 tabs', async () => {
+  it('renders single-column BotDetailPanel with context compact CTA and model/subpage drill-downs', async () => {
     const bot = makeAgent('bot-1', 'Coder');
     useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-1' });
     useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
@@ -439,11 +453,21 @@ describe('UI components', () => {
       state: 'stopped',
       vncUrl: null,
     });
+    const ctxSpy = vi.spyOn(api, 'getContextDetail').mockResolvedValue({
+      agentId: 'bot-1',
+      usedTokens: 12000,
+      remainingTokens: 116000,
+      contextWindowTokens: 128000,
+    });
+    const compactSpy = vi.spyOn(api, 'compactContext').mockResolvedValue({ ok: true });
 
     render(<BotDetailPanel />);
 
-    expect(screen.getByTestId('detail-avatar-style-picker')).toBeInTheDocument();
-    expect(screen.getByTestId('avatar-style-orb')).toBeInTheDocument();
+    expect(screen.queryByTestId('detail-tab-detail')).not.toBeInTheDocument();
+    expect(screen.getByText('还没有简介，点编辑补充这个 Bot 的用途。')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-nav-usage')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('强制压缩上下文');
     expect(screen.getByTestId('detail-tab-files')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-tools')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-skills')).toBeInTheDocument();
@@ -453,12 +477,25 @@ describe('UI components', () => {
     expect(screen.getByTestId('detail-tab-computer')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-computer')).toHaveTextContent('电脑');
 
+    await userEvent.click(screen.getByTestId('detail-compact-context-btn'));
+    await waitFor(() => expect(compactSpy).toHaveBeenCalledWith('bot-1', true));
+
+    // Drill down into Model & Appearance sub-view
+    await userEvent.click(screen.getByTestId('detail-nav-model'));
+    expect(screen.getByTestId('detail-avatar-style-picker')).toBeInTheDocument();
+    expect(screen.getByTestId('avatar-style-orb')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('avatar-style-antenna'));
     await waitFor(() => expect(styleSpy).toHaveBeenCalledWith('bot-1', 'antenna'));
+
+    // Back returns to root Bot 详情 view
+    await userEvent.click(screen.getByTestId('detail-subview-back-btn'));
+    expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
 
     modelSpy.mockRestore();
     styleSpy.mockRestore();
     boxSpy.mockRestore();
+    ctxSpy.mockRestore();
+    compactSpy.mockRestore();
   });
 
   it('renders ConnectorsModal with default-enabled CUA card and category filters', async () => {

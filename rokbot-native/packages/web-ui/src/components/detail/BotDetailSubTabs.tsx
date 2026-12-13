@@ -85,7 +85,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   return (
     <div data-testid="detail-routines-tab" className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase">
+        <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)]">
           {bi('定时任务', 'Automations', lang)}
         </h3>
         <button
@@ -151,7 +151,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           {automations.map((a) => (
             <div
               key={a.id}
-              className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-1.5"
+              className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-[13.5px] truncate">{a.name}</span>
@@ -196,7 +196,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       )}
 
       <div className="pt-2">
-        <h3 className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase mb-2">
+        <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)] mb-2">
           {bi('技能与工作流', 'Skills & Workflows', lang)}
         </h3>
         {workflows.length === 0 ? (
@@ -208,7 +208,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             {workflows.map((w) => (
               <div
                 key={w.id}
-                className="px-3 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between text-[13.5px]"
+                className="px-3 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between text-[13.5px]"
               >
                 <span className="font-medium truncate">{w.name}</span>
                 {w.publishedByCurrentUser && (
@@ -303,7 +303,7 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           {bi('资料库暂无文件', 'Library is empty', lang)}
         </div>
       ) : (
-        <div className="divide-y divide-[var(--rok-border)] border border-[var(--rok-border)] rounded-[14px] bg-[var(--rok-bg-card)]">
+        <div className="divide-y divide-[var(--rok-border-subtle)] border border-[var(--rok-border-subtle)] rounded-[14px] bg-[var(--rok-bg-card)]">
           {files.map((f) => (
             <div key={f.name} className="px-3 py-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -372,7 +372,7 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
   return (
     <div data-testid="detail-context-tab" className="space-y-4">
-      <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
+      <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[13.5px] font-semibold">
             {bi('上下文占用', 'Context usage', lang)}
@@ -407,8 +407,8 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       </div>
 
       {ctx?.breakdown && (
-        <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2">
-          <div className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
+        <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+          <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
             {bi('分类构成', 'Breakdown', lang)}
           </div>
           {Object.entries(ctx.breakdown).map(([k, v]) => (

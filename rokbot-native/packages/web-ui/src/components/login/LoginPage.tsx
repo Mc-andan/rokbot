@@ -342,7 +342,7 @@ const FLOATING_MASCOTS = [
       data-testid="login-page"
       className={
         stage === 'welcome'
-          ? 'min-h-full w-full bg-[#FCFCFC] dark:bg-[#070709] text-[var(--rok-text-primary)] flex flex-col items-center justify-between px-6 py-6 relative overflow-hidden'
+          ? 'min-h-full w-full bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] flex flex-col items-center justify-between px-6 py-6 relative overflow-hidden'
           : 'min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 py-8 relative'
       }
     >
@@ -367,12 +367,27 @@ const FLOATING_MASCOTS = [
             }
           `}</style>
 
-          {/* Floating multi-scale RokBot mascot tiles framing outer perimeter */}
-          <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+          {/* Centered ambient breathing halo strictly behind floating mascot tiles (z-0 vs z-10) with zero corner clipping */}
+          <div
+            data-testid="welcome-ambient-glow"
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] h-[520px] z-0 rok-living-breathe-idle"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(56,189,248,0.16) 0%, rgba(56,189,248,0.05) 38%, rgba(56,189,248,0) 68%)',
+            }}
+          />
+
+          {/* Floating multi-scale RokBot mascot tiles framing outer perimeter (z-10) */}
+          <div
+            data-testid="welcome-mascots-layer"
+            className="absolute inset-0 z-10 pointer-events-none overflow-hidden"
+            aria-hidden="true"
+          >
             {FLOATING_MASCOTS.map((m) => (
               <div
                 key={m.id}
-                className="absolute rok-welcome-tile"
+                className="absolute rok-welcome-tile z-10"
                 style={
                   {
                     left: m.x,
@@ -390,15 +405,6 @@ const FLOATING_MASCOTS = [
                 <RokBotMascotTile size={m.size} />
               </div>
             ))}
-
-            {/* Subtle ambient center breathing halo */}
-            <div
-              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] rounded-full rok-living-breathe-idle"
-              style={{
-                background:
-                  'radial-gradient(circle, rgba(56,189,248,0.14) 0%, rgba(56,189,248,0) 70%)',
-              }}
-            />
           </div>
         </>
       )}
@@ -407,8 +413,8 @@ const FLOATING_MASCOTS = [
       <div
         className={
           stage === 'welcome'
-            ? 'relative z-10 w-full max-w-[960px] flex items-center justify-between gap-2'
-            : 'relative z-10 w-full max-w-[480px] flex items-center justify-between gap-2 mb-5'
+            ? 'relative z-20 w-full max-w-[960px] flex items-center justify-between gap-2'
+            : 'relative z-20 w-full max-w-[480px] flex items-center justify-between gap-2 mb-5'
         }
       >
         <div className="flex items-center gap-2">
@@ -471,7 +477,7 @@ const FLOATING_MASCOTS = [
         data-testid="welcome-stage"
         className={
           stage === 'welcome'
-            ? 'relative z-10 flex-1 w-full max-w-[440px] flex flex-col items-center justify-between text-center pt-10 pb-2 rok-chip-in'
+            ? 'relative z-20 flex-1 w-full max-w-[440px] flex flex-col items-center justify-between text-center pt-10 pb-2 rok-chip-in'
             : 'hidden'
         }
       >
@@ -530,7 +536,7 @@ const FLOATING_MASCOTS = [
       <div
         className={
           stage === 'login'
-            ? 'relative z-10 w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5 rok-chip-in'
+            ? 'relative z-20 w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5 rok-chip-in'
             : 'hidden'
         }
         style={{ boxShadow: '0 16px 48px var(--rok-shadow-ambient)' }}

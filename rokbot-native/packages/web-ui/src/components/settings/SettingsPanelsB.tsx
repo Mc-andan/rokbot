@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Cpu,
   Download,
@@ -715,9 +716,13 @@ export const ComputersSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
+  const openSettings = useUiStore((s) => s.openSettings);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const closeSettings = useUiStore((s) => s.closeSettings);
   const pushToast = useUiStore((s) => s.pushToast);
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [otherExpanded, setOtherExpanded] = useState(true);
   const [codexInfo, setCodexInfo] = useState<{ available: boolean; path?: string; version?: string } | null>(null);
 
   const loadComputers = () => {
@@ -737,112 +742,186 @@ export const ComputersSettingsPanel: React.FC = () => {
     }
   }, []);
 
+  const primaryHost = computers.find((c) => c.connected)?.hostname || (typeof window !== 'undefined' ? window.location.hostname : 'localhost');
+
   return (
-    <div data-testid="settings-panel-computers" className="space-y-4">
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-3">
-        <div>
-          <div className="text-sm font-semibold">
-            {bi('本地工具与 CUA 执行权限', 'Local tool & CUA permission', lang)}
-          </div>
-          <div className="text-xs text-[var(--rok-text-muted)]">
-            {bi('控制 Bot 在本机执行命令与桌面操作的默认策略', 'Default approval policy for local commands and GUI actions', lang)}
-          </div>
+    <div data-testid="settings-panel-computers" className="space-y-5">
+      {/* 1. 远程桌面 (Remote Desktop card matching orig-rokbot-desktop-computer-manage.png) */}
+      <section className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('远程桌面', 'Remote Desktop', lang)}
         </div>
-        <select
-          data-testid="computers-local-tool-perm-select"
-          value={hostSettings.localToolPermission ?? 'ask'}
-          onChange={(e) =>
-            void updateHostSettings({
-              localToolPermission: e.target.value as LocalToolPermission,
-            })
-              .then(() => pushToast(bi('本地工具权限已更新', 'Local tool permission updated', lang), 'success'))
-              .catch(() => undefined)
-          }
-          className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs shrink-0"
-        >
-          <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
-          <option value="always">{bi('始终允许', 'Always', lang)}</option>
-          <option value="never">{bi('从不允许', 'Never', lang)}</option>
-        </select>
-      </div>
-
-      {codexInfo && (
-        <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Cpu className="w-4 h-4 text-[var(--rok-blue-accent)]" />
-            <div>
-              <div className="text-sm font-semibold">{bi('本机 Codex 执行环境', 'Desktop Local Codex', lang)}</div>
-              <div className="text-xs text-[var(--rok-text-muted)]">
-                {codexInfo.available ? `${codexInfo.path ?? ''} ${codexInfo.version ?? ''}` : bi('未检测到', 'Not detected', lang)}
-              </div>
-            </div>
-          </div>
-          <span className={`text-xs font-semibold ${codexInfo.available ? 'text-[var(--rok-success)]' : 'text-[var(--rok-text-muted)]'}`}>
-            {codexInfo.available ? bi('就绪', 'Ready', lang) : bi('不可用', 'Unavailable', lang)}
+        <div className="px-4 py-3 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+          <span className="text-[13.5px] font-medium text-[var(--rok-text-primary)]">
+            {bi('Bot 的运行环境', 'Bot Runtime Environment', lang)}
           </span>
-        </div>
-      )}
-
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-            {bi('已连接电脑与执行节点', 'Computers & Execution Nodes', lang)}
-          </div>
           <button
             type="button"
-            data-testid="computers-refresh-btn"
-            onClick={loadComputers}
-            className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
-            aria-label={bi('刷新节点', 'Refresh nodes', lang)}
+            data-testid="computers-manage-env-btn"
+            onClick={() => {
+              closeSettings();
+              openConnectors('cua');
+            }}
+            className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {bi('管理', 'Manage', lang)}
           </button>
         </div>
-        {computers.length === 0 ? (
-          <div className="text-xs text-[var(--rok-text-muted)]">
-            {bi('暂无已注册节点', 'No execution nodes registered', lang)}
-          </div>
-        ) : (
-          computers.map((c) => {
-            const isBoxd = c.id === 'boxd-primary' || c.id.startsWith('boxd');
-            return (
-              <div
-                key={c.id}
-                data-testid={`computer-node-${c.id}`}
-                className="py-2.5 flex items-center justify-between gap-3 border-b border-[var(--rok-border)] last:border-0"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <HardDrive className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-sm font-medium truncate">{c.label}</span>
-                      {isBoxd && (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
-                          boxd
-                        </span>
-                      )}
-                      {c.cuaReady ? (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
-                          {bi('CUA 就绪', 'CUA Ready', lang)}
-                        </span>
-                      ) : c.cuaEnabled ? (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-warning)]/15 text-[var(--rok-warning)] font-semibold">
-                          {bi('CUA 已启用', 'CUA Enabled', lang)}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="text-xs text-[var(--rok-text-muted)] truncate">
-                      {[c.platform, c.arch, c.hostname, c.capabilities?.join(' · ')].filter(Boolean).join(' · ')}
-                    </div>
-                  </div>
-                </div>
-                <span className={`text-xs font-semibold shrink-0 ${c.connected ? 'text-[var(--rok-success)]' : 'text-[var(--rok-text-muted)]'}`}>
-                  {c.connected ? bi('在线', 'Online', lang) : bi('离线', 'Offline', lang)}
-                </span>
+      </section>
+
+      {/* 2. 你的电脑 (Your Computer grouped card matching orig-rokbot-desktop-computer-manage.png) */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--rok-text-muted)]">
+          <span>{bi('你的电脑', 'Your Computer', lang)}</span>
+          <span className="truncate max-w-[260px] text-[var(--rok-text-secondary)]">{primaryHost}</span>
+        </div>
+        <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+          <div className="p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)]">
+                {bi('在这台电脑上执行', 'Execute on this computer', lang)}
               </div>
-            );
-          })
-        )}
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '允许 RokBot 在你的电脑上打开文件并运行任务。自动审核仍会先检查所有操作。',
+                  'Allow RokBot to open files and run tasks on this computer. Auto-review still checks actions first.',
+                  lang,
+                )}
+              </div>
+            </div>
+            <select
+              data-testid="computers-local-tool-perm-select"
+              value={hostSettings.localToolPermission ?? 'ask'}
+              onChange={(e) =>
+                void updateHostSettings({
+                  localToolPermission: e.target.value as LocalToolPermission,
+                })
+                  .then(() => pushToast(bi('本地工具权限已更新', 'Local tool permission updated', lang), 'success'))
+                  .catch(() => undefined)
+              }
+              className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12.5px] font-medium outline-none shrink-0 cursor-pointer"
+            >
+              <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
+              <option value="always">{bi('始终允许', 'Always', lang)}</option>
+              <option value="never">{bi('从不允许', 'Never', lang)}</option>
+            </select>
+          </div>
+
+          <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Cpu className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)] truncate">
+                  {codexInfo
+                    ? codexInfo.available
+                      ? bi('本机 Codex 执行环境就绪', 'Local Codex Ready', lang)
+                      : bi('未检测到本机 Codex', 'Local Codex Not Detected', lang)
+                    : bi('已连接电脑与执行节点', 'Execution Nodes & Tailnet', lang)}
+                </div>
+                {codexInfo?.available && (
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                    {`${codexInfo.path ?? ''} ${codexInfo.version ?? ''}`.trim()}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="computers-refresh-btn"
+              onClick={loadComputers}
+              className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+              aria-label={bi('刷新节点', 'Refresh nodes', lang)}
+            >
+              <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{bi('重试', 'Retry', lang)}</span>
+            </button>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setOtherExpanded((o) => !o)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--rok-bg-surface-2)]/40 cursor-pointer transition"
+            >
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)]">
+                  {bi('其他电脑', 'Other Computers', lang)}
+                </div>
+                <div className="text-[12px] text-[var(--rok-text-muted)] truncate mt-0.5">
+                  {computers.length === 0
+                    ? bi('暂无已注册节点', 'No execution nodes registered', lang)
+                    : computers.map((c) => c.hostname || c.label).join(' · ')}
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[12.5px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
+                <span>{computers.length}</span>
+                <ChevronRight className={`w-3.5 h-3.5 transition-transform ${otherExpanded ? 'rotate-90' : ''}`} />
+              </span>
+            </button>
+
+            {otherExpanded && computers.length > 0 && (
+              <div className="px-4 pb-3 divide-y divide-[var(--rok-border-subtle)] border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/50">
+                {computers.map((c) => {
+                  const isBoxd = c.id === 'boxd-primary' || c.id.startsWith('boxd');
+                  return (
+                    <div
+                      key={c.id}
+                      data-testid={`computer-node-${c.id}`}
+                      className="py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <HardDrive className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[13px] font-medium truncate">{c.label}</span>
+                            {isBoxd && (
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                                boxd
+                              </span>
+                            )}
+                            {c.cuaReady ? (
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                                {bi('CUA 就绪', 'CUA Ready', lang)}
+                              </span>
+                            ) : c.cuaEnabled ? (
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-warning)]/15 text-[var(--rok-warning)] font-semibold">
+                                {bi('CUA 已启用', 'CUA Enabled', lang)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                            {[c.platform, c.arch, c.hostname, c.capabilities?.join(' · ')].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`text-xs font-semibold shrink-0 ${c.connected ? 'text-[var(--rok-success)]' : 'text-[var(--rok-text-muted)]'}`}>
+                        {c.connected ? bi('在线', 'Online', lang) : bi('离线', 'Offline', lang)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Quick links to Auto Review & Diagnostics */}
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button
+          type="button"
+          onClick={() => openSettings('autoreview')}
+          className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
+        >
+          {bi('自动审查规则', 'Auto Review Rules', lang)}
+        </button>
+        <button
+          type="button"
+          onClick={() => openSettings('diagnostics')}
+          className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
+        >
+          {bi('运行诊断', 'Run Diagnostics', lang)}
+        </button>
       </div>
     </div>
   );

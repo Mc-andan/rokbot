@@ -228,6 +228,12 @@ fun CreateGroupSheet(
                         }.onSuccess { created ->
                             haptics.confirm()
                             creating = false
+                            val label = created.name.ifBlank { autoName.ifBlank { created.id } }
+                            Toast.makeText(
+                                context,
+                                if (isZh) "已创建群组「$label」" else "Created group \"$label\"",
+                                Toast.LENGTH_SHORT
+                            ).show()
                             onCreated(created.id)
                         }.onFailure { err ->
                             creating = false

@@ -63,6 +63,7 @@ data class BotProfileDraft(
     val name: String,
     val title: String,
     val description: String,
+    val avatarStyle: String,
     val avatarShape: String,
     val avatarColor: String
 )
@@ -85,6 +86,7 @@ fun EditBotProfileSheet(
     var name by remember(agent.id) { mutableStateOf(agent.name) }
     var title by remember(agent.id) { mutableStateOf(agent.title) }
     var desc by remember(agent.id) { mutableStateOf(agent.description) }
+    var style by remember(agent.id, avatarStyle) { mutableStateOf(avatarStyle) }
     var shape by remember(agent.id) { mutableStateOf(normalizeProfileShape(agent.avatarShape)) }
     var colorHex by remember(agent.id) {
         mutableStateOf(
@@ -126,6 +128,7 @@ fun EditBotProfileSheet(
                                 name = name.trim(),
                                 title = title.trim(),
                                 description = desc.trim(),
+                                avatarStyle = style.id,
                                 avatarShape = shape,
                                 avatarColor = colorHex
                             )
@@ -160,7 +163,7 @@ fun EditBotProfileSheet(
                     ) {
                         RokBotLivingAvatar(
                             id = "edit_${agent.id}",
-                            style = avatarStyle,
+                            style = style,
                             shapeKey = shape,
                             baseColor = previewColor,
                             size = 88.dp,
@@ -206,6 +209,48 @@ fun EditBotProfileSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            Text(tr("灵动样式", "Living Style"), color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BotAvatarStyle.all.forEach { st ->
+                    val active = style == st
+                    Surface(
+                        onClick = {
+                            if (style != st) haptics.tick()
+                            style = st
+                        },
+                        enabled = !saving,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = if (active) colors.accent.copy(alpha = 0.14f) else colors.bgCard,
+                        border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) colors.accent else colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RokBotLivingAvatar(
+                                id = "edit_style_${st.id}",
+                                style = st,
+                                shapeKey = shape,
+                                baseColor = previewColor,
+                                size = 24.dp
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tr(st.nameZh, st.nameEn),
+                                color = if (active) colors.textPrimary else colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+
             Text(tr("轮廓", "Shape"), color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier
@@ -231,7 +276,7 @@ fun EditBotProfileSheet(
                         ) {
                             RokBotLivingAvatar(
                                 id = "edit_shape_$key",
-                                style = avatarStyle,
+                                style = style,
                                 shapeKey = key,
                                 baseColor = previewColor,
                                 size = 26.dp

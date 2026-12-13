@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.components
 
+import android.util.Base64
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -29,7 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -40,7 +46,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -135,30 +143,24 @@ fun AgentAvatar(
     val isActive = showRunningDot || agent.isRunning || agent.isComposingMessage
 
     Box(modifier = modifier.size(size)) {
+        val isGroupMosaic = agent.isGroup && agent.memberIds.isNotEmpty()
+        val members = remember(agent.isGroup, agent.memberIds, allAgents) {
+            if (isGroupMosaic) agent.memberIds.take(4).mapNotNull { id -> allAgents.find { it.id == id } }
+            else emptyList()
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(alpha)
-                .clip(CircleShape)
+                .then(if (members.size >= 2) Modifier.clip(CircleShape) else Modifier)
         ) {
-            if (agent.isGroup && agent.memberIds.isNotEmpty()) {
-                val members = agent.memberIds.take(4).mapNotNull { id -> allAgents.find { it.id == id } }
-                if (members.size >= 2) {
-                    GroupAvatarMosaic(
-                        members = members,
-                        gatewayUrl = gatewayUrl,
-                        fallbackStyle = effectiveStyle,
-                        size = size
-                    )
-                } else {
-                    BotAvatarLeaf(
-                        agent = agent,
-                        avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
-                        style = effectiveStyle,
-                        size = size,
-                        isActive = isActive
-                    )
-                }
+            if (members.size >= 2) {
+                GroupAvatarMosaic(
+                    members = members,
+                    gatewayUrl = gatewayUrl,
+                    fallbackStyle = effectiveStyle,
+                    size = size
+                )
             } else {
                 BotAvatarLeaf(
                     agent = agent,
@@ -180,6 +182,72 @@ fun AgentAvatar(
     }
 }
 
+/**
+ * Clips custom uploaded or AI-generated Bot avatars cleanly to the Bot's canonical organic silhouette.
+ */
+class BotAvatarClipShape(private val shapeKey: String) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val s = minOf(size.width, size.height)
+        if (s <= 0f) return Outline.Rectangle(Rect.Zero)
+        return Outline.Generic(buildCanonicalShapePath(shapeKey, s))
+    }
+}
+
+@Composable
+internal fun rememberAvatarCoilModel(source: String?): Any? {
+    return remember(source) {
+        if (source.isNullOrBlank()) {
+            null
+        } else if (source.startsWith("data:") && source.contains(";base64,")) {
+            val b64 = source.substringAfter(";base64,")
+            runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: source
+        } else {
+            source
+        }
+    }
+}
+
+@Composable
+fun OverlappingGroupAvatars(
+    members: List<AgentSummary>,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    avatarSize: Dp = 24.dp,
+    maxShown: Int = 3,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val shown = members.take(maxShown)
+    if (shown.isEmpty()) return
+    val step = avatarSize * 0.64f
+    val totalWidth = avatarSize + step * (shown.size - 1)
+    Box(
+        modifier = modifier
+            .width(totalWidth)
+            .height(avatarSize),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        shown.forEachIndexed { idx, member ->
+            Box(
+                modifier = Modifier
+                    .offset(x = step * idx)
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .background(colors.bgCard)
+                    .padding(1.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AgentAvatar(
+                    agent = member,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    size = avatarSize - 3.dp
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BotAvatarLeaf(
     agent: AgentSummary,
@@ -194,6 +262,8 @@ private fun BotAvatarLeaf(
     val shapeKey = remember(agent.id, agent.avatarShape) {
         resolveShapeKey(agent.id, agent.avatarShape)
     }
+    val clipShape = remember(shapeKey) { BotAvatarClipShape(shapeKey) }
+    val coilModel = rememberAvatarCoilModel(avatarUrl)
     Box(modifier = Modifier.fillMaxSize()) {
         RokBotLivingAvatar(
             id = agent.id,
@@ -204,13 +274,17 @@ private fun BotAvatarLeaf(
             isActive = isActive,
             modifier = Modifier.fillMaxSize()
         )
-        if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        if (!avatarUrl.isNullOrBlank() && coilModel != null) {
+            key(avatarUrl) {
+                AsyncImage(
+                    model = coilModel,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(clipShape)
+                )
+            }
         }
     }
 }
@@ -250,12 +324,15 @@ fun SingleAvatarCore(
             maxLines = 1
         )
         if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            val coilModel = rememberAvatarCoilModel(avatarUrl)
+            key(avatarUrl) {
+                AsyncImage(
+                    model = coilModel,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 }
@@ -375,13 +452,23 @@ fun RunningStatusDot(modifier: Modifier = Modifier) {
 }
 
 fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
-    val raw = agent.avatarUrl ?: agent.avatarDataUrl ?: return null
-    if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:")) {
-        return raw
+    val dataUrl = agent.avatarDataUrl?.trim()?.takeIf { it.isNotEmpty() }
+    if (dataUrl != null) return dataUrl
+    val raw = agent.avatarUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val resolved = when {
+        raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") -> raw
+        else -> {
+            val base = gatewayUrl?.trimEnd('/') ?: return null
+            val path = if (raw.startsWith("/")) raw else "/$raw"
+            "$base$path"
+        }
     }
-    val base = gatewayUrl?.trimEnd('/') ?: return null
-    val path = if (raw.startsWith("/")) raw else "/$raw"
-    return "$base$path"
+    val version = agent.avatarVersion
+    if (version != null && !resolved.startsWith("data:") && !resolved.contains("v=")) {
+        val sep = if (resolved.contains("?")) "&" else "?"
+        return "$resolved${sep}v=$version"
+    }
+    return resolved
 }
 
 @Composable

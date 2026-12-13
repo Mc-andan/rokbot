@@ -57,6 +57,7 @@ import dev.rokbot.app.data.local.DraftAttachment
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SuggestionsResponse
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.InsetDivider
 import dev.rokbot.app.ui.components.InsetGroup
 import dev.rokbot.app.ui.components.InsetNavRow
@@ -99,6 +100,7 @@ data class QuoteState(
 fun ComposerBar(
     agent: AgentSummary,
     allAgents: List<AgentSummary>,
+    gatewayUrl: String? = null,
     isRunning: Boolean,
     textValue: TextFieldValue,
     onTextChange: (TextFieldValue) -> Unit,
@@ -183,6 +185,25 @@ fun ComposerBar(
         }
     }
 
+    // Prioritize this group's member Bots first for @ autocomplete & quick-mention chips
+    val groupMemberIds = remember(agent.isGroup, agent.memberIds) {
+        if (agent.isGroup) agent.memberIds.toSet() else emptySet()
+    }
+    val groupMembers = remember(agent.isGroup, agent.memberIds, allAgents) {
+        if (!agent.isGroup) emptyList()
+        else agent.memberIds.mapNotNull { id -> allAgents.find { it.id == id } }
+    }
+    val orderedMentionAgents = remember(agent.isGroup, agent.memberIds, allAgents) {
+        val nonGroup = allAgents.filter { !it.isGroup }
+        if (!agent.isGroup || agent.memberIds.isEmpty()) nonGroup
+        else {
+            val memberSet = agent.memberIds.toSet()
+            val membersFirst = agent.memberIds.mapNotNull { id -> nonGroup.find { it.id == id } }
+            val others = nonGroup.filterNot { it.id in memberSet }
+            membersFirst + others
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -191,12 +212,15 @@ fun ComposerBar(
             .imePadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // @ or / mention popup
+        // @ or / mention popup (group members prioritized first)
         if (activeTrigger != null) {
             MentionSuggestionMenu(
                 prefix = activeTrigger.first,
                 query = activeTrigger.second,
-                agents = allAgents.filter { !it.isGroup },
+                agents = orderedMentionAgents,
+                allAgents = allAgents,
+                gatewayUrl = gatewayUrl,
+                groupMemberIds = groupMemberIds,
                 onPick = { replacement ->
                     val idx = maxOf(textValue.text.lastIndexOf(' '), textValue.text.lastIndexOf('\n'))
                     val head = if (idx >= 0) textValue.text.substring(0, idx + 1) else ""
@@ -204,6 +228,56 @@ fun ComposerBar(
                     onTextChange(TextFieldValue(updated, TextRange(updated.length)))
                 }
             )
+        }
+
+        // Sleek horizontal @Member quick-mention chip strip for Group chats
+        if (agent.isGroup && groupMembers.isNotEmpty() && activeTrigger == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                groupMembers.forEach { member ->
+                    val name = member.name.ifBlank { member.id }
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            val current = textValue.text
+                            val prefix = if (current.isEmpty() || current.endsWith(" ") || current.endsWith("\n")) current else "$current "
+                            val updated = "$prefix@$name "
+                            onTextChange(TextFieldValue(updated, TextRange(updated.length)))
+                            runCatching { focusRequester.requestFocus() }
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgCard,
+                        border = BorderStroke(RokBotSize.border, colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 4.dp, end = 9.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AgentAvatar(
+                                agent = member,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                size = 18.dp
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "@$name",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Suggestions bar (above composer when empty & enabled & not dismissed)
@@ -690,24 +764,30 @@ private fun MentionSuggestionMenu(
     prefix: String,
     query: String,
     agents: List<AgentSummary>,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    groupMemberIds: Set<String>,
     onPick: (String) -> Unit
 ) {
     val colors = RokBotPalette
-    val candidates = remember(prefix, query, agents) {
+    val agentCandidates = remember(prefix, query, agents) {
         if (prefix == "@") {
             agents.filter { it.name.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true) }
-                .take(5)
-                .map { "@${it.name}" to it.title }
-        } else {
+                .take(6)
+        } else emptyList()
+    }
+    val commandCandidates = remember(prefix, query) {
+        if (prefix != "@") {
             listOf(
                 "/compact" to "Compact context",
                 "/fresh" to "Start fresh conversation",
                 "/computer" to "Open computer viewer",
                 "/search" to "Search conversation"
             ).filter { it.first.contains(query, ignoreCase = true) }
-        }
+        } else emptyList()
     }
-    if (candidates.isEmpty()) return
+    if (prefix == "@" && agentCandidates.isEmpty()) return
+    if (prefix != "@" && commandCandidates.isEmpty()) return
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -719,18 +799,60 @@ private fun MentionSuggestionMenu(
             .padding(bottom = 6.dp)
     ) {
         Column {
-            candidates.forEach { (token, desc) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPick(token) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(token, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    if (desc.isNotBlank()) {
-                        Spacer(Modifier.width(10.dp))
-                        Text(desc, color = colors.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (prefix == "@") {
+                agentCandidates.forEach { bot ->
+                    val token = "@${bot.name.ifBlank { bot.id }}"
+                    val isMember = bot.id in groupMemberIds
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(token) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AgentAvatar(
+                            agent = bot,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            size = 22.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(token, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        if (isMember) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.blueAccent.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = tr("群成员", "Member"),
+                                    color = colors.blueAccent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (bot.title.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(bot.title, color = colors.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else {
+                commandCandidates.forEach { (token, desc) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(token) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(token, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        if (desc.isNotBlank()) {
+                            Spacer(Modifier.width(10.dp))
+                            Text(desc, color = colors.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

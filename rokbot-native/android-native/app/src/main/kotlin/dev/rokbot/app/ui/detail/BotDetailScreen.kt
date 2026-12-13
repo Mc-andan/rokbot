@@ -2,11 +2,13 @@ package dev.rokbot.app.ui.detail
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,10 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
@@ -110,10 +115,10 @@ fun BotDetailScreen(
         context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
     }
 
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    fun handlePickedAvatarUri(uri: Uri?) {
         if (uri == null) {
             context.detailToast(if (isZh) "未选择照片" else "No photo selected")
-            return@rememberLauncherForActivityResult
+            return
         }
         scope.launch {
             avatarBusy = true
@@ -121,7 +126,11 @@ fun BotDetailScreen(
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         val bmp = BitmapFactory.decodeStream(inp) ?: return@use null
-                        val scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true)
+                        val side = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+                        val x = ((bmp.width - side) / 2).coerceAtLeast(0)
+                        val y = ((bmp.height - side) / 2).coerceAtLeast(0)
+                        val square = Bitmap.createBitmap(bmp, x, y, side, side)
+                        val scaled = Bitmap.createScaledBitmap(square, 256, 256, true)
                         val out = ByteArrayOutputStream()
                         scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
                         Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
@@ -135,7 +144,8 @@ fun BotDetailScreen(
                 return@launch
             }
             runCatching {
-                repository.api.setAgentAvatarBytes(agentId, b64)
+                val updated = repository.api.setAgentAvatarBytes(agentId, b64)
+                repository.updateAgentAvatarLocal(agentId, updated)
                 repository.refreshHomeFromHost()
             }.onSuccess {
                 ok("头像已更新", "Avatar updated")
@@ -144,6 +154,13 @@ fun BotDetailScreen(
             }
             avatarBusy = false
         }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        handlePickedAvatarUri(uri)
+    }
+    val legacyImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        handlePickedAvatarUri(uri)
     }
 
     LaunchedEffect(agentId) {
@@ -569,6 +586,13 @@ fun BotDetailScreen(
                             name = draft.name,
                             title = draft.title,
                             description = draft.description,
+                            avatarStyle = draft.avatarStyle,
+                            avatarShape = draft.avatarShape,
+                            avatarColor = draft.avatarColor
+                        )
+                        repository.updateAgentAppearance(
+                            agentId = agentId,
+                            avatarStyle = draft.avatarStyle,
                             avatarShape = draft.avatarShape,
                             avatarColor = draft.avatarColor
                         )
@@ -611,7 +635,7 @@ fun BotDetailScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    tr("头像", "Avatar"),
+                    tr("头像工作室", "Avatar Studio"),
                     color = colors.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -619,8 +643,12 @@ fun BotDetailScreen(
                 )
                 InsetGroup {
                     InsetNavRow(
-                        title = tr("轮廓、配色与资料", "Shape, color & profile"),
-                        leadingIcon = Icons.Rounded.Edit,
+                        title = tr("外观样式与轮廓配色", "Style, shape & color"),
+                        subtitle = tr(
+                            "6 种轮廓 · 7 种配色 · 5 种灵动样式（当前：${resolvedAvatarStyle.nameZh}）",
+                            "6 shapes · 7 colors · 5 styles (${resolvedAvatarStyle.nameEn})"
+                        ),
+                        leadingIcon = Icons.Rounded.Palette,
                         onClick = {
                             showAvatarSheet = false
                             showEditSheet = true
@@ -628,7 +656,8 @@ fun BotDetailScreen(
                     )
                     InsetDivider()
                     InsetNavRow(
-                        title = tr("外观样式（${if (isZh) resolvedAvatarStyle.nameZh else resolvedAvatarStyle.nameEn}）", "Appearance style (${resolvedAvatarStyle.nameEn})"),
+                        title = tr("灵动样式画廊", "Living style gallery"),
+                        trailingText = if (isZh) resolvedAvatarStyle.nameZh else resolvedAvatarStyle.nameEn,
                         leadingIcon = Icons.Rounded.Style,
                         onClick = {
                             showAvatarSheet = false
@@ -637,18 +666,26 @@ fun BotDetailScreen(
                     )
                     InsetDivider()
                     InsetNavRow(
-                        title = tr("从相册选择", "Choose photo"),
+                        title = tr("从相册选择 / 上传图片", "Choose / Upload photo"),
+                        subtitle = tr("自动裁剪为 256×256 并贴合轮廓", "Cropped to 256×256 and clipped to shape"),
                         leadingIcon = Icons.Rounded.PhotoLibrary,
                         onClick = {
                             showAvatarSheet = false
                             runCatching {
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }.onFailure { fail(it, "无法打开相册", "Couldn't open photo picker") }
+                            }.onFailure {
+                                runCatching {
+                                    legacyImagePicker.launch("image/*")
+                                }.onFailure { err ->
+                                    fail(err, "无法打开相册", "Couldn't open photo picker")
+                                }
+                            }
                         }
                     )
                     InsetDivider()
                     InsetNavRow(
-                        title = tr("AI 生成头像", "Generate with AI"),
+                        title = tr("AI 自动生成头像", "AI Generate Avatar"),
+                        subtitle = tr("输入描述或选预设风格，先预览再设为头像", "Prompt or presets with live preview"),
                         leadingIcon = Icons.Rounded.AutoAwesome,
                         onClick = {
                             showAvatarSheet = false
@@ -657,7 +694,8 @@ fun BotDetailScreen(
                     )
                     InsetDivider()
                     InsetNavRow(
-                        title = tr("清除头像", "Clear avatar"),
+                        title = tr("清除自定义头像", "Clear custom avatar"),
+                        subtitle = tr("恢复默认灵动有机头像", "Restore default living organic avatar"),
                         leadingIcon = Icons.Rounded.Clear,
                         titleColor = colors.danger,
                         trailingIcon = null,
@@ -667,9 +705,10 @@ fun BotDetailScreen(
                             scope.launch {
                                 runCatching {
                                     repository.api.setAgentAvatarBytes(agentId, "")
+                                    repository.updateAgentAvatarLocal(agentId, null)
                                     repository.refreshHomeFromHost()
                                 }
-                                    .onSuccess { ok("已清除头像照片", "Avatar photo cleared") }
+                                    .onSuccess { ok("已清除自定义头像", "Custom avatar cleared") }
                                     .onFailure { fail(it, "清除头像失败", "Couldn't clear avatar") }
                                 avatarBusy = false
                             }
@@ -682,51 +721,15 @@ fun BotDetailScreen(
     }
 
     if (showAiAvatarDialog) {
-        var prompt by remember { mutableStateOf("") }
-        var generating by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { if (!generating) showAiAvatarDialog = false },
-            containerColor = colors.bgCard,
-            title = { Text(tr("AI 生成头像", "Generate Avatar"), color = colors.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = prompt,
-                        onValueChange = { prompt = it },
-                        label = { Text(tr("描述头像风格", "Describe the avatar")) },
-                        enabled = !generating,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (generating) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+        AiAvatarGenerateDialog(
+            agent = agent,
+            repository = repository,
+            onDismiss = { showAiAvatarDialog = false },
+            onApplied = {
+                showAiAvatarDialog = false
+                ok("AI 头像已设为头像", "AI avatar applied")
             },
-            confirmButton = {
-                Button(
-                    enabled = prompt.isNotBlank() && !generating,
-                    onClick = {
-                        generating = true
-                        scope.launch {
-                            runCatching {
-                                val gen = repository.api.generateAvatar(prompt.trim(), agentId)
-                                val b64 = gen.imageBase64?.takeIf { it.isNotBlank() }
-                                    ?: gen.dataUrl?.substringAfter("base64,", "")
-                                if (b64.isNullOrBlank()) error(if (isZh) "未返回图片" else "No image returned")
-                                repository.api.setAgentAvatarBytes(agentId, b64)
-                                repository.refreshHomeFromHost()
-                            }.onSuccess {
-                                ok("AI 头像已生成", "AI avatar applied")
-                                showAiAvatarDialog = false
-                            }.onFailure { err ->
-                                fail(err, "生成失败", "Generation failed")
-                            }
-                            generating = false
-                        }
-                    }
-                ) { Text(tr("生成", "Generate")) }
-            },
-            dismissButton = {
-                TextButton(enabled = !generating, onClick = { showAiAvatarDialog = false }) { Text(tr("取消", "Cancel")) }
-            }
+            onError = { err, zh, en -> fail(err, zh, en) }
         )
     }
 
@@ -780,6 +783,8 @@ fun BotDetailScreen(
     if (showMembersSheet) {
         GroupMembersPickerSheet(
             allBots = homeState.agents.filter { !it.isGroup },
+            allAgents = homeState.agents,
+            gatewayUrl = gatewayUrl,
             initialMemberIds = agent.memberIds,
             onDismiss = { showMembersSheet = false },
             onSave = { selected ->
@@ -892,9 +897,230 @@ private fun EditInstructionsDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiAvatarGenerateDialog(
+    agent: AgentSummary,
+    repository: ChatRepository,
+    onDismiss: () -> Unit,
+    onApplied: () -> Unit,
+    onError: (Throwable?, String, String) -> Unit
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
+    var prompt by remember { mutableStateOf("") }
+    var generating by remember { mutableStateOf(false) }
+    var applying by remember { mutableStateOf(false) }
+    var previewBase64 by remember { mutableStateOf<String?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    val quickChips = remember(isZh) {
+        if (isZh) {
+            listOf(
+                "赛博工程师" to "赛博工程师，霓虹蓝紫光影，极简头像",
+                "星空猫咪" to "星空猫咪，柔和夜空星云背景，可爱扁平插画",
+                "温暖柴犬" to "温暖柴犬，暖橙阳光配色，圆润现代图标",
+                "极简几何" to "极简几何，清新高级渐变立体图形"
+            )
+        } else {
+            listOf(
+                "Cyber Engineer" to "Cyber engineer portrait, neon blue violet lighting, clean avatar",
+                "Starry Cat" to "Starry cat in soft nebula night sky, cute modern flat illustration",
+                "Warm Shiba" to "Warm shiba inu dog, sunny amber palette, clean rounded emblem",
+                "Minimal Geo" to "Minimal geometric 3D gradient emblem, crisp modern avatar"
+            )
+        }
+    }
+    val clipShape = remember(agent.avatarShape) {
+        BotAvatarClipShape(normalizeProfileShape(agent.avatarShape))
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!generating && !applying) onDismiss() },
+        containerColor = colors.bgCard,
+        title = { Text(tr("AI 自动生成头像", "AI Generate Avatar"), color = colors.textPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    label = { Text(tr("描述头像风格", "Describe the avatar")) },
+                    placeholder = { Text(tr("例如：赛博工程师、星空猫咪…", "e.g. Cyber engineer, Starry cat…")) },
+                    enabled = !generating && !applying,
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    quickChips.forEach { (label, fullPrompt) ->
+                        val active = prompt.trim() == fullPrompt
+                        Surface(
+                            onClick = {
+                                if (!generating && !applying) {
+                                    haptics.tick()
+                                    prompt = fullPrompt
+                                }
+                            },
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = if (active) colors.accent else colors.bgSurface2,
+                            border = BorderStroke(RokBotSize.border, if (active) colors.accent else colors.border)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) colors.accentText else colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                if (generating || applying) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                previewBitmap?.let { bmp ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(Modifier.height(4.dp))
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = tr("生成的头像预览", "Generated avatar preview"),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(132.dp)
+                                .clip(clipShape)
+                                .background(colors.bgSurface2)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = tr("256×256 实时预览 · 点击「设为头像」立即生效", "256×256 live preview · Tap Set as Avatar to apply"),
+                            color = colors.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (previewBase64 != null) {
+                    OutlinedButton(
+                        enabled = prompt.isNotBlank() && !generating && !applying,
+                        onClick = {
+                            generating = true
+                            scope.launch {
+                                runCatching {
+                                    val gen = repository.api.generateAvatar(prompt.trim(), agent.id)
+                                    val b64 = gen.imageBase64?.takeIf { it.isNotBlank() }
+                                        ?: gen.dataUrl?.substringAfter("base64,", "")
+                                    if (b64.isNullOrBlank()) error(if (isZh) "未返回图片" else "No image returned")
+                                    val bmp = withContext(Dispatchers.IO) {
+                                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid image")
+                                        Bitmap.createScaledBitmap(raw, 256, 256, true)
+                                    }
+                                    val normalizedB64 = withContext(Dispatchers.IO) {
+                                        val out = ByteArrayOutputStream()
+                                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                                        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                    }
+                                    normalizedB64 to bmp
+                                }.onSuccess { (b64, bmp) ->
+                                    haptics.tick()
+                                    previewBase64 = b64
+                                    previewBitmap = bmp
+                                }.onFailure { err ->
+                                    onError(err, "生成失败", "Generation failed")
+                                }
+                                generating = false
+                            }
+                        }
+                    ) {
+                        Text(tr("重生成", "Retry"))
+                    }
+                    Button(
+                        enabled = !generating && !applying,
+                        onClick = {
+                            val b64 = previewBase64 ?: return@Button
+                            applying = true
+                            scope.launch {
+                                runCatching {
+                                    val updated = repository.api.setAgentAvatarBytes(agent.id, b64)
+                                    repository.updateAgentAvatarLocal(agent.id, updated)
+                                    repository.refreshHomeFromHost()
+                                }.onSuccess {
+                                    onApplied()
+                                }.onFailure { err ->
+                                    onError(err, "设为头像失败", "Failed to apply avatar")
+                                }
+                                applying = false
+                            }
+                        }
+                    ) {
+                        Text(tr("设为头像", "Set as Avatar"))
+                    }
+                } else {
+                    Button(
+                        enabled = prompt.isNotBlank() && !generating,
+                        onClick = {
+                            generating = true
+                            scope.launch {
+                                runCatching {
+                                    val gen = repository.api.generateAvatar(prompt.trim(), agent.id)
+                                    val b64 = gen.imageBase64?.takeIf { it.isNotBlank() }
+                                        ?: gen.dataUrl?.substringAfter("base64,", "")
+                                    if (b64.isNullOrBlank()) error(if (isZh) "未返回图片" else "No image returned")
+                                    val bmp = withContext(Dispatchers.IO) {
+                                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid image")
+                                        Bitmap.createScaledBitmap(raw, 256, 256, true)
+                                    }
+                                    val normalizedB64 = withContext(Dispatchers.IO) {
+                                        val out = ByteArrayOutputStream()
+                                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                                        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                    }
+                                    normalizedB64 to bmp
+                                }.onSuccess { (b64, bmp) ->
+                                    haptics.confirm()
+                                    previewBase64 = b64
+                                    previewBitmap = bmp
+                                }.onFailure { err ->
+                                    onError(err, "生成失败", "Generation failed")
+                                }
+                                generating = false
+                            }
+                        }
+                    ) {
+                        Text(tr("生成预览", "Generate"))
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !generating && !applying, onClick = onDismiss) {
+                Text(tr("取消", "Cancel"))
+            }
+        }
+    )
+}
+
 @Composable
 private fun GroupMembersPickerSheet(
     allBots: List<AgentSummary>,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
     initialMemberIds: List<String>,
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit
@@ -904,6 +1130,7 @@ private fun GroupMembersPickerSheet(
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
     val selected = remember { mutableStateListOf<String>().apply { addAll(initialMemberIds) } }
+    val minRequired = if (allBots.size >= 2) 2 else 1
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
@@ -916,9 +1143,16 @@ private fun GroupMembersPickerSheet(
                 .padding(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(tr("群成员（${selected.size}/6）", "Members (${selected.size}/6)"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(tr("群成员（${selected.size}/6）", "Members (${selected.size}/6)"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        tr("至少 $minRequired 个，最多 6 个 Bot", "Min $minRequired, max 6 Bots"),
+                        color = if (selected.size < minRequired) colors.warning else colors.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
                 Button(
-                    enabled = selected.isNotEmpty(),
+                    enabled = selected.size in minRequired..6,
                     onClick = { onSave(selected.toList()) }
                 ) { Text(tr("保存", "Save")) }
             }
@@ -926,7 +1160,21 @@ private fun GroupMembersPickerSheet(
             allBots.forEach { bot ->
                 val isChecked = bot.id in selected
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (!isChecked && selected.size < 6) {
+                                haptics.tick()
+                                selected.add(bot.id)
+                            } else if (!isChecked) {
+                                haptics.reject()
+                                context.detailToast(if (isZh) "群成员最多 6 个" else "A group can have at most 6 members")
+                            } else {
+                                haptics.tick()
+                                selected.remove(bot.id)
+                            }
+                        }
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
@@ -944,7 +1192,19 @@ private fun GroupMembersPickerSheet(
                             }
                         }
                     )
-                    Text(bot.name, color = colors.textPrimary, fontSize = 15.sp)
+                    AgentAvatar(
+                        agent = bot,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        size = 34.dp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(bot.name.ifBlank { bot.id }, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (bot.title.isNotBlank()) {
+                            Text(bot.title, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(20.dp))

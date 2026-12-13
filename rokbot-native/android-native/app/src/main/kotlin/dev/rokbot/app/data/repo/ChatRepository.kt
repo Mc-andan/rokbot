@@ -50,7 +50,7 @@ data class HomeUiState(
     val selectedSoundResName: String = "ping_1_open_blip",
     val hapticsEnabled: Boolean = true,
     val avatarStyle: String = BotAvatarStyle.defaultStyle.id,
-    val listArrangement: String = "lastMessage"
+    val listArrangement: String = "official"
 )
 
 data class ChatSessionState(
@@ -114,7 +114,7 @@ class ChatRepository(
         val sound = Storage.getStringPref(context, "notification_sound_key", "ping_1_open_blip")
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
-        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "lastMessage"))
+        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         return HomeUiState(
             isPaired = Storage.isPaired(context),
             appearance = appearance,
@@ -130,7 +130,7 @@ class ChatRepository(
         val appearance = Storage.getThemePreference(context) ?: "auto"
         val language = Localize.getPreferredLanguage(context) ?: "auto"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
-        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "lastMessage"))
+        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         _homeState.update {
             it.copy(
                 appearance = appearance,
@@ -142,7 +142,7 @@ class ChatRepository(
     }
 
     private fun normalizeListArrangement(raw: String?): String =
-        if (raw?.trim().equals("official", ignoreCase = true)) "official" else "lastMessage"
+        if (raw?.trim().equals("lastMessage", ignoreCase = true)) "lastMessage" else "official"
 
     fun setListArrangement(mode: String) {
         val normalized = normalizeListArrangement(mode)
@@ -462,18 +462,129 @@ class ChatRepository(
     }
 
     fun toggleSectionCollapsed(key: HomeGroupKey, currentCollapsed: Boolean) {
-        val k = key.name.lowercase()
+        toggleCustomSectionCollapsed(key.name.lowercase(), currentCollapsed)
+    }
+
+    fun isCustomSectionCollapsed(sectionKey: String, defaultCollapsed: Boolean = false): Boolean {
+        return _homeState.value.sectionCollapsed[sectionKey] ?: defaultCollapsed
+    }
+
+    fun toggleCustomSectionCollapsed(sectionKey: String, currentCollapsed: Boolean) {
         val next = !currentCollapsed
         scope.launch {
             db.sectionCollapseDao().upsertSection(
                 SectionCollapseEntity(
-                    collapseKey = HostKeyHelper.scopedKey(currentHostId, k),
+                    collapseKey = HostKeyHelper.scopedKey(currentHostId, sectionKey),
                     hostId = currentHostId,
-                    sectionKey = k,
+                    sectionKey = sectionKey,
                     collapsed = next
                 )
             )
         }
+    }
+
+    // ---- Sidebar Custom BOT Sections ----
+
+    suspend fun saveSidebarSections(sections: List<SidebarSection>): HostSettings {
+        val before = _homeState.value.hostSettings
+        _homeState.update { it.copy(hostSettings = it.hostSettings.copy(sidebarSections = sections)) }
+        val patch = buildJsonObject {
+            putJsonArray("sidebarSections") {
+                sections.forEach { sec ->
+                    addJsonObject {
+                        put("id", sec.id)
+                        put("name", sec.name)
+                        putJsonArray("agentIds") { sec.agentIds.forEach { add(it) } }
+                        put("collapsed", sec.collapsed)
+                    }
+                }
+            }
+        }
+        return try {
+            val updated = api.setHostSettings(patch)
+            val reconciled = when {
+                sections.isEmpty() -> updated.copy(sidebarSections = emptyList())
+                updated.sidebarSections.isEmpty() -> updated.copy(sidebarSections = sections)
+                else -> updated
+            }
+            _homeState.update { it.copy(hostSettings = reconciled) }
+            scheduleHomeSnapshotSave()
+            reconciled
+        } catch (e: Throwable) {
+            _homeState.update { it.copy(hostSettings = before) }
+            throw e
+        }
+    }
+
+    suspend fun createSidebarSection(name: String, agentIds: List<String>): SidebarSection {
+        val trimmed = name.trim()
+        val id = "sec-${UUID.randomUUID().toString().take(8)}"
+        val newSec = SidebarSection(id = id, name = trimmed, agentIds = agentIds.distinct(), collapsed = false)
+        val current = _homeState.value.hostSettings.sidebarSections
+        // Remove newly-assigned agents from previous sections so each Bot belongs to one custom group
+        val cleaned = current.map { sec ->
+            sec.copy(agentIds = sec.agentIds.filterNot { it in agentIds })
+        }
+        saveSidebarSections(cleaned + newSec)
+        return newSec
+    }
+
+    suspend fun renameSidebarSection(sectionId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val updated = _homeState.value.hostSettings.sidebarSections.map { sec ->
+            if (sec.id == sectionId) sec.copy(name = trimmed) else sec
+        }
+        saveSidebarSections(updated)
+    }
+
+    suspend fun updateSidebarSectionAgents(sectionId: String, agentIds: List<String>) {
+        val distinct = agentIds.distinct()
+        val updated = _homeState.value.hostSettings.sidebarSections.map { sec ->
+            if (sec.id == sectionId) {
+                sec.copy(agentIds = distinct)
+            } else {
+                sec.copy(agentIds = sec.agentIds.filterNot { it in distinct })
+            }
+        }
+        saveSidebarSections(updated)
+    }
+
+    suspend fun deleteSidebarSection(sectionId: String) {
+        val updated = _homeState.value.hostSettings.sidebarSections.filterNot { it.id == sectionId }
+        saveSidebarSections(updated)
+    }
+
+    suspend fun moveAgentToSection(agentId: String, targetSectionId: String?) {
+        val updated = _homeState.value.hostSettings.sidebarSections.map { sec ->
+            val without = sec.agentIds.filterNot { it == agentId }
+            if (sec.id == targetSectionId) {
+                sec.copy(agentIds = without + agentId)
+            } else {
+                sec.copy(agentIds = without)
+            }
+        }
+        saveSidebarSections(updated)
+    }
+
+    fun updateAgentAvatarLocal(agentId: String, updated: AgentSummary?) {
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { a ->
+                    if (a.id != agentId) a
+                    else if (updated != null) {
+                        a.copy(
+                            avatarUrl = updated.avatarUrl,
+                            avatarDataUrl = updated.avatarDataUrl,
+                            avatarVersion = updated.avatarVersion ?: System.currentTimeMillis()
+                        )
+                    } else {
+                        a.copy(avatarUrl = null, avatarDataUrl = null, avatarVersion = null)
+                    }
+                }
+            )
+        }
+        scheduleHomeSnapshotSave()
     }
 
     // ---- Home Agent Actions ----

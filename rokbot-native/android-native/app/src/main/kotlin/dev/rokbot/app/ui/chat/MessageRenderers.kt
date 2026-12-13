@@ -51,9 +51,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
+import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -84,7 +86,9 @@ fun MessageBubbleView(
     onOpenImage: (String) -> Unit,
     currentUserId: String = "",
     onToggleReaction: ((String) -> Unit)? = null,
-    bubbleModifier: Modifier = Modifier
+    bubbleModifier: Modifier = Modifier,
+    allAgents: List<AgentSummary> = emptyList(),
+    isGroupChat: Boolean = false
 ) {
     val colors = RokBotPalette
     val context = LocalContext.current
@@ -92,108 +96,157 @@ fun MessageBubbleView(
     val textColor = if (item.isUser) colors.userBubbleText else colors.assistantBubbleText
     val sendingAlpha = if (item.localStatus == "sending") 0.6f else 1f
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
-    ) {
-        if (showGroupAuthor && !item.isUser) {
-            val authorName = item.senderName ?: item.author?.name
-            if (!authorName.isNullOrBlank()) {
-                Text(
-                    text = authorName,
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp)
-                )
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(RokBotRadius.bubble),
-            color = bubbleColor,
-            modifier = bubbleModifier
-                .widthIn(max = if (item.isUser) 300.dp else 336.dp)
-                .alpha(sendingAlpha)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (item.attachments.isNotEmpty()) {
-                    AttachmentListSection(
-                        attachments = item.attachments,
-                        agentId = agentId,
-                        gatewayUrl = gatewayUrl,
-                        repository = repository,
-                        onOpenImage = onOpenImage
-                    )
-                    if (item.content.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                    }
+    val speakerBot = remember(item.author?.id, item.senderName, allAgents, showGroupAuthor) {
+        if (!showGroupAuthor || item.isUser) null
+        else {
+            val aid = item.author?.id?.takeIf { it.isNotBlank() }
+            (if (aid != null) allAgents.find { it.id == aid } else null)
+                ?: item.senderName?.takeIf { it.isNotBlank() }?.let { sn ->
+                    allAgents.find { it.name.equals(sn, ignoreCase = true) }
                 }
+        }
+    }
+    val authorDisplayName = remember(item.author?.name, item.senderName, speakerBot) {
+        speakerBot?.name?.takeIf { it.isNotBlank() }
+            ?: item.senderName?.takeIf { it.isNotBlank() }
+            ?: item.author?.name?.takeIf { it.isNotBlank() }
+    }
 
-                if (item.content.isNotBlank()) {
-                    if (item.isUser) {
-                        val userAnnotated = remember(item.content, textColor, colors.blueAccent) {
-                            formatUserMentions(item.content, textColor, colors.blueAccent)
-                        }
-                        Text(
-                            text = userAnnotated,
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp
+    val renderGroupAvatarGutter = (showGroupAuthor || isGroupChat) && !item.isUser
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (item.isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Top
+    ) {
+        if (renderGroupAvatarGutter) {
+            if (showGroupAuthor) {
+                Box(modifier = Modifier.padding(top = 2.dp, end = 8.dp)) {
+                    if (speakerBot != null) {
+                        AgentAvatar(
+                            agent = speakerBot,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            size = 24.dp
                         )
                     } else {
-                        RokBotMarkdown(
-                            content = item.content,
-                            textColor = textColor,
-                            isStreaming = item.isStreaming
+                        RokBotLivingAvatar(
+                            id = item.author?.id?.takeIf { it.isNotBlank() } ?: authorDisplayName ?: item.entryId,
+                            size = 24.dp
                         )
                     }
                 }
+            } else {
+                Spacer(Modifier.width(32.dp))
             }
         }
 
-        if (item.reactions.isNotEmpty()) {
-            MessageReactionBar(
-                reactions = item.reactions,
-                currentUserId = currentUserId,
-                alignEnd = item.isUser,
-                onToggle = onToggleReaction
-            )
-        }
-
-        if (item.localStatus == "sending") {
-            Row(
-                modifier = Modifier.padding(top = 3.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Schedule,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(tr("发送中…", "Sending…"), color = colors.textMuted, fontSize = 11.sp)
-            }
-        } else if (item.localStatus == "failed") {
-            Row(
-                modifier = Modifier
-                    .padding(top = 4.dp, end = 4.dp)
-                    .clickable(onClick = onRetry),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Warning,
-                    contentDescription = null,
-                    tint = colors.danger,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(4.dp))
+        Column(
+            modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth(),
+            horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
+        ) {
+            if (showGroupAuthor && !item.isUser && !authorDisplayName.isNullOrBlank()) {
                 Text(
-                    text = tr("点按重试", "Tap to retry"),
-                    color = colors.danger,
+                    text = authorDisplayName,
+                    color = colors.textSecondary,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
                 )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.bubble),
+                color = bubbleColor,
+                modifier = bubbleModifier
+                    .widthIn(max = when {
+                        item.isUser -> 300.dp
+                        renderGroupAvatarGutter -> 304.dp
+                        else -> 336.dp
+                    })
+                    .alpha(sendingAlpha)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (item.attachments.isNotEmpty()) {
+                        AttachmentListSection(
+                            attachments = item.attachments,
+                            agentId = agentId,
+                            gatewayUrl = gatewayUrl,
+                            repository = repository,
+                            onOpenImage = onOpenImage
+                        )
+                        if (item.content.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+
+                    if (item.content.isNotBlank()) {
+                        if (item.isUser) {
+                            val userAnnotated = remember(item.content, textColor, colors.blueAccent) {
+                                formatUserMentions(item.content, textColor, colors.blueAccent)
+                            }
+                            Text(
+                                text = userAnnotated,
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp
+                            )
+                        } else {
+                            RokBotMarkdown(
+                                content = item.content,
+                                textColor = textColor,
+                                isStreaming = item.isStreaming
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (item.reactions.isNotEmpty()) {
+                MessageReactionBar(
+                    reactions = item.reactions,
+                    currentUserId = currentUserId,
+                    alignEnd = item.isUser,
+                    onToggle = onToggleReaction
+                )
+            }
+
+            if (item.localStatus == "sending") {
+                Row(
+                    modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(tr("发送中…", "Sending…"), color = colors.textMuted, fontSize = 11.sp)
+                }
+            } else if (item.localStatus == "failed") {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 4.dp, end = 4.dp)
+                        .clickable(onClick = onRetry),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = colors.danger,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = tr("点按重试", "Tap to retry"),
+                        color = colors.danger,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }

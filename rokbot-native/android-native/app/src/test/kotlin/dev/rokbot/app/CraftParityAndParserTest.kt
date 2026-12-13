@@ -2,7 +2,10 @@ package dev.rokbot.app
 
 import androidx.compose.ui.graphics.Color
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.SidebarSection
+import dev.rokbot.app.data.repo.HomeUiState
 import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.ui.components.resolveAvatarUrl
 import dev.rokbot.app.ui.chat.MarkdownBlock
 import dev.rokbot.app.ui.chat.RokBotMarkdownParser
 import dev.rokbot.app.ui.chat.TableAlign
@@ -168,5 +171,62 @@ class CraftParityAndParserTest {
         assertEquals(Color(0xFF00C972), AvatarHelpers.parseColor("green"))
         assertNull(AvatarHelpers.parseColor(""))
         assertNull(AvatarHelpers.parseColor("not-a-color"))
+    }
+
+    @Test
+    fun `default HomeUiState uses official BOT grouping and buildBotSections orders pinned custom and other`() {
+        assertEquals("official", HomeUiState().listArrangement)
+
+        val a1 = AgentSummary(id = "a1", name = "Alpha", lastMessageAt = 100L)
+        val a2 = AgentSummary(id = "a2", name = "Beta", lastMessageAt = 300L)
+        val a3 = AgentSummary(id = "a3", name = "Gamma", lastMessageAt = 200L)
+        val a4 = AgentSummary(id = "a4", name = "Delta", lastMessageAt = 50L)
+        val hidden = AgentSummary(id = "h1", name = "Hidden", lastMessageAt = 999L, isHiddenFromSidebar = true)
+
+        val sections = listOf(
+            SidebarSection(id = "eng", name = "研发", agentIds = listOf("a2")),
+            SidebarSection(id = "empty", name = "待整理", agentIds = emptyList())
+        )
+        val groups = TranscriptNormalizer.buildBotSections(
+            agents = listOf(a1, a2, a3, a4, hidden),
+            pinnedIds = listOf("a4"),
+            sidebarSections = sections
+        )
+        assertEquals(4, groups.size)
+        assertTrue(groups[0].isPinned)
+        assertEquals(listOf("a4"), groups[0].agents.map { it.id })
+        assertEquals("研发", groups[1].name)
+        assertEquals(listOf("a2"), groups[1].agents.map { it.id })
+        assertEquals("待整理", groups[2].name)
+        assertTrue(groups[2].agents.isEmpty())
+        assertTrue(groups[3].isOther)
+        assertEquals(listOf("a3", "a1"), groups[3].agents.map { it.id })
+    }
+
+    @Test
+    fun `resolveAvatarUrl prefers avatarDataUrl, appends gateway and version, and clears cleanly`() {
+        val dataAgent = AgentSummary(
+            id = "b1",
+            avatarDataUrl = "data:image/png;base64,AAA",
+            avatarUrl = "/avatars/b1"
+        )
+        assertEquals("data:image/png;base64,AAA", resolveAvatarUrl(dataAgent, "http://127.0.0.1:18990"))
+
+        val urlAgent = AgentSummary(
+            id = "b2",
+            avatarUrl = "/avatars/b2",
+            avatarVersion = 42L
+        )
+        assertEquals("http://127.0.0.1:18990/avatars/b2?v=42", resolveAvatarUrl(urlAgent, "http://127.0.0.1:18990/"))
+
+        val versionedAgent = AgentSummary(
+            id = "b3",
+            avatarUrl = "/avatars/b3?v=7",
+            avatarVersion = 7L
+        )
+        assertEquals("http://127.0.0.1:18990/avatars/b3?v=7", resolveAvatarUrl(versionedAgent, "http://127.0.0.1:18990"))
+
+        val clearedAgent = AgentSummary(id = "b4", avatarUrl = null, avatarDataUrl = null)
+        assertNull(resolveAvatarUrl(clearedAgent, "http://127.0.0.1:18990"))
     }
 }

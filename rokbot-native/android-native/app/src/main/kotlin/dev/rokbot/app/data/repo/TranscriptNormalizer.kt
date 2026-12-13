@@ -4,6 +4,7 @@ import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.model.EntryAuthor
 import dev.rokbot.app.data.model.PendingAction
+import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.data.model.TranscriptEntry
 import dev.rokbot.app.data.model.boolVal
 import dev.rokbot.app.data.model.intVal
@@ -27,6 +28,15 @@ data class GroupedAgents(
     val running: List<AgentSummary>,
     val unread: List<AgentSummary>,
     val read: List<AgentSummary>
+)
+
+data class BotSectionGroup(
+    val id: String,
+    val name: String,
+    val agents: List<AgentSummary>,
+    val isPinned: Boolean = false,
+    val isOther: Boolean = false,
+    val section: SidebarSection? = null
 )
 
 data class ApprovalAction(
@@ -302,6 +312,83 @@ object TranscriptNormalizer {
                 else -> b.sortTimestamp.compareTo(a.sortTimestamp)
             }
         })
+    }
+
+    /**
+     * Builds the official BOT-grouping sections:
+     * 1. Collapsible Pinned section (if any visible Bots are pinned)
+     * 2. Each custom SidebarSection in user order (preserving empty sections so users can rename/delete)
+     * 3. Other Bots section for ungrouped & unpinned Bots (newest activity first)
+     *
+     * Returns an empty list only when there are no visible Bots and no custom sections; callers can
+     * detect the clean ungrouped case via `pinned.isEmpty() && sidebarSections.isEmpty()`.
+     */
+    fun buildBotSections(
+        agents: List<AgentSummary>,
+        pinnedIds: List<String>,
+        sidebarSections: List<SidebarSection>,
+        pinnedTitle: String = "置顶",
+        otherTitle: String = "其他 Bot"
+    ): List<BotSectionGroup> {
+        val visible = agents.filter { !it.isHiddenFromSidebar }
+        val byId = visible.associateBy { it.id }
+        val pinnedSet = linkedSetOf<String>()
+        val pinnedAgents = mutableListOf<AgentSummary>()
+        for (pid in pinnedIds) {
+            val a = byId[pid] ?: continue
+            if (pinnedSet.add(pid)) pinnedAgents.add(a)
+        }
+
+        val assignedToCustom = mutableSetOf<String>()
+        val groups = mutableListOf<BotSectionGroup>()
+
+        if (pinnedAgents.isNotEmpty()) {
+            groups.add(
+                BotSectionGroup(
+                    id = "__pinned__",
+                    name = pinnedTitle,
+                    agents = pinnedAgents,
+                    isPinned = true
+                )
+            )
+        }
+
+        for (sec in sidebarSections) {
+            val secAgents = mutableListOf<AgentSummary>()
+            val seenInSec = mutableSetOf<String>()
+            for (aid in sec.agentIds) {
+                val a = byId[aid] ?: continue
+                if (seenInSec.add(aid)) {
+                    secAgents.add(a)
+                    assignedToCustom.add(aid)
+                }
+            }
+            groups.add(
+                BotSectionGroup(
+                    id = "sec_${sec.id}",
+                    name = sec.name.ifBlank { sec.id },
+                    agents = secAgents,
+                    section = sec
+                )
+            )
+        }
+
+        val otherAgents = visible
+            .filter { it.id !in pinnedSet && it.id !in assignedToCustom }
+            .sortedByDescending { it.sortTimestamp }
+
+        if (otherAgents.isNotEmpty()) {
+            groups.add(
+                BotSectionGroup(
+                    id = "__other__",
+                    name = otherTitle,
+                    agents = otherAgents,
+                    isOther = true
+                )
+            )
+        }
+
+        return groups
     }
 
     fun classifyGroup(agent: AgentSummary): HomeGroupKey {

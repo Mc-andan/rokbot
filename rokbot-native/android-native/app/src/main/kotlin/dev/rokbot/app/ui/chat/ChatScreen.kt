@@ -150,6 +150,7 @@ fun ChatScreen(
     var showDeleteConfirmSheet by remember { mutableStateOf(false) }
     var fullscreenImageSource by remember { mutableStateOf<String?>(null) }
     var showVoiceCall by remember { mutableStateOf(false) }
+    var voiceTurnSender by remember(agentId) { mutableStateOf<((String) -> Boolean)?>(null) }
     var ttsPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var showTaskProgressPopover by remember { mutableStateOf(false) }
     var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
@@ -427,9 +428,12 @@ fun ChatScreen(
                 insertedNewDivider = true
             }
 
-            val authorId = (item as? NormalizedChatItem.MessageBubble)?.author?.id
-            val showAuthor = agent.isGroup && authorId != null && authorId != lastAuthorId
-            lastAuthorId = if (item is NormalizedChatItem.MessageBubble) authorId else null
+            val bubble = item as? NormalizedChatItem.MessageBubble
+            val authorKey = bubble?.takeIf { !it.isUser }?.let { b ->
+                b.author?.id?.takeIf { it.isNotBlank() } ?: b.senderName?.takeIf { it.isNotBlank() }
+            }
+            val showAuthor = agent.isGroup && bubble != null && !bubble.isUser && authorKey != null && authorKey != lastAuthorId
+            lastAuthorId = if (bubble != null && !bubble.isUser) authorKey else null
 
             chronological.add(ChatRowModel.EntryRow(item, showAuthor))
         }
@@ -593,6 +597,17 @@ fun ChatScreen(
                 )
             }
 
+            AnimatedVisibility(visible = showVoiceCall) {
+                VoiceCallOverlay(
+                    agent = agent,
+                    allAgents = homeState.agents,
+                    gatewayUrl = gatewayUrl,
+                    repository = repository,
+                    onDismiss = { showVoiceCall = false },
+                    onRegisterVoiceTurnSender = { sender -> voiceTurnSender = sender }
+                )
+            }
+
             AnimatedVisibility(visible = ttsState != null) {
                 TtsSpeakingPill(
                     loading = ttsState == "loading",
@@ -680,6 +695,8 @@ fun ChatScreen(
                                     TranscriptEntryRowWrapper(
                                         item = row.item,
                                         showGroupAuthor = row.showGroupAuthor,
+                                        isGroupChat = agent.isGroup,
+                                        allAgents = homeState.agents,
                                         agentId = agentId,
                                         gatewayUrl = gatewayUrl,
                                         repository = repository,
@@ -833,6 +850,7 @@ fun ChatScreen(
                 ComposerBar(
                     agent = agent,
                     allAgents = homeState.agents,
+                    gatewayUrl = gatewayUrl,
                     isRunning = isRunning,
                     textValue = textValue,
                     onTextChange = ::onComposerTextChanged,
@@ -916,7 +934,10 @@ fun ChatScreen(
                         inlineCompletion = ""
                         composerAttachments.clear()
                         scope.launch {
-                            repository.sendMessage(agentId, finalPrompt, sentAtts)
+                            val sentOverVoice = showVoiceCall && sentAtts.isEmpty() && (voiceTurnSender?.invoke(finalPrompt) == true)
+                            if (!sentOverVoice) {
+                                repository.sendMessage(agentId, finalPrompt, sentAtts)
+                            }
                             listState.animateScrollToItem(0)
                         }
                     },
@@ -997,6 +1018,8 @@ fun ChatScreen(
                 TranscriptItemBody(
                     item = liveItem,
                     showGroupAuthor = false,
+                    isGroupChat = agent.isGroup,
+                    allAgents = homeState.agents,
                     agentId = agentId,
                     gatewayUrl = gatewayUrl,
                     repository = repository,
@@ -1084,16 +1107,6 @@ fun ChatScreen(
             onDismiss = { fullscreenImageSource = null }
         )
     }
-
-    if (showVoiceCall) {
-        VoiceCallOverlay(
-            agent = agent,
-            allAgents = homeState.agents,
-            gatewayUrl = gatewayUrl,
-            repository = repository,
-            onDismiss = { showVoiceCall = false }
-        )
-    }
 }
 
 @Composable
@@ -1154,21 +1167,57 @@ private fun ChatTopBar(
                     modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AgentAvatar(
-                        agent = agent,
-                        allAgents = allAgents,
-                        gatewayUrl = gatewayUrl,
-                        size = 28.dp
-                    )
+                    val groupMembers = remember(agent.isGroup, agent.memberIds, allAgents) {
+                        if (agent.isGroup) agent.memberIds.mapNotNull { id -> allAgents.find { it.id == id } }
+                        else emptyList()
+                    }
+                    if (agent.isGroup && groupMembers.size >= 2) {
+                        OverlappingGroupAvatars(
+                            members = groupMembers,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            avatarSize = 26.dp,
+                            maxShown = 3
+                        )
+                    } else {
+                        AgentAvatar(
+                            agent = agent,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            size = 28.dp
+                        )
+                    }
                     Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = agent.name.ifBlank { agent.id },
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (agent.isGroup) {
+                        Column {
+                            Text(
+                                text = agent.name.ifBlank { agent.id },
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 16.sp
+                            )
+                            Text(
+                                text = tr("${agent.memberIds.size} 位成员", "${agent.memberIds.size} members"),
+                                color = colors.textMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 13.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = agent.name.ifBlank { agent.id },
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1692,6 +1741,8 @@ private fun MultiSelectTopBar(
 private fun TranscriptEntryRowWrapper(
     item: NormalizedChatItem,
     showGroupAuthor: Boolean,
+    isGroupChat: Boolean,
+    allAgents: List<AgentSummary>,
     agentId: String,
     gatewayUrl: String?,
     repository: ChatRepository,
@@ -1899,6 +1950,8 @@ private fun TranscriptEntryRowWrapper(
                 TranscriptItemBody(
                     item = item,
                     showGroupAuthor = showGroupAuthor,
+                    isGroupChat = isGroupChat,
+                    allAgents = allAgents,
                     agentId = agentId,
                     gatewayUrl = gatewayUrl,
                     repository = repository,
@@ -1919,6 +1972,8 @@ private fun TranscriptEntryRowWrapper(
 private fun TranscriptItemBody(
     item: NormalizedChatItem,
     showGroupAuthor: Boolean,
+    isGroupChat: Boolean,
+    allAgents: List<AgentSummary>,
     agentId: String,
     gatewayUrl: String?,
     repository: ChatRepository,
@@ -1945,7 +2000,9 @@ private fun TranscriptItemBody(
             onRetry = onRetryFailed,
             onOpenImage = onOpenImage,
             currentUserId = currentUserId,
-            onToggleReaction = onToggleReaction
+            onToggleReaction = onToggleReaction,
+            allAgents = allAgents,
+            isGroupChat = isGroupChat
         )
         is NormalizedChatItem.UserAttachmentTile -> UserAttachmentTileView(
             item = item,

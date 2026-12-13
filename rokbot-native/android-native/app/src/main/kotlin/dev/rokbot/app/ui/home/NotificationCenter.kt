@@ -491,9 +491,9 @@ private fun parseNotificationTime(raw: String): Long? {
 }
 
 /**
- * Top-bar bell: single-tap toggles session list grouping (`"lastMessage"` grouped sections = warm
- * amber `colors.warning`, matching `android-chat-list.webp` vs `"official"` flat order = default
- * monochrome `colors.textPrimary`). Long-press opens the Notification Center sheet.
+ * Top-bar bell: single-tap toggles session list grouping (`"official"` default BOT grouping =
+ * monochrome `colors.textPrimary` outline vs `"lastMessage"` 4-status grouping = warm amber
+ * `colors.warning`, matching `android-chat-list.webp`). Long-press opens the Notification Center sheet.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -508,13 +508,13 @@ fun NotificationBellButton(
     val tint = if (groupedMode) colors.warning else colors.textPrimary
     val description = if (groupedMode) {
         tr(
-            "会话排序：按最后消息分组（点按恢复默认，长按打开通知中心）",
-            "Chat order: grouped by last message (tap for default, long-press for notifications)"
+            "会话排序：按状态与最后消息分组（点按切回 BOT 分组，长按打开通知中心）",
+            "Chat order: 4-status grouping by last message (tap for Bot groups, long-press for notifications)"
         )
     } else {
         tr(
-            "会话排序：默认（点按改为按最后消息分组，长按打开通知中心）",
-            "Chat order: default (tap to group by last message, long-press for notifications)"
+            "会话排序：默认 BOT 分组（点按改为 4 状态分组，长按打开通知中心）",
+            "Chat order: Bot groups (tap for 4-status grouping, long-press for notifications)"
         )
     }
     Box(

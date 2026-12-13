@@ -49,6 +49,7 @@ import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.app.data.model.SearchAgentHit
 import dev.rokbot.app.data.model.SearchMediaHit
+import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.data.remote.StreamConnectionState
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.HomeGroupKey
@@ -93,6 +94,12 @@ fun HomeScreen(
     var showNewSheet by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showCreateSectionSheet by remember { mutableStateOf(false) }
+    var createSectionPreselectedAgentId by remember { mutableStateOf<String?>(null) }
+    var editingSection by remember { mutableStateOf<SidebarSection?>(null) }
+    var renamingSection by remember { mutableStateOf<SidebarSection?>(null) }
+    var deletingSection by remember { mutableStateOf<SidebarSection?>(null) }
+    var moveToGroupAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
@@ -101,13 +108,24 @@ fun HomeScreen(
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<Toast?>(null) }
 
-    val isGroupedMode = state.listArrangement != "official"
+    val isStatusGroupedMode = state.listArrangement == "lastMessage"
     val grouped = remember(state.agents, state.hostSettings.pinnedAgentIds) {
         TranscriptNormalizer.groupAgents(state.agents, state.hostSettings.pinnedAgentIds)
     }
     val flatAgents = remember(state.agents, state.hostSettings.pinnedAgentIds) {
         TranscriptNormalizer.flatSortAgents(state.agents, state.hostSettings.pinnedAgentIds)
     }
+    val botSections = remember(state.agents, state.hostSettings.pinnedAgentIds, state.hostSettings.sidebarSections, isZh) {
+        TranscriptNormalizer.buildBotSections(
+            agents = state.agents,
+            pinnedIds = state.hostSettings.pinnedAgentIds,
+            sidebarSections = state.hostSettings.sidebarSections,
+            pinnedTitle = if (isZh) "置顶" else "Pinned",
+            otherTitle = if (isZh) "其他 Bot" else "All Bots"
+        )
+    }
+    val hasExplicitBotGroups = state.hostSettings.sidebarSections.isNotEmpty() ||
+        botSections.any { it.isPinned }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -143,7 +161,7 @@ fun HomeScreen(
                                 "Chats: needs attention → in progress → unread → read, by last message"
                             )
                         } else {
-                            zhEn(isZh, "会话列表：默认排序", "Chats: default order")
+                            zhEn(isZh, "会话列表：默认 BOT 分组", "Chats: default Bot grouping")
                         }
                         activeToast?.cancel()
                         activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
@@ -180,7 +198,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = bottomInset)
                         ) {
-                            if (isGroupedMode) {
+                            if (isStatusGroupedMode) {
                                 val sections = listOf(
                                     Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
                                     Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
@@ -236,6 +254,86 @@ fun HomeScreen(
                                                 onDelete = { deleteConfirmAgent = agent },
                                                 modifier = Modifier.animateItem()
                                             )
+                                        }
+                                    }
+                                }
+                            } else if (hasExplicitBotGroups) {
+                                for (group in botSections) {
+                                    val collapsed = repository.isCustomSectionCollapsed(
+                                        sectionKey = "bot_${group.id}",
+                                        defaultCollapsed = group.section?.collapsed == true
+                                    )
+                                    val customSec = group.section
+
+                                    stickyHeader(key = "bot_hdr_${group.id}") {
+                                        SectionGroupHeader(
+                                            title = group.name,
+                                            count = group.agents.size,
+                                            collapsed = collapsed,
+                                            alwaysShowCount = customSec != null || group.isPinned,
+                                            onToggle = {
+                                                repository.toggleCustomSectionCollapsed("bot_${group.id}", collapsed)
+                                            },
+                                            onRenameSection = customSec?.let { sec -> { renamingSection = sec } },
+                                            onEditSectionBots = customSec?.let { sec -> { editingSection = sec } },
+                                            onDeleteSection = customSec?.let { sec -> { deletingSection = sec } }
+                                        )
+                                    }
+
+                                    if (!collapsed) {
+                                        if (group.agents.isEmpty() && customSec != null) {
+                                            item(key = "bot_empty_${group.id}") {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { editingSection = customSec }
+                                                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = tr("此分组暂无 Bot · 点按添加", "No Bots in this group · Tap to add"),
+                                                        color = colors.textMuted,
+                                                        fontSize = 13.sp
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            items(
+                                                items = group.agents,
+                                                key = { "bot:${group.id}:${it.id}" }
+                                            ) { agent ->
+                                                val groupKey = TranscriptNormalizer.classifyGroup(agent)
+                                                val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                                val draft = state.draftsByAgent[agent.id]
+                                                val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                                HomeAgentRow(
+                                                    agent = agent,
+                                                    groupKey = groupKey,
+                                                    allAgents = state.agents,
+                                                    gatewayUrl = gatewayUrl,
+                                                    isPinned = isPinned,
+                                                    draft = draft,
+                                                    outboxCount = outboxCount,
+                                                    isOffline = state.isOffline,
+                                                    timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                                    onClick = { onOpenChat(agent.id) },
+                                                    onLongPress = {
+                                                        if (state.hapticsEnabled) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        }
+                                                        contextMenuAgent = agent
+                                                    },
+                                                    onToggleRead = {
+                                                        scope.launch {
+                                                            val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                            runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                                .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                        }
+                                                    },
+                                                    onDelete = { deleteConfirmAgent = agent },
+                                                    modifier = Modifier.animateItem()
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -307,6 +405,176 @@ fun HomeScreen(
             onNewGroup = {
                 showNewSheet = false
                 showCreateGroupSheet = true
+            },
+            onNewSection = {
+                showNewSheet = false
+                createSectionPreselectedAgentId = null
+                showCreateSectionSheet = true
+            }
+        )
+    }
+
+    if (showCreateSectionSheet || editingSection != null) {
+        val targetSec = editingSection
+        CreateSectionSheet(
+            agents = state.agents.filter { !it.isHiddenFromSidebar },
+            gatewayUrl = gatewayUrl,
+            existingSection = targetSec,
+            preselectedAgentIds = targetSec?.agentIds ?: listOfNotNull(createSectionPreselectedAgentId),
+            onDismiss = {
+                showCreateSectionSheet = false
+                editingSection = null
+                createSectionPreselectedAgentId = null
+            },
+            onSave = { sectionName, pickedIds ->
+                val secToEdit = targetSec
+                showCreateSectionSheet = false
+                editingSection = null
+                createSectionPreselectedAgentId = null
+                scope.launch {
+                    runCatching {
+                        if (secToEdit == null) {
+                            repository.createSidebarSection(sectionName, pickedIds)
+                        } else {
+                            val updated = state.hostSettings.sidebarSections.map { sec ->
+                                if (sec.id == secToEdit.id) {
+                                    sec.copy(name = sectionName.trim(), agentIds = pickedIds.distinct())
+                                } else {
+                                    sec.copy(agentIds = sec.agentIds.filterNot { it in pickedIds })
+                                }
+                            }
+                            repository.saveSidebarSections(updated)
+                        }
+                    }.onSuccess {
+                        rbHaptics.confirm()
+                        val toastMsg = if (secToEdit == null) {
+                            zhEn(isZh, "已创建分组「$sectionName」", "Created section \"$sectionName\"")
+                        } else {
+                            zhEn(isZh, "已更新分组「$sectionName」", "Updated section \"$sectionName\"")
+                        }
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).also { it.show() }
+                    }.onFailure {
+                        rbHaptics.reject()
+                        snackbarMessage = failMsg(isZh, it)
+                    }
+                }
+            }
+        )
+    }
+
+    renamingSection?.let { sec ->
+        var nextName by remember(sec.id) { mutableStateOf(sec.name) }
+        AlertDialog(
+            onDismissRequest = { renamingSection = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("重命名分组", "Rename Section"), color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = nextName,
+                    onValueChange = { nextName = it.take(40) },
+                    label = { Text(tr("分组名称", "Section name")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = nextName.isNotBlank(),
+                    onClick = {
+                        val trimmed = nextName.trim()
+                        renamingSection = null
+                        scope.launch {
+                            runCatching { repository.renameSidebarSection(sec.id, trimmed) }
+                                .onSuccess {
+                                    rbHaptics.confirm()
+                                    activeToast?.cancel()
+                                    activeToast = Toast.makeText(
+                                        context,
+                                        zhEn(isZh, "已重命名为「$trimmed」", "Renamed to \"$trimmed\""),
+                                        Toast.LENGTH_SHORT
+                                    ).also { it.show() }
+                                }
+                                .onFailure { snackbarMessage = failMsg(isZh, it) }
+                        }
+                    }
+                ) {
+                    Text(tr("保存", "Save"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingSection = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textPrimary)
+                }
+            }
+        )
+    }
+
+    deletingSection?.let { sec ->
+        AlertDialog(
+            onDismissRequest = { deletingSection = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("删除分组？", "Delete section?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr("将删除分组「${sec.name}」，其中的 Bot 会回到「其他 Bot」，不会被删除。", "Section \"${sec.name}\" will be removed. Its Bots stay in \"All Bots\"."),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingSection = null
+                    scope.launch {
+                        runCatching { repository.deleteSidebarSection(sec.id) }
+                            .onSuccess {
+                                rbHaptics.confirm()
+                                activeToast?.cancel()
+                                activeToast = Toast.makeText(
+                                    context,
+                                    zhEn(isZh, "已删除分组「${sec.name}」", "Deleted section \"${sec.name}\""),
+                                    Toast.LENGTH_SHORT
+                                ).also { it.show() }
+                            }
+                            .onFailure { snackbarMessage = failMsg(isZh, it) }
+                    }
+                }) {
+                    Text(tr("删除", "Delete"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSection = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textPrimary)
+                }
+            }
+        )
+    }
+
+    moveToGroupAgent?.let { target ->
+        MoveToGroupSheet(
+            agent = target,
+            sections = state.hostSettings.sidebarSections,
+            onDismiss = { moveToGroupAgent = null },
+            onSelectSection = { targetSecId, targetSecName ->
+                moveToGroupAgent = null
+                scope.launch {
+                    runCatching { repository.moveAgentToSection(target.id, targetSecId) }
+                        .onSuccess {
+                            rbHaptics.confirm()
+                            val msg = if (targetSecName != null) {
+                                zhEn(isZh, "已将 ${target.name} 移入「$targetSecName」", "Moved ${target.name} to \"$targetSecName\"")
+                            } else {
+                                zhEn(isZh, "已将 ${target.name} 移回其他 Bot", "Moved ${target.name} out of group")
+                            }
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
+            },
+            onCreateNewSection = {
+                moveToGroupAgent = null
+                createSectionPreselectedAgentId = target.id
+                showCreateSectionSheet = true
             }
         )
     }
@@ -338,10 +606,12 @@ fun HomeScreen(
     contextMenuAgent?.let { target ->
         val isPinned = target.id in state.hostSettings.pinnedAgentIds
         val isUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD
+        val currentSectionName = state.hostSettings.sidebarSections.find { target.id in it.agentIds }?.name
         AgentRowActionSheet(
             agent = target,
             isPinned = isPinned,
             isUnread = isUnread,
+            currentSectionName = currentSectionName,
             onDismiss = { contextMenuAgent = null },
             onTogglePin = {
                 contextMenuAgent = null
@@ -350,6 +620,10 @@ fun HomeScreen(
                         .onSuccess { snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned") }
                         .onFailure { snackbarMessage = failMsg(isZh, it) }
                 }
+            },
+            onMoveToGroup = {
+                contextMenuAgent = null
+                moveToGroupAgent = target
             },
             onToggleUnread = {
                 contextMenuAgent = null
@@ -540,7 +814,7 @@ private fun HomeTopBar(
         Spacer(Modifier.weight(1f))
 
         NotificationBellButton(
-            groupedMode = state.listArrangement != "official",
+            groupedMode = state.listArrangement == "lastMessage",
             unreadCount = state.unreadNotificationCount,
             onClick = onBellClick,
             onLongClick = onBellLongClick
@@ -667,14 +941,21 @@ private fun HomeBanners(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SectionGroupHeader(
     title: String,
     count: Int,
     collapsed: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    alwaysShowCount: Boolean = false,
+    onRenameSection: (() -> Unit)? = null,
+    onEditSectionBots: (() -> Unit)? = null,
+    onDeleteSection: (() -> Unit)? = null
 ) {
     val colors = RokBotPalette
+    val hasMenu = onRenameSection != null || onEditSectionBots != null || onDeleteSection != null
+    var showMenu by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
         animationSpec = tween(RokBotMotion.durBaseMs),
@@ -684,17 +965,23 @@ private fun SectionGroupHeader(
         color = colors.bgPaper.copy(alpha = 0.96f),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
+            .combinedClickable(
+                onClick = onToggle,
+                onLongClick = if (hasMenu) ({ showMenu = true }) else null
+            )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (collapsed) "$title · $count" else title,
+                text = if (collapsed || alwaysShowCount) "$title · $count" else title,
                 color = colors.textSecondary,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             Spacer(Modifier.width(6.dp))
             Icon(
@@ -705,6 +992,58 @@ private fun SectionGroupHeader(
                     .size(18.dp)
                     .rotate(rotation)
             )
+            Spacer(Modifier.weight(1f))
+            if (hasMenu) {
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = tr("管理分组", "Manage section"),
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        containerColor = colors.bgCard
+                    ) {
+                        onRenameSection?.let { rename ->
+                            DropdownMenuItem(
+                                text = { Text(tr("重命名分组", "Rename section")) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    rename()
+                                }
+                            )
+                        }
+                        onEditSectionBots?.let { editBots ->
+                            DropdownMenuItem(
+                                text = { Text(tr("管理分组 Bot", "Edit Bots in section")) },
+                                leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    editBots()
+                                }
+                            )
+                        }
+                        onDeleteSection?.let { del ->
+                            DropdownMenuItem(
+                                text = { Text(tr("删除分组", "Delete section"), color = colors.danger) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.danger) },
+                                onClick = {
+                                    showMenu = false
+                                    del()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1093,7 +1432,8 @@ private fun HomeFloatingBottomBar(
 private fun NewChatChooserModal(
     onDismiss: () -> Unit,
     onNewBot: () -> Unit,
-    onNewGroup: () -> Unit
+    onNewGroup: () -> Unit,
+    onNewSection: () -> Unit
 ) {
     val colors = RokBotPalette
     ModalBottomSheet(
@@ -1123,6 +1463,211 @@ private fun NewChatChooserModal(
                     leadingIcon = Icons.Rounded.Groups,
                     onClick = onNewGroup
                 )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("新建分组", "New Section"),
+                    subtitle = tr("创建自定义 Bot 分组，整理会话列表", "Organize Bots into custom groups"),
+                    leadingIcon = Icons.Rounded.CreateNewFolder,
+                    onClick = onNewSection
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateSectionSheet(
+    agents: List<AgentSummary>,
+    gatewayUrl: String?,
+    existingSection: SidebarSection? = null,
+    preselectedAgentIds: List<String> = emptyList(),
+    onDismiss: () -> Unit,
+    onSave: (name: String, agentIds: List<String>) -> Unit
+) {
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sectionName by remember(existingSection?.id) { mutableStateOf(existingSection?.name.orEmpty()) }
+    val selectedIds = remember(existingSection?.id, preselectedAgentIds) {
+        mutableStateListOf<String>().apply { addAll(preselectedAgentIds.distinct()) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.84f)
+                .padding(horizontal = 16.dp)
+                .imePadding()
+        ) {
+            Text(
+                text = if (existingSection == null) tr("新建分组", "New Section") else tr("编辑分组", "Edit Section"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+            )
+            OutlinedTextField(
+                value = sectionName,
+                onValueChange = { sectionName = it.take(40) },
+                label = { Text(tr("分组名称 *", "Section name *")) },
+                placeholder = { Text(tr("例如：研发助手、日常效率", "e.g. Engineering, Daily")) },
+                singleLine = true,
+                shape = RoundedCornerShape(RokBotRadius.input),
+                modifier = Modifier.fillMaxWidth()
+            )
+            SectionLabel(
+                tr("选择要包含的 Bot（已选 ${selectedIds.size}）", "Include Bots (${selectedIds.size} selected)"),
+                modifier = Modifier.padding(top = 12.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.card),
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(top = 6.dp)
+            ) {
+                if (agents.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(tr("暂无可选 Bot", "No Bots available"), color = colors.textMuted, fontSize = 14.sp)
+                    }
+                } else {
+                    LazyColumn {
+                        items(agents, key = { it.id }) { agent ->
+                            val picked = agent.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptics.tick()
+                                        if (picked) selectedIds.remove(agent.id) else selectedIds.add(agent.id)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AgentAvatar(
+                                    agent = agent,
+                                    allAgents = agents,
+                                    gatewayUrl = gatewayUrl,
+                                    size = 38.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = agent.name.ifBlank { agent.id },
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (agent.title.isNotBlank()) {
+                                        Text(
+                                            text = agent.title,
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(if (picked) colors.blueAccent else colors.bgSurface2),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (picked) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    val trimmed = sectionName.trim()
+                    if (trimmed.isNotEmpty()) onSave(trimmed, selectedIds.toList())
+                },
+                enabled = sectionName.isNotBlank(),
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text(
+                    text = if (existingSection == null) tr("创建分组", "Create Section") else tr("保存分组", "Save Section"),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun MoveToGroupSheet(
+    agent: AgentSummary,
+    sections: List<SidebarSection>,
+    onDismiss: () -> Unit,
+    onSelectSection: (sectionId: String?, sectionName: String?) -> Unit,
+    onCreateNewSection: () -> Unit
+) {
+    val colors = RokBotPalette
+    val currentSectionId = sections.find { agent.id in it.agentIds }?.id
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                text = tr("移入分组 · ${agent.name}", "Move ${agent.name} to Group"),
+                color = colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+            )
+            InsetGroup {
+                InsetNavRow(
+                    title = tr("其他 Bot（不分组）", "All Bots (Ungrouped)"),
+                    leadingIcon = Icons.Rounded.Inbox,
+                    trailingIcon = if (currentSectionId == null) Icons.Rounded.Check else null,
+                    onClick = { onSelectSection(null, null) }
+                )
+                sections.forEach { sec ->
+                    InsetDivider()
+                    InsetNavRow(
+                        title = sec.name.ifBlank { sec.id },
+                        trailingText = "${sec.agentIds.size}",
+                        leadingIcon = Icons.Rounded.Folder,
+                        trailingIcon = if (currentSectionId == sec.id) Icons.Rounded.Check else null,
+                        onClick = { onSelectSection(sec.id, sec.name) }
+                    )
+                }
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("新建分组并移入…", "New section & move…"),
+                    leadingIcon = Icons.Rounded.CreateNewFolder,
+                    titleColor = colors.blueAccent,
+                    onClick = onCreateNewSection
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -1134,8 +1679,10 @@ private fun AgentRowActionSheet(
     agent: AgentSummary,
     isPinned: Boolean,
     isUnread: Boolean,
+    currentSectionName: String?,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
+    onMoveToGroup: () -> Unit,
     onToggleUnread: () -> Unit,
     onToggleNotify: () -> Unit,
     onHide: () -> Unit,
@@ -1161,6 +1708,13 @@ private fun AgentRowActionSheet(
                     leadingIcon = Icons.Rounded.PushPin,
                     trailingIcon = null,
                     onClick = onTogglePin
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("移入分组", "Move to Group"),
+                    trailingText = currentSectionName ?: tr("其他 Bot", "Ungrouped"),
+                    leadingIcon = Icons.Rounded.FolderOpen,
+                    onClick = onMoveToGroup
                 )
                 InsetDivider()
                 InsetNavRow(

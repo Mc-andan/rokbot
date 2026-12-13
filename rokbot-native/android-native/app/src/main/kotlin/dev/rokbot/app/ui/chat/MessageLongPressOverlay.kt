@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.chat
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -17,10 +18,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -37,14 +42,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -52,22 +60,107 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
+import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The 7 quick reactions shown in the floating pill bar. */
-val QuickReactionEmojis = listOf("👍", "❤️", "😂", "😮", "😢", "🔥", "👎")
+/** The 6 quick reactions shown in the floating pill bar (matching ref-06 1:1). */
+val QuickReactionEmojis = listOf("👍", "👎", "❤️", "😂", "🎉", "😮")
 
-/** Expanded 28-emoji grid picker (opened from the `+` button). */
-val ExpandedReactionEmojis = listOf(
-    "👍", "❤️", "😂", "😮", "😢", "🔥", "👎",
-    "🎉", "🙏", "👏", "🤔", "😍", "😎", "🥳",
-    "💯", "✅", "❌", "👀", "🚀", "💡", "⭐",
-    "🤝", "😅", "🙌", "💪", "🤯", "😴", "🫡"
+private data class EmojiEntry(val emoji: String, val keywords: String)
+
+private val EmojiCatalog: List<EmojiEntry> = listOf(
+    EmojiEntry("👍", "thumbs up ok good yes 好 赞 棒"),
+    EmojiEntry("👎", "thumbs down bad no 踩 差"),
+    EmojiEntry("❤️", "heart love like 爱 喜欢 红心"),
+    EmojiEntry("😂", "joy laugh funny lol 笑 哈哈 笑哭"),
+    EmojiEntry("🎉", "party tada celebrate 庆祝 恭喜 撒花"),
+    EmojiEntry("😮", "wow surprised shocked 惊讶 哇"),
+    EmojiEntry("🔥", "fire hot lit 火 厉害 牛"),
+    EmojiEntry("😢", "cry sad tear 哭 难过"),
+    EmojiEntry("🙏", "pray thanks please 谢谢 拜托 感谢"),
+    EmojiEntry("👏", "clap bravo applause 鼓掌 棒"),
+    EmojiEntry("🤔", "think hmm question 思考 想想"),
+    EmojiEntry("😍", "heart eyes love 喜欢 花痴"),
+    EmojiEntry("😎", "cool sunglasses 酷 帅"),
+    EmojiEntry("🥳", "party celebrate birthday 派对 庆祝"),
+    EmojiEntry("💯", "100 perfect hundred 满分 完美"),
+    EmojiEntry("✅", "check done ok yes 完成 对勾 确认"),
+    EmojiEntry("❌", "cross no cancel wrong 错 取消"),
+    EmojiEntry("👀", "eyes look watch 看 关注 盯"),
+    EmojiEntry("🚀", "rocket launch ship fast 火箭 起飞 发布"),
+    EmojiEntry("💡", "idea bulb light 灵感 想法 主意"),
+    EmojiEntry("⭐", "star favorite 星星 收藏"),
+    EmojiEntry("🤝", "handshake deal agree 合作 成交 握手"),
+    EmojiEntry("😅", "sweat smile awkward 尴尬 汗"),
+    EmojiEntry("🙌", "hands celebrate yay 举手 欢呼"),
+    EmojiEntry("💪", "muscle strong power 加油 力量"),
+    EmojiEntry("🤯", "mind blown shocked 震撼 惊呆"),
+    EmojiEntry("😴", "sleep tired zzz 困 睡觉"),
+    EmojiEntry("🫡", "salute sir yes 敬礼 收到"),
+    EmojiEntry("😭", "sob cry loud 大哭"),
+    EmojiEntry("😡", "angry mad 生气 怒"),
+    EmojiEntry("🤩", "star struck excited 崇拜 期待"),
+    EmojiEntry("🤗", "hug warm 拥抱 抱抱"),
+    EmojiEntry("🥹", "tears happy touched 感动"),
+    EmojiEntry("😏", "smirk sly 坏笑"),
+    EmojiEntry("🙄", "eyeroll meh 白眼 无语"),
+    EmojiEntry("😬", "grimace awkward 呲牙"),
+    EmojiEntry("🤷", "shrug dunno 无奈 摊手"),
+    EmojiEntry("🤦", "facepalm 捂脸"),
+    EmojiEntry("👌", "ok fine 可以 没问题"),
+    EmojiEntry("✌️", "peace victory 耶 胜利"),
+    EmojiEntry("🤞", "fingers crossed luck 祈祷 好运"),
+    EmojiEntry("🫰", "finger heart 比心"),
+    EmojiEntry("🧠", "brain smart ai 大脑 聪明"),
+    EmojiEntry("⚡", "bolt zap fast lightning 闪电 快"),
+    EmojiEntry("✨", "sparkles magic ai 闪亮 魔法"),
+    EmojiEntry("🎯", "target bullseye goal 目标 精准"),
+    EmojiEntry("📌", "pin pushpin 置顶 固定"),
+    EmojiEntry("📝", "memo note write 笔记 记录"),
+    EmojiEntry("🐛", "bug insect debug 虫子 修复"),
+    EmojiEntry("🔧", "wrench tool fix 工具 修复"),
+    EmojiEntry("☕", "coffee break 咖啡 休息"),
+    EmojiEntry("🍵", "tea drink 茶"),
+    EmojiEntry("🍕", "pizza food 披萨"),
+    EmojiEntry("🎂", "cake birthday 蛋糕"),
+    EmojiEntry("🌟", "glowing star 闪星"),
+    EmojiEntry("🌈", "rainbow 彩虹"),
+    EmojiEntry("☀️", "sun sunny 太阳 晴天"),
+    EmojiEntry("🌙", "moon night 月亮 晚安"),
+    EmojiEntry("🎵", "music note 音乐"),
+    EmojiEntry("🏆", "trophy win award 奖杯 冠军"),
+    EmojiEntry("💎", "gem diamond 钻石 精品"),
+    EmojiEntry("🛡️", "shield protect security 保护 安全"),
+    EmojiEntry("🫶", "heart hands 比心 爱")
 )
+
+/** Persistent MRU store for `rokbot.emojiRecents`. */
+object EmojiRecentsStore {
+    private const val PREF_KEY = "rokbot_emoji_recents"
+    private const val MAX_RECENTS = 14
+
+    fun load(context: Context): List<String> {
+        val raw = runCatching { Storage.getStringPref(context, PREF_KEY, "") }.getOrDefault("")
+        if (raw.isBlank()) return emptyList()
+        return raw.split("|").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_RECENTS)
+    }
+
+    fun record(context: Context, emoji: String): List<String> {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return load(context)
+        val updated = (listOf(clean) + load(context).filterNot { it == clean }).take(MAX_RECENTS)
+        runCatching { Storage.setStringPref(context, PREF_KEY, updated.joinToString("|")) }
+        return updated
+    }
+}
 
 /** A message lifted by long-press: the item plus its bubble bounds in *screen* coordinates (px). */
 data class LongPressTarget(
@@ -83,15 +176,16 @@ data class OverlayAction(
     val labelZh: String,
     val labelEn: String,
     val icon: ImageVector,
-    val destructive: Boolean = false
+    val destructive: Boolean = false,
+    val group: Int = 0
 )
 
 /**
- * Full-screen, edge-to-edge long-press overlay:
- *  - animated dimmed scrim (0.42 light / 0.62 dark),
- *  - lifted focused bubble preview anchored at its original position (clamped to safe bounds),
- *  - frosted 7-emoji reaction pill bar above (+ 28-emoji grid picker),
- *  - frosted action card below.
+ * Full-screen, edge-to-edge long-press overlay (`MessageLiftMenu`, matching `ref-06-chat-longpress.png`):
+ *  - Milky translucent blurred glass scrim (RenderEffect blur on API 31+ w/ graceful fallback)
+ *  - 300ms / 0.85 spring lift (250ms / 1.0 close; reduced-motion aware)
+ *  - 6-emoji reaction pill bar + `+` searchable picker with persisted `emojiRecents`
+ *  - Grouped floating glass action card with hairline dividers between logical groups
  */
 @Composable
 fun MessageLongPressOverlay(
@@ -104,34 +198,55 @@ fun MessageLongPressOverlay(
     preview: @Composable () -> Unit
 ) {
     val colors = RokBotPalette
+    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
+    val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
 
     var entered by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
+    var recents by remember { mutableStateOf(EmojiRecentsStore.load(context)) }
     LaunchedEffect(Unit) { entered = true }
 
-    val scrimTarget = if (colors.isDark) 0.62f else 0.42f
+    // Milky white glass veil in light mode (ref-06 1:1), dark veil in dark mode
+    val scrimColor = if (colors.isDark) Color.Black else Color(0xFFF3F4F6)
+    val scrimTarget = when {
+        colors.isDark -> 0.62f
+        SupportsBackdropBlur -> 0.72f
+        else -> 0.84f
+    }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) scrimTarget else 0f,
-        animationSpec = tween(if (exiting) 140 else 220),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 180 else 260),
         label = "overlay_scrim"
     )
     val liftScale by animateFloatAsState(
-        targetValue = if (entered && !exiting) 1.025f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (entered && !exiting) 1.02f else 1f,
+        animationSpec = if (reducedMotion) {
+            tween(0)
+        } else if (exiting) {
+            spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium)
+        } else {
+            spring(dampingRatio = 0.85f, stiffness = 360f)
+        },
         label = "overlay_lift"
     )
     val chromeAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) 1f else 0f,
-        animationSpec = tween(if (exiting) 120 else 180),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 150 else 220),
         label = "overlay_chrome"
     )
     val cardScale by animateFloatAsState(
-        targetValue = if (entered && !exiting) 1f else 0.88f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (entered && !exiting) 1f else 0.90f,
+        animationSpec = if (reducedMotion) {
+            tween(0)
+        } else if (exiting) {
+            spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium)
+        } else {
+            spring(dampingRatio = 0.85f, stiffness = 380f)
+        },
         label = "overlay_card"
     )
 
@@ -139,11 +254,17 @@ fun MessageLongPressOverlay(
         if (exiting) return
         exiting = true
         scope.launch {
-            delay(140L)
-            // Run the action first: dismissing removes this composition (and cancels its scope).
+            if (!reducedMotion) delay(160L)
             after()
             onDismiss()
         }
+    }
+
+    fun pickReaction(emoji: String) {
+        RokBotHaptics.emojiPop(view)
+        recents = EmojiRecentsStore.record(context, emoji)
+        showPicker = false
+        close { onReact(emoji) }
     }
 
     Dialog(
@@ -155,7 +276,6 @@ fun MessageLongPressOverlay(
             dismissOnClickOutside = false
         )
     ) {
-        // Disable the platform dim: we draw our own animated scrim.
         val dialogView = LocalView.current
         SideEffect {
             (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
@@ -163,7 +283,6 @@ fun MessageLongPressOverlay(
                 w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
             }
         }
-        // Translate the screen-space bubble rect into this dialog window's coordinates.
         var dialogOrigin by remember { mutableStateOf(Offset.Zero) }
         val localBounds = remember(target, dialogOrigin) {
             target.screenBounds.translate(-dialogOrigin.x, -dialogOrigin.y)
@@ -178,7 +297,7 @@ fun MessageLongPressOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .background(scrimColor.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -198,10 +317,8 @@ fun MessageLongPressOverlay(
                             EmojiReactionPillBar(
                                 reacted = reactedEmojis,
                                 visible = entered && !exiting,
-                                onPick = { emoji ->
-                                    RokBotHaptics.emojiPop(view)
-                                    close { onReact(emoji) }
-                                },
+                                reducedMotion = reducedMotion,
+                                onPick = ::pickReaction,
                                 onExpand = {
                                     RokBotHaptics.menuSelect(view)
                                     showPicker = true
@@ -221,7 +338,7 @@ fun MessageLongPressOverlay(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
-                            ) { /* swallow taps on the preview */ }
+                            ) { /* swallow taps on lifted preview */ }
                     ) {
                         preview()
                     }
@@ -249,13 +366,19 @@ fun MessageLongPressOverlay(
             ) { measurables, constraints ->
                 val width = constraints.maxWidth
                 val height = constraints.maxHeight
+                val maxCardHeight = (height - safeTopPx - safeBottomPx - with(density) { 180.dp.roundToPx() })
+                    .coerceAtLeast(with(density) { 180.dp.roundToPx() })
                 val loose = Constraints(maxWidth = (width - marginPx * 2).coerceAtLeast(0), maxHeight = height)
+                val cardConstraints = Constraints(
+                    maxWidth = (width - marginPx * 2).coerceAtLeast(0),
+                    maxHeight = maxCardHeight
+                )
                 val emojiP = measurables.first { it.layoutId == "emoji" }.measure(loose)
-                val cardP = measurables.first { it.layoutId == "card" }.measure(loose)
+                val cardP = measurables.first { it.layoutId == "card" }.measure(cardConstraints)
 
                 val bubbleW = localBounds.width.toInt().coerceIn(1, width)
                 val availableForBubble = (height - safeTopPx - safeBottomPx - emojiP.height - cardP.height - gapPx * 2)
-                    .coerceAtLeast(with(density) { 72.dp.roundToPx() })
+                    .coerceAtLeast(with(density) { 68.dp.roundToPx() })
                 val bubbleP = measurables.first { it.layoutId == "bubble" }.measure(
                     Constraints(
                         minWidth = bubbleW,
@@ -284,20 +407,17 @@ fun MessageLongPressOverlay(
                 }
             }
 
-            // 28-emoji grid picker sheet (slides up inside the overlay window)
+            // Searchable expanded emoji picker sheet with Recents
             AnimatedVisibility(
                 visible = showPicker && !exiting,
-                enter = slideInVertically(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
+                enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
                 exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 EmojiGridPickerSheet(
                     reacted = reactedEmojis,
-                    onPick = { emoji ->
-                        RokBotHaptics.emojiPop(view)
-                        showPicker = false
-                        close { onReact(emoji) }
-                    },
+                    recents = recents,
+                    onPick = ::pickReaction,
                     onClose = { showPicker = false }
                 )
             }
@@ -309,37 +429,42 @@ fun MessageLongPressOverlay(
 private fun EmojiReactionPillBar(
     reacted: Set<String>,
     visible: Boolean,
+    reducedMotion: Boolean,
     onPick: (String) -> Unit,
     onExpand: () -> Unit
 ) {
     val colors = RokBotPalette
+    val botTint = LocalBotTint.current
+    val activeBg = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = 0.16f)
+
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.92f else 0.95f),
+        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.94f else 0.98f),
         border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.7f)),
         shadowElevation = 14.dp,
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             QuickReactionEmojis.forEachIndexed { index, emoji ->
-                StaggeredPop(index = index, visible = visible) {
+                StaggeredPop(index = index, visible = visible, reducedMotion = reducedMotion) {
                     val active = emoji in reacted
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(if (active) colors.blueAccent.copy(alpha = 0.18f) else Color.Transparent)
+                            .background(if (active) activeBg else Color.Transparent)
                             .clickable { onPick(emoji) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(emoji, fontSize = 23.sp)
+                        Text(emoji, fontSize = 24.sp)
                     }
                 }
             }
-            StaggeredPop(index = QuickReactionEmojis.size, visible = visible) {
+            StaggeredPop(index = QuickReactionEmojis.size, visible = visible, reducedMotion = reducedMotion) {
                 Box(
                     modifier = Modifier
                         .padding(start = 2.dp)
@@ -350,10 +475,10 @@ private fun EmojiReactionPillBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Rounded.Add,
+                        Icons.Rounded.AddReaction,
                         contentDescription = tr("更多表情", "More reactions"),
                         tint = colors.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -361,16 +486,19 @@ private fun EmojiReactionPillBar(
     }
 }
 
-/** Staggered spring pop-in (22ms stagger, medium-bouncy). */
+/** Staggered spring pop-in (20ms stagger). */
 @Composable
-private fun StaggeredPop(index: Int, visible: Boolean, content: @Composable () -> Unit) {
-    val scale = remember { Animatable(0.35f) }
-    val alpha = remember { Animatable(0f) }
-    LaunchedEffect(visible) {
-        if (visible) {
-            delay(22L * index)
+private fun StaggeredPop(index: Int, visible: Boolean, reducedMotion: Boolean, content: @Composable () -> Unit) {
+    val scale = remember { Animatable(if (reducedMotion) 1f else 0.35f) }
+    val alpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(visible, reducedMotion) {
+        if (reducedMotion) {
+            scale.snapTo(if (visible) 1f else 0f)
+            alpha.snapTo(if (visible) 1f else 0f)
+        } else if (visible) {
+            delay(20L * index)
             launch { alpha.animateTo(1f, tween(120)) }
-            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+            scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
         } else {
             launch { alpha.animateTo(0f, tween(100)) }
             scale.animateTo(0.6f, tween(100))
@@ -385,31 +513,44 @@ private fun StaggeredPop(index: Int, visible: Boolean, content: @Composable () -
     ) { content() }
 }
 
+/**
+ * Grouped floating glass action card matching `ref-06-chat-longpress.png` (leading icon on left,
+ * label on right, hairline dividers separating logical action groups).
+ */
 @Composable
 private fun FrostedActionCard(
     actions: List<OverlayAction>,
     onAction: (String) -> Unit
 ) {
     val colors = RokBotPalette
+    val grouped = remember(actions) {
+        actions.groupBy { if (it.destructive) 99 else it.group }
+            .toSortedMap()
+            .values
+            .filter { it.isNotEmpty() }
+    }
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.94f else 0.96f),
-        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(24.dp),
+        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.94f else 0.98f),
+        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.75f)),
         shadowElevation = 16.dp,
-        modifier = Modifier.width(232.dp)
+        modifier = Modifier.width(248.dp)
     ) {
-        Column(modifier = Modifier.padding(vertical = 6.dp)) {
-            val normal = actions.filterNot { it.destructive }
-            val destructive = actions.filter { it.destructive }
-            normal.forEach { a -> ActionRow(a, onAction) }
-            if (normal.isNotEmpty() && destructive.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 14.dp),
-                    thickness = 0.5.dp,
-                    color = colors.border
-                )
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 6.dp)
+        ) {
+            grouped.forEachIndexed { idx, groupItems ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = colors.border
+                    )
+                }
+                groupItems.forEach { a -> ActionRow(a, onAction) }
             }
-            destructive.forEach { a -> ActionRow(a, onAction) }
         }
     }
 }
@@ -425,6 +566,13 @@ private fun ActionRow(action: OverlayAction, onAction: (String) -> Unit) {
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier.size(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(action.icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
         Text(
             text = tr(action.labelZh, action.labelEn),
             color = tint,
@@ -432,17 +580,34 @@ private fun ActionRow(action: OverlayAction, onAction: (String) -> Unit) {
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f)
         )
-        Icon(action.icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
 @Composable
 private fun EmojiGridPickerSheet(
     reacted: Set<String>,
+    recents: List<String>,
     onPick: (String) -> Unit,
     onClose: () -> Unit
 ) {
     val colors = RokBotPalette
+    val botTint = LocalBotTint.current
+    val activeBg = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = 0.16f)
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredCatalog = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) EmojiCatalog
+        else EmojiCatalog.filter { it.emoji.contains(q) || it.keywords.contains(q, ignoreCase = true) }
+    }
+    // If user typed/pasted a raw emoji directly into search box that isn't in catalog, let them tap it!
+    val customTypedEmoji = remember(searchQuery) {
+        val t = searchQuery.trim()
+        if (t.isNotEmpty() && t.length <= 8 && t.any { Character.getType(it) == Character.SURROGATE.toInt() || it.code > 0x2000 }) {
+            t
+        } else null
+    }
+
     Surface(
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         color = colors.bgHeader,
@@ -457,6 +622,7 @@ private fun EmojiGridPickerSheet(
         Column(
             modifier = Modifier
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Box(
@@ -467,7 +633,9 @@ private fun EmojiGridPickerSheet(
                     .background(colors.border)
             )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -488,23 +656,125 @@ private fun EmojiGridPickerSheet(
                     Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                 }
             }
+
+            // Search / custom emoji input pill
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .padding(bottom = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = tr("搜索或输入任意表情…", "Search or type any emoji…"),
+                                color = colors.textMuted,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(colors.blueAccent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (customTypedEmoji != null) {
+                        Surface(
+                            onClick = { onPick(customTypedEmoji) },
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = colors.accent
+                        ) {
+                            Text(
+                                text = customTypedEmoji,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(colors.bgSurface2)
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
             LazyVerticalGrid(
                 columns = GridCells.Fixed(7),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                contentPadding = PaddingValues(vertical = 6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                items(ExpandedReactionEmojis) { emoji ->
-                    val active = emoji in reacted
+                if (searchQuery.isBlank() && recents.isNotEmpty()) {
+                    item(span = { GridItemSpan(7) }) {
+                        Text(
+                            text = tr("最近使用", "Recent"),
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 4.dp)
+                        )
+                    }
+                    items(recents, key = { "recent_$it" }) { emoji ->
+                        val active = emoji in reacted
+                        Box(
+                            modifier = Modifier
+                                .padding(3.dp)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) activeBg else Color.Transparent)
+                                .clickable { onPick(emoji) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(emoji, fontSize = 25.sp)
+                        }
+                    }
+                    item(span = { GridItemSpan(7) }) {
+                        Text(
+                            text = tr("全部表情", "All emojis"),
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp)
+                        )
+                    }
+                }
+
+                items(filteredCatalog, key = { "cat_${it.emoji}" }) { entry ->
+                    val active = entry.emoji in reacted
                     Box(
                         modifier = Modifier
                             .padding(3.dp)
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) colors.blueAccent.copy(alpha = 0.18f) else Color.Transparent)
-                            .clickable { onPick(emoji) },
+                            .background(if (active) activeBg else Color.Transparent)
+                            .clickable { onPick(entry.emoji) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(emoji, fontSize = 26.sp)
+                        Text(entry.emoji, fontSize = 25.sp)
                     }
                 }
             }
@@ -513,14 +783,30 @@ private fun EmojiGridPickerSheet(
     }
 }
 
-/** Standard overlay actions. */
+/** Standard grouped overlay actions (matching ref-06 grouping + RokBot Round 7 action matrix). */
 object OverlayActions {
-    val Copy = OverlayAction("copy", "复制", "Copy", Icons.Rounded.ContentCopy)
-    val Reply = OverlayAction("reply", "引用回复", "Reply", Icons.AutoMirrored.Rounded.Reply)
-    val ReadAloud = OverlayAction("read", "朗读", "Read aloud", Icons.AutoMirrored.Rounded.VolumeUp)
-    val Retry = OverlayAction("retry", "重试", "Retry", Icons.Rounded.Refresh)
-    val Select = OverlayAction("select", "多选", "Select", Icons.Rounded.CheckCircleOutline)
-    val Delete = OverlayAction("delete", "删除", "Delete", Icons.Rounded.DeleteOutline, destructive = true)
+    // Group 0: Reply & Threading / Unread
+    val Reply = OverlayAction("reply", "引用回复", "Reply", Icons.AutoMirrored.Rounded.Reply, group = 0)
+    val MarkUnread = OverlayAction("mark_unread", "标为未读", "Mark as unread", Icons.Rounded.MarkChatUnread, group = 0)
+    val BranchThread = OverlayAction("branch", "从此处分支对话", "Branch thread", Icons.Rounded.CallSplit, group = 0)
+
+    // Group 1: Copy / Select / Media / Read
+    val Copy = OverlayAction("copy", "复制", "Copy", Icons.Rounded.ContentCopy, group = 1)
+    val SelectText = OverlayAction("select_text", "选择文本", "Select text", Icons.Rounded.TextFields, group = 1)
+    val ReadAloud = OverlayAction("read", "朗读", "Read aloud", Icons.AutoMirrored.Rounded.VolumeUp, group = 1)
+    val CopyImage = OverlayAction("copy_image", "复制图片", "Copy image", Icons.Rounded.Image, group = 1)
+    val SaveMedia = OverlayAction("save_media", "保存媒体", "Save media", Icons.Rounded.Download, group = 1)
+    val OpenFullScreen = OverlayAction("open_fullscreen", "全屏阅读", "Open full screen", Icons.Rounded.OpenInFull, group = 1)
+
+    // Group 2: Edit / Regenerate / Resend / Cancel / Multi-Select
+    val Edit = OverlayAction("edit", "编辑消息", "Edit message", Icons.Rounded.Edit, group = 2)
+    val Regenerate = OverlayAction("regenerate", "重新生成", "Regenerate", Icons.Rounded.Refresh, group = 2)
+    val Resend = OverlayAction("resend", "重新发送", "Resend", Icons.Rounded.Refresh, group = 2)
+    val CancelSend = OverlayAction("cancel_send", "取消发送", "Cancel send", Icons.Rounded.CancelScheduleSend, group = 2)
+    val Select = OverlayAction("select", "多选", "Select", Icons.Rounded.CheckCircleOutline, group = 2)
+
+    // Group 3: Destructive
+    val Delete = OverlayAction("delete", "删除", "Delete", Icons.Rounded.DeleteOutline, destructive = true, group = 3)
 }
 
 /** API 31+ supports RenderEffect-backed `Modifier.blur`. */

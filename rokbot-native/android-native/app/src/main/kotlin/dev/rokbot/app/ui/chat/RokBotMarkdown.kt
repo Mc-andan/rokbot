@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -174,14 +176,23 @@ object RokBotMarkdownParser {
     }
 }
 
+private val ASSISTANT_MENTION_REGEX = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
+
 @Composable
 fun RokBotMarkdown(
     content: String,
     textColor: Color,
     isStreaming: Boolean = false,
+    entryId: String = "",
+    allAgents: List<AgentSummary> = emptyList(),
+    isGroupChat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
+    val findHighlights = LocalChatFindHighlights.current
+    val findQuery = findHighlights.query.trim()
+    val isActiveFindEntry = entryId.isNotBlank() && findHighlights.activeEntryId == entryId
+
     val blocks = remember(content) { RokBotMarkdownParser.parseBlocks(content) }
 
     Column(
@@ -193,55 +204,97 @@ fun RokBotMarkdown(
             when (block) {
                 is MarkdownBlock.Prose -> {
                     val proseText = if (isStreaming && isLast) "${block.markdown} ▍" else block.markdown
-                    Markdown(
-                        content = proseText,
-                        colors = markdownColor(
-                            text = textColor,
-                            codeBackground = colors.bgCodeBlock,
-                            inlineCodeBackground = colors.bgSurface2,
-                            dividerColor = colors.border
-                        ),
-                        typography = markdownTypography(
-                            paragraph = LocalTextStyle.current.copy(
-                                color = textColor,
-                                fontSize = 15.5.sp,
-                                lineHeight = 23.sp
-                            ),
-                            h1 = LocalTextStyle.current.copy(
-                                color = textColor,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 27.sp
-                            ),
-                            h2 = LocalTextStyle.current.copy(
-                                color = textColor,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 25.sp
-                            ),
-                            h3 = LocalTextStyle.current.copy(
-                                color = textColor,
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 23.sp
+                    val hasFindHit = findQuery.isNotEmpty() && proseText.contains(findQuery, ignoreCase = true)
+                    val hasGroupMention = isGroupChat && ASSISTANT_MENTION_REGEX.containsMatchIn(proseText)
+
+                    if (hasFindHit || hasGroupMention) {
+                        val styledProse = remember(
+                            proseText, textColor, colors.blueAccent, colors.bgSurface2, colors.isDark,
+                            findQuery, isActiveFindEntry, findHighlights.activeOccurrenceIndex, allAgents, isGroupChat
+                        ) {
+                            val base = formatInlineText(
+                                raw = proseText,
+                                textColor = textColor,
+                                accentColor = colors.blueAccent,
+                                codeBg = colors.bgSurface2,
+                                highlightMentions = isGroupChat,
+                                allAgents = allAgents,
+                                isDark = colors.isDark
                             )
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            if (hasFindHit) {
+                                applyFindHighlights(
+                                    base = base,
+                                    query = findQuery,
+                                    isActiveEntry = isActiveFindEntry,
+                                    activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                                )
+                            } else {
+                                base
+                            }
+                        }
+                        Text(
+                            text = styledProse,
+                            fontSize = 15.5.sp,
+                            lineHeight = 23.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Markdown(
+                            content = proseText,
+                            colors = markdownColor(
+                                text = textColor,
+                                codeBackground = colors.bgCodeBlock,
+                                inlineCodeBackground = colors.bgSurface2,
+                                dividerColor = colors.border
+                            ),
+                            typography = markdownTypography(
+                                paragraph = LocalTextStyle.current.copy(
+                                    color = textColor,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 23.sp
+                                ),
+                                h1 = LocalTextStyle.current.copy(
+                                    color = textColor,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 27.sp
+                                ),
+                                h2 = LocalTextStyle.current.copy(
+                                    color = textColor,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 25.sp
+                                ),
+                                h3 = LocalTextStyle.current.copy(
+                                    color = textColor,
+                                    fontSize = 16.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 23.sp
+                                )
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 is MarkdownBlock.CodeBlock -> {
                     CodeBlockCard(
                         lang = block.lang,
                         code = block.code,
-                        showStreamingCursor = isStreaming && isLast && !block.isClosed
+                        showStreamingCursor = isStreaming && isLast && !block.isClosed,
+                        findQuery = findQuery,
+                        isActiveFindEntry = isActiveFindEntry,
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
                     )
                 }
 
                 is MarkdownBlock.Table -> {
                     GfmTableCard(
                         table = block,
-                        textColor = textColor
+                        textColor = textColor,
+                        findQuery = findQuery,
+                        isActiveFindEntry = isActiveFindEntry,
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
                     )
                 }
 
@@ -261,7 +314,10 @@ fun RokBotMarkdown(
 private fun CodeBlockCard(
     lang: String,
     code: String,
-    showStreamingCursor: Boolean
+    showStreamingCursor: Boolean,
+    findQuery: String = "",
+    isActiveFindEntry: Boolean = false,
+    activeOccurrenceIndex: Int = 0
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -276,8 +332,11 @@ private fun CodeBlockCard(
     }
 
     val displayCode = if (showStreamingCursor) "$code ▍" else code
-    val highlighted = remember(displayCode, lang, colors.isDark) {
-        CodeHighlighter.highlight(displayCode, lang, colors.isDark)
+    val highlighted = remember(displayCode, lang, colors.isDark, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
+        val base = CodeHighlighter.highlight(displayCode, lang, colors.isDark)
+        if (findQuery.isNotEmpty()) {
+            applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
+        } else base
     }
 
     Surface(
@@ -354,7 +413,10 @@ private fun CodeBlockCard(
 @Composable
 private fun GfmTableCard(
     table: MarkdownBlock.Table,
-    textColor: Color
+    textColor: Color,
+    findQuery: String = "",
+    isActiveFindEntry: Boolean = false,
+    activeOccurrenceIndex: Int = 0
 ) {
     val colors = RokBotPalette
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
@@ -380,8 +442,11 @@ private fun GfmTableCard(
                     for (c in 0 until colCount) {
                         val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
                         val cellText = table.headers.getOrElse(c) { "" }
+                        val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
+                            if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
+                        }
                         TableCellBox(
-                            text = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2),
+                            text = styled,
                             textColor = textColor,
                             isHeader = true,
                             align = align
@@ -399,8 +464,11 @@ private fun GfmTableCard(
                         for (c in 0 until colCount) {
                             val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
                             val cellText = row.getOrElse(c) { "" }
+                            val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
+                                if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
+                            }
                             TableCellBox(
-                                text = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2),
+                                text = styled,
                                 textColor = textColor,
                                 isHeader = false,
                                 align = align
@@ -445,7 +513,10 @@ private fun formatInlineText(
     raw: String,
     textColor: Color,
     accentColor: Color,
-    codeBg: Color
+    codeBg: Color,
+    highlightMentions: Boolean = false,
+    allAgents: List<AgentSummary> = emptyList(),
+    isDark: Boolean = false
 ): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
@@ -491,7 +562,32 @@ private fun formatInlineText(
                     continue
                 }
             }
-            append(raw[i])
+            if (highlightMentions && raw[i] == '@' && (i == 0 || !raw[i - 1].isLetterOrDigit())) {
+                val match = ASSISTANT_MENTION_REGEX.matchAt(raw, i)
+                if (match != null) {
+                    val token = match.value
+                    val handle = token.drop(1)
+                    val matchedBot = allAgents.find {
+                        it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
+                    }
+                    val display = matchedBot?.name?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: token
+                    val hue = matchedBot?.let { BotHues.forAgent(it, isDark) }
+                    withStyle(
+                        SpanStyle(
+                            color = hue?.strong ?: accentColor,
+                            fontWeight = FontWeight.SemiBold,
+                            background = hue?.pale ?: accentColor.copy(alpha = 0.12f)
+                        )
+                    ) {
+                        append(" $display ")
+                    }
+                    i = match.range.last + 1
+                    continue
+                }
+            }
+            withStyle(SpanStyle(color = textColor)) {
+                append(raw[i])
+            }
             i++
         }
     }

@@ -1,0 +1,623 @@
+package dev.rokbot.app.ui.chat
+
+import android.media.MediaPlayer
+import android.util.Base64
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.rokbot.app.data.model.VoiceCallTurn
+import dev.rokbot.app.data.remote.HostHttpException
+import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.data.repo.NormalizedChatItem
+import dev.rokbot.app.ui.components.LocalBotTint
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.theme.LocalIsChinese
+import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.TimeFormatter
+import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * In-transcript summary card for a completed voice call (`NormalizedChatItem.VoiceCallReceipt`).
+ * Tapping opens [VoiceCallTranscriptSheet] with per-turn playable audio replay.
+ */
+@Composable
+fun VoiceCallReceiptCard(
+    item: NormalizedChatItem.VoiceCallReceipt,
+    onOpenSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val botTint = LocalBotTint.current
+    val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
+
+    val durationText = formatVoiceCallDuration(item.durationMs, isZh)
+    val previewLine = remember(item.summary, item.turns) {
+        item.summary?.takeIf { it.isNotBlank() }
+            ?: item.turns.firstOrNull { it.text.isNotBlank() }?.text
+            ?: ""
+    }
+
+    Surface(
+        onClick = onOpenSheet,
+        shape = RoundedCornerShape(16.dp),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr("语音通话", "Voice call"),
+                        color = colors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = durationText,
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+                if (item.turns.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgSurface2
+                    ) {
+                        Text(
+                            text = tr("${item.turns.size} 条对话", "${item.turns.size} turns"),
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = tr("查看通话记录", "Open voice transcript"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            if (previewLine.isNotBlank()) {
+                Text(
+                    text = previewLine,
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private enum class TurnReplayState { IDLE, LOADING, PLAYING, ERROR }
+
+/**
+ * Playable Voice Call transcript bottom sheet:
+ *  - Shows every recorded turn (`user` / `assistant`) as a selectable bubble
+ *  - Adjacent 36dp circular Play / Stop / Loading / Error replay button calling `POST /local/voice/replay`
+ *  - Header `"Play Full Call"` sequential playback mode
+ *  - Single active `MediaPlayer` guarded by monotonic `requestSeq` token
+ */
+@Composable
+fun VoiceCallTranscriptSheet(
+    agentId: String,
+    agentName: String,
+    receipt: NormalizedChatItem.VoiceCallReceipt,
+    repository: ChatRepository,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
+    val botTint = LocalBotTint.current
+    val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
+
+    var activeTurnIdx by remember { mutableIntStateOf(-1) }
+    var activeState by remember { mutableStateOf(TurnReplayState.IDLE) }
+    var errorTurnIdx by remember { mutableIntStateOf(-1) }
+    var playingFullCall by remember { mutableStateOf(false) }
+
+    val requestSeqRef = remember { mutableIntStateOf(0) }
+    val playerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopPlayback(resetFullCall: Boolean = true) {
+        requestSeqRef.intValue += 1
+        runCatching { playerRef.value?.stop() }
+        runCatching { playerRef.value?.release() }
+        playerRef.value = null
+        activeTurnIdx = -1
+        activeState = TurnReplayState.IDLE
+        if (resetFullCall) playingFullCall = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopPlayback(resetFullCall = true) }
+    }
+
+    fun playTurn(idx: Int, sequential: Boolean) {
+        val turn = receipt.turns.getOrNull(idx) ?: run {
+            stopPlayback(resetFullCall = true)
+            return
+        }
+        if (turn.text.isBlank()) {
+            if (sequential && idx + 1 < receipt.turns.size) {
+                playTurn(idx + 1, sequential = true)
+            } else {
+                stopPlayback(resetFullCall = true)
+            }
+            return
+        }
+
+        // Tapping active turn stops playback
+        if (!sequential && activeTurnIdx == idx && (activeState == TurnReplayState.PLAYING || activeState == TurnReplayState.LOADING)) {
+            stopPlayback(resetFullCall = true)
+            return
+        }
+
+        stopPlayback(resetFullCall = !sequential)
+        playingFullCall = sequential
+        val seq = requestSeqRef.intValue
+        activeTurnIdx = idx
+        activeState = TurnReplayState.LOADING
+        if (errorTurnIdx == idx) errorTurnIdx = -1
+
+        scope.launch {
+            try {
+                val pref = repository.getBotVoicePreference(agentId)
+                val speaker = if (turn.speaker.equals("user", ignoreCase = true)) "user" else "assistant"
+                val resp = repository.api.replayVoiceTurn(
+                    agentId = agentId,
+                    speaker = speaker,
+                    text = turn.text,
+                    voiceId = pref?.resolvedId,
+                    speed = pref?.speed,
+                    callId = receipt.callId.takeIf { it.isNotBlank() }
+                )
+                if (requestSeqRef.intValue != seq) return@launch
+                val b64 = resp.resolvedAudioBase64
+                if (b64.isNullOrBlank()) {
+                    throw IllegalStateException(if (isZh) "音频内容为空" else "Empty replay audio")
+                }
+
+                val ext = if (resp.mimeType.contains("mpeg", ignoreCase = true) || resp.mimeType.contains("mp3", ignoreCase = true)) {
+                    "mp3"
+                } else {
+                    "wav"
+                }
+                val file = withContext(Dispatchers.IO) {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    File(context.cacheDir, "voice_replay_${receipt.callId.hashCode()}_${idx}_${System.currentTimeMillis()}.$ext").also { f ->
+                        FileOutputStream(f).use { it.write(bytes) }
+                    }
+                }
+                if (requestSeqRef.intValue != seq) return@launch
+
+                val mp = withContext(Dispatchers.IO) {
+                    MediaPlayer().apply {
+                        setDataSource(file.absolutePath)
+                        prepare()
+                    }
+                }
+                if (requestSeqRef.intValue != seq) {
+                    runCatching { mp.release() }
+                    return@launch
+                }
+
+                mp.setOnCompletionListener { finished ->
+                    runCatching { finished.release() }
+                    if (playerRef.value === finished) playerRef.value = null
+                    if (requestSeqRef.intValue != seq) return@setOnCompletionListener
+                    if (playingFullCall && idx + 1 < receipt.turns.size) {
+                        playTurn(idx + 1, sequential = true)
+                    } else {
+                        activeTurnIdx = -1
+                        activeState = TurnReplayState.IDLE
+                        playingFullCall = false
+                    }
+                }
+                mp.setOnErrorListener { failed, _, _ ->
+                    runCatching { failed.release() }
+                    if (playerRef.value === failed) playerRef.value = null
+                    activeTurnIdx = -1
+                    activeState = TurnReplayState.IDLE
+                    playingFullCall = false
+                    true
+                }
+
+                playerRef.value = mp
+                activeState = TurnReplayState.PLAYING
+                mp.start()
+            } catch (e: Throwable) {
+                if (e is CancellationException) return@launch
+                if (requestSeqRef.intValue != seq) return@launch
+                val is404 = (e as? HostHttpException)?.statusCode == 404
+                errorTurnIdx = idx
+                activeTurnIdx = -1
+                activeState = TurnReplayState.IDLE
+                haptics.reject()
+                val msg = when {
+                    is404 && turn.speaker.equals("user", ignoreCase = true) ->
+                        if (isZh) "该条用户原声缓存已过期" else "User audio cache expired"
+                    is404 ->
+                        if (isZh) "语音缓存已过期" else "Audio cache expired"
+                    else -> e.message ?: if (isZh) "语音回放失败" else "Replay failed"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+                if (playingFullCall && idx + 1 < receipt.turns.size) {
+                    // Skip unavailable turn in full-call mode and advance to the next turn
+                    delay(350L)
+                    if (requestSeqRef.intValue == seq && playingFullCall) {
+                        playTurn(idx + 1, sequential = true)
+                    }
+                } else {
+                    playingFullCall = false
+                }
+
+                // Auto-reset error indicator after 3s
+                scope.launch {
+                    delay(3000L)
+                    if (errorTurnIdx == idx) errorTurnIdx = -1
+                }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            stopPlayback(resetFullCall = true)
+            onDismiss()
+        },
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+        ) {
+            // Sheet Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr("语音通话记录", "Voice call transcript"),
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val meta = buildList {
+                        add(formatVoiceCallDuration(receipt.durationMs, isZh))
+                        if (receipt.startedAtMs > 0L) {
+                            add(TimeFormatter.formatSeparatorTimestamp(receipt.startedAtMs, isZh))
+                        }
+                        if (receipt.turns.isNotEmpty()) {
+                            add(if (isZh) "${receipt.turns.size} 条对话" else "${receipt.turns.size} turns")
+                        }
+                    }.joinToString(" · ")
+                    Text(
+                        text = meta,
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp
+                    )
+                }
+
+                if (receipt.turns.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            if (playingFullCall) {
+                                stopPlayback(resetFullCall = true)
+                            } else {
+                                playTurn(0, sequential = true)
+                            }
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = if (playingFullCall) colors.danger.copy(alpha = 0.14f) else accent,
+                        border = if (playingFullCall) BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.5f)) else null
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (playingFullCall) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (playingFullCall) tr("停止播放", "Stop") else tr("播放全程", "Play Full Call"),
+                                color = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!receipt.summary.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgCard,
+                    border = BorderStroke(RokBotSize.border, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Text(
+                        text = receipt.summary,
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
+
+            if (receipt.turns.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tr("本次通话未记录对话文本", "No transcript turns recorded for this call"),
+                        color = colors.textMuted,
+                        fontSize = 14.sp
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(
+                        items = receipt.turns,
+                        key = { idx, t -> t.id.ifBlank { "turn_$idx" } }
+                    ) { idx, turn ->
+                        val state = when {
+                            activeTurnIdx == idx -> activeState
+                            errorTurnIdx == idx -> TurnReplayState.ERROR
+                            else -> TurnReplayState.IDLE
+                        }
+                        CallTurnBubbleRow(
+                            turn = turn,
+                            agentName = agentName,
+                            replayState = state,
+                            onToggleReplay = {
+                                haptics.tick()
+                                playTurn(idx, sequential = false)
+                            }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun CallTurnBubbleRow(
+    turn: VoiceCallTurn,
+    agentName: String,
+    replayState: TurnReplayState,
+    onToggleReplay: () -> Unit
+) {
+    val colors = RokBotPalette
+    val botTint = LocalBotTint.current
+    val isUser = turn.speaker.equals("user", ignoreCase = true)
+    val bubbleBg = when {
+        isUser && botTint.enabled -> botTint.strong
+        isUser -> colors.userBubble
+        else -> colors.bgCard
+    }
+    val bubbleInk = when {
+        isUser && botTint.enabled -> botTint.onSolid
+        isUser -> colors.userBubbleText
+        else -> colors.textPrimary
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isUser) {
+            TurnReplayButton(state = replayState, onClick = onToggleReplay)
+            Spacer(Modifier.width(8.dp))
+        }
+
+        Column(
+            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Text(
+                text = if (isUser) tr("你", "You") else agentName.ifBlank { "Bot" },
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = bubbleBg,
+                border = if (isUser) null else BorderStroke(RokBotSize.border, colors.border),
+                modifier = Modifier.widthIn(max = 270.dp)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = turn.text,
+                        color = bubbleInk,
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        if (!isUser) {
+            Spacer(Modifier.width(8.dp))
+            TurnReplayButton(state = replayState, onClick = onToggleReplay)
+        }
+    }
+}
+
+@Composable
+private fun TurnReplayButton(
+    state: TurnReplayState,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val playingColor = Color(0xFF10A37F)
+    val bgColor = when (state) {
+        TurnReplayState.PLAYING -> playingColor.copy(alpha = 0.16f)
+        TurnReplayState.ERROR -> colors.danger.copy(alpha = 0.14f)
+        else -> colors.bgCard
+    }
+    val borderColor = when (state) {
+        TurnReplayState.PLAYING -> playingColor
+        TurnReplayState.ERROR -> colors.danger
+        else -> colors.border
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = state != TurnReplayState.LOADING,
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(if (state == TurnReplayState.PLAYING || state == TurnReplayState.ERROR) 1.2.dp else RokBotSize.border, borderColor),
+        modifier = Modifier.size(36.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when (state) {
+                TurnReplayState.LOADING -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.textSecondary
+                    )
+                }
+                TurnReplayState.PLAYING -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = tr("停止", "Stop"),
+                        tint = playingColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                TurnReplayState.ERROR -> {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = tr("回放失败", "Replay error"),
+                        tint = colors.danger,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                TurnReplayState.IDLE -> {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = tr("播放语音", "Play audio"),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun formatVoiceCallDuration(durationMs: Long, isZh: Boolean): String {
+    if (durationMs <= 0L) return if (isZh) "未接通" else "Not connected"
+    val totalSec = (durationMs / 1000L).coerceAtLeast(1L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return when {
+        min > 0L && isZh -> "${min}分${sec}秒"
+        min > 0L -> "${min}m ${sec}s"
+        isZh -> "${sec}秒"
+        else -> "${sec}s"
+    }
+}

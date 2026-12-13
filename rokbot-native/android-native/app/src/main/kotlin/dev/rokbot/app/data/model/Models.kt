@@ -307,7 +307,8 @@ data class SendPromptResponse(
 
 @Serializable
 data class NotificationsSettings(
-    val isEnabled: Boolean = false
+    // Host defaults global notifications ON; a missing field must not render the bell as muted.
+    val isEnabled: Boolean = true
 )
 
 @Serializable

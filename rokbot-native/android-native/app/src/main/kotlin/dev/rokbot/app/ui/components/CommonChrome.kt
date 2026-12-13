@@ -222,7 +222,7 @@ private fun parseAgentColor(raw: String?): Color? {
 }
 
 private fun resolveShapeKey(id: String, rawShape: String?): String {
-    val clean = rawShape?.trim()?.lowercase().orEmpty()
+    val clean = rawShape?.trim()?.lowercase().orEmpty().let { if (it == "tile") "square" else it }
     if (clean in setOf("blob", "cloud", "hex", "hexagon", "heart", "star", "square")) {
         return clean
     }

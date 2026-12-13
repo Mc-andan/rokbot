@@ -209,7 +209,7 @@ private fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowerca
     "hex", "hexagon", "octagon" -> "hex"
     "heart" -> "heart"
     "star" -> "star"
-    "square", "rounded" -> "square"
+    "square", "rounded", "tile" -> "square"
     else -> "blob"
 }
 

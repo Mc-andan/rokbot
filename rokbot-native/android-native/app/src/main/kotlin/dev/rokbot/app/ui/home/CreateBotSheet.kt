@@ -57,9 +57,8 @@ internal val CreateBotShapes: List<Triple<String, String, String>> = listOf(
     Triple("hex", "六边形", "Hex"),
     Triple("heart", "心形", "Heart"),
     Triple("star", "星形", "Star"),
-    // Android's living avatar renderer + AvatarStyleScreen store the tile silhouette as "square"
-    // (iOS accepts both "tile" and "square").
-    Triple("square", "圆角", "Tile")
+    // Canonical cross-platform id is "tile" (the Android renderers also accept legacy "square").
+    Triple("tile", "圆角", "Tile")
 )
 
 internal val CreateBotColors: List<Pair<String, Color>> = listOf(
@@ -524,7 +523,7 @@ private fun DrawScope.organicShapePath(shapeKey: String, sz: Size): Path {
                 }
                 close()
             }
-            "square" -> {
+            "tile", "square" -> {
                 addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         left = w * 0.08f, top = h * 0.08f, right = w * 0.92f, bottom = h * 0.92f,

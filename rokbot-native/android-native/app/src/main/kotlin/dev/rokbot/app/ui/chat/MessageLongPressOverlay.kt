@@ -140,8 +140,9 @@ fun MessageLongPressOverlay(
         exiting = true
         scope.launch {
             delay(140L)
-            onDismiss()
+            // Run the action first: dismissing removes this composition (and cancels its scope).
             after()
+            onDismiss()
         }
     }
 

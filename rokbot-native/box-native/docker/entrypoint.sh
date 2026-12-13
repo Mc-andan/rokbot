@@ -9,7 +9,9 @@ if [[ -z "${BOXD_TOKEN:-}" && -z "${BOXD_TOKEN_FILE:-}" ]]; then
   BOXD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 fi
 
-mkdir -p /run/boxd /home/box/forks /workspace
+rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null || true
+mkdir -p /run/boxd /home/box/forks /workspace /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
 if [[ ! -f /run/boxd/vnc-tokens ]]; then
   printf '1: 127.0.0.1:5901\n' > /run/boxd/vnc-tokens
 fi

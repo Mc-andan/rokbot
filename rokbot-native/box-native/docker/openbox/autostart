@@ -1,0 +1,2 @@
+# Set a clean slate background so blank desktops are not solid black.
+xsetroot -solid "#1e293b" &

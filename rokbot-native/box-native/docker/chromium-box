@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export DISPLAY="${DISPLAY:-:1}"
+CHROMIUM_FLAGS=(
+  --no-sandbox
+  --disable-dev-shm-usage
+  --disable-gpu
+  --no-first-run
+  --no-default-browser-check
+)
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  exec runuser -u box -- env DISPLAY="${DISPLAY}" HOME=/home/box USER=box \
+    /usr/bin/chromium "${CHROMIUM_FLAGS[@]}" "$@"
+fi
+
+exec /usr/bin/chromium "${CHROMIUM_FLAGS[@]}" "$@"

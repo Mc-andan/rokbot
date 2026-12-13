@@ -17,6 +17,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # --- Stage 2: runtime computer image ---
 FROM debian:bookworm-slim
 
+ARG DEBIAN_MIRROR=
+
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -29,7 +31,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
+      sed -i "s|http://deb.debian.org/debian-security|${DEBIAN_MIRROR}/debian-security|g; s|http://deb.debian.org/debian|${DEBIAN_MIRROR}/debian|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       git \
@@ -45,6 +50,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       scrot \
       wmctrl \
       x11-utils \
+      x11-xserver-utils \
+      xterm \
       chromium \
       nodejs \
       npm \
@@ -66,7 +73,11 @@ RUN useradd -m -s /bin/bash -u 1000 box \
 COPY --from=builder /out/boxd /usr/local/bin/boxd
 COPY docker/supervisord.conf /etc/supervisor/conf.d/boxd.conf
 COPY docker/entrypoint.sh /usr/local/bin/boxd-entrypoint.sh
-RUN chmod +x /usr/local/bin/boxd /usr/local/bin/boxd-entrypoint.sh
+COPY docker/chromium-box /usr/local/bin/chromium-box
+COPY docker/start-openbox.sh /usr/local/bin/start-openbox.sh
+COPY docker/openbox/autostart /etc/xdg/openbox/autostart
+COPY docker/openbox/menu.xml /etc/xdg/openbox/menu.xml
+RUN chmod +x /usr/local/bin/boxd /usr/local/bin/boxd-entrypoint.sh /usr/local/bin/chromium-box /usr/local/bin/start-openbox.sh /etc/xdg/openbox/autostart
 
 EXPOSE 1337 1339 6080 6081 14001 14002 14003 14004 14005 14006 14007 14008
 

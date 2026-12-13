@@ -55,6 +55,7 @@ const EXPECT_RELIABLE = [
   'ingestGeneratedImage:()=>this.ingestGeneratedImage',
   'get renderImageResult(){return p.renderImageResult()}',
   'get ingestGeneratedImage(){return p.ingestGeneratedImage()}',
+  'defineCommunicateTool:Ar,z:fwe',
 ];
 
 test('release-reliability/sand-eval-library-reliable.cjs carries all image-delivery patches in committed recipe', (t) => {
@@ -63,6 +64,8 @@ test('release-reliability/sand-eval-library-reliable.cjs carries all image-deliv
   for (const needle of EXPECT_RELIABLE) {
     assert.ok(reliableText.includes(needle), `sand-eval-library-reliable.cjs: missing patched text ${JSON.stringify(needle)}`);
   }
+  assert.ok(!reliableText.includes('defineCommunicateTool:Kr,z:{object:U}'),
+    'sand-eval-library-reliable.cjs: still carries broken Kr / stub-zod in additionalTools');
   assert.ok(!reliableText.includes('await new Promise(o=>{r.push(o)})'),
     'sand-eval-library-reliable.cjs: still carries unpatched limiter queue push');
 

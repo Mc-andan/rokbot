@@ -206,8 +206,6 @@ export function buildHostLibraryTail(sourcesByName, _families = []) {
   lines.push(`const loggerKey = { symbol: Symbol.for('sand.logger') };`);
   lines.push(`const metricsKey = { symbol: Symbol.for('sand.metrics') };`);
   lines.push(`function userFormDomainMetricTag(d) { return ({ auth: 'auth', checkout: 'payment', profile: 'other', other: 'other' })[d] ?? 'other'; }`);
-  lines.push(`function formatSandBoxStartupSummary() { return ''; }`);
-  lines.push(`function createSandBox(opts) { return new ${hmLoc.LoopbackSandBox.name}(opts); }`);
 
   // Ensure direct bindings that come from lazy __esm thunks are initialized cleanly via getter helpers
   const hostMap = new Map([
@@ -460,8 +458,8 @@ export function buildHostLibraryTail(sourcesByName, _families = []) {
     entries: [
       ['LoopbackSandBox', hmLoc.LoopbackSandBox],
       ['SharedDesktopSandBox', hmLoc.SharedDesktopSandBox],
-      ['createSandBox', 'createSandBox'],
-      ['formatSandBoxStartupSummary', 'formatSandBoxStartupSummary'],
+      ['createSandBox', hmLoc.createSandBox],
+      ['formatSandBoxStartupSummary', hmLoc.formatSandBoxStartupSummary],
       ['shellExecutorResource', hmLoc.shellExecutorResource],
       ['computerUseExecutorResource', hmLoc.computerUseExecutorResource],
       ['readExecutorResource', hmLoc.readExecutorResource],

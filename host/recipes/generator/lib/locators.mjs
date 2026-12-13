@@ -429,6 +429,12 @@ export function locateHostSymbols(source) {
     ['ensureReady', 'listBoundForkWindows', 'protectRemoteAccessor']);
   const SharedDesktopSandBox = classWithMethods(index, 'SharedDesktopSandBox',
     ['runningStatus', 'buildWindows', 'recordImageUpdateAvailable']);
+  const createSandBox = fnContaining(index, 'createSandBox',
+    ['protectedBoxPaths:', 'cursorDataDir:', 'shellKeepAwakeCapMs:'],
+    ({ text: ft }) => ft.includes(`new ${LoopbackSandBox.name}(`) && ft.length < 300);
+  const formatSandBoxStartupSummary = fnContaining(index, 'formatSandBoxStartupSummary',
+    ['agent box backend: loopback (in-box)', 'autoUpdateEnabled', 'isPackaged'],
+    ({ text: ft }) => ft.length < 300);
   const createBoxSandMcpExec = fnContaining(index, 'createBoxSandMcpExec', ['"sandBoxMcp"', 'Box MCP execution failed for']);
   const createHostMcp = fnContaining(index, 'createHostMcp', ['[sand:mcp]', 'accountConfigProvider:', 'boxServers:']);
   const buildHostShellArgs = fnContaining(index, 'buildHostShellArgs', ['workingDirectory:', 'executableCommands:', 'skipApproval:!0'], ({ fn, text: ft }) =>
@@ -579,6 +585,8 @@ export function locateHostSymbols(source) {
     TurnExecutionRegistry,
     LoopbackSandBox,
     SharedDesktopSandBox,
+    createSandBox,
+    formatSandBoxStartupSummary,
     createBoxSandMcpExec,
     createHostMcp,
     buildHostShellArgs,

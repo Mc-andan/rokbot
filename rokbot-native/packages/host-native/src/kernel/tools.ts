@@ -8,6 +8,7 @@ import { sha256Hex, uuid } from '../util/ids.js';
 import { makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
 import type { ToolSpec } from './providers/types.js';
+import { getPluginEngine } from '../plugins/engine.js';
 
 export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
@@ -298,6 +299,22 @@ export class ToolRunner {
       }
     }
 
+    const pluginEngine = getPluginEngine(this.db);
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    for (const { pluginId, tool } of pluginEngine.listEnabledTools()) {
+      if (botPerms?.tools[tool.name] === 'deny') {
+        continue;
+      }
+      if (!seen.has(tool.name)) {
+        specs.push({
+          name: tool.name,
+          description: `[plugin:${pluginId}] ${tool.description}`,
+          parameters: tool.parameters ?? { type: 'object', properties: {} },
+        });
+        seen.add(tool.name);
+      }
+    }
+
     return specs;
   }
 
@@ -338,7 +355,33 @@ export class ToolRunner {
         decision: 'allow',
         reason: '24h always-allow grant',
       });
+      const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
+    if (pluginMatch) {
+      const botPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (botPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      const auto = settings.autoReviewInstructions;
+      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
+      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: 'Blocked by autoReviewInstructions',
+        };
+      }
       return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+
+    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
     }
 
     if (toolName === 'request_approval') {
@@ -444,7 +487,33 @@ export class ToolRunner {
           };
         }
         if (auto.allowInstructions.some((a) => cmdStr.toLowerCase().includes(a.toLowerCase()))) {
-          return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+          const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
+    if (pluginMatch) {
+      const botPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (botPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      const auto = settings.autoReviewInstructions;
+      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
+      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: 'Blocked by autoReviewInstructions',
+        };
+      }
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+
+    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
         }
       }
       const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
@@ -457,6 +526,32 @@ export class ToolRunner {
         };
       }
       return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+    }
+
+    const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
+    if (pluginMatch) {
+      const botPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (botPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      const auto = settings.autoReviewInstructions;
+      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
+      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: 'Blocked by autoReviewInstructions',
+        };
+      }
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
     }
 
     return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
@@ -848,6 +943,11 @@ export class ToolRunner {
       if (owner) {
         return await this.connectors.executeTool(owner.connector.id, owner.tool.name, args);
       }
+    }
+
+    const pluginEngine = getPluginEngine(this.db);
+    if (pluginEngine.findEnabledTool(toolName)) {
+      return await pluginEngine.executeTool(agentId, userId, toolName, args);
     }
 
     return { output: { error: `Unknown tool: ${toolName}` }, isError: true };

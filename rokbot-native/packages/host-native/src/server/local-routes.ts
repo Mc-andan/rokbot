@@ -12,6 +12,8 @@ import { ADMIN_COOKIE_NAME, type AuthContext, type AuthService } from '../auth/s
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
+import { getPluginEngine } from '../plugins/engine.js';
+import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
@@ -1366,197 +1368,17 @@ export async function handleLocalRoute(
   }
 
   /* ------------------------- 34-43. Plugins ------------------------- */
-  if (pathname === '/local/plugins' && method === 'GET') {
-    const rows = deps.db.db.prepare('SELECT * FROM plugins ORDER BY name ASC').all() as Record<string, unknown>[];
-    const plugins = rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      description: String(r.description),
-      icon: String(r.icon),
-      category: String(r.category),
-      version: String(r.version),
-      experimental: Boolean(r.experimental),
-      thirdParty: Boolean(r.third_party),
-      removable: Boolean(r.removable),
-      enabled: Boolean(r.enabled),
-      available: Boolean(r.available),
-      running: Boolean(r.running),
-      hasUi: Boolean(r.has_ui),
-      capabilities: (() => {
-        try {
-          return JSON.parse(String(r.capabilities_json ?? '[]')) as string[];
-        } catch {
-          return [];
-        }
-      })(),
-      ...(r.ui_json ? { ui: JSON.parse(String(r.ui_json)) } : {}),
-    }));
-    const machines = [
-      { machineId: 'local', hostname: 'host-native', platform: process.platform, connected: true, plugins },
-      ...deps.cuaRelay.listComputers().map((comp) => ({
-        machineId: comp.id,
-        hostname: comp.hostname ?? comp.label,
-        label: comp.label,
-        platform: comp.platform,
-        connected: comp.connected,
-        plugins: plugins.map((p) => (p.id === 'cua-driver' ? { ...p, enabled: comp.cuaEnabled, running: comp.cuaReady } : p)),
-      })),
-    ];
-    sendJson(res, 200, { ok: true, machines });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/events' && method === 'GET') {
-    deps.bus.subscribeSimpleStream('plugins', res, auth.user.id);
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace' && method === 'GET') {
-    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
-    const cat = (url.searchParams.get('category') ?? 'all').trim().toLowerCase();
-    const installedIds = new Set(
-      (deps.db.db.prepare('SELECT id FROM plugins').all() as { id: string }[]).map((r) => r.id),
-    );
-    const catalogPlugins = [
-      {
-        id: 'cua-driver',
-        name: { zh: 'CUA 图形驱动', en: 'CUA GUI Driver' },
-        description: {
-          zh: '官方桌面屏幕截图、无障碍控件树与键鼠操作驱动（默认开启）',
-          en: 'Built-in cleanroom Desktop CUA screen capture, UI tree & input driver (enabled by default)',
-        },
-        version: '1.0.0',
-        author: 'RokBot Official',
-        icon: 'monitor',
-        category: 'automation',
-        builtin: true,
-        installed: true,
-        experimental: false,
-      },
-      ...deps.connectors.listCatalog().slice(0, 6).map((c) => ({
-        id: c.id,
-        name: { zh: c.name, en: c.name },
-        description: { zh: c.description, en: c.description },
-        version: '1.0.0',
-        author: c.official ? 'RokBot Official' : 'Community',
-        icon: c.iconName ?? 'puzzle',
-        category: c.category === 'dev' ? 'development' : c.category === 'local' ? 'utilities' : 'productivity',
-        builtin: false,
-        installed: installedIds.has(c.id) || Boolean(deps.connectors.getConnector(c.id)),
-        experimental: false,
-      })),
-    ].filter((item) => {
-      if (cat && cat !== 'all' && item.category !== cat) return false;
-      if (q) {
-        const hay = `${item.id} ${item.name.en} ${item.name.zh} ${item.description.en}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+  if (
+    pathname === '/local/plugins' ||
+    pathname.startsWith('/local/plugins/') ||
+    pathname.startsWith('/plugin-ui/')
+  ) {
+    const handled = await handlePluginRoutes(req, res, url, auth, {
+      db: deps.db,
+      bus: deps.bus,
+      cuaRelay: deps.cuaRelay,
     });
-    const registries = deps.db.getJsonScope<unknown[]>('plugin_registries', []);
-    sendJson(res, 200, {
-      ok: true,
-      items: catalogPlugins,
-      registries,
-      categories: ['all', 'development', 'automation', 'productivity', 'utilities'],
-    });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace/install' && method === 'POST') {
-    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const pluginId = String(body.pluginId ?? '').trim();
-    if (!pluginId) throw badRequest('pluginId required');
-    deps.db.db
-      .prepare(
-        `INSERT INTO plugins (id, machine_id, name, description, enabled, created_at_ms)
-         VALUES (?, ?, ?, ?, 1, ?)
-         ON CONFLICT(id) DO UPDATE SET enabled = 1`,
-      )
-      .run(pluginId, String(body.machineId ?? 'local'), pluginId, 'Installed plugin', Date.now());
-    deps.bus.publishPluginEvent({ ok: true, installed: pluginId });
-    sendJson(res, 200, { ok: true, id: pluginId });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace/uninstall' && method === 'POST') {
-    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const pluginId = String(body.pluginId ?? '');
-    deps.db.db.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
-    deps.bus.publishPluginEvent({ ok: true, uninstalled: pluginId });
-    sendJson(res, 200, { ok: true });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace/toggle' && method === 'POST') {
-    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const pluginId = String(body.pluginId ?? '');
-    const enabled = body.enabled ? 1 : 0;
-    deps.db.db.prepare('UPDATE plugins SET enabled = ? WHERE id = ?').run(enabled, pluginId);
-    deps.bus.publishPluginEvent({ ok: true, toggled: pluginId, enabled: Boolean(enabled) });
-    sendJson(res, 200, { ok: true });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace/registries' && (method === 'GET' || method === 'POST')) {
-    const regs = deps.db.getJsonScope<unknown[]>('plugin_registries', []);
-    if (method === 'GET') {
-      sendJson(res, 200, { ok: true, registries: regs });
-      return true;
-    }
-    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const next = [...regs, { url: String(body.url ?? ''), name: String(body.name ?? 'Custom') }];
-    deps.db.setJsonScope('plugin_registries', next);
-    sendJson(res, 200, { ok: true, registries: next });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/marketplace/registries/remove' && method === 'POST') {
-    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const regs = deps.db.getJsonScope<{ url: string }[]>('plugin_registries', []);
-    const next = regs.filter((r) => r.url !== body.url);
-    deps.db.setJsonScope('plugin_registries', next);
-    sendJson(res, 200, { ok: true, registries: next });
-    return true;
-  }
-
-  if (pathname === '/local/plugins/ui-ticket' && method === 'POST') {
-    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
-    const pluginId = String(body.pluginId ?? '');
-    const ticket = newToken();
-    sendJson(res, 200, {
-      ok: true,
-      ticket,
-      url: `/plugin-ui/${encodeURIComponent(pluginId)}/?ticket=${ticket}`,
-      expiresAt: Date.now() + 5 * 60_000,
-    });
-    return true;
-  }
-
-  const pluginCmdMatch = /^\/local\/plugins\/([^/]+)\/([^/]+)\/command$/.exec(pathname);
-  if (pluginCmdMatch && method === 'POST') {
-    const machineId = decodeURIComponent(pluginCmdMatch[1]!);
-    const pluginId = decodeURIComponent(pluginCmdMatch[2]!);
-    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-    const command = String(body.command ?? '');
-    if (command.length < 1 || command.length > 160) throw badRequest('command must be 1..160 chars');
-    if (pluginId === 'cua-driver') {
-      const cmdArgs = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
-      const action = command.startsWith('cua_') ? command.slice(4) : command;
-      const result = await deps.cuaRelay.dispatchCommand(
-        machineId,
-        action,
-        cmdArgs,
-        typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000,
-      );
-      sendJson(res, 200, {
-        ok: result.ok,
-        data: { machineId, pluginId, command, result },
-      });
-      return true;
-    }
-    sendJson(res, 200, { ok: true, data: { machineId, pluginId, command, result: null } });
-    return true;
+    if (handled) return true;
   }
 
   /* ------------------------- 44-47. Profile, Avatar, Password & Self-Devices ------------------------- */
@@ -2830,12 +2652,13 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
     const rpcMethod = decodeURIComponent(mobileRpcMatch[1]!);
     if (rpcMethod === 'ListMarketplaces') {
-      sendJson(res, 200, { marketplaces: [] });
+      const mkt = getPluginEngine(deps.db, { bus: deps.bus }).listMarketplace();
+      sendJson(res, 200, { marketplaces: mkt.items, registries: mkt.registries, categories: mkt.categories });
       return true;
     }
     if (rpcMethod === 'GetEffectiveUserPlugins') {
-      const rows = deps.db.db.prepare('SELECT id, name, enabled FROM plugins').all();
-      sendJson(res, 200, { plugins: rows });
+      const plugins = getPluginEngine(deps.db, { bus: deps.bus }).getEffectiveUserPlugins();
+      sendJson(res, 200, { plugins });
       return true;
     }
     if (rpcMethod === 'GetAvailableMcpServers') {

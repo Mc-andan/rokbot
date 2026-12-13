@@ -515,6 +515,10 @@ CREATE TABLE IF NOT EXISTS plugins (
   has_ui INTEGER NOT NULL DEFAULT 0,
   ui_json TEXT,
   capabilities_json TEXT NOT NULL DEFAULT '[]',
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  config_json TEXT NOT NULL DEFAULT '{}',
+  source TEXT NOT NULL DEFAULT 'marketplace',
+  updated_at_ms INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL
 );
 `;
@@ -541,6 +545,10 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'connectors', 'last_error', 'TEXT');
   ensureColumn(db, 'approvals', 'tool_args_json', 'TEXT');
   ensureColumn(db, 'plugins', 'capabilities_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'plugins', 'manifest_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'plugins', 'config_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'plugins', 'source', "TEXT NOT NULL DEFAULT 'marketplace'");
+  ensureColumn(db, 'plugins', 'updated_at_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'agent_tasks', 'task_key', 'TEXT');
   ensureColumn(db, 'agent_tasks', 'notes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");

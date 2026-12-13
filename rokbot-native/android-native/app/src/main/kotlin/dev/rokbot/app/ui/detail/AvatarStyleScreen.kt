@@ -299,7 +299,7 @@ fun AvatarStyleScreen(
                         "hex" to tr("六边形", "Hex"),
                         "heart" to tr("心形", "Heart"),
                         "star" to tr("星形", "Star"),
-                        "square" to tr("圆角", "Tile")
+                        "tile" to tr("圆角", "Tile")
                     )
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(

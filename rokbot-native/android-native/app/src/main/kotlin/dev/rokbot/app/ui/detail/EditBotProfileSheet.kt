@@ -31,14 +31,14 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 
-/** Organic Bot silhouettes, shared 1:1 with iOS/Web. "Tile" persists as `square` (iOS reads both). */
+/** Organic Bot silhouettes, shared 1:1 with iOS/Web (canonical id `tile`; legacy `square` still reads as Tile). */
 internal val BOT_PROFILE_SHAPES: List<Pair<String, Pair<String, String>>> = listOf(
     "blob" to ("流体球" to "Blob"),
     "cloud" to ("云朵" to "Cloud"),
     "hex" to ("六边形" to "Hex"),
     "heart" to ("心形" to "Heart"),
     "star" to ("星形" to "Star"),
-    "square" to ("圆角" to "Tile")
+    "tile" to ("圆角" to "Tile")
 )
 
 internal val BOT_PROFILE_COLORS: List<String> = listOf(
@@ -51,7 +51,7 @@ internal fun normalizeProfileShape(raw: String?): String = when (raw?.trim()?.lo
     "hex", "hexagon" -> "hex"
     "heart" -> "heart"
     "star" -> "star"
-    "square", "tile", "rounded", "squircle" -> "square"
+    "square", "tile", "rounded", "squircle" -> "tile"
     else -> "blob"
 }
 

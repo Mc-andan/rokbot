@@ -199,6 +199,7 @@ final class RokBotAvatarShapes {
     private static String find(String shape) {
         if (shape == null) return null;
         String key = shape.trim().toLowerCase(Locale.ROOT);
+        if ("tile".equals(key)) key = "square"; // canonical cross-platform id for the rounded tile
         for (String[] s : SHAPES) if (s[0].equals(key)) return s[1];
         return null;
     }
@@ -209,6 +210,7 @@ final class RokBotAvatarShapes {
      */
     static synchronized Path path(String shape) {
         String key = shape == null ? DEFAULT_SHAPE : shape.trim().toLowerCase(Locale.ROOT);
+        if ("tile".equals(key)) key = "square";
         if (find(key) == null) key = DEFAULT_SHAPE;
         Path cached = PATHS.get(key);
         if (cached != null) return cached;

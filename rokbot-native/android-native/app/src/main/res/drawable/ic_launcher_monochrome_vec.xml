@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="12.54"
+        android:translateY="14.32"
+        android:scaleX="0.08"
+        android:scaleY="0.08">
+        <!-- Chassis with cutout eyes + beacon dot using evenOdd fill -->
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M340,148 C408,148 476,144 540,144 C618,144 664,60 756,56 C836,52 892,104 884,176 C878,214 932,272 956,368 C964,464 960,564 948,656 C928,816 820,924 636,944 C532,956 424,960 324,952 C156,938 76,836 68,668 C62,548 64,424 72,336 C84,200 184,148 340,148 Z M269.2,509.3 C251.8,473.5 266.6,430.4 302.4,413.0 C338.1,395.6 381.2,410.4 398.6,446.2 L482.8,618.7 C500.2,654.5 485.4,697.6 449.6,715.0 C413.9,732.4 370.8,717.6 353.4,681.8 Z M556.1,479.8 C538.7,444.1 553.5,401.0 589.3,383.6 C625.0,366.1 668.1,381.0 685.5,416.7 L739.9,528.2 C757.3,563.9 742.5,607.0 706.7,624.4 C671.0,641.9 627.9,627.0 610.5,591.3 Z M768,102 A42,42 0 1,1 768,186 A42,42 0 1,1 768,102 Z" />
+    </group>
+</vector>

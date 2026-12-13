@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- RokBot organic asymmetric chassis scaled to ~68% of the 108dp adaptive viewport -->
+    <group
+        android:translateX="12.54"
+        android:translateY="14.32"
+        android:scaleX="0.08"
+        android:scaleY="0.08">
+        <path
+            android:pathData="M340,148 C408,148 476,144 540,144 C618,144 664,60 756,56 C836,52 892,104 884,176 C878,214 932,272 956,368 C964,464 960,564 948,656 C928,816 820,924 636,944 C532,956 424,960 324,952 C156,938 76,836 68,668 C62,548 64,424 72,336 C84,200 184,148 340,148 Z"
+            android:strokeColor="#FF303747"
+            android:strokeWidth="20"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="512"
+                    android:startY="56"
+                    android:endX="512"
+                    android:endY="960">
+                    <item android:offset="0.0" android:color="#FF242936" />
+                    <item android:offset="1.0" android:color="#FF12141B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <group
+            android:pivotX="376"
+            android:pivotY="564"
+            android:rotation="-26">
+            <path
+                android:fillColor="#FFF5F5F4"
+                android:pathData="M304,468 A72,72 0 1,1 448,468 L448,660 A72,72 0 1,1 304,660 Z" />
+        </group>
+        <group
+            android:pivotX="648"
+            android:pivotY="504"
+            android:rotation="-26">
+            <path
+                android:fillColor="#FFF5F5F4"
+                android:pathData="M576,442 A72,72 0 1,1 720,442 L720,566 A72,72 0 1,1 576,566 Z" />
+        </group>
+        <path
+            android:fillColor="#FF38BDF8"
+            android:pathData="M768,102 A42,42 0 1,1 768,186 A42,42 0 1,1 768,102 Z" />
+    </group>
+</vector>

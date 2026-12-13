@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -9,7 +10,10 @@ import {
   Globe,
   Laptop,
   Lock,
+  MessageSquare,
+  Monitor,
   Moon,
+  Shield,
   Sun,
   Trash2,
   User,
@@ -79,6 +83,15 @@ function defaultHostUrl(): string {
   return 'http://127.0.0.1:18081';
 }
 
+function hasAutoOrDeepLinkInUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const auto = params.get('auto')?.trim().toLowerCase();
+  if (auto === '1' || auto === 'true') return true;
+  if (params.get('connect') || params.get('url')) return true;
+  return false;
+}
+
 export const LoginPage: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const appearance = useSessionStore((s) => s.appearance);
@@ -96,6 +109,9 @@ export const LoginPage: React.FC = () => {
   const setPendingConnectLink = useUiStore((s) => s.setPendingConnectLink);
   const pushToast = useUiStore((s) => s.pushToast);
 
+  const [stage, setStage] = useState<'welcome' | 'login'>(() =>
+    authenticated || pendingConnectLink || hasAutoOrDeepLinkInUrl() ? 'login' : 'welcome',
+  );
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -139,6 +155,7 @@ export const LoginPage: React.FC = () => {
   // Apply pending desktop deep-link stored by App.tsx on cold start
   useEffect(() => {
     if (!pendingConnectLink) return;
+    setStage('login');
     if (pendingConnectLink.theme) setAppearance(pendingConnectLink.theme);
     setHostUrl(pendingConnectLink.url);
     if (pendingConnectLink.username) setUsername(pendingConnectLink.username);
@@ -174,6 +191,7 @@ export const LoginPage: React.FC = () => {
         : null;
 
     if (parsedConnect) {
+      setStage('login');
       if (parsedConnect.theme) setAppearance(parsedConnect.theme);
       setHostUrl(parsedConnect.url);
       if (parsedConnect.username) setUsername(parsedConnect.username);
@@ -192,6 +210,7 @@ export const LoginPage: React.FC = () => {
     if (!bridge) return;
     return bridge.navigation.onDeepLink((link) => {
       if (link.kind === 'connect') {
+        setStage('login');
         if (link.theme) setAppearance(link.theme);
         setHostUrl(link.url);
         if (link.username) setUsername(link.username);
@@ -316,9 +335,9 @@ export const LoginPage: React.FC = () => {
       className="min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 py-8 relative"
     >
       {/* Top utility bar */}
-      <div className="w-full max-w-[460px] flex items-center justify-between gap-2 mb-5">
+      <div className="w-full max-w-[480px] flex items-center justify-between gap-2 mb-5">
         <div className="flex items-center gap-2">
-          {authenticated && activeAccount && (
+          {authenticated && activeAccount ? (
             <button
               type="button"
               data-testid="login-back-workspace-btn"
@@ -331,8 +350,21 @@ export const LoginPage: React.FC = () => {
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>{bi('返回工作区', 'Back to Workspace', lang)}</span>
             </button>
-          )}
-          <span className="text-[15px] font-bold tracking-tight">RokBot</span>
+          ) : stage === 'login' ? (
+            <button
+              type="button"
+              data-testid="login-back-welcome-btn"
+              onClick={() => setStage('welcome')}
+              className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{bi('返回', 'Back', lang)}</span>
+            </button>
+          ) : null}
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)]/80 border border-[var(--rok-border-subtle)] text-[13px] font-bold tracking-tight">
+            <span className="w-2 h-2 rounded-full bg-[#38BDF8]" />
+            RokBot
+          </span>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -357,14 +389,129 @@ export const LoginPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Main elevated glass card */}
+      {/* GrokBot-Style Editorial Welcome Stage */}
       <div
-        className="w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5"
+        data-testid="welcome-stage"
+        className={
+          stage === 'welcome'
+            ? 'w-full max-w-[480px] flex flex-col items-center text-center py-4 rok-chip-in'
+            : 'hidden'
+        }
+      >
+        <div className="relative flex items-center justify-center mb-5">
+          <div
+            className="absolute w-44 h-44 rounded-full pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(56,189,248,0.20) 0%, rgba(56,189,248,0) 70%)',
+            }}
+          />
+          <RokBotLivingLogo state="idle" size={112} />
+        </div>
+
+        <h1 className="text-[30px] sm:text-[34px] font-bold tracking-tight">
+          {bi('欢迎使用 RokBot', 'Welcome to RokBot', lang)}
+        </h1>
+        <p className="text-[14.5px] text-[var(--rok-text-secondary)] mt-2.5 leading-relaxed max-w-[380px]">
+          {bi(
+            '你的私有 AI 助手团队 · 全端实时协同，数据尽在掌握',
+            'Your private AI team — synced across every device.',
+            lang,
+          )}
+        </p>
+
+        <div className="w-full space-y-2.5 mt-7 text-left">
+          {[
+            {
+              icon: Shield,
+              title: bi('私有 Host 掌控', 'Private Host Control', lang),
+              desc: bi(
+                '数据本地留存，支持 Tailcat 安全直连',
+                'Self-hosted data with encrypted Tailcat direct link',
+                lang,
+              ),
+            },
+            {
+              icon: MessageSquare,
+              title: bi('多 Bot 实时协同', 'Multi-Bot Collaboration', lang),
+              desc: bi(
+                '群组协作与全端会话毫秒级同步',
+                'Group workflows synced seamlessly across devices',
+                lang,
+              ),
+            },
+            {
+              icon: Monitor,
+              title: bi('云电脑与实时语音', 'Cloud Computer & Voice', lang),
+              desc: bi(
+                '远程桌面接管与自然低延迟语音通话',
+                'Remote desktop control and live voice calls',
+                lang,
+              ),
+            },
+          ].map((item) => {
+            const FeatureIcon = item.icon;
+            return (
+              <div
+                key={item.title}
+                className="flex items-center gap-3.5 px-4 py-3 rounded-[18px] rok-glass border border-[var(--rok-border-subtle)]"
+              >
+                <div className="w-9 h-9 rounded-full bg-[#38BDF8]/15 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
+                  <FeatureIcon className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-[var(--rok-text-primary)]">
+                    {item.title}
+                  </div>
+                  <div className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
+                    {item.desc}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="w-full mt-7 space-y-2.5">
+          <button
+            type="button"
+            data-testid="welcome-get-started-btn"
+            onClick={() => setStage('login')}
+            className="w-full h-12 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[15.5px] font-semibold flex items-center justify-center gap-2 hover:opacity-90 active:scale-[0.99] transition cursor-pointer shadow-sm"
+          >
+            <span>{bi('开始使用', 'Get Started', lang)}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+
+          {accounts.length > 0 && (
+            <button
+              type="button"
+              data-testid="welcome-saved-accounts-btn"
+              onClick={() => setStage('login')}
+              className="w-full h-10 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] transition cursor-pointer"
+            >
+              {bi(
+                `或快速进入已保存账号 (${accounts.length})`,
+                `Or switch to a saved account (${accounts.length})`,
+                lang,
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main elevated glass login card */}
+      <div
+        className={
+          stage === 'login'
+            ? 'w-full max-w-[460px] rok-glass border border-[var(--rok-border-subtle)] rounded-[24px] p-6 sm:p-7 space-y-5 rok-chip-in'
+            : 'hidden'
+        }
         style={{ boxShadow: '0 16px 48px var(--rok-shadow-ambient)' }}
       >
         {/* Hero */}
         <div className="flex flex-col items-center text-center">
-          <RokBotLivingLogo state={logoState} size={64} className="mb-3" />
+          <RokBotLivingLogo state={logoState} size={76} className="mb-3" />
           <p className="text-[12.5px] font-medium text-[var(--rok-text-muted)]">
             RokBot · {bi('多端工作区', 'Connected Workspace', lang)}
           </p>

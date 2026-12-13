@@ -20,7 +20,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -30,7 +32,6 @@ import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.design.tokens.RokBotLogoAnimation
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
 enum class RokBotLogoState {
@@ -39,6 +40,25 @@ enum class RokBotLogoState {
     THINKING,
     SUCCESS,
     ERROR
+}
+
+private fun buildRokBotChassisPath(scale: Float, offsetX: Float, offsetY: Float): Path {
+    fun x(v: Float) = offsetX + v * scale
+    fun y(v: Float) = offsetY + v * scale
+    return Path().apply {
+        moveTo(x(340f), y(148f))
+        cubicTo(x(408f), y(148f), x(476f), y(144f), x(540f), y(144f))
+        cubicTo(x(618f), y(144f), x(664f), y(60f), x(756f), y(56f))
+        cubicTo(x(836f), y(52f), x(892f), y(104f), x(884f), y(176f))
+        cubicTo(x(878f), y(214f), x(932f), y(272f), x(956f), y(368f))
+        cubicTo(x(964f), y(464f), x(960f), y(564f), x(948f), y(656f))
+        cubicTo(x(928f), y(816f), x(820f), y(924f), x(636f), y(944f))
+        cubicTo(x(532f), y(956f), x(424f), y(960f), x(324f), y(952f))
+        cubicTo(x(156f), y(938f), x(76f), y(836f), x(68f), y(668f))
+        cubicTo(x(62f), y(548f), x(64f), y(424f), x(72f), y(336f))
+        cubicTo(x(84f), y(200f), x(184f), y(148f), x(340f), y(148f))
+        close()
+    }
 }
 
 @Composable
@@ -89,11 +109,19 @@ fun RokBotLivingLogo(
         }
     }
 
-    val coreAccent = accentColor ?: when (state) {
+    val beaconAccent = accentColor ?: when (state) {
         RokBotLogoState.ERROR -> colors.danger
         RokBotLogoState.SUCCESS -> colors.success
-        RokBotLogoState.CONNECTING, RokBotLogoState.THINKING -> colors.blueAccent
-        RokBotLogoState.IDLE -> Color(0xFF06B6D4)
+        RokBotLogoState.THINKING -> Color(0xFF22D3EE)
+        RokBotLogoState.CONNECTING, RokBotLogoState.IDLE -> Color(0xFF38BDF8)
+    }
+
+    val haloAccent = accentColor ?: when (state) {
+        RokBotLogoState.ERROR -> colors.danger
+        RokBotLogoState.SUCCESS -> colors.success
+        RokBotLogoState.THINKING -> Color(0xFF06B6D4)
+        RokBotLogoState.CONNECTING -> Color(0xFF2563EB)
+        RokBotLogoState.IDLE -> Color(0xFF38BDF8)
     }
 
     Canvas(modifier = modifier.size(size)) {
@@ -103,43 +131,58 @@ fun RokBotLivingLogo(
 
         val shakeX = if (state == RokBotLogoState.ERROR && !reducedMotion) {
             val env = (1f - impulse.value).coerceIn(0f, 1f)
-            sin(impulse.value * PI.toFloat() * 6f) * s * 0.06f * env
+            sin(impulse.value * PI.toFloat() * 6f) * s * 0.055f * env
         } else 0f
 
         val breath = when (state) {
-            RokBotLogoState.IDLE -> 1f + sin(phase) * 0.025f
-            RokBotLogoState.CONNECTING -> 1f + sin(phase) * 0.04f
-            RokBotLogoState.THINKING -> 1f + sin(phase) * 0.055f
-            RokBotLogoState.SUCCESS -> 1f + sin(impulse.value * PI.toFloat()) * 0.09f
+            RokBotLogoState.IDLE -> 1f + sin(phase) * 0.022f
+            RokBotLogoState.CONNECTING -> 1f + sin(phase) * 0.036f
+            RokBotLogoState.THINKING -> 1f + sin(phase) * 0.045f
+            RokBotLogoState.SUCCESS -> 1f + sin(impulse.value * PI.toFloat()) * 0.08f
             RokBotLogoState.ERROR -> 1f
         }
 
-        // Outer halo / progress ring
+        // Soft breathing aurora glow behind badge
+        val auraRadius = s * 0.50f * breath
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    haloAccent.copy(alpha = if (colors.isDark) 0.34f else 0.24f),
+                    haloAccent.copy(alpha = 0f)
+                ),
+                center = Offset(cx + shakeX, cy),
+                radius = auraRadius
+            ),
+            radius = auraRadius,
+            center = Offset(cx + shakeX, cy)
+        )
+
+        // Orbital progress ring for CONNECTING / THINKING / SUCCESS
         if (state == RokBotLogoState.CONNECTING || state == RokBotLogoState.THINKING) {
-            val ringRadius = s * 0.46f
+            val ringRadius = s * 0.465f
             drawCircle(
-                color = coreAccent.copy(alpha = 0.22f),
+                color = haloAccent.copy(alpha = 0.20f),
                 radius = ringRadius,
                 center = Offset(cx, cy),
-                style = Stroke(width = s * 0.045f)
+                style = Stroke(width = s * 0.032f)
             )
             val sweepStart = (phase * 180f / PI.toFloat())
             drawArc(
-                color = coreAccent,
+                color = beaconAccent,
                 startAngle = sweepStart,
-                sweepAngle = 110f,
+                sweepAngle = 105f,
                 useCenter = false,
                 topLeft = Offset(cx - ringRadius, cy - ringRadius),
                 size = Size(ringRadius * 2f, ringRadius * 2f),
-                style = Stroke(width = s * 0.055f, cap = StrokeCap.Round)
+                style = Stroke(width = s * 0.042f, cap = StrokeCap.Round)
             )
         } else if (state == RokBotLogoState.SUCCESS) {
-            val ringR = s * (0.38f + impulse.value * 0.10f)
+            val ringR = s * (0.41f + impulse.value * 0.08f)
             drawCircle(
-                color = coreAccent.copy(alpha = (1f - impulse.value * 0.65f).coerceIn(0.15f, 0.7f)),
+                color = beaconAccent.copy(alpha = (1f - impulse.value * 0.72f).coerceIn(0.12f, 0.72f)),
                 radius = ringR,
                 center = Offset(cx, cy),
-                style = Stroke(width = s * 0.04f)
+                style = Stroke(width = s * 0.034f)
             )
         }
 
@@ -147,78 +190,120 @@ fun RokBotLivingLogo(
             translate(left = shakeX, top = 0f)
             scale(scaleX = breath, scaleY = breath, pivot = Offset(cx, cy))
         }) {
-            val tileSize = s * 0.72f
-            val left = cx - tileSize / 2f
-            val top = cy - tileSize / 2f
-            val corner = tileSize * 0.30f
+            val tileSize = s * 0.80f
+            val tileLeft = cx - tileSize / 2f
+            val tileTop = cy - tileSize / 2f
+            val tileRadius = tileSize * 0.29f
 
-            // Ambient gradient body
-            val bodyBrush = Brush.linearGradient(
-                colors = listOf(
-                    coreAccent.copy(alpha = 0.95f),
-                    if (colors.isDark) Color(0xFF1D4ED8) else Color(0xFF0284C7),
-                    Color(0xFF0F172A)
-                ),
-                start = Offset(left, top),
-                end = Offset(left + tileSize, top + tileSize)
+            // Ice-blue frosted squircle badge matching rokbot-logo.svg
+            val tileBrush = Brush.linearGradient(
+                colors = if (colors.isDark) {
+                    listOf(Color(0xFFE3F5FC), Color(0xFFB5E5F5))
+                } else {
+                    listOf(Color(0xFFF4FBFE), Color(0xFFC9EEF7))
+                },
+                start = Offset(tileLeft + tileSize * 0.28f, tileTop - tileSize * 0.10f),
+                end = Offset(tileLeft + tileSize * 0.72f, tileTop + tileSize * 1.10f)
             )
-
             drawRoundRect(
-                brush = bodyBrush,
-                topLeft = Offset(left, top),
+                brush = tileBrush,
+                topLeft = Offset(tileLeft, tileTop),
                 size = Size(tileSize, tileSize),
-                cornerRadius = CornerRadius(corner, corner)
+                cornerRadius = CornerRadius(tileRadius, tileRadius)
             )
-
-            // Crisp specular rim
             drawRoundRect(
-                color = Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.35f),
-                topLeft = Offset(left + s * 0.015f, top + s * 0.015f),
-                size = Size(tileSize - s * 0.03f, tileSize - s * 0.03f),
-                cornerRadius = CornerRadius(corner * 0.94f, corner * 0.94f),
-                style = Stroke(width = s * 0.02f)
+                color = Color.White.copy(alpha = if (colors.isDark) 0.55f else 0.90f),
+                topLeft = Offset(tileLeft + tileSize * 0.014f, tileTop + tileSize * 0.014f),
+                size = Size(tileSize - tileSize * 0.028f, tileSize - tileSize * 0.028f),
+                cornerRadius = CornerRadius(tileRadius * 0.94f, tileRadius * 0.94f),
+                style = Stroke(width = (tileSize * 0.012f).coerceAtLeast(1f))
+            )
+            drawRoundRect(
+                color = Color(0xFF0E4A5C).copy(alpha = 0.16f),
+                topLeft = Offset(tileLeft, tileTop),
+                size = Size(tileSize, tileSize),
+                cornerRadius = CornerRadius(tileRadius, tileRadius),
+                style = Stroke(width = (tileSize * 0.008f).coerceAtLeast(0.8f))
             )
 
-            // Twin tilted capsule eyes
-            val gazeX = if (state == RokBotLogoState.CONNECTING || state == RokBotLogoState.THINKING) {
-                sin(phase) * s * 0.028f
-            } else 0f
-            val gazeY = if (state == RokBotLogoState.THINKING) -s * 0.015f else 0f
-            val eyeW = tileSize * 0.13f
-            val leftEyeH = if (state == RokBotLogoState.ERROR) tileSize * 0.14f else tileSize * 0.31f
-            val rightEyeH = if (state == RokBotLogoState.ERROR) tileSize * 0.14f else tileSize * 0.25f
+            // Exact organic asymmetric obsidian chassis from rokbot-logo.svg (0.84 scale inside tile)
+            val chassisScale = (tileSize / 1024f) * 0.84f
+            val chassisOffX = cx - 512f * chassisScale
+            val chassisOffY = cy - 506f * chassisScale
+            val chassisPath = buildRokBotChassisPath(chassisScale, chassisOffX, chassisOffY)
 
-            rotate(degrees = -22f, pivot = Offset(cx - tileSize * 0.12f + gazeX, cy + gazeY)) {
+            val chassisBrush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF242936), Color(0xFF12141B)),
+                startY = chassisOffY + 56f * chassisScale,
+                endY = chassisOffY + 960f * chassisScale
+            )
+            drawPath(path = chassisPath, brush = chassisBrush)
+            drawPath(
+                path = chassisPath,
+                color = Color(0xFF303747),
+                style = Stroke(
+                    width = (20f * chassisScale).coerceAtLeast(1.2f),
+                    join = StrokeJoin.Round
+                )
+            )
+
+            // Natural blink & gaze animation
+            val blinkScaleY = if (!reducedMotion && state == RokBotLogoState.IDLE) {
+                val norm = (phase / (2f * PI.toFloat())) % 1f
+                if (norm > 0.90f && norm < 0.96f) {
+                    (1f - sin(((norm - 0.90f) / 0.06f) * PI.toFloat())).coerceIn(0.14f, 1f)
+                } else 1f
+            } else if (state == RokBotLogoState.ERROR) {
+                0.54f
+            } else {
+                1f
+            }
+
+            val gazeX = if (!reducedMotion && (state == RokBotLogoState.CONNECTING || state == RokBotLogoState.THINKING)) {
+                sin(phase) * 24f * chassisScale
+            } else 0f
+            val gazeY = if (!reducedMotion && state == RokBotLogoState.THINKING) {
+                -18f * chassisScale
+            } else 0f
+
+            val eyeColor = if (state == RokBotLogoState.ERROR) Color(0xFFFEE2E2) else Color(0xFFF5F5F4)
+            val eyeW = 144f * chassisScale
+            val leftEyeH = 336f * chassisScale * blinkScaleY
+            val rightEyeH = 268f * chassisScale * blinkScaleY
+
+            val leftPivot = Offset(chassisOffX + 376f * chassisScale + gazeX, chassisOffY + 564f * chassisScale + gazeY)
+            rotate(degrees = -26f, pivot = leftPivot) {
                 drawRoundRect(
-                    color = Color.White,
-                    topLeft = Offset(cx - tileSize * 0.12f + gazeX - eyeW / 2f, cy + gazeY - leftEyeH / 2f),
+                    color = eyeColor,
+                    topLeft = Offset(leftPivot.x - eyeW / 2f, leftPivot.y - leftEyeH / 2f),
                     size = Size(eyeW, leftEyeH),
                     cornerRadius = CornerRadius(eyeW / 2f, eyeW / 2f)
                 )
             }
-            rotate(degrees = -22f, pivot = Offset(cx + tileSize * 0.13f + gazeX, cy - tileSize * 0.03f + gazeY)) {
+
+            val rightPivot = Offset(chassisOffX + 648f * chassisScale + gazeX, chassisOffY + 504f * chassisScale + gazeY)
+            rotate(degrees = -26f, pivot = rightPivot) {
                 drawRoundRect(
-                    color = Color.White,
-                    topLeft = Offset(cx + tileSize * 0.13f + gazeX - eyeW / 2f, cy - tileSize * 0.03f + gazeY - rightEyeH / 2f),
+                    color = eyeColor,
+                    topLeft = Offset(rightPivot.x - eyeW / 2f, rightPivot.y - rightEyeH / 2f),
                     size = Size(eyeW, rightEyeH),
                     cornerRadius = CornerRadius(eyeW / 2f, eyeW / 2f)
                 )
             }
 
-            // Orbiting satellite particle for Fluid Orb signature
-            val orbitA = phase - 0.8f
-            val orbitR = s * 0.41f
-            val satX = cx + cos(orbitA) * orbitR
-            val satY = cy + sin(orbitA) * orbitR * 0.86f
+            // Signature #38BDF8 beacon dot at (768, 144) with subtle pulse
+            val beaconCenter = Offset(chassisOffX + 768f * chassisScale, chassisOffY + 144f * chassisScale)
+            val beaconPulse = if (reducedMotion) 1f else 1f + sin(phase * 1.5f) * 0.14f
+            val beaconRadius = 42f * chassisScale * beaconPulse
             drawCircle(
-                color = Color.White.copy(alpha = 0.88f),
-                radius = s * 0.048f,
-                center = Offset(satX, satY)
+                color = beaconAccent.copy(alpha = 0.32f),
+                radius = beaconRadius * 1.55f,
+                center = beaconCenter
             )
             drawCircle(
-                color = coreAccent,
-                radius = s * 0.032f,
-                center = Offset(satX, satY)
+                color = beaconAccent,
+                radius = beaconRadius,
+                center = beaconCenter
             )
         }
     }

@@ -7,9 +7,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,9 +32,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -123,6 +129,7 @@ private enum class HealthProbeState {
     IDLE, PROBING, REACHABLE, UNREACHABLE
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PairingScreen(
     repository: ChatRepository,
@@ -139,7 +146,14 @@ fun PairingScreen(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
+    val hostFocusRequester = remember { FocusRequester() }
+    val usernameFocusRequester = remember { FocusRequester() }
+    val passwordFocusRequester = remember { FocusRequester() }
+    val hostBringIntoView = remember { BringIntoViewRequester() }
+    val usernameBringIntoView = remember { BringIntoViewRequester() }
+    val passwordBringIntoView = remember { BringIntoViewRequester() }
 
     var showPairingForm by remember(state.isPaired, initialHost, initialUsername) {
         mutableStateOf(!state.isPaired || !initialHost.isNullOrBlank() || !initialUsername.isNullOrBlank())
@@ -310,6 +324,7 @@ fun PairingScreen(
                 .fillMaxSize()
                 .background(backdropBrush)
                 .padding(innerPadding)
+                .imePadding()
         ) {
             Column(
                 modifier = Modifier
@@ -323,11 +338,15 @@ fun PairingScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isModal && onBack != null) {
+                    if (onBack != null && (isModal || !state.isPaired)) {
                         CircleIconButton(
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = tr("返回", "Back"),
-                            onClick = onBack
+                            onClick = {
+                                keyboardController?.hide()
+                                haptics.lightClick()
+                                onBack()
+                            }
                         )
                     }
                     Spacer(Modifier.weight(1f))
@@ -412,7 +431,7 @@ fun PairingScreen(
                         ) {
                             RokBotLivingLogo(
                                 state = logoState,
-                                size = 64.dp
+                                size = 80.dp
                             )
                             Spacer(Modifier.height(14.dp))
                             Text(
@@ -472,26 +491,51 @@ fun PairingScreen(
 
                             Spacer(Modifier.height(18.dp))
 
-                            OutlinedTextField(
-                                value = hostInput,
-                                onValueChange = {
-                                    hostInput = it
-                                    if (TailcatManager.looksLikeTailcatInput(it)) {
-                                        useTailcat = true
+                            val hostTapSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bringIntoViewRequester(hostBringIntoView)
+                                    .clickable(interactionSource = hostTapSource, indication = null) {
+                                        hostFocusRequester.requestFocus()
+                                        keyboardController?.show()
                                     }
-                                    errorMessage = null
-                                    if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
-                                },
-                                label = { Text(tr("Host 地址", "Host address")) },
-                                placeholder = { Text("https://bot.example.com") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Uri,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(RokBotRadius.input),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            ) {
+                                OutlinedTextField(
+                                    value = hostInput,
+                                    onValueChange = {
+                                        hostInput = it
+                                        if (TailcatManager.looksLikeTailcatInput(it)) {
+                                            useTailcat = true
+                                        }
+                                        errorMessage = null
+                                        if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
+                                    },
+                                    label = { Text(tr("Host 地址", "Host address")) },
+                                    placeholder = { Text("https://bot.example.com") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = {
+                                            usernameFocusRequester.requestFocus()
+                                            keyboardController?.show()
+                                        }
+                                    ),
+                                    shape = RoundedCornerShape(RokBotRadius.input),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(hostFocusRequester)
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                keyboardController?.show()
+                                                scope.launch { hostBringIntoView.bringIntoView() }
+                                            }
+                                        }
+                                )
+                            }
 
                             Spacer(Modifier.height(10.dp))
 
@@ -585,57 +629,104 @@ fun PairingScreen(
 
                             Spacer(Modifier.height(16.dp))
 
-                            OutlinedTextField(
-                                value = username,
-                                onValueChange = {
-                                    username = it
-                                    errorMessage = null
-                                    if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
-                                },
-                                label = { Text(tr("账号", "Username")) },
-                                placeholder = { Text(tr("管理员或成员用户名", "Admin or member username")) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textMuted)
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(RokBotRadius.input),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = {
-                                    password = it
-                                    errorMessage = null
-                                    if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
-                                },
-                                label = { Text(tr("密码", "Password")) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.textMuted)
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
-                                        Icon(
-                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = tr("显示密码", "Toggle password visibility"),
-                                            tint = colors.textMuted
-                                        )
+                            val userTapSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bringIntoViewRequester(usernameBringIntoView)
+                                    .clickable(interactionSource = userTapSource, indication = null) {
+                                        usernameFocusRequester.requestFocus()
+                                        keyboardController?.show()
                                     }
-                                },
-                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Done
-                                ),
-                                keyboardActions = KeyboardActions(onDone = { submitLogin() }),
-                                shape = RoundedCornerShape(RokBotRadius.input),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            ) {
+                                OutlinedTextField(
+                                    value = username,
+                                    onValueChange = {
+                                        username = it
+                                        errorMessage = null
+                                        if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
+                                    },
+                                    label = { Text(tr("账号", "Username")) },
+                                    placeholder = { Text(tr("管理员或成员用户名", "Admin or member username")) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Ascii,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = {
+                                            passwordFocusRequester.requestFocus()
+                                            keyboardController?.show()
+                                        }
+                                    ),
+                                    shape = RoundedCornerShape(RokBotRadius.input),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(usernameFocusRequester)
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                keyboardController?.show()
+                                                scope.launch { usernameBringIntoView.bringIntoView() }
+                                            }
+                                        }
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            val passTapSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bringIntoViewRequester(passwordBringIntoView)
+                                    .clickable(interactionSource = passTapSource, indication = null) {
+                                        passwordFocusRequester.requestFocus()
+                                        keyboardController?.show()
+                                    }
+                            ) {
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = {
+                                        password = it
+                                        errorMessage = null
+                                        if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
+                                    },
+                                    label = { Text(tr("密码", "Password")) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.textMuted)
+                                    },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = tr("显示密码", "Toggle password visibility"),
+                                                tint = colors.textMuted
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = {
+                                        keyboardController?.hide()
+                                        submitLogin()
+                                    }),
+                                    shape = RoundedCornerShape(RokBotRadius.input),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(passwordFocusRequester)
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                keyboardController?.show()
+                                                scope.launch { passwordBringIntoView.bringIntoView() }
+                                            }
+                                        }
+                                )
+                            }
 
                             if (!errorMessage.isNullOrBlank()) {
                                 Spacer(Modifier.height(8.dp))

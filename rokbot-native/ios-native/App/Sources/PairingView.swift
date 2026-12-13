@@ -118,6 +118,7 @@ struct PairingView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
 
+    @State private var showWelcome: Bool = true
     @State private var showPairingForm: Bool = true
     @State private var keepPreviousAccount: Bool = false
     @State private var hostURL: String = "http://127.0.0.1:18990"
@@ -150,6 +151,7 @@ struct PairingView: View {
         self.session = session
         self.isModal = isModal
         self.onDismissModal = onDismissModal
+        _showWelcome = State(initialValue: !session.isPaired && !isModal && session.pendingConnectParams == nil)
         _showPairingForm = State(initialValue: !session.isPaired)
         if let existingUrl = session.hostProfile?.gatewayUrl, !existingUrl.isEmpty {
             _hostURL = State(initialValue: existingUrl)
@@ -178,72 +180,94 @@ struct PairingView: View {
             )
             .ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 16) {
-                    // Top bar: Optional Back/Close + Language + Theme
-                    HStack {
-                        if isModal {
-                            CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
-                                if let onDismissModal { onDismissModal() } else { dismiss() }
+            if showWelcome && !session.isPaired && !isModal {
+                WelcomeView(session: session) {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        showWelcome = false
+                    }
+                }
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .move(edge: .leading)),
+                    removal: .opacity.combined(with: .move(edge: .leading))
+                ))
+            } else {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Top bar: Optional Back/Close + Language + Theme
+                        HStack {
+                            if isModal {
+                                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
+                                    if let onDismissModal { onDismissModal() } else { dismiss() }
+                                }
+                            } else if session.isPaired && showPairingForm {
+                                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
+                                    keepPreviousAccount = false
+                                    showPairingForm = false
+                                }
+                            } else if !session.isPaired {
+                                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
+                                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                                        showWelcome = true
+                                    }
+                                }
                             }
-                        } else if session.isPaired && showPairingForm {
-                            CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
-                                keepPreviousAccount = false
-                                showPairingForm = false
+                            Spacer()
+                            Button {
+                                RokBotHaptics.tick()
+                                session.setLanguage(L10n.isChinese ? .en : .zh)
+                            } label: {
+                                Text(L10n.isChinese ? "中 / EN" : "EN / 中")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 36)
+                                    .background(p.bgCard)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                            }
+                            .buttonStyle(.plain)
+
+                            CircleIconButton(
+                                systemName: scheme == .dark ? "moon.fill" : "sun.max",
+                                accessibilityLabel: L10n.t("切换主题", "Toggle theme")
+                            ) {
+                                session.setAppearance(scheme == .dark ? .light : .dark)
                             }
                         }
-                        Spacer()
+
+                        if session.isPaired && !showPairingForm {
+                            connectedDiagnosticsCard(palette: p)
+                                .frame(maxWidth: 460)
+                        } else {
+                            pairingFormCard(palette: p)
+                                .frame(maxWidth: 460)
+                        }
+
+                        // Saved Accounts & Connections Multi-Account Switcher
+                        if !savedAccounts.isEmpty {
+                            savedAccountsSection(palette: p)
+                                .frame(maxWidth: 460)
+                        }
+
                         Button {
-                            RokBotHaptics.tick()
-                            session.setLanguage(L10n.isChinese ? .en : .zh)
+                            session.isAboutOnlyPresented = true
                         } label: {
-                            Text(L10n.isChinese ? "中 / EN" : "EN / 中")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                                .padding(.horizontal, 12)
-                                .frame(height: 36)
-                                .background(p.bgCard)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                            Text(L10n.t("关于 RokBot", "About RokBot"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.textSecondary)
                         }
                         .buttonStyle(.plain)
-
-                        CircleIconButton(
-                            systemName: scheme == .dark ? "moon.fill" : "sun.max",
-                            accessibilityLabel: L10n.t("切换主题", "Toggle theme")
-                        ) {
-                            session.setAppearance(scheme == .dark ? .light : .dark)
-                        }
+                        .padding(.top, 4)
                     }
-
-                    if session.isPaired && !showPairingForm {
-                        connectedDiagnosticsCard(palette: p)
-                            .frame(maxWidth: 460)
-                    } else {
-                        pairingFormCard(palette: p)
-                            .frame(maxWidth: 460)
-                    }
-
-                    // Saved Accounts & Connections Multi-Account Switcher
-                    if !savedAccounts.isEmpty {
-                        savedAccountsSection(palette: p)
-                            .frame(maxWidth: 460)
-                    }
-
-                    Button {
-                        session.isAboutOnlyPresented = true
-                    } label: {
-                        Text(L10n.t("关于 RokBot", "About RokBot"))
-                            .font(.system(size: 13))
-                            .foregroundStyle(p.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 16)
+                .scrollDismissesKeyboard(.interactively)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .move(edge: .trailing)),
+                    removal: .opacity.combined(with: .move(edge: .trailing))
+                ))
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
             applyPendingDeepLink()
@@ -945,6 +969,7 @@ struct PairingView: View {
     }
 
     private func applyConnectParams(_ params: RokBotConnectUriParams) {
+        showWelcome = false
         if let url = params.url, !url.isEmpty {
             hostURL = url
             showPairingForm = true

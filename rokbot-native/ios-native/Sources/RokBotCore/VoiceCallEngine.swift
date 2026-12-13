@@ -13,6 +13,22 @@ public enum VoiceCallState: String, Sendable, Equatable {
     case error
 }
 
+private final class AudioPipelineBox: @unchecked Sendable {
+    let engine: AVAudioEngine
+    let player: AVAudioPlayerNode?
+
+    init(engine: AVAudioEngine, player: AVAudioPlayerNode?) {
+        self.engine = engine
+        self.player = player
+    }
+
+    func stop() {
+        engine.inputNode.removeTap(onBus: 0)
+        player?.stop()
+        engine.stop()
+    }
+}
+
 @MainActor
 @Observable
 public final class VoiceCallEngine {
@@ -30,9 +46,10 @@ public final class VoiceCallEngine {
     private var webSocket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
+    private var simulatorLevelTask: Task<Void, Never>?
+    private var callGeneration: Int = 0
     private var audioEngine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
-    private let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     private let playbackFloatFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     public init(http: RokBotHTTPClient) {
@@ -41,6 +58,8 @@ public final class VoiceCallEngine {
 
     public func startCall(agentId: String) async {
         stopCall()
+        callGeneration += 1
+        let generation = callGeneration
         state = .connecting
         errorMessage = nil
         userTranscript = ""
@@ -49,13 +68,12 @@ public final class VoiceCallEngine {
 
         do {
             let sessionInfo = try await http.createVoiceSession(agentId: agentId)
+            guard generation == callGeneration else { return }
             guard let secret = sessionInfo["clientSecret"]?.text,
                   let wsString = sessionInfo["websocketUrl"]?.text,
                   let wsURL = resolveWebSocketURL(wsString) else {
                 throw RokBotError.invalidResponse("Invalid voice session response")
             }
-
-            try configureAudioSession(speaker: isSpeakerOn)
 
             var req = URLRequest(url: wsURL)
             req.setValue("xai-client-secret.\(secret)", forHTTPHeaderField: "Sec-WebSocket-Protocol")
@@ -63,7 +81,8 @@ public final class VoiceCallEngine {
             self.webSocket = ws
             ws.resume()
 
-            try startAudioPipeline()
+            await startAudioPipeline(generation: generation)
+            guard generation == callGeneration else { return }
             state = .listening
 
             timerTask = Task { [weak self] in
@@ -84,8 +103,11 @@ public final class VoiceCallEngine {
     }
 
     public func stopCall() {
+        callGeneration += 1
         timerTask?.cancel()
         timerTask = nil
+        simulatorLevelTask?.cancel()
+        simulatorLevelTask = nil
         receiveTask?.cancel()
         receiveTask = nil
 
@@ -97,11 +119,17 @@ public final class VoiceCallEngine {
         }
         webSocket = nil
 
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        playerNode?.stop()
-        audioEngine?.stop()
-        audioEngine = nil
-        playerNode = nil
+        if let engine = audioEngine {
+            let box = AudioPipelineBox(engine: engine, player: playerNode)
+            audioEngine = nil
+            playerNode = nil
+            Task.detached(priority: .utility) {
+                box.stop()
+            }
+        } else {
+            playerNode?.stop()
+            playerNode = nil
+        }
         inputLevel = 0
         outputLevel = 0
         if state != .idle {
@@ -111,11 +139,19 @@ public final class VoiceCallEngine {
 
     public func toggleMute() {
         isMuted.toggle()
+        if isMuted {
+            inputLevel = 0
+        }
     }
 
     public func toggleSpeaker() {
         isSpeakerOn.toggle()
-        try? configureAudioSession(speaker: isSpeakerOn)
+#if !targetEnvironment(simulator)
+        let speaker = isSpeakerOn
+        Task.detached(priority: .userInitiated) {
+            try? Self.configureAudioSessionOffMain(speaker: speaker)
+        }
+#endif
     }
 
     public func interruptAssistant() {
@@ -134,8 +170,8 @@ public final class VoiceCallEngine {
         return nil
     }
 
-    private func configureAudioSession(speaker: Bool) throws {
-#if os(iOS)
+    private nonisolated static func configureAudioSessionOffMain(speaker: Bool) throws {
+#if os(iOS) && !targetEnvironment(simulator)
         let session = AVAudioSession.sharedInstance()
         var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
         if speaker { options.insert(.defaultToSpeaker) }
@@ -145,7 +181,66 @@ public final class VoiceCallEngine {
 #endif
     }
 
-    private func startAudioPipeline() throws {
+    private func startAudioPipeline(generation: Int) async {
+#if targetEnvironment(simulator)
+        // iOS Simulator CoreAudio HAL hangs/SIGABRTs on AURemoteIO/AVAudioEngine initialization.
+        // Keep the realtime WebSocket active and gently animate mic input levels when unmuted.
+        simulatorLevelTask?.cancel()
+        simulatorLevelTask = Task { [weak self] in
+            var phase: Double = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled, let self, self.callGeneration == generation else { break }
+                if self.isMuted || self.state == .botSpeaking || self.state == .ended || self.state == .idle {
+                    self.inputLevel = 0
+                } else {
+                    phase += 0.45
+                    let pulse = 0.14 + 0.16 * abs(sin(phase)) + 0.06 * abs(sin(phase * 2.3))
+                    self.inputLevel = Float(pulse)
+                }
+            }
+        }
+#else
+        let speaker = isSpeakerOn
+        let onInputBuffer: @Sendable (Float, Data?) -> Void = { [weak self] rms, pcmData in
+            guard let engine = self else { return }
+            Task { @MainActor in
+                guard engine.callGeneration == generation else { return }
+                engine.inputLevel = engine.isMuted ? 0 : rms
+                if !engine.isMuted, let pcmData, !pcmData.isEmpty {
+                    let b64 = pcmData.base64EncodedString()
+                    engine.sendEvent(["type": "input_audio_buffer.append", "audio": b64])
+                }
+            }
+        }
+        let pipeline = await Task.detached(priority: .userInitiated) { () -> AudioPipelineBox? in
+            do {
+                try Self.configureAudioSessionOffMain(speaker: speaker)
+                return try Self.buildAndStartAudioPipeline(onInputBuffer: onInputBuffer)
+            } catch {
+                // Hardware audio init failed; fall back gracefully without blocking or crashing.
+                return nil
+            }
+        }.value
+
+        guard let pipeline else { return }
+        guard generation == callGeneration else {
+            Task.detached(priority: .utility) {
+                pipeline.stop()
+            }
+            return
+        }
+        self.audioEngine = pipeline.engine
+        self.playerNode = pipeline.player
+#endif
+    }
+
+    private nonisolated static func buildAndStartAudioPipeline(
+        onInputBuffer: @escaping @Sendable (Float, Data?) -> Void
+    ) throws -> AudioPipelineBox {
+        let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+        let playbackFloatFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         engine.attach(player)
@@ -153,27 +248,19 @@ public final class VoiceCallEngine {
 
         let inputNode = engine.inputNode
         let hwFormat = inputNode.outputFormat(forBus: 0)
-        let converter = AVAudioConverter(from: hwFormat, to: pcmFormat)
-
-        inputNode.installTap(onBus: 0, bufferSize: 2400, format: hwFormat) { [weak self] buffer, _ in
-            guard let self else { return }
-            let rms = Self.rmsLevel(buffer: buffer)
-            let pcmData = Self.convertToPCM16(buffer: buffer, converter: converter, targetFormat: self.pcmFormat)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.inputLevel = self.isMuted ? 0 : rms
-                if !self.isMuted, let pcmData, !pcmData.isEmpty {
-                    let b64 = pcmData.base64EncodedString()
-                    self.sendEvent(["type": "input_audio_buffer.append", "audio": b64])
-                }
+        if hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 {
+            let converter = AVAudioConverter(from: hwFormat, to: pcmFormat)
+            inputNode.installTap(onBus: 0, bufferSize: 2400, format: hwFormat) { buffer, _ in
+                let rms = Self.rmsLevel(buffer: buffer)
+                let pcmData = Self.convertToPCM16(buffer: buffer, converter: converter, targetFormat: pcmFormat)
+                onInputBuffer(rms, pcmData)
             }
         }
 
         engine.prepare()
         try engine.start()
         player.play()
-        self.audioEngine = engine
-        self.playerNode = player
+        return AudioPipelineBox(engine: engine, player: player)
     }
 
     private func receiveLoop() async {
@@ -234,14 +321,24 @@ public final class VoiceCallEngine {
     }
 
     private func enqueuePCM16Playback(_ pcm16Data: Data) {
-        guard let player = playerNode else { return }
         let sampleCount = pcm16Data.count / MemoryLayout<Int16>.size
-        guard sampleCount > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: playbackFloatFormat, frameCapacity: AVAudioFrameCount(sampleCount)) else {
+        guard sampleCount > 0 else { return }
+
+        guard let player = playerNode,
+              let buffer = AVAudioPCMBuffer(pcmFormat: playbackFloatFormat, frameCapacity: AVAudioFrameCount(sampleCount)),
+              let floatData = buffer.floatChannelData?[0] else {
+            var sumSquares: Float = 0
+            pcm16Data.withUnsafeBytes { raw in
+                let samples = raw.bindMemory(to: Int16.self)
+                for i in 0..<sampleCount {
+                    let sample = Float(Int16(littleEndian: samples[i])) / 32768.0
+                    sumSquares += sample * sample
+                }
+            }
+            outputLevel = min(1.0, sqrt(sumSquares / Float(sampleCount)) * 3.5)
             return
         }
         buffer.frameLength = AVAudioFrameCount(sampleCount)
-        guard let floatData = buffer.floatChannelData?[0] else { return }
 
         var sumSquares: Float = 0
         pcm16Data.withUnsafeBytes { raw in

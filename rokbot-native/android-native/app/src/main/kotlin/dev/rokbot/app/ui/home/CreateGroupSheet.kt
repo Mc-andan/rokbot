@@ -332,11 +332,7 @@ private fun MemberLeaf(agent: AgentSummary, globalStyle: BotAvatarStyle, size: D
 }
 
 internal fun previewAgentColor(agent: AgentSummary): Color {
-    val raw = agent.avatarColor.trim()
-    if (raw.startsWith("#")) {
-        runCatching { return Color(android.graphics.Color.parseColor(raw)) }
-    }
-    return AvatarHelpers.colorFor(agent.id)
+    return AvatarHelpers.parseColor(agent.avatarColor) ?: AvatarHelpers.colorFor(agent.id)
 }
 
 internal fun previewShapeKey(agent: AgentSummary): String {

@@ -72,11 +72,8 @@ fun AvatarStyleScreen(
     }
     var selectedColor by remember(targetAgent?.avatarColor, targetAgent?.id) {
         mutableStateOf(
-            runCatching {
-                targetAgent?.avatarColor?.takeIf { it.startsWith("#") }?.let {
-                    Color(android.graphics.Color.parseColor(it))
-                }
-            }.getOrNull() ?: AvatarHelpers.colorFor(agentId ?: "rokbot")
+            AvatarHelpers.parseColor(targetAgent?.avatarColor)
+                ?: AvatarHelpers.colorFor(agentId ?: "rokbot")
         )
     }
 

@@ -55,11 +55,7 @@ internal fun normalizeProfileShape(raw: String?): String = when (raw?.trim()?.lo
     else -> "blob"
 }
 
-internal fun hexToColorOrNull(hex: String?): Color? {
-    val clean = hex?.trim().orEmpty()
-    if (!clean.startsWith("#")) return null
-    return runCatching { Color(android.graphics.Color.parseColor(clean)) }.getOrNull()
-}
+internal fun hexToColorOrNull(hex: String?): Color? = AvatarHelpers.parseColor(hex)
 
 internal fun colorToProfileHex(color: Color): String = "#%06X".format(color.toArgb() and 0xFFFFFF)
 

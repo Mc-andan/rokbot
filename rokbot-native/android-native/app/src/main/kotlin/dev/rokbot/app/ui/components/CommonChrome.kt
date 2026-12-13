@@ -215,11 +215,7 @@ private fun BotAvatarLeaf(
     }
 }
 
-private fun parseAgentColor(raw: String?): Color? {
-    val cleaned = raw?.trim().orEmpty()
-    if (!cleaned.startsWith("#")) return null
-    return runCatching { Color(android.graphics.Color.parseColor(cleaned)) }.getOrNull()
-}
+private fun parseAgentColor(raw: String?): Color? = AvatarHelpers.parseColor(raw)
 
 private fun resolveShapeKey(id: String, rawShape: String?): String {
     val clean = rawShape?.trim()?.lowercase().orEmpty().let { if (it == "tile") "square" else it }

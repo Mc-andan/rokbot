@@ -25,6 +25,45 @@ fun trCtx(context: Context, zh: String, en: String): String {
 }
 
 object AvatarHelpers {
+    private val namedColors: Map<String, Color> = mapOf(
+        "blue" to Color(0xFF1084FE),
+        "violet" to Color(0xFF9159FE),
+        "purple" to Color(0xFF9159FE),
+        "orange" to Color(0xFFFF6700),
+        "magenta" to Color(0xFFFF309B),
+        "pink" to Color(0xFFFF309B),
+        "cyan" to Color(0xFF00BCA6),
+        "teal" to Color(0xFF00BCA6),
+        "green" to Color(0xFF00C972),
+        "emerald" to Color(0xFF00C972),
+        "red" to Color(0xFFFF263C),
+        "yellow" to Color(0xFFFF9800),
+        "black" to Color(0xFF141414),
+        "gray" to Color(0xFF777777),
+        "grey" to Color(0xFF777777),
+        "brown" to Color(0xFF936439)
+    )
+
+    fun parseColor(raw: String?): Color? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        namedColors[cleaned.lowercase(Locale.US)]?.let { return it }
+        if (!cleaned.startsWith("#")) return null
+        val hex = cleaned.substring(1)
+        return when (hex.length) {
+            6 -> hex.toLongOrNull(16)?.let { Color(0xFF000000L or it) }
+            8 -> hex.toLongOrNull(16)?.let { Color(it) }
+            3 -> {
+                val r = hex[0].digitToIntOrNull(16) ?: return null
+                val g = hex[1].digitToIntOrNull(16) ?: return null
+                val b = hex[2].digitToIntOrNull(16) ?: return null
+                val rgb = ((r * 17) shl 16) or ((g * 17) shl 8) or (b * 17)
+                Color(0xFF000000L or rgb.toLong())
+            }
+            else -> null
+        }
+    }
+
     fun colorFor(agentId: String): Color {
         val colors = RokBotAvatarPalette.colors
         if (agentId.isEmpty()) return colors.first()

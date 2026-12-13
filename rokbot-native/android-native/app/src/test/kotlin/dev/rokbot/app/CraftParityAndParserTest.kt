@@ -1,11 +1,13 @@
 package dev.rokbot.app
 
+import androidx.compose.ui.graphics.Color
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.chat.MarkdownBlock
 import dev.rokbot.app.ui.chat.RokBotMarkdownParser
 import dev.rokbot.app.ui.chat.TableAlign
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
+import dev.rokbot.app.ui.theme.AvatarHelpers
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.nativeapp.RokBotAvatarShapes
 import dev.rokbot.nativeapp.RokBotAvatarStyle
@@ -127,5 +129,44 @@ class CraftParityAndParserTest {
         for (shape in listOf("blob", "cloud", "hex", "heart", "star", "tile", "square")) {
             assertTrue("Expected canonical shape $shape", RokBotAvatarShapes.hasShape(shape))
         }
+    }
+
+    @Test
+    fun `named avatar colors resolve identically to their canonical hex codes`() {
+        val expected = listOf(
+            "blue" to "#1084FE",
+            "violet" to "#9159FE",
+            "purple" to "#9159FE",
+            "orange" to "#FF6700",
+            "magenta" to "#FF309B",
+            "pink" to "#FF309B",
+            "cyan" to "#00BCA6",
+            "teal" to "#00BCA6",
+            "green" to "#00C972",
+            "emerald" to "#00C972",
+            "red" to "#FF263C",
+            "yellow" to "#FF9800",
+            "black" to "#141414",
+            "gray" to "#777777",
+            "grey" to "#777777",
+            "brown" to "#936439"
+        )
+        for ((name, hex) in expected) {
+            val fromName = AvatarHelpers.parseColor(name)
+            val fromUpper = AvatarHelpers.parseColor("  ${name.uppercase()}  ")
+            val fromHex = AvatarHelpers.parseColor(hex)
+            assertNotNull("Expected named color $name to resolve", fromName)
+            assertNotNull("Expected hex color $hex to resolve", fromHex)
+            assertEquals("Expected $name to match $hex", fromHex, fromName)
+            assertEquals("Expected case-insensitive $name to match $hex", fromHex, fromUpper)
+        }
+        assertEquals(Color(0xFF1084FE), AvatarHelpers.parseColor("blue"))
+        assertEquals(Color(0xFF00BCA6), AvatarHelpers.parseColor("teal"))
+        assertEquals(Color(0xFF9159FE), AvatarHelpers.parseColor("purple"))
+        assertEquals(Color(0xFFFF309B), AvatarHelpers.parseColor("pink"))
+        assertEquals(Color(0xFFFF6700), AvatarHelpers.parseColor("orange"))
+        assertEquals(Color(0xFF00C972), AvatarHelpers.parseColor("green"))
+        assertNull(AvatarHelpers.parseColor(""))
+        assertNull(AvatarHelpers.parseColor("not-a-color"))
     }
 }

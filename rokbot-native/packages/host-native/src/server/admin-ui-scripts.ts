@@ -705,7 +705,7 @@ export const ADMIN_SCRIPTS = `
       var styleId = a.avatarStyle || 'orb';
       return (
         '<div class="bot-chip" title="' + esc(a.name) + ' (' + esc(styleId) + ')">' +
-        RokBotSvg.botAvatar(styleId, a.avatarColor, 54) +
+        RokBotSvg.botAvatar(styleId, a.avatarColor, 54, a.avatarShape) +
         '<span class="bot-chip-name">' + esc(a.name || a.id) + '</span>' +
         '</div>'
       );

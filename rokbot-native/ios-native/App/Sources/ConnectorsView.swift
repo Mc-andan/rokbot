@@ -4,6 +4,7 @@ import SwiftUI
 struct ConnectorsView: View {
     @Bindable var session: AppSessionViewModel
     var embeddedInNavigation: Bool = false
+    var initialAgentId: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -13,11 +14,72 @@ struct ConnectorsView: View {
     @State private var showImportAppSheet = false
     @State private var configuringConnector: InstalledConnector?
     @State private var installingItem: ConnectorCatalogItem?
+    @State private var offlineLoadError: String? = nil
+    @State private var botPermissions: BotToolPermissions? = nil
+    @State private var customPermissionConnectorIds: Set<String> = []
 
-    init(session: AppSessionViewModel, embeddedInNavigation: Bool = false) {
+    init(session: AppSessionViewModel, embeddedInNavigation: Bool = false, initialAgentId: String? = nil) {
         self.session = session
         self.embeddedInNavigation = embeddedInNavigation
+        self.initialAgentId = initialAgentId
         _vm = State(initialValue: ConnectorsViewModel(session: session))
+    }
+
+    private var sortedInstalled: [InstalledConnector] {
+        guard initialAgentId != nil || !customPermissionConnectorIds.isEmpty else {
+            return vm.installed
+        }
+        return vm.installed.sorted { lhs, rhs in
+            let lCustom = hasCustomPermission(for: lhs)
+            let rCustom = hasCustomPermission(for: rhs)
+            if lCustom != rCustom { return lCustom && !rCustom }
+            if lhs.enabled != rhs.enabled { return lhs.enabled && !rhs.enabled }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private func hasCustomPermission(for conn: InstalledConnector) -> Bool {
+        let lowerId = conn.id.lowercased()
+        if customPermissionConnectorIds.contains(lowerId) { return true }
+        if !conn.disabledTools.isEmpty { return true }
+        if conn.tools.contains(where: { !$0.enabled }) { return true }
+        return false
+    }
+
+    private func customPermissionBadgeLabel(for conn: InstalledConnector) -> String? {
+        if let perms = botPermissions, let level = perms.connectors[conn.id], level != perms.defaultLevel {
+            return "\(L10n.t("自定义", "Custom")) · \(level.label)"
+        }
+        if !conn.disabledTools.isEmpty {
+            return L10n.t("自定义 (\(conn.disabledTools.count) 禁用)", "Custom (\(conn.disabledTools.count) off)")
+        }
+        if hasCustomPermission(for: conn) {
+            return L10n.t("自定义权限", "Custom")
+        }
+        return nil
+    }
+
+    private func reloadAll() async {
+        offlineLoadError = nil
+        do {
+            _ = try await session.http.getConnectors()
+        } catch {
+            offlineLoadError = error.localizedDescription
+        }
+        await vm.loadAll()
+
+        var customIds: Set<String> = []
+        if let aid = initialAgentId, !aid.isEmpty,
+           let perms = try? await session.http.getBotToolPermissions(agentId: aid) {
+            botPermissions = perms
+            for (cid, level) in perms.connectors where level != perms.defaultLevel {
+                customIds.insert(cid.lowercased())
+            }
+        }
+        for conn in vm.installed where !conn.disabledTools.isEmpty || conn.tools.contains(where: { !$0.enabled }) {
+            customIds.insert(conn.id.lowercased())
+        }
+        customPermissionConnectorIds = customIds
     }
 
     var body: some View {
@@ -83,6 +145,45 @@ struct ConnectorsView: View {
                     .background(p.bgSurface2)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+                    if let offlineErr = offlineLoadError {
+                        HStack(spacing: 10) {
+                            Image(systemName: "icloud.slash")
+                                .font(.system(size: 18))
+                                .foregroundStyle(p.danger)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.t("无法连接 Host", "Host unreachable"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                Text(offlineErr)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textSecondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button {
+                                RokBotHaptics.lightClick()
+                                Task { await reloadAll() }
+                            } label: {
+                                Text(L10n.t("重试", "Retry"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.accentText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(p.accent)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isLoading)
+                        }
+                        .padding(14)
+                        .background(p.danger.opacity(scheme == .dark ? 0.16 : 0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
+                                .stroke(p.danger.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+
                     if let err = vm.errorMessage {
                         Text(err)
                             .font(.system(size: 13))
@@ -97,10 +198,10 @@ struct ConnectorsView: View {
                     cuaFeaturedCard(palette: p)
 
                     // 2. Installed Connectors
-                    if !vm.installed.isEmpty {
-                        sectionHeader(L10n.t("已安装连接器", "Installed Connectors"), count: vm.installed.count, palette: p)
+                    if !sortedInstalled.isEmpty {
+                        sectionHeader(L10n.t("已安装连接器", "Installed Connectors"), count: sortedInstalled.count, palette: p)
                         RokBotCardGroup {
-                            ForEach(Array(vm.installed.enumerated()), id: \.element.id) { idx, conn in
+                            ForEach(Array(sortedInstalled.enumerated()), id: \.element.id) { idx, conn in
                                 if idx > 0 { RokBotDivider() }
                                 installedRow(conn, palette: p)
                             }
@@ -151,7 +252,7 @@ struct ConnectorsView: View {
                 .padding(.bottom, 32)
             }
             .refreshable {
-                await vm.loadAll()
+                await reloadAll()
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
@@ -173,7 +274,7 @@ struct ConnectorsView: View {
                 }
             }
         }
-        .task { await vm.loadAll() }
+        .task { await reloadAll() }
         .sheet(isPresented: $showCustomMCPSheet) {
             CustomMCPSheet(vm: vm)
         }
@@ -325,6 +426,15 @@ struct ConnectorsView: View {
             }
 
             HStack(spacing: 8) {
+                if let customBadge = customPermissionBadgeLabel(for: conn) {
+                    Text(customBadge)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.warning)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.warning.opacity(0.14))
+                        .clipShape(Capsule())
+                }
                 if !conn.accounts.isEmpty {
                     Text("\(conn.accounts.count) " + L10n.t("个账号", "acct"))
                         .font(.system(size: 11, weight: .medium))
@@ -495,7 +605,7 @@ struct ConnectorsView: View {
 
     private func categoryChip(title: String, icon: String, selected: Bool, palette p: RokBotPalette, action: @escaping () -> Void) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            RokBotHaptics.tick()
             action()
         } label: {
             HStack(spacing: 5) {
@@ -826,7 +936,7 @@ private struct ImportRokBotAppSheet: View {
                             return
                         }
                         Task {
-                            _ = try? await vm.installFromCatalog(ConnectorCatalogItem(
+                            await vm.installFromCatalog(ConnectorCatalogItem(
                                 id: json["id"]?.text ?? "imported-\(UUID().uuidString.prefix(6))",
                                 name: json["name"]?.text ?? "Imported App",
                                 description: json["description"]?.text ?? "",
@@ -846,6 +956,7 @@ private struct ImportRokBotAppSheet: View {
 struct BotToolPermissionsSheet: View {
     @Bindable var vm: BotDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var perms: BotToolPermissions
 
     init(vm: BotDetailViewModel) {
@@ -857,7 +968,14 @@ struct BotToolPermissionsSheet: View {
         "cua_screenshot", "cua_ui_tree", "cua_click", "cua_type_text", "cua_hotkey", "cua_scroll", "cua_launch_app"
     ]
 
+    private var customOverrideCount: Int {
+        let toolOverrides = perms.tools.values.filter { $0 != perms.defaultLevel }.count
+        let connOverrides = perms.connectors.values.filter { $0 != perms.defaultLevel }.count
+        return toolOverrides + connOverrides
+    }
+
     var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
             Form {
                 Section(L10n.t("默认工具策略", "Default Tool Policy")) {
@@ -867,16 +985,54 @@ struct BotToolPermissionsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    if customOverrideCount > 0 {
+                        HStack {
+                            Text(L10n.t("已配置 \(customOverrideCount) 项自定义权限", "\(customOverrideCount) custom override(s)"))
+                                .font(.caption)
+                                .foregroundStyle(p.warning)
+                            Spacer()
+                            Button(L10n.t("重置", "Reset")) {
+                                RokBotHaptics.tick()
+                                perms.tools = [:]
+                                perms.connectors = [:]
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
                 }
 
                 Section(L10n.t("CUA 桌面控制权限", "Desktop CUA Tools")) {
                     ForEach(cuaTools, id: \.self) { tool in
-                        Picker(tool, selection: Binding(
-                            get: { perms.tools[tool] ?? perms.defaultLevel },
-                            set: { perms.tools[tool] = $0 }
+                        let effective = perms.tools[tool] ?? perms.defaultLevel
+                        let isCustom = perms.tools[tool] != nil && perms.tools[tool] != perms.defaultLevel
+                        Picker(selection: Binding(
+                            get: { effective },
+                            set: { next in
+                                RokBotHaptics.tick()
+                                if next == perms.defaultLevel {
+                                    perms.tools.removeValue(forKey: tool)
+                                } else {
+                                    perms.tools[tool] = next
+                                }
+                            }
                         )) {
                             ForEach(ToolPermissionLevel.allCases) { lvl in
                                 Text(lvl.label).tag(lvl)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(tool)
+                                    .font(.system(size: 14, design: .monospaced))
+                                if isCustom {
+                                    Text(L10n.t("自定义", "Custom"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(p.warning)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(p.warning.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
                             }
                         }
                     }
@@ -885,12 +1041,34 @@ struct BotToolPermissionsSheet: View {
                 if !vm.installedConnectors.isEmpty {
                     Section(L10n.t("连接器权限", "Connector Permissions")) {
                         ForEach(vm.installedConnectors) { conn in
-                            Picker(conn.name, selection: Binding(
-                                get: { perms.connectors[conn.id] ?? perms.defaultLevel },
-                                set: { perms.connectors[conn.id] = $0 }
+                            let effective = perms.connectors[conn.id] ?? perms.defaultLevel
+                            let isCustom = perms.connectors[conn.id] != nil && perms.connectors[conn.id] != perms.defaultLevel
+                            Picker(selection: Binding(
+                                get: { effective },
+                                set: { next in
+                                    RokBotHaptics.tick()
+                                    if next == perms.defaultLevel {
+                                        perms.connectors.removeValue(forKey: conn.id)
+                                    } else {
+                                        perms.connectors[conn.id] = next
+                                    }
+                                }
                             )) {
                                 ForEach(ToolPermissionLevel.allCases) { lvl in
                                     Text(lvl.label).tag(lvl)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(conn.name)
+                                    if isCustom {
+                                        Text(L10n.t("自定义", "Custom"))
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(p.warning)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.warning.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
                                 }
                             }
                         }
@@ -905,6 +1083,7 @@ struct BotToolPermissionsSheet: View {
                     Button(L10n.t("保存", "Save")) {
                         Task {
                             await vm.updateToolPermissions(perms)
+                            RokBotHaptics.confirm()
                             dismiss()
                         }
                     }

@@ -30,6 +30,7 @@ import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.LocalAvatarStyle
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.SectionLabel
+import dev.rokbot.app.ui.components.normalizeShapeKey
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.AvatarHelpers
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -343,8 +344,7 @@ internal fun previewAgentColor(agent: AgentSummary): Color {
 
 internal fun previewShapeKey(agent: AgentSummary): String {
     val clean = agent.avatarShape.trim().lowercase()
-    if (clean == "tile") return "square" // preview renderer key
-    if (clean in setOf("blob", "cloud", "hex", "hexagon", "heart", "star", "square")) return clean
+    if (clean.isNotEmpty()) return normalizeShapeKey(clean)
     val shapes = listOf("blob", "cloud", "hex", "heart")
     return shapes[kotlin.math.abs(agent.id.hashCode()) % shapes.size]
 }

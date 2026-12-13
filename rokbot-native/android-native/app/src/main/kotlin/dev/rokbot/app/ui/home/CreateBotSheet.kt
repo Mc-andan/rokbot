@@ -38,6 +38,8 @@ import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.SectionLabel
 import dev.rokbot.app.ui.components.buildCanonicalShapePath
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.theme.AvatarColorSwatch
+import dev.rokbot.app.ui.theme.AvatarHelpers
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -51,26 +53,29 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Organic silhouettes offered when creating a Bot (key sent to Host, zh label, en label). */
+/** Organic silhouettes offered when creating a Bot (canonical cross-platform shape key, zh label, en label). */
 internal val CreateBotShapes: List<Triple<String, String, String>> = listOf(
     Triple("blob", "流体", "Blob"),
     Triple("cloud", "云朵", "Cloud"),
-    Triple("hex", "六边形", "Hex"),
+    Triple("tile", "圆角", "Tile"),
+    Triple("sparkle", "星芒", "Sparkle"),
+    Triple("clover", "四叶", "Clover"),
     Triple("heart", "心形", "Heart"),
+    Triple("flower", "花瓣", "Flower"),
+    Triple("teardrop", "水滴", "Drop"),
+    Triple("tablet", "胶囊", "Tablet"),
+    Triple("wedge", "三角", "Wedge"),
+    Triple("house", "小屋", "House"),
     Triple("star", "星形", "Star"),
-    // Canonical cross-platform id is "tile" (the Android renderers also accept legacy "square").
-    Triple("tile", "圆角", "Tile")
+    Triple("hex", "六边形", "Hex"),
+    Triple("pebble", "鹅卵石", "Pebble")
 )
 
-internal val CreateBotColors: List<Pair<String, Color>> = listOf(
-    "#3B82F6" to Color(0xFF3B82F6),
-    "#8B5CF6" to Color(0xFF8B5CF6),
-    "#EC4899" to Color(0xFFEC4899),
-    "#F59E0B" to Color(0xFFF59E0B),
-    "#10B981" to Color(0xFF10B981),
-    "#06B6D4" to Color(0xFF06B6D4),
-    "#EF4444" to Color(0xFFEF4444)
-)
+/** Unified canonical named colors (matches AvatarHelpers.allPalette — zero Tailwind hex mismatch). */
+internal val CreateBotSwatches: List<AvatarColorSwatch> = AvatarHelpers.allPalette
+
+internal val CreateBotColors: List<Pair<String, Color>> =
+    CreateBotSwatches.map { it.id to it.color }
 
 private data class PersonaTemplate(
     val labelZh: String,
@@ -169,6 +174,9 @@ fun CreateBotSheet(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
             )
 
+            val activeSwatch = CreateBotSwatches.getOrElse(colorIndex) { CreateBotSwatches.first() }
+            val activeColor = if (colors.isDark) activeSwatch.darkColor else activeSwatch.color
+
             // Live animated preview
             Box(
                 modifier = Modifier
@@ -180,14 +188,14 @@ fun CreateBotSheet(
                     modifier = Modifier
                         .size(104.dp)
                         .clip(CircleShape)
-                        .background(CreateBotColors[colorIndex].second.copy(alpha = 0.10f)),
+                        .background(activeColor.copy(alpha = 0.10f)),
                     contentAlignment = Alignment.Center
                 ) {
                     RokBotLivingAvatar(
                         id = "new-bot-preview",
                         style = style,
                         shapeKey = shape,
-                        baseColor = CreateBotColors[colorIndex].second,
+                        baseColor = activeColor,
                         size = 84.dp,
                         isActive = creating
                     )
@@ -242,20 +250,21 @@ fun CreateBotSheet(
                 }
             }
 
-            // Shapes
+            // Shapes (all 14 organic canonical silhouettes in a horizontal strip)
             SectionLabel(tr("轮廓", "Shape"), modifier = Modifier.padding(top = 8.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CreateBotShapes.forEach { (key, zh, en) ->
                     ShapeChip(
                         shapeKey = key,
                         label = if (isZh) zh else en,
                         selected = shape == key,
-                        tint = CreateBotColors[colorIndex].second,
+                        tint = activeColor,
                         onClick = {
                             haptics.tick()
                             shape = key
@@ -264,35 +273,45 @@ fun CreateBotSheet(
                 }
             }
 
-            // Colors
+            // Colors (2x6 canonical named swatch grid matching 1.31.0 Avatar Bot tab)
             SectionLabel(tr("配色", "Color"), modifier = Modifier.padding(top = 8.dp))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CreateBotColors.forEachIndexed { idx, (_, c) ->
-                    val selected = idx == colorIndex
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .border(
-                                BorderStroke(if (selected) 2.5.dp else 0.dp, if (selected) colors.textPrimary else Color.Transparent),
-                                CircleShape
-                            )
-                            .padding(if (selected) 4.dp else 0.dp)
-                            .clip(CircleShape)
-                            .background(c)
-                            .clickable {
-                                haptics.tick()
-                                colorIndex = idx
-                            },
-                        contentAlignment = Alignment.Center
+                CreateBotSwatches.chunked(6).forEachIndexed { rowIdx, rowSwatches ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (selected) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        rowSwatches.forEachIndexed { colIdx, swatch ->
+                            val idx = rowIdx * 6 + colIdx
+                            val selected = idx == colorIndex
+                            val swatchColor = if (colors.isDark) swatch.darkColor else swatch.color
+                            val checkTint = if (swatch.id == "lemon" || (swatch.id == "black" && colors.isDark)) Color(0xFF111111) else Color.White
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        BorderStroke(if (selected) 2.dp else 0.dp, if (selected) colors.textPrimary else Color.Transparent),
+                                        CircleShape
+                                    )
+                                    .padding(if (selected) 3.5.dp else 1.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .clickable {
+                                        haptics.tick()
+                                        colorIndex = idx
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = checkTint, modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -331,7 +350,7 @@ fun CreateBotSheet(
                                 id = "style-${s.id}",
                                 style = s,
                                 shapeKey = shape,
-                                baseColor = CreateBotColors[colorIndex].second,
+                                baseColor = activeColor,
                                 size = 24.dp
                             )
                             Spacer(Modifier.width(6.dp))
@@ -392,7 +411,7 @@ fun CreateBotSheet(
                                 title = title.trim().ifBlank { null },
                                 description = instructions.trim().ifBlank { null },
                                 avatarShape = shape,
-                                avatarColor = CreateBotColors[colorIndex].first,
+                                avatarColor = activeSwatch.id,
                                 avatarStyle = style.id
                             )
                         }.onSuccess { created ->

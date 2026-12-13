@@ -1,5 +1,6 @@
 package dev.rokbot.app
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -321,10 +322,16 @@ private fun RokBotNavHost(
         popExitTransition = { slideOutHorizontally { it / 4 } + fadeOut(targetAlpha = 0.96f) }
     ) {
         composable("home") {
+            val context = LocalContext.current
             HomeScreen(
                 repository = repository,
                 gatewayUrl = gatewayUrl,
                 onOpenChat = { agentId ->
+                    context.getSharedPreferences("rokbot_nav_state", Context.MODE_PRIVATE)
+                        .edit()
+                        .remove("pending_jump_agent_id")
+                        .remove("pending_jump_entry_id")
+                        .apply()
                     navController.navigate("chat/${Uri.encode(agentId)}")
                 },
                 onOpenSettings = {
@@ -340,6 +347,21 @@ private fun RokBotNavHost(
                     // Settings home, highlighting the Notifications section (master switch,
                     // frequency, sound preview, push provider).
                     navController.navigate("settings?anchor=notifications") { launchSingleTop = true }
+                },
+                onOpenChatEntry = { agentId, entryId ->
+                    val prefs = context.getSharedPreferences("rokbot_nav_state", Context.MODE_PRIVATE).edit()
+                    if (!entryId.isNullOrBlank()) {
+                        prefs.putString("pending_jump_agent_id", agentId)
+                            .putString("pending_jump_entry_id", entryId)
+                    } else {
+                        prefs.remove("pending_jump_agent_id")
+                            .remove("pending_jump_entry_id")
+                    }
+                    prefs.apply()
+                    navController.navigate("chat/${Uri.encode(agentId)}")
+                },
+                onOpenBotDetail = { agentId ->
+                    navController.navigate("detail/${Uri.encode(agentId)}")
                 }
             )
         }

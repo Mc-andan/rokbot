@@ -1,33 +1,48 @@
 package dev.rokbot.app.ui.home
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -35,6 +50,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -45,10 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.local.DraftEntity
+import dev.rokbot.app.data.local.LocalCacheDb
+import dev.rokbot.app.data.local.OutboxItemEntity
 import dev.rokbot.app.data.model.AgentSummary
-import dev.rokbot.app.data.model.NotificationItem
-import dev.rokbot.app.data.model.SearchAgentHit
-import dev.rokbot.app.data.model.SearchMediaHit
 import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.data.remote.StreamConnectionState
 import dev.rokbot.app.data.repo.ChatRepository
@@ -61,16 +78,116 @@ import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
-import dev.rokbot.design.tokens.RokBotPad
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.nativeapp.AppUpdater
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/** Pure section reordering helper for Move up (-1) / Move down (+1). */
+internal fun reorderSections(
+    sections: List<SidebarSection>,
+    sectionId: String,
+    delta: Int
+): List<SidebarSection> {
+    val idx = sections.indexOfFirst { it.id == sectionId }
+    if (idx < 0) return sections
+    val targetIdx = idx + delta
+    if (targetIdx !in sections.indices) return sections
+    val mutable = sections.toMutableList()
+    val moved = mutable.removeAt(idx)
+    mutable.add(targetIdx, moved)
+    return mutable
+}
+
+/** Pure unread/attention filter matching Home filter pills (`all` | `unread` | `attention`). */
+internal fun filterAgentsByUnreadMode(
+    agents: List<AgentSummary>,
+    filter: String
+): List<AgentSummary> {
+    return when (filter.lowercase()) {
+        "attention" -> agents.filter { TranscriptNormalizer.classifyGroup(it) == HomeGroupKey.PENDING }
+        "unread" -> agents.filter {
+            val g = TranscriptNormalizer.classifyGroup(it)
+            g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING || it.hasUnread || it.unreadCount > 0
+        }
+        else -> agents
+    }
+}
+
+internal data class UnreadJumpTarget(
+    val count: Int,
+    val isAttention: Boolean,
+    val targetIndex: Int,
+    val isAbove: Boolean
+)
+
+/**
+ * Pure viewport analysis for floating offscreen `UnreadJumpOverlay` pills.
+ * [rowGroupKeys] mirrors the LazyColumn item indices (null for headers/footers, HomeGroupKey for Bot rows).
+ * Returns `(aboveTarget, belowTarget)`.
+ */
+internal fun computeUnreadJumpTargets(
+    rowGroupKeys: List<HomeGroupKey?>,
+    visibleIndices: Set<Int>
+): Pair<UnreadJumpTarget?, UnreadJumpTarget?> {
+    if (rowGroupKeys.isEmpty() || visibleIndices.isEmpty()) return null to null
+    val firstVisible = visibleIndices.minOrNull() ?: return null to null
+    val lastVisible = visibleIndices.maxOrNull() ?: return null to null
+
+    var abovePendingCount = 0
+    var abovePendingIdx = -1
+    var aboveUnreadCount = 0
+    var aboveUnreadIdx = -1
+    for (i in 0 until firstVisible) {
+        when (rowGroupKeys[i]) {
+            HomeGroupKey.PENDING -> {
+                abovePendingCount += 1
+                abovePendingIdx = i // nearest above viewport
+            }
+            HomeGroupKey.UNREAD -> {
+                aboveUnreadCount += 1
+                aboveUnreadIdx = i
+            }
+            else -> Unit
+        }
+    }
+
+    var belowPendingCount = 0
+    var belowPendingIdx = -1
+    var belowUnreadCount = 0
+    var belowUnreadIdx = -1
+    for (i in (lastVisible + 1) until rowGroupKeys.size) {
+        when (rowGroupKeys[i]) {
+            HomeGroupKey.PENDING -> {
+                belowPendingCount += 1
+                if (belowPendingIdx < 0) belowPendingIdx = i // nearest below viewport
+            }
+            HomeGroupKey.UNREAD -> {
+                belowUnreadCount += 1
+                if (belowUnreadIdx < 0) belowUnreadIdx = i
+            }
+            else -> Unit
+        }
+    }
+
+    val above = when {
+        abovePendingCount > 0 -> UnreadJumpTarget(abovePendingCount, isAttention = true, targetIndex = abovePendingIdx, isAbove = true)
+        aboveUnreadCount > 0 -> UnreadJumpTarget(aboveUnreadCount, isAttention = false, targetIndex = aboveUnreadIdx, isAbove = true)
+        else -> null
+    }
+    val below = when {
+        belowPendingCount > 0 -> UnreadJumpTarget(belowPendingCount, isAttention = true, targetIndex = belowPendingIdx, isAbove = false)
+        belowUnreadCount > 0 -> UnreadJumpTarget(belowUnreadCount, isAttention = false, targetIndex = belowUnreadIdx, isAbove = false)
+        else -> null
+    }
+    return above to below
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -81,7 +198,9 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenConnectors: () -> Unit,
     onOpenPairing: () -> Unit,
-    onOpenNotificationSettings: () -> Unit = onOpenSettings
+    onOpenNotificationSettings: () -> Unit = onOpenSettings,
+    onOpenChatEntry: (agentId: String, entryId: String?) -> Unit = { id, _ -> onOpenChat(id) },
+    onOpenBotDetail: (String) -> Unit = { onOpenChat(it) }
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -90,6 +209,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val rbHaptics = rememberRokBotHaptics()
+    val listState = rememberLazyListState()
 
     var showNewSheet by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
@@ -100,32 +220,142 @@ fun HomeScreen(
     var renamingSection by remember { mutableStateOf<SidebarSection?>(null) }
     var deletingSection by remember { mutableStateOf<SidebarSection?>(null) }
     var moveToGroupAgent by remember { mutableStateOf<AgentSummary?>(null) }
-    var showSearchSheet by remember { mutableStateOf(false) }
+    var renamingAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+    var showHiddenBotsSheet by remember { mutableStateOf(false) }
+    var showFailuresSheet by remember { mutableStateOf(false) }
     var contextMenuAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<Toast?>(null) }
 
+    // Full-screen in-place Search state (rememberSaveable so Back from Chat returns cleanly to Search)
+    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchFilterId by rememberSaveable { mutableStateOf(HomeSearchFilter.ALL.id) }
+    val searchFilter = remember(searchFilterId) {
+        HomeSearchFilter.entries.find { it.id == searchFilterId } ?: HomeSearchFilter.ALL
+    }
+
+    // Observe AppUpdater availability for subtle dot badge on top-left Account avatar
+    var hasAppUpdate by remember {
+        mutableStateOf(
+            AppUpdater.state().let {
+                it == AppUpdater.STATE_AVAILABLE || it == AppUpdater.STATE_DOWNLOADING || it == AppUpdater.STATE_READY
+            }
+        )
+    }
+    DisposableEffect(Unit) {
+        val listener = Runnable {
+            val s = AppUpdater.state()
+            hasAppUpdate = s == AppUpdater.STATE_AVAILABLE || s == AppUpdater.STATE_DOWNLOADING || s == AppUpdater.STATE_READY
+        }
+        AppUpdater.addListener(listener)
+        onDispose { AppUpdater.removeListener(listener) }
+    }
+
+    val allVisibleAgents = remember(state.agents) {
+        state.agents.filter { !it.isHiddenFromSidebar }
+    }
+    val hiddenAgents = remember(state.agents) {
+        state.agents.filter { it.isHiddenFromSidebar }
+    }
+    val pendingCount = remember(allVisibleAgents) {
+        allVisibleAgents.count { TranscriptNormalizer.classifyGroup(it) == HomeGroupKey.PENDING }
+    }
+    val unreadCount = remember(allVisibleAgents) {
+        allVisibleAgents.count {
+            val g = TranscriptNormalizer.classifyGroup(it)
+            g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING || it.hasUnread || it.unreadCount > 0
+        }
+    }
+    val filteredAgents = remember(state.agents, state.unreadFilter) {
+        filterAgentsByUnreadMode(state.agents, state.unreadFilter)
+    }
+    val isFiltered = state.unreadFilter != "all"
+
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
-    val grouped = remember(state.agents, state.hostSettings.pinnedAgentIds) {
-        TranscriptNormalizer.groupAgents(state.agents, state.hostSettings.pinnedAgentIds)
+    val grouped = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
+        TranscriptNormalizer.groupAgents(filteredAgents, state.hostSettings.pinnedAgentIds)
     }
-    val flatAgents = remember(state.agents, state.hostSettings.pinnedAgentIds) {
-        TranscriptNormalizer.flatSortAgents(state.agents, state.hostSettings.pinnedAgentIds)
+    val flatAgents = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
+        TranscriptNormalizer.flatSortAgents(filteredAgents, state.hostSettings.pinnedAgentIds)
     }
-    val botSections = remember(state.agents, state.hostSettings.pinnedAgentIds, state.hostSettings.sidebarSections, isZh) {
-        TranscriptNormalizer.buildBotSections(
-            agents = state.agents,
+    val botSections = remember(filteredAgents, state.hostSettings.pinnedAgentIds, state.hostSettings.sidebarSections, isZh, isFiltered) {
+        val built = TranscriptNormalizer.buildBotSections(
+            agents = filteredAgents,
             pinnedIds = state.hostSettings.pinnedAgentIds,
             sidebarSections = state.hostSettings.sidebarSections,
             pinnedTitle = if (isZh) "置顶" else "Pinned",
             otherTitle = if (isZh) "其他 Bot" else "All Bots"
         )
+        if (isFiltered) built.filter { it.agents.isNotEmpty() } else built
     }
     val hasExplicitBotGroups = state.hostSettings.sidebarSections.isNotEmpty() ||
         botSections.any { it.isPinned }
+
+    // Mirror displayed LazyColumn row indices -> HomeGroupKey? for accurate UnreadJumpOverlay
+    val rowGroupKeys = remember(
+        isStatusGroupedMode,
+        hasExplicitBotGroups,
+        grouped,
+        botSections,
+        flatAgents,
+        state.sectionCollapsed,
+        hiddenAgents.size,
+        isFiltered
+    ) {
+        buildList<HomeGroupKey?> {
+            if (isStatusGroupedMode) {
+                val sections = listOf(
+                    HomeGroupKey.PENDING to grouped.pending,
+                    HomeGroupKey.RUNNING to grouped.running,
+                    HomeGroupKey.UNREAD to grouped.unread,
+                    HomeGroupKey.READ to grouped.read
+                )
+                for ((groupKey, itemsList) in sections) {
+                    if (itemsList.isEmpty()) continue
+                    val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+                    add(null) // stickyHeader
+                    if (!collapsed) {
+                        repeat(itemsList.size) { add(groupKey) }
+                    }
+                }
+            } else if (hasExplicitBotGroups) {
+                for (group in botSections) {
+                    val collapsed = repository.isCustomSectionCollapsed(
+                        sectionKey = "bot_${group.id}",
+                        defaultCollapsed = group.section?.collapsed == true
+                    )
+                    add(null) // stickyHeader
+                    if (!collapsed) {
+                        if (group.agents.isEmpty() && group.section != null) {
+                            add(null) // empty section placeholder row
+                        } else {
+                            group.agents.forEach { add(TranscriptNormalizer.classifyGroup(it)) }
+                        }
+                    }
+                }
+            } else {
+                flatAgents.forEach { add(TranscriptNormalizer.classifyGroup(it)) }
+            }
+            if (hiddenAgents.isNotEmpty() && !isFiltered) {
+                add(null) // HiddenChatsSectionRow
+            }
+        }
+    }
+
+    val jumpTargets by remember(rowGroupKeys) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
+            computeUnreadJumpTargets(rowGroupKeys, visible)
+        }
+    }
+
+    val totalFailedSends = remember(state.outboxCountByAgent) {
+        state.outboxCountByAgent.values.sum()
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -135,172 +365,296 @@ fun HomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = colors.bgPaper,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Top bar
-                HomeTopBar(
-                    state = state,
-                    gatewayUrl = gatewayUrl,
-                    onAvatarClick = onOpenSettings,
-                    onAvatarLongClick = { showAccountSwitcherSheet = true },
-                    onBellClick = {
-                        rbHaptics.tick()
-                        val nextMode = repository.toggleListArrangement()
-                        val msg = if (nextMode == "lastMessage") {
-                            zhEn(
-                                isZh,
-                                "会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序",
-                                "Chats: needs attention → in progress → unread → read, by last message"
-                            )
-                        } else {
-                            zhEn(isZh, "会话列表：默认 BOT 分组", "Chats: default Bot grouping")
-                        }
-                        activeToast?.cancel()
-                        activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
-                    },
-                    onBellLongClick = {
-                        rbHaptics.tick()
-                        showNotificationsSheet = true
-                    },
-                    onPlusClick = { showNewSheet = true }
-                )
+    val rosterAlpha by animateFloatAsState(
+        targetValue = if (isSearchActive) 0f else 1f,
+        animationSpec = tween(160),
+        label = "roster_crossfade"
+    )
 
-                // Connection / Model / Disk-pressure banners
-                HomeBanners(
-                    state = state,
-                    onRetryConnect = {
-                        repository.eventStream.triggerReconnect()
-                        scope.launch { repository.refreshHomeFromHost() }
-                    },
-                    onOpenModels = { NativeActivityLauncher.launchModels(context) },
-                    onSwitchAccount = { showAccountSwitcherSheet = true }
-                )
-
-                PullToRefreshBox(
-                    isRefreshing = state.isLoading,
-                    onRefresh = { scope.launch { repository.refreshHomeFromHost() } },
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                ) {
-                    val visibleCount = grouped.pending.size + grouped.running.size + grouped.unread.size + grouped.read.size
-                    if (visibleCount == 0 && !state.isLoading) {
-                        HomeEmptyState(onCreateBot = { showCreateBotDialog = true })
-                    } else {
-                        val bottomInset = innerPadding.calculateBottomPadding() + 88.dp
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = bottomInset)
-                        ) {
-                            if (isStatusGroupedMode) {
-                                val sections = listOf(
-                                    Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
-                                    Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
-                                    Triple(HomeGroupKey.UNREAD, grouped.unread, Pair("未读", "Unread")),
-                                    Triple(HomeGroupKey.READ, grouped.read, Pair("已读", "Read"))
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Layer 1: Home Roster
+        Scaffold(
+            containerColor = colors.bgPaper,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            modifier = Modifier.alpha(rosterAlpha)
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = innerPadding.calculateTopPadding())
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Top bar
+                    HomeTopBar(
+                        state = state,
+                        hasAppUpdate = hasAppUpdate,
+                        failedSendsCount = totalFailedSends,
+                        onAvatarClick = onOpenSettings,
+                        onAvatarLongClick = { showAccountSwitcherSheet = true },
+                        onFailuresClick = {
+                            rbHaptics.tick()
+                            showFailuresSheet = true
+                        },
+                        onBellClick = {
+                            rbHaptics.tick()
+                            val nextMode = repository.toggleListArrangement()
+                            val msg = if (nextMode == "lastMessage") {
+                                zhEn(
+                                    isZh,
+                                    "会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序",
+                                    "Chats: needs attention → in progress → unread → read, by last message"
                                 )
+                            } else {
+                                zhEn(isZh, "会话列表：默认 BOT 分组", "Chats: default Bot grouping")
+                            }
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        },
+                        onBellLongClick = {
+                            rbHaptics.tick()
+                            showNotificationsSheet = true
+                        },
+                        onPlusClick = { showNewSheet = true }
+                    )
 
-                                for ((groupKey, itemsList, labels) in sections) {
-                                    if (itemsList.isEmpty()) continue
-                                    val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+                    // Connection / Model / Disk-pressure banners
+                    HomeBanners(
+                        state = state,
+                        onRetryConnect = {
+                            repository.eventStream.triggerReconnect()
+                            scope.launch { repository.refreshHomeFromHost() }
+                        },
+                        onOpenModels = { NativeActivityLauncher.launchModels(context) },
+                        onSwitchAccount = { showAccountSwitcherSheet = true }
+                    )
 
-                                    stickyHeader(key = "hdr_${groupKey.name}") {
-                                        SectionGroupHeader(
-                                            title = if (isZh) labels.first else labels.second,
-                                            count = itemsList.size,
-                                            collapsed = collapsed,
-                                            onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
-                                        )
+                    // Unread / Attention filter pills (appears unobtrusively when unreads/attention exist or filter active)
+                    AnimatedVisibility(visible = unreadCount > 0 || pendingCount > 0 || isFiltered) {
+                        UnreadFilterBar(
+                            activeFilter = state.unreadFilter,
+                            unreadCount = unreadCount,
+                            attentionCount = pendingCount,
+                            onSelectFilter = { next ->
+                                rbHaptics.tick()
+                                repository.setUnreadFilter(next)
+                            }
+                        )
+                    }
+
+                    PullToRefreshBox(
+                        isRefreshing = state.isLoading,
+                        onRefresh = { scope.launch { repository.refreshHomeFromHost() } },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        val visibleCount = grouped.pending.size + grouped.running.size + grouped.unread.size + grouped.read.size
+                        val bottomInset = innerPadding.calculateBottomPadding() + 92.dp
+                        when {
+                            visibleCount == 0 && isFiltered -> {
+                                FilteredEmptyState(
+                                    filter = state.unreadFilter,
+                                    onShowAll = { repository.setUnreadFilter("all") }
+                                )
+                            }
+
+                            visibleCount == 0 && !state.isLoading && hiddenAgents.isNotEmpty() -> {
+                                AllHiddenEmptyState(
+                                    hiddenCount = hiddenAgents.size,
+                                    onShowHidden = { showHiddenBotsSheet = true },
+                                    onCreateBot = { showCreateBotDialog = true }
+                                )
+                            }
+
+                            visibleCount == 0 && !state.isLoading && state.isOffline -> {
+                                OfflineErrorEmptyState(
+                                    onRetry = {
+                                        repository.eventStream.triggerReconnect()
+                                        scope.launch { repository.refreshHomeFromHost() }
                                     }
+                                )
+                            }
 
-                                    if (!collapsed) {
-                                        items(
-                                            items = itemsList,
-                                            key = { "${groupKey.name}:${it.id}" }
-                                        ) { agent ->
-                                            val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                            val draft = state.draftsByAgent[agent.id]
-                                            val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
-                                            HomeAgentRow(
-                                                agent = agent,
-                                                groupKey = groupKey,
-                                                allAgents = state.agents,
-                                                gatewayUrl = gatewayUrl,
-                                                isPinned = isPinned,
-                                                draft = draft,
-                                                outboxCount = outboxCount,
-                                                isOffline = state.isOffline,
-                                                timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                onClick = { onOpenChat(agent.id) },
-                                                onLongPress = {
-                                                    if (state.hapticsEnabled) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    }
-                                                    contextMenuAgent = agent
-                                                },
-                                                onToggleRead = {
-                                                    scope.launch {
-                                                        val makeUnread = groupKey != HomeGroupKey.UNREAD
-                                                        runCatching { repository.setAgentUnread(agent.id, makeUnread) }
-                                                            .onFailure { snackbarMessage = failMsg(isZh, it) }
-                                                    }
-                                                },
-                                                onDelete = { deleteConfirmAgent = agent },
-                                                modifier = Modifier.animateItem()
+                            visibleCount == 0 && !state.isLoading -> {
+                                HomeEmptyState(onCreateBot = { showCreateBotDialog = true })
+                            }
+
+                            else -> {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(bottom = bottomInset)
+                                    ) {
+                                        if (isStatusGroupedMode) {
+                                            val sections = listOf(
+                                                Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
+                                                Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
+                                                Triple(HomeGroupKey.UNREAD, grouped.unread, Pair("未读", "Unread")),
+                                                Triple(HomeGroupKey.READ, grouped.read, Pair("已读", "Read"))
                                             )
-                                        }
-                                    }
-                                }
-                            } else if (hasExplicitBotGroups) {
-                                for (group in botSections) {
-                                    val collapsed = repository.isCustomSectionCollapsed(
-                                        sectionKey = "bot_${group.id}",
-                                        defaultCollapsed = group.section?.collapsed == true
-                                    )
-                                    val customSec = group.section
 
-                                    stickyHeader(key = "bot_hdr_${group.id}") {
-                                        SectionGroupHeader(
-                                            title = group.name,
-                                            count = group.agents.size,
-                                            collapsed = collapsed,
-                                            alwaysShowCount = customSec != null || group.isPinned,
-                                            onToggle = {
-                                                repository.toggleCustomSectionCollapsed("bot_${group.id}", collapsed)
-                                            },
-                                            onRenameSection = customSec?.let { sec -> { renamingSection = sec } },
-                                            onEditSectionBots = customSec?.let { sec -> { editingSection = sec } },
-                                            onDeleteSection = customSec?.let { sec -> { deletingSection = sec } }
-                                        )
-                                    }
+                                            for ((groupKey, itemsList, labels) in sections) {
+                                                if (itemsList.isEmpty()) continue
+                                                val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
 
-                                    if (!collapsed) {
-                                        if (group.agents.isEmpty() && customSec != null) {
-                                            item(key = "bot_empty_${group.id}") {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { editingSection = customSec }
-                                                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        text = tr("此分组暂无 Bot · 点按添加", "No Bots in this group · Tap to add"),
-                                                        color = colors.textMuted,
-                                                        fontSize = 13.sp
+                                                stickyHeader(key = "hdr_${groupKey.name}") {
+                                                    SectionGroupHeader(
+                                                        title = if (isZh) labels.first else labels.second,
+                                                        count = itemsList.size,
+                                                        collapsed = collapsed,
+                                                        onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
                                                     )
+                                                }
+
+                                                if (!collapsed) {
+                                                    items(
+                                                        items = itemsList,
+                                                        key = { "${groupKey.name}:${it.id}" }
+                                                    ) { agent ->
+                                                        val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                                        val draft = state.draftsByAgent[agent.id]
+                                                        val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                                        HomeAgentRow(
+                                                            agent = agent,
+                                                            groupKey = groupKey,
+                                                            allAgents = state.agents,
+                                                            gatewayUrl = gatewayUrl,
+                                                            isPinned = isPinned,
+                                                            draft = draft,
+                                                            outboxCount = outboxCount,
+                                                            isOffline = state.isOffline,
+                                                            timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                                            onClick = { onOpenChat(agent.id) },
+                                                            onLongPress = {
+                                                                if (state.hapticsEnabled) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                }
+                                                                contextMenuAgent = agent
+                                                            },
+                                                            onToggleRead = {
+                                                                scope.launch {
+                                                                    val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                                    runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                }
+                                                            },
+                                                            onDelete = { deleteConfirmAgent = agent },
+                                                            modifier = Modifier.animateItem()
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else if (hasExplicitBotGroups) {
+                                            val allCustomSections = state.hostSettings.sidebarSections
+                                            for (group in botSections) {
+                                                val collapsed = repository.isCustomSectionCollapsed(
+                                                    sectionKey = "bot_${group.id}",
+                                                    defaultCollapsed = group.section?.collapsed == true
+                                                )
+                                                val customSec = group.section
+                                                val customIdx = if (customSec != null) {
+                                                    allCustomSections.indexOfFirst { it.id == customSec.id }
+                                                } else -1
+                                                val canMoveUp = customSec != null && customIdx > 0
+                                                val canMoveDown = customSec != null && customIdx >= 0 && customIdx < allCustomSections.lastIndex
+
+                                                stickyHeader(key = "bot_hdr_${group.id}") {
+                                                    SectionGroupHeader(
+                                                        title = group.name,
+                                                        count = group.agents.size,
+                                                        collapsed = collapsed,
+                                                        alwaysShowCount = customSec != null || group.isPinned,
+                                                        onToggle = {
+                                                            repository.toggleCustomSectionCollapsed("bot_${group.id}", collapsed)
+                                                        },
+                                                        onRenameSection = customSec?.let { sec -> { renamingSection = sec } },
+                                                        onEditSectionBots = customSec?.let { sec -> { editingSection = sec } },
+                                                        onMoveUp = if (canMoveUp) {
+                                                            {
+                                                                val reordered = reorderSections(allCustomSections, customSec!!.id, -1)
+                                                                scope.launch {
+                                                                    runCatching { repository.saveSidebarSections(reordered) }
+                                                                        .onSuccess { rbHaptics.tick() }
+                                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                }
+                                                            }
+                                                        } else null,
+                                                        onMoveDown = if (canMoveDown) {
+                                                            {
+                                                                val reordered = reorderSections(allCustomSections, customSec!!.id, +1)
+                                                                scope.launch {
+                                                                    runCatching { repository.saveSidebarSections(reordered) }
+                                                                        .onSuccess { rbHaptics.tick() }
+                                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                }
+                                                            }
+                                                        } else null,
+                                                        onDeleteSection = customSec?.let { sec -> { deletingSection = sec } }
+                                                    )
+                                                }
+
+                                                if (!collapsed) {
+                                                    if (group.agents.isEmpty() && customSec != null) {
+                                                        item(key = "bot_empty_${group.id}") {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable { editingSection = customSec }
+                                                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Text(
+                                                                    text = tr("此分组暂无 Bot · 点按添加", "No Bots in this group · Tap to add"),
+                                                                    color = colors.textMuted,
+                                                                    fontSize = 13.sp
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        items(
+                                                            items = group.agents,
+                                                            key = { "bot:${group.id}:${it.id}" }
+                                                        ) { agent ->
+                                                            val groupKey = TranscriptNormalizer.classifyGroup(agent)
+                                                            val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                                            val draft = state.draftsByAgent[agent.id]
+                                                            val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                                            HomeAgentRow(
+                                                                agent = agent,
+                                                                groupKey = groupKey,
+                                                                allAgents = state.agents,
+                                                                gatewayUrl = gatewayUrl,
+                                                                isPinned = isPinned,
+                                                                draft = draft,
+                                                                outboxCount = outboxCount,
+                                                                isOffline = state.isOffline,
+                                                                timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                                                onClick = { onOpenChat(agent.id) },
+                                                                onLongPress = {
+                                                                    if (state.hapticsEnabled) {
+                                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    }
+                                                                    contextMenuAgent = agent
+                                                                },
+                                                                onToggleRead = {
+                                                                    scope.launch {
+                                                                        val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                                        runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                                            .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                    }
+                                                                },
+                                                                onDelete = { deleteConfirmAgent = agent },
+                                                                modifier = Modifier.animateItem()
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         } else {
                                             items(
-                                                items = group.agents,
-                                                key = { "bot:${group.id}:${it.id}" }
+                                                items = flatAgents,
+                                                key = { "flat:${it.id}" }
                                             ) { agent ->
                                                 val groupKey = TranscriptNormalizer.classifyGroup(agent)
                                                 val isPinned = agent.id in state.hostSettings.pinnedAgentIds
@@ -335,62 +689,97 @@ fun HomeScreen(
                                                 )
                                             }
                                         }
+
+                                        if (hiddenAgents.isNotEmpty() && !isFiltered) {
+                                            item(key = "hidden_chats_row") {
+                                                HiddenChatsSectionRow(
+                                                    count = hiddenAgents.size,
+                                                    onClick = { showHiddenBotsSheet = true }
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                            } else {
-                                items(
-                                    items = flatAgents,
-                                    key = { "flat:${it.id}" }
-                                ) { agent ->
-                                    val groupKey = TranscriptNormalizer.classifyGroup(agent)
-                                    val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                    val draft = state.draftsByAgent[agent.id]
-                                    val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
-                                    HomeAgentRow(
-                                        agent = agent,
-                                        groupKey = groupKey,
-                                        allAgents = state.agents,
-                                        gatewayUrl = gatewayUrl,
-                                        isPinned = isPinned,
-                                        draft = draft,
-                                        outboxCount = outboxCount,
-                                        isOffline = state.isOffline,
-                                        timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                        onClick = { onOpenChat(agent.id) },
-                                        onLongPress = {
-                                            if (state.hapticsEnabled) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            }
-                                            contextMenuAgent = agent
-                                        },
-                                        onToggleRead = {
+
+                                    // Floating offscreen unread/attention jump pills
+                                    UnreadJumpOverlay(
+                                        aboveTarget = jumpTargets.first,
+                                        belowTarget = jumpTargets.second,
+                                        bottomPadding = bottomInset + 6.dp,
+                                        onJump = { idx ->
+                                            rbHaptics.tick()
                                             scope.launch {
-                                                val makeUnread = groupKey != HomeGroupKey.UNREAD
-                                                runCatching { repository.setAgentUnread(agent.id, makeUnread) }
-                                                    .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                listState.animateScrollToItem(idx.coerceAtLeast(0))
                                             }
-                                        },
-                                        onDelete = { deleteConfirmAgent = agent },
-                                        modifier = Modifier.animateItem()
+                                        }
                                     )
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Bottom floating bar (Connectors 4-squares+ button + Search pill)
-            HomeFloatingBottomBar(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        bottom = innerPadding.calculateBottomPadding() + 14.dp
-                    ),
-                onConnectorsClick = onOpenConnectors,
-                onSearchClick = { showSearchSheet = true }
+                // Subtle bottom ScrollEdgeFade gradient behind floating bar
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(innerPadding.calculateBottomPadding() + 90.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    colors.bgPaper.copy(alpha = 0.88f),
+                                    colors.bgPaper
+                                )
+                            )
+                        )
+                )
+
+                // Bottom floating bar (Connectors 4-squares+ button + Search pill)
+                HomeFloatingBottomBar(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 14.dp
+                        ),
+                    onConnectorsClick = onOpenConnectors,
+                    onSearchClick = {
+                        rbHaptics.tick()
+                        isSearchActive = true
+                    }
+                )
+            }
+        }
+
+        // Layer 2: 1:1 Android 1.31.0 Full-Screen In-Place Search Crossfade Overlay
+        AnimatedVisibility(
+            visible = isSearchActive,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150))
+        ) {
+            HomeSearchOverlay(
+                repository = repository,
+                gatewayUrl = gatewayUrl,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                filter = searchFilter,
+                onFilterChange = { searchFilterId = it.id },
+                onClose = {
+                    isSearchActive = false
+                    searchQuery = ""
+                    searchFilterId = HomeSearchFilter.ALL.id
+                },
+                onOpenAgent = { agentId ->
+                    onOpenChat(agentId)
+                },
+                onOpenMessageHit = { agentId, entryId ->
+                    onOpenChatEntry(agentId, entryId)
+                },
+                onOpenRoutine = { agentId ->
+                    onOpenBotDetail(agentId)
+                }
             )
         }
     }
@@ -438,7 +827,7 @@ fun HomeScreen(
                         } else {
                             val updated = state.hostSettings.sidebarSections.map { sec ->
                                 if (sec.id == secToEdit.id) {
-                                    sec.copy(name = sectionName.trim(), agentIds = pickedIds.distinct())
+                                    sec.copy(name = sectionName.trim(), title = sectionName.trim(), agentIds = pickedIds.distinct())
                                 } else {
                                     sec.copy(agentIds = sec.agentIds.filterNot { it in pickedIds })
                                 }
@@ -464,7 +853,7 @@ fun HomeScreen(
     }
 
     renamingSection?.let { sec ->
-        var nextName by remember(sec.id) { mutableStateOf(sec.name) }
+        var nextName by remember(sec.id) { mutableStateOf(sec.displayTitle) }
         AlertDialog(
             onDismissRequest = { renamingSection = null },
             containerColor = colors.bgCard,
@@ -472,7 +861,7 @@ fun HomeScreen(
             text = {
                 OutlinedTextField(
                     value = nextName,
-                    onValueChange = { nextName = it.take(40) },
+                    onValueChange = { nextName = it.take(32) },
                     label = { Text(tr("分组名称", "Section name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -482,20 +871,22 @@ fun HomeScreen(
                 TextButton(
                     enabled = nextName.isNotBlank(),
                     onClick = {
-                        val trimmed = nextName.trim()
+                        val trimmed = SidebarSection.normalizeTitle(nextName)
                         renamingSection = null
-                        scope.launch {
-                            runCatching { repository.renameSidebarSection(sec.id, trimmed) }
-                                .onSuccess {
-                                    rbHaptics.confirm()
-                                    activeToast?.cancel()
-                                    activeToast = Toast.makeText(
-                                        context,
-                                        zhEn(isZh, "已重命名为「$trimmed」", "Renamed to \"$trimmed\""),
-                                        Toast.LENGTH_SHORT
-                                    ).also { it.show() }
-                                }
-                                .onFailure { snackbarMessage = failMsg(isZh, it) }
+                        if (trimmed.isNotEmpty()) {
+                            scope.launch {
+                                runCatching { repository.renameSidebarSection(sec.id, trimmed) }
+                                    .onSuccess {
+                                        rbHaptics.confirm()
+                                        activeToast?.cancel()
+                                        activeToast = Toast.makeText(
+                                            context,
+                                            zhEn(isZh, "已重命名为「$trimmed」", "Renamed to \"$trimmed\""),
+                                            Toast.LENGTH_SHORT
+                                        ).also { it.show() }
+                                    }
+                                    .onFailure { snackbarMessage = failMsg(isZh, it) }
+                            }
                         }
                     }
                 ) {
@@ -517,7 +908,7 @@ fun HomeScreen(
             title = { Text(tr("删除分组？", "Delete section?"), color = colors.textPrimary) },
             text = {
                 Text(
-                    tr("将删除分组「${sec.name}」，其中的 Bot 会回到「其他 Bot」，不会被删除。", "Section \"${sec.name}\" will be removed. Its Bots stay in \"All Bots\"."),
+                    tr("将删除分组「${sec.displayTitle}」，其中的 Bot 会回到「其他 Bot」，不会被删除。", "Section \"${sec.displayTitle}\" will be removed. Its Bots stay in \"All Bots\"."),
                     color = colors.textSecondary
                 )
             },
@@ -531,7 +922,7 @@ fun HomeScreen(
                                 activeToast?.cancel()
                                 activeToast = Toast.makeText(
                                     context,
-                                    zhEn(isZh, "已删除分组「${sec.name}」", "Deleted section \"${sec.name}\""),
+                                    zhEn(isZh, "已删除分组「${sec.displayTitle}」", "Deleted section \"${sec.displayTitle}\""),
                                     Toast.LENGTH_SHORT
                                 ).also { it.show() }
                             }
@@ -543,6 +934,61 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingSection = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textPrimary)
+                }
+            }
+        )
+    }
+
+    renamingAgent?.let { target ->
+        var nextName by remember(target.id) { mutableStateOf(target.name) }
+        var saving by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!saving) renamingAgent = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("重命名", "Rename"), color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = nextName,
+                    onValueChange = { nextName = it.take(48) },
+                    label = { Text(tr("名称", "Name")) },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = nextName.trim().isNotEmpty() && !saving,
+                    onClick = {
+                        val trimmed = nextName.trim()
+                        saving = true
+                        scope.launch {
+                            runCatching {
+                                repository.api.updateAgent(id = target.id, name = trimmed)
+                                repository.refreshHomeFromHost()
+                            }.onSuccess {
+                                saving = false
+                                renamingAgent = null
+                                rbHaptics.confirm()
+                                activeToast?.cancel()
+                                activeToast = Toast.makeText(
+                                    context,
+                                    zhEn(isZh, "已重命名为「$trimmed」", "Renamed to \"$trimmed\""),
+                                    Toast.LENGTH_SHORT
+                                ).also { it.show() }
+                            }.onFailure { err ->
+                                saving = false
+                                snackbarMessage = failMsg(isZh, err)
+                            }
+                        }
+                    }
+                ) {
+                    Text(tr("保存", "Save"))
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { renamingAgent = null }) {
                     Text(tr("取消", "Cancel"), color = colors.textPrimary)
                 }
             }
@@ -606,7 +1052,7 @@ fun HomeScreen(
     contextMenuAgent?.let { target ->
         val isPinned = target.id in state.hostSettings.pinnedAgentIds
         val isUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD
-        val currentSectionName = state.hostSettings.sidebarSections.find { target.id in it.agentIds }?.name
+        val currentSectionName = state.hostSettings.sidebarSections.find { target.id in it.agentIds }?.displayTitle
         AgentRowActionSheet(
             agent = target,
             isPinned = isPinned,
@@ -624,6 +1070,22 @@ fun HomeScreen(
             onMoveToGroup = {
                 contextMenuAgent = null
                 moveToGroupAgent = target
+            },
+            onRename = {
+                contextMenuAgent = null
+                renamingAgent = target
+            },
+            onCopyBotId = {
+                contextMenuAgent = null
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Bot ID", target.id))
+                rbHaptics.tick()
+                activeToast?.cancel()
+                activeToast = Toast.makeText(
+                    context,
+                    zhEn(isZh, "已复制 Bot ID：${target.id}", "Copied Bot ID: ${target.id}"),
+                    Toast.LENGTH_SHORT
+                ).also { it.show() }
             },
             onToggleUnread = {
                 contextMenuAgent = null
@@ -691,13 +1153,43 @@ fun HomeScreen(
         )
     }
 
-    if (showSearchSheet) {
-        HomeSearchSheet(
-            repository = repository,
+    if (showHiddenBotsSheet) {
+        HiddenBotsSheet(
+            hiddenAgents = hiddenAgents,
+            allAgents = state.agents,
             gatewayUrl = gatewayUrl,
-            onDismiss = { showSearchSheet = false },
+            onDismiss = { showHiddenBotsSheet = false },
+            onOpenChat = { agentId ->
+                showHiddenBotsSheet = false
+                onOpenChat(agentId)
+            },
+            onUnhide = { agent ->
+                scope.launch {
+                    runCatching {
+                        repository.api.setAgentHiddenFromSidebar(agent.id, false)
+                        repository.refreshHomeFromHost()
+                    }.onSuccess {
+                        rbHaptics.confirm()
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(
+                            context,
+                            zhEn(isZh, "已恢复显示 ${agent.name}", "Unhid ${agent.name}"),
+                            Toast.LENGTH_SHORT
+                        ).also { it.show() }
+                    }.onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
+            }
+        )
+    }
+
+    if (showFailuresSheet) {
+        FailedSendsSheet(
+            repository = repository,
+            agents = state.agents,
+            gatewayUrl = gatewayUrl,
+            onDismiss = { showFailuresSheet = false },
             onOpenAgent = { agentId ->
-                showSearchSheet = false
+                showFailuresSheet = false
                 onOpenChat(agentId)
             }
         )
@@ -744,46 +1236,84 @@ private fun failMsg(isZh: Boolean, err: Throwable): String =
 @Composable
 private fun HomeTopBar(
     state: HomeUiState,
-    gatewayUrl: String?,
+    hasAppUpdate: Boolean,
+    failedSendsCount: Int,
     onAvatarClick: () -> Unit,
     onAvatarLongClick: () -> Unit,
+    onFailuresClick: () -> Unit,
     onBellClick: () -> Unit,
     onBellLongClick: () -> Unit,
     onPlusClick: () -> Unit
 ) {
     val colors = RokBotPalette
+    val context = LocalContext.current
+    val accountDesc = tr("账号", "Account")
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // User Avatar with crisp 1dp outer border ring + optional update dot + Account accessibility label
         Box(
             modifier = Modifier
-                .size(RokBotSize.circleButton)
-                .clip(CircleShape)
-                .combinedClickable(
-                    onClick = onAvatarClick,
-                    onLongClick = onAvatarLongClick
-                )
+                .sizeIn(minWidth = RokBotSize.minTouchTarget, minHeight = RokBotSize.minTouchTarget)
+                .semantics { contentDescription = accountDesc },
+            contentAlignment = Alignment.Center
         ) {
-            val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
-            SingleAvatarCore(
-                id = Storage.getDeviceId(LocalContext.current) ?: "user",
-                name = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(LocalContext.current) ?: "Me" },
-                avatarUrl = profileUrl,
-                size = RokBotSize.circleButton
-            )
+            Surface(
+                shape = CircleShape,
+                color = colors.bgCard,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .size(RokBotSize.circleButton)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = onAvatarClick,
+                        onLongClick = onAvatarLongClick
+                    )
+            ) {
+                val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                ) {
+                    SingleAvatarCore(
+                        id = Storage.getDeviceId(context) ?: "user",
+                        name = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(context) ?: "Me" },
+                        avatarUrl = profileUrl,
+                        size = RokBotSize.circleButton - 4.dp
+                    )
+                }
+            }
+            if (hasAppUpdate) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(colors.bgPaper)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(colors.blueAccent)
+                )
+            }
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
 
-        // Subtle connection / host status pill
+        // Subtle connection / host status pill (truncates cleanly on narrow viewports)
         Surface(
             onClick = onAvatarLongClick,
             shape = RoundedCornerShape(RokBotRadius.pill),
             color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border)
+            border = BorderStroke(RokBotSize.border, colors.border),
+            modifier = Modifier.weight(1f, fill = false)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -806,12 +1336,24 @@ private fun HomeTopBar(
                     color = colors.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         Spacer(Modifier.weight(1f))
+
+        if (failedSendsCount > 0) {
+            CircleIconButton(
+                icon = Icons.Rounded.ErrorOutline,
+                contentDescription = tr("发送失败队列", "Failed sends"),
+                tint = colors.danger,
+                badgeCount = failedSendsCount,
+                onClick = onFailuresClick
+            )
+            Spacer(Modifier.width(4.dp))
+        }
 
         NotificationBellButton(
             groupedMode = state.listArrangement == "lastMessage",
@@ -819,12 +1361,139 @@ private fun HomeTopBar(
             onClick = onBellClick,
             onLongClick = onBellLongClick
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(4.dp))
         CircleIconButton(
             icon = Icons.Rounded.Add,
             contentDescription = tr("新建", "New"),
             onClick = onPlusClick
         )
+    }
+}
+
+@Composable
+private fun UnreadFilterBar(
+    activeFilter: String,
+    unreadCount: Int,
+    attentionCount: Int,
+    onSelectFilter: (String) -> Unit
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val options = buildList {
+        add(Triple("all", if (isZh) "全部" else "All", 0))
+        add(Triple("unread", if (isZh) "未读" else "Unread", unreadCount))
+        if (attentionCount > 0 || activeFilter == "attention") {
+            add(Triple("attention", if (isZh) "待处理" else "Needs attention", attentionCount))
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEach { (id, label, badge) ->
+            val isSelected = activeFilter == id
+            val fullText = if (badge > 0) "$label · $badge" else label
+            Surface(
+                onClick = { onSelectFilter(id) },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = if (isSelected) colors.accent else colors.bgSurface2,
+                modifier = Modifier
+                    .height(30.dp)
+                    .semantics { selected = isSelected }
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = fullText,
+                        color = if (isSelected) colors.accentText else colors.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.UnreadJumpOverlay(
+    aboveTarget: UnreadJumpTarget?,
+    belowTarget: UnreadJumpTarget?,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    onJump: (Int) -> Unit
+) {
+    AnimatedVisibility(
+        visible = aboveTarget != null,
+        enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.9f),
+        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 8.dp)
+    ) {
+        aboveTarget?.let { target ->
+            UnreadJumpPill(target = target, onClick = { onJump(target.targetIndex) })
+        }
+    }
+
+    AnimatedVisibility(
+        visible = belowTarget != null,
+        enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.9f),
+        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = bottomPadding)
+    ) {
+        belowTarget?.let { target ->
+            UnreadJumpPill(target = target, onClick = { onJump(target.targetIndex) })
+        }
+    }
+}
+
+@Composable
+private fun UnreadJumpPill(
+    target: UnreadJumpTarget,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val bgColor = if (target.isAttention) colors.warning else colors.blueAccent
+    val label = when {
+        target.isAttention -> if (isZh) "${target.count} 项待处理" else if (target.count == 1) "Needs attention" else "${target.count} need attention"
+        else -> if (isZh) "${target.count} 条未读" else "${target.count} unread"
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = bgColor,
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (target.isAbove) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -941,6 +1610,12 @@ private fun HomeBanners(
     }
 }
 
+/**
+ * Clean 1.31.0 sentence-case section header (`ref-02-home-status.png`):
+ * - Zero folder icons anywhere
+ * - Title normalized to 32-char limit with `weight(1f, fill = false)` & `Ellipsis`
+ * - Decoupled subtle count + rotating chevron (`-90° ↔ 0°`) + optional `…` menu button so count & chevron NEVER get ellipsized away
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SectionGroupHeader(
@@ -951,49 +1626,80 @@ private fun SectionGroupHeader(
     alwaysShowCount: Boolean = false,
     onRenameSection: (() -> Unit)? = null,
     onEditSectionBots: (() -> Unit)? = null,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
     onDeleteSection: (() -> Unit)? = null
 ) {
     val colors = RokBotPalette
-    val hasMenu = onRenameSection != null || onEditSectionBots != null || onDeleteSection != null
+    val isZh = LocalIsChinese.current
+    val displayTitle = remember(title) { SidebarSection.normalizeTitle(title).ifBlank { title.trim() } }
+    val showCount = collapsed || alwaysShowCount
+    val hasMenu = onRenameSection != null || onEditSectionBots != null || onMoveUp != null || onMoveDown != null || onDeleteSection != null
     var showMenu by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
         animationSpec = tween(RokBotMotion.durBaseMs),
         label = "chevron_rot"
     )
+    val a11yLabel = if (isZh) {
+        "$displayTitle，$count 个会话"
+    } else {
+        "$displayTitle, $count ${if (count == 1) "chat" else "chats"}"
+    }
+
     Surface(
         color = colors.bgPaper.copy(alpha = 0.96f),
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { contentDescription = a11yLabel }
             .combinedClickable(
                 onClick = onToggle,
                 onLongClick = if (hasMenu) ({ showMenu = true }) else null
             )
     ) {
         Row(
-            modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (collapsed || alwaysShowCount) "$title · $count" else title,
-                color = colors.textSecondary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (collapsed) "Collapsed" else "Expanded",
-                tint = colors.textMuted,
-                modifier = Modifier
-                    .size(18.dp)
-                    .rotate(rotation)
-            )
-            Spacer(Modifier.weight(1f))
+            // Decoupled cluster inside weight(1f): count + chevron are measured first so title ellipsizes cleanly before them
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = displayTitle,
+                    color = colors.textMuted,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (showCount) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = count.toString(),
+                        color = colors.textMuted.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (collapsed) "Collapsed" else "Expanded",
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(rotation)
+                )
+            }
             if (hasMenu) {
+                Spacer(Modifier.width(4.dp))
                 Box {
                     IconButton(
                         onClick = { showMenu = true },
@@ -1031,6 +1737,26 @@ private fun SectionGroupHeader(
                                 }
                             )
                         }
+                        onMoveUp?.let { up ->
+                            DropdownMenuItem(
+                                text = { Text(tr("上移分组", "Move up")) },
+                                leadingIcon = { Icon(Icons.Rounded.ArrowUpward, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    up()
+                                }
+                            )
+                        }
+                        onMoveDown?.let { down ->
+                            DropdownMenuItem(
+                                text = { Text(tr("下移分组", "Move down")) },
+                                leadingIcon = { Icon(Icons.Rounded.ArrowDownward, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    down()
+                                }
+                            )
+                        }
                         onDeleteSection?.let { del ->
                             DropdownMenuItem(
                                 text = { Text(tr("删除分组", "Delete section"), color = colors.danger) },
@@ -1045,6 +1771,48 @@ private fun SectionGroupHeader(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HiddenChatsSectionRow(
+    count: Int,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.VisibilityOff,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = tr("已隐藏的 Bot", "Hidden Bots"),
+            color = colors.textMuted,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = count.toString(),
+            color = colors.textMuted,
+            fontSize = 13.sp
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
@@ -1133,8 +1901,8 @@ private fun HomeAgentRow(
                     },
                     onLongClick = onLongPress
                 )
-                .defaultMinSize(minHeight = 72.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .defaultMinSize(minHeight = 76.dp)
+                .padding(horizontal = 20.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AgentAvatar(
@@ -1146,7 +1914,7 @@ private fun HomeAgentRow(
                 dimmed = isOffline
             )
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1155,7 +1923,9 @@ private fun HomeAgentRow(
                             imageVector = Icons.Rounded.PushPin,
                             contentDescription = null,
                             tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp).padding(end = 4.dp)
+                            modifier = Modifier
+                                .size(14.dp)
+                                .padding(end = 4.dp)
                         )
                     }
                     Text(
@@ -1179,12 +1949,13 @@ private fun HomeAgentRow(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (draft != null && draft.text.isNotBlank()) {
+                        val draftClean = TranscriptNormalizer.stripMarkdownForPreview(draft.text)
                         val draftAnnotated = buildAnnotatedString {
                             withStyle(SpanStyle(color = colors.danger, fontWeight = FontWeight.Medium)) {
                                 append(if (isZh) "[草稿] " else "[Draft] ")
                             }
                             withStyle(SpanStyle(color = colors.textSecondary)) {
-                                append(draft.text.replace('\n', ' '))
+                                append(draftClean.ifBlank { draft.text.replace('\n', ' ') })
                             }
                         }
                         Text(
@@ -1218,7 +1989,7 @@ private fun HomeAgentRow(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(9.dp)
                                 .clip(CircleShape)
                                 .background(colors.blueAccent)
                         )
@@ -1245,8 +2016,8 @@ private fun buildAgentPreview(
     }
     if (groupKey == HomeGroupKey.RUNNING) {
         val prog = agent.activeProgress?.currentStep ?: agent.activeProgress?.title
-        if (!prog.isNullOrBlank()) return prog
-        val streamingPreview = agent.lastMessagePreview?.trim()
+        if (!prog.isNullOrBlank()) return TranscriptNormalizer.stripMarkdownForPreview(prog)
+        val streamingPreview = agent.lastMessagePreview?.let { TranscriptNormalizer.stripMarkdownForPreview(it) }
         if (!streamingPreview.isNullOrBlank()) return "$streamingPreview…"
         return if (isZh) "正在处理…" else "Working…"
     }
@@ -1259,7 +2030,7 @@ private fun buildAgentPreview(
     val le = agent.lastEntry
     if (le != null) {
         if (le.kind == "text" && !le.text.isNullOrBlank()) {
-            return memberPrefix + le.text.replace('\n', ' ')
+            return memberPrefix + TranscriptNormalizer.stripMarkdownForPreview(le.text)
         }
         if (le.kind == "attachment") {
             val count = le.count ?: 1
@@ -1277,7 +2048,7 @@ private fun buildAgentPreview(
         ?: agent.title.takeIf { it.isNotBlank() }
         ?: agent.description.takeIf { it.isNotBlank() }
         ?: (if (isZh) "开始对话" else "Start a conversation")
-    return memberPrefix + raw.replace('\n', ' ')
+    return memberPrefix + TranscriptNormalizer.stripMarkdownForPreview(raw).ifBlank { raw.replace('\n', ' ') }
 }
 
 @Composable
@@ -1327,6 +2098,130 @@ private fun HomeEmptyState(onCreateBot: () -> Unit) {
 }
 
 @Composable
+private fun AllHiddenEmptyState(
+    hiddenCount: Int,
+    onShowHidden: () -> Unit,
+    onCreateBot: () -> Unit
+) {
+    val colors = RokBotPalette
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.bgSurface2,
+            modifier = Modifier.size(68.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.VisibilityOff,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = tr("所有 Bot 都已隐藏（$hiddenCount）", "All Bots are hidden ($hiddenCount)"),
+            color = colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onShowHidden,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accent,
+                contentColor = colors.accentText
+            )
+        ) {
+            Text(tr("查看已隐藏的 Bot", "Show hidden Bots"), fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onCreateBot) {
+            Text(tr("新建 Bot", "New Bot"), color = colors.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun FilteredEmptyState(
+    filter: String,
+    onShowAll: () -> Unit
+) {
+    val colors = RokBotPalette
+    val title = if (filter == "attention") {
+        tr("没有待处理的 Bot", "No Bots need attention")
+    } else {
+        tr("没有未读会话", "No unread Bots")
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.CheckCircleOutline,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(text = title, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = onShowAll,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            border = BorderStroke(RokBotSize.border, colors.border)
+        ) {
+            Text(tr("显示全部", "Show all"), color = colors.textPrimary)
+        }
+    }
+}
+
+@Composable
+private fun OfflineErrorEmptyState(onRetry: () -> Unit) {
+    val colors = RokBotPalette
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = colors.warning,
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = tr("无法加载 Bot 列表", "Couldn't load Bots"),
+            color = colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+        ) {
+            Text(tr("重试", "Try again"), fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun HomeFloatingBottomBar(
     modifier: Modifier = Modifier,
     onConnectorsClick: () -> Unit,
@@ -1337,13 +2232,16 @@ private fun HomeFloatingBottomBar(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val connectDesc = tr("连接应用", "Connect apps")
         Surface(
             onClick = onConnectorsClick,
             shape = CircleShape,
             color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.border),
             shadowElevation = 3.dp,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .semantics { contentDescription = connectDesc }
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Canvas(modifier = Modifier.size(20.dp)) {
@@ -1351,7 +2249,6 @@ private fun HomeFloatingBottomBar(
                     val sq = size.minDimension * 0.36f
                     val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
                     val gap = size.minDimension * 0.56f
-                    // Top-left square
                     drawRoundRect(
                         color = colors.textPrimary,
                         topLeft = Offset(size.width * 0.08f, size.height * 0.08f),
@@ -1359,7 +2256,6 @@ private fun HomeFloatingBottomBar(
                         cornerRadius = r,
                         style = Stroke(width = strokeW)
                     )
-                    // Top-right square
                     drawRoundRect(
                         color = colors.textPrimary,
                         topLeft = Offset(gap, size.height * 0.08f),
@@ -1367,7 +2263,6 @@ private fun HomeFloatingBottomBar(
                         cornerRadius = r,
                         style = Stroke(width = strokeW)
                     )
-                    // Bottom-left square
                     drawRoundRect(
                         color = colors.textPrimary,
                         topLeft = Offset(size.width * 0.08f, gap),
@@ -1375,7 +2270,6 @@ private fun HomeFloatingBottomBar(
                         cornerRadius = r,
                         style = Stroke(width = strokeW)
                     )
-                    // Bottom-right +
                     val cx = gap + sq / 2f
                     val cy = gap + sq / 2f
                     val arm = sq * 0.48f
@@ -1414,7 +2308,7 @@ private fun HomeFloatingBottomBar(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = colors.textMuted,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -1428,6 +2322,7 @@ private fun HomeFloatingBottomBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewChatChooserModal(
     onDismiss: () -> Unit,
@@ -1443,7 +2338,7 @@ private fun NewChatChooserModal(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
-                text = tr("新建", "New"),
+                text = tr("新建", "Create"),
                 color = colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -1452,14 +2347,14 @@ private fun NewChatChooserModal(
             InsetGroup {
                 InsetNavRow(
                     title = tr("新建 Bot", "New Bot"),
-                    subtitle = tr("创建一个新的专属 AI 助手", "Create a new personal AI assistant"),
+                    subtitle = tr("创建一个新的专属 AI 助手", "Create a dedicated AI assistant"),
                     leadingIcon = Icons.Rounded.SmartToy,
                     onClick = onNewBot
                 )
                 InsetDivider()
                 InsetNavRow(
                     title = tr("新建群组", "New Group"),
-                    subtitle = tr("拉多个 Bot 在同一群聊中协作", "Bring several Bots into one group chat"),
+                    subtitle = tr("拉多个 Bot 在同一群聊中协作", "Bring multiple Bots into one chat"),
                     leadingIcon = Icons.Rounded.Groups,
                     onClick = onNewGroup
                 )
@@ -1467,7 +2362,7 @@ private fun NewChatChooserModal(
                 InsetNavRow(
                     title = tr("新建分组", "New Section"),
                     subtitle = tr("创建自定义 Bot 分组，整理会话列表", "Organize Bots into custom groups"),
-                    leadingIcon = Icons.Rounded.CreateNewFolder,
+                    leadingIcon = Icons.Rounded.ViewAgenda,
                     onClick = onNewSection
                 )
             }
@@ -1489,7 +2384,7 @@ private fun CreateSectionSheet(
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var sectionName by remember(existingSection?.id) { mutableStateOf(existingSection?.name.orEmpty()) }
+    var sectionName by remember(existingSection?.id) { mutableStateOf(existingSection?.displayTitle.orEmpty()) }
     val selectedIds = remember(existingSection?.id, preselectedAgentIds) {
         mutableStateListOf<String>().apply { addAll(preselectedAgentIds.distinct()) }
     }
@@ -1516,7 +2411,7 @@ private fun CreateSectionSheet(
             )
             OutlinedTextField(
                 value = sectionName,
-                onValueChange = { sectionName = it.take(40) },
+                onValueChange = { sectionName = it.take(32) },
                 label = { Text(tr("分组名称 *", "Section name *")) },
                 placeholder = { Text(tr("例如：研发助手、日常效率", "e.g. Engineering, Daily")) },
                 singleLine = true,
@@ -1599,7 +2494,7 @@ private fun CreateSectionSheet(
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
-                    val trimmed = sectionName.trim()
+                    val trimmed = SidebarSection.normalizeTitle(sectionName)
                     if (trimmed.isNotEmpty()) onSave(trimmed, selectedIds.toList())
                 },
                 enabled = sectionName.isNotBlank(),
@@ -1619,6 +2514,7 @@ private fun CreateSectionSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MoveToGroupSheet(
     agent: AgentSummary,
@@ -1647,24 +2543,24 @@ private fun MoveToGroupSheet(
             InsetGroup {
                 InsetNavRow(
                     title = tr("其他 Bot（不分组）", "All Bots (Ungrouped)"),
-                    leadingIcon = Icons.Rounded.Inbox,
+                    leadingIcon = Icons.Rounded.ViewAgenda,
                     trailingIcon = if (currentSectionId == null) Icons.Rounded.Check else null,
                     onClick = { onSelectSection(null, null) }
                 )
                 sections.forEach { sec ->
                     InsetDivider()
                     InsetNavRow(
-                        title = sec.name.ifBlank { sec.id },
+                        title = sec.displayTitle.ifBlank { sec.id },
                         trailingText = "${sec.agentIds.size}",
-                        leadingIcon = Icons.Rounded.Folder,
+                        leadingIcon = Icons.Rounded.BookmarkBorder,
                         trailingIcon = if (currentSectionId == sec.id) Icons.Rounded.Check else null,
-                        onClick = { onSelectSection(sec.id, sec.name) }
+                        onClick = { onSelectSection(sec.id, sec.displayTitle) }
                     )
                 }
                 InsetDivider()
                 InsetNavRow(
                     title = tr("新建分组并移入…", "New section & move…"),
-                    leadingIcon = Icons.Rounded.CreateNewFolder,
+                    leadingIcon = Icons.Rounded.Add,
                     titleColor = colors.blueAccent,
                     onClick = onCreateNewSection
                 )
@@ -1674,6 +2570,7 @@ private fun MoveToGroupSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AgentRowActionSheet(
     agent: AgentSummary,
@@ -1683,6 +2580,8 @@ private fun AgentRowActionSheet(
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToGroup: () -> Unit,
+    onRename: () -> Unit,
+    onCopyBotId: () -> Unit,
     onToggleUnread: () -> Unit,
     onToggleNotify: () -> Unit,
     onHide: () -> Unit,
@@ -1704,6 +2603,13 @@ private fun AgentRowActionSheet(
             )
             InsetGroup {
                 InsetNavRow(
+                    title = if (isUnread) tr("标为已读", "Mark read") else tr("标为未读", "Mark unread"),
+                    leadingIcon = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                    trailingIcon = null,
+                    onClick = onToggleUnread
+                )
+                InsetDivider()
+                InsetNavRow(
                     title = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
                     leadingIcon = Icons.Rounded.PushPin,
                     trailingIcon = null,
@@ -1711,17 +2617,17 @@ private fun AgentRowActionSheet(
                 )
                 InsetDivider()
                 InsetNavRow(
-                    title = tr("移入分组", "Move to Group"),
+                    title = tr("移入分组", "Move to group"),
                     trailingText = currentSectionName ?: tr("其他 Bot", "Ungrouped"),
-                    leadingIcon = Icons.Rounded.FolderOpen,
+                    leadingIcon = Icons.Rounded.LowPriority,
                     onClick = onMoveToGroup
                 )
                 InsetDivider()
                 InsetNavRow(
-                    title = if (isUnread) tr("标为已读", "Mark read") else tr("标为未读", "Mark unread"),
-                    leadingIcon = Icons.Rounded.MarkChatRead,
+                    title = tr("重命名", "Rename"),
+                    leadingIcon = Icons.Rounded.Edit,
                     trailingIcon = null,
-                    onClick = onToggleUnread
+                    onClick = onRename
                 )
                 InsetDivider()
                 InsetToggleRow(
@@ -1732,9 +2638,17 @@ private fun AgentRowActionSheet(
                 )
                 InsetDivider()
                 InsetNavRow(
+                    title = tr("复制 Bot ID", "Copy Bot ID"),
+                    leadingIcon = Icons.Rounded.ContentCopy,
+                    trailingIcon = null,
+                    onClick = onCopyBotId
+                )
+                InsetDivider()
+                InsetNavRow(
                     title = tr("隐藏", "Hide"),
                     leadingIcon = Icons.Rounded.VisibilityOff,
                     trailingIcon = null,
+                    titleColor = colors.danger,
                     onClick = onHide
                 )
                 InsetDivider()
@@ -1751,48 +2665,119 @@ private fun AgentRowActionSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeSearchSheet(
+private fun HiddenBotsSheet(
+    hiddenAgents: List<AgentSummary>,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    onDismiss: () -> Unit,
+    onOpenChat: (String) -> Unit,
+    onUnhide: (AgentSummary) -> Unit
+) {
+    val colors = RokBotPalette
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = tr("已隐藏的 Bot", "Hidden Bots"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            )
+            if (hiddenAgents.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(tr("没有已隐藏的 Bot", "No hidden Bots"), color = colors.textMuted, fontSize = 14.sp)
+                }
+            } else {
+                InsetGroup {
+                    hiddenAgents.forEachIndexed { idx, agent ->
+                        if (idx > 0) InsetDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenChat(agent.id) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AgentAvatar(
+                                agent = agent,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                size = 40.dp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = agent.name.ifBlank { agent.id },
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (agent.title.isNotBlank()) {
+                                    Text(
+                                        text = agent.title,
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { onUnhide(agent) }) {
+                                Text(tr("恢复显示", "Unhide"), color = colors.blueAccent, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FailedSendsSheet(
     repository: ChatRepository,
+    agents: List<AgentSummary>,
     gatewayUrl: String?,
     onDismiss: () -> Unit,
     onOpenAgent: (String) -> Unit
 ) {
     val colors = RokBotPalette
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) } // 0 = messages, 1 = media
-    var agentHits by remember { mutableStateOf<List<SearchAgentHit>>(emptyList()) }
-    var mediaHits by remember { mutableStateOf<List<SearchMediaHit>>(emptyList()) }
-    var isSearching by remember { mutableStateOf(false) }
-    var searchError by remember { mutableStateOf<String?>(null) }
-    var searchJob by remember { mutableStateOf<Job?>(null) }
-    val state by repository.homeState.collectAsState()
+    val haptics = rememberRokBotHaptics()
+    var items by remember { mutableStateOf<List<OutboxItemEntity>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
 
-    fun runSearch(q: String) {
-        searchJob?.cancel()
-        searchJob = scope.launch {
-            delay(220)
-            if (q.isBlank() && tab == 0) {
-                agentHits = emptyList()
-                return@launch
-            }
-            isSearching = true
-            searchError = null
-            runCatching {
-                if (tab == 0) {
-                    agentHits = repository.api.searchAgents(q).items
-                } else {
-                    mediaHits = repository.api.searchMedia(query = q.ifBlank { null }).items
-                }
-            }.onFailure { err ->
-                if (err !is kotlinx.coroutines.CancellationException) {
-                    searchError = err.message ?: "error"
-                }
-            }
-            isSearching = false
+    suspend fun reload() {
+        loading = true
+        val hostId = repository.refreshHostId()
+        items = withContext(Dispatchers.IO) {
+            runCatching { LocalCacheDb.getInstance(context).outboxDao().getOutbox(hostId) }
+                .getOrDefault(emptyList())
         }
+        loading = false
     }
+
+    LaunchedEffect(Unit) { reload() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1802,78 +2787,109 @@ private fun HomeSearchSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = {
-                    query = it
-                    runSearch(it)
-                },
-                placeholder = { Text(tr("搜索消息或文件…", "Search messages or files…")) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = tr("未发送成功的消息", "Failed Sends"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
             )
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = tab == 0,
-                    onClick = {
-                        tab = 0
-                        runSearch(query)
-                    },
-                    label = { Text(tr("消息", "Messages")) }
-                )
-                FilterChip(
-                    selected = tab == 1,
-                    onClick = {
-                        tab = 1
-                        runSearch(query)
-                    },
-                    label = { Text(tr("媒体与文件", "Media & Files")) }
-                )
-            }
-            if (isSearching) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-            }
-            searchError?.let { err ->
-                Text(
-                    text = tr("搜索失败：$err", "Search failed: $err"),
-                    color = colors.danger,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
-                )
-            }
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                if (tab == 0) {
-                    items(agentHits) { hit ->
-                        val agent = state.agents.find { it.id == hit.agentId }
-                        ListItem(
-                            headlineContent = { Text(agent?.name ?: hit.agentId, color = colors.textPrimary) },
-                            supportingContent = { Text(hit.snippet, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.clickable { onOpenAgent(hit.agentId) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
+            when {
+                loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                     }
-                } else {
-                    items(mediaHits) { hit ->
-                        val agent = state.agents.find { it.id == hit.agentId }
-                        ListItem(
-                            headlineContent = { Text(hit.fileName, color = colors.textPrimary) },
-                            supportingContent = { Text("${agent?.name ?: hit.agentId} · ${hit.kind}", color = colors.textSecondary) },
-                            modifier = Modifier.clickable { onOpenAgent(hit.agentId) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
+                }
+
+                items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(tr("暂无发送失败的消息", "No failed messages"), color = colors.textMuted, fontSize = 14.sp)
+                    }
+                }
+
+                else -> {
+                    InsetGroup {
+                        items.forEachIndexed { idx, outbox ->
+                            if (idx > 0) InsetDivider()
+                            val agent = agents.find { it.id == outbox.agentId }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenAgent(outbox.agentId) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (agent != null) {
+                                    AgentAvatar(agent = agent, allAgents = agents, gatewayUrl = gatewayUrl, size = 36.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = agent?.name ?: outbox.agentId,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = outbox.prompt.ifBlank { tr("[附件消息]", "[Attachment]") },
+                                        color = colors.textSecondary,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!outbox.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = outbox.lastError,
+                                            color = colors.danger,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    haptics.tick()
+                                    scope.launch {
+                                        runCatching { repository.retryFailedMessage("local-${outbox.id}") }
+                                        reload()
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = tr("重试", "Retry"), tint = colors.blueAccent)
+                                }
+                                IconButton(onClick = {
+                                    haptics.tick()
+                                    scope.launch {
+                                        runCatching { repository.discardFailedMessage("local-${outbox.id}") }
+                                        reload()
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("丢弃", "Discard"), tint = colors.danger)
+                                }
+                            }
+                        }
                     }
                 }
             }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountSwitcherSheet(
     state: HomeUiState,
@@ -1897,7 +2913,7 @@ private fun AccountSwitcherSheet(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
-                text = tr("切换或添加 Host", "Switch or add Host"),
+                text = tr("账号与 Host", "Accounts & Hosts"),
                 color = colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -1915,34 +2931,76 @@ private fun AccountSwitcherSheet(
                 accounts.forEachIndexed { idx, entry ->
                     if (idx > 0) InsetDivider()
                     val active = ConnectionHistory.isCurrent(context, entry)
-                    InsetNavRow(
-                        title = entry.displayName(),
-                        subtitle = entry.accountMetaLine(context).ifBlank { entry.address },
-                        trailingText = when {
-                            switchingId == entry.id -> tr("切换中…", "Switching…")
-                            active -> tr("当前", "Active")
-                            else -> null
-                        },
-                        leadingIcon = Icons.Rounded.Dns,
-                        trailingIcon = if (active) Icons.Rounded.Check else null,
-                        enabled = switchingId == null,
-                        onClick = {
-                            if (active) {
-                                onDismiss()
-                            } else {
-                                switchingId = entry.id
-                                switchError = null
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    val res = runCatching { ConnectionHistory.switchTo(context, entry.id) }
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                        switchingId = null
-                                        res.onSuccess { onSwitched() }
-                                            .onFailure { switchError = it.message ?: "Switch failed" }
+                    val title = entry.displayName()
+                    val meta = entry.accountMetaLine(context).ifBlank { entry.address }
+                    val profileAvatar = if (active) state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } else null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = switchingId == null) {
+                                if (active) {
+                                    onDismiss()
+                                } else {
+                                    switchingId = entry.id
+                                    switchError = null
+                                    scope.launch(Dispatchers.IO) {
+                                        val res = runCatching { ConnectionHistory.switchTo(context, entry.id) }
+                                        withContext(Dispatchers.Main) {
+                                            switchingId = null
+                                            res.onSuccess { onSwitched() }
+                                                .onFailure { switchError = it.message ?: "Switch failed" }
+                                        }
                                     }
                                 }
                             }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, colors.border, CircleShape)
+                        ) {
+                            SingleAvatarCore(
+                                id = entry.deviceId ?: entry.id,
+                                name = title,
+                                avatarUrl = profileAvatar,
+                                size = 38.dp
+                            )
                         }
-                    )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = meta,
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        when {
+                            switchingId == entry.id -> {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            }
+                            active -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = tr("当前账号", "Active account"),
+                                    tint = colors.blueAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                 }
                 if (accounts.isNotEmpty()) InsetDivider()
                 InsetNavRow(

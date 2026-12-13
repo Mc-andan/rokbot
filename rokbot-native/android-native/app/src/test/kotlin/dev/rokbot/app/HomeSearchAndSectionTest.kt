@@ -1,0 +1,180 @@
+package dev.rokbot.app
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.AutomationItem
+import dev.rokbot.app.data.model.PendingAction
+import dev.rokbot.app.data.model.SearchAgentHit
+import dev.rokbot.app.data.model.SearchMediaHit
+import dev.rokbot.app.data.model.SidebarSection
+import dev.rokbot.app.data.repo.HomeGroupKey
+import dev.rokbot.app.ui.home.CreateBotColors
+import dev.rokbot.app.ui.home.CreateBotShapes
+import dev.rokbot.app.ui.home.CreateBotSwatches
+import dev.rokbot.app.ui.home.HomeSearchFilter
+import dev.rokbot.app.ui.home.RoutineSearchRecord
+import dev.rokbot.app.ui.home.SearchScoring
+import dev.rokbot.app.ui.home.computeUnreadJumpTargets
+import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
+import dev.rokbot.app.ui.home.reorderSections
+import dev.rokbot.app.ui.theme.AvatarHelpers
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class HomeSearchAndSectionTest {
+
+    @Test
+    fun `SearchScoring normalizes diacritics, scores multi-term prefixes, and extracts merged highlight ranges`() {
+        assertEquals("cafe resume", SearchScoring.normalize("  Café   Résumé  "))
+        assertEquals(listOf("rok", "bot"), SearchScoring.tokenize("Rok   bot rok"))
+        assertTrue(SearchScoring.isSameQuery("  RokBot ", "rokbot"))
+        assertFalse(SearchScoring.isSameQuery("rok", "rokbot"))
+
+        val exactScore = SearchScoring.score("RokBot", listOf("rokbot"))
+        val prefixScore = SearchScoring.score("RokBot Assistant", listOf("rok"))
+        val boundaryScore = SearchScoring.score("My RokBot", listOf("rok"))
+        val subScore = SearchScoring.score("MyGrokBot", listOf("rok"))
+        val missScore = SearchScoring.score("Design Critic", listOf("rok"))
+
+        assertTrue(exactScore > prefixScore)
+        assertTrue(prefixScore > boundaryScore)
+        assertTrue(boundaryScore > subScore)
+        assertTrue(subScore > 0)
+        assertEquals(0, missScore)
+
+        val ranges = SearchScoring.findHighlightRanges("Café résumé for RokBot", "cafe rok")
+        assertEquals(2, ranges.size)
+        assertEquals("Café", "Café résumé for RokBot".substring(ranges[0]))
+        assertEquals("Rok", "Café résumé for RokBot".substring(ranges[1]))
+
+        // Adjacent overlapping tokens merge cleanly
+        val merged = SearchScoring.findHighlightRanges("RokBot", "rok bot")
+        assertEquals(listOf(0..5), merged)
+    }
+
+    @Test
+    fun `SearchScoring ranks Bots including hidden, Groups, and Routines cleanly`() {
+        val botA = AgentSummary(id = "a", name = "RokBot", description = "Cleanroom assistant", updatedAtMs = 100L)
+        val botB = AgentSummary(id = "b", name = "Release Ops", description = "Monitors rokbot rollouts", updatedAtMs = 300L, isHiddenFromSidebar = true)
+        val group = AgentSummary(id = "g", name = "Product Trio", isGroup = true, updatedAtMs = 200L)
+
+        // Resting state (blank query) orders visible pinned/recent before hidden
+        val restingAll = SearchScoring.rankAgents(listOf(botA, botB, group), listOf("a"), "", HomeSearchFilter.ALL)
+        assertEquals(listOf("a", "g", "b"), restingAll.map { it.id })
+
+        // Bots filter excludes groups, includes hidden Bot matching query
+        val botMatches = SearchScoring.rankAgents(listOf(botA, botB, group), emptyList(), "rok", HomeSearchFilter.BOTS)
+        assertEquals(listOf("a", "b"), botMatches.map { it.id })
+
+        // Groups filter returns only groups
+        val groupMatches = SearchScoring.rankAgents(listOf(botA, botB, group), emptyList(), "trio", HomeSearchFilter.GROUPS)
+        assertEquals(listOf("g"), groupMatches.map { it.id })
+
+        // Routine search matches name, bot name, and cron
+        val r1 = RoutineSearchRecord(botA, AutomationItem(id = "r1", name = "Morning Brief", cron = "0 9 * * *", enabled = true))
+        val r2 = RoutineSearchRecord(botB, AutomationItem(id = "r2", name = "Deploy Check", cron = "*/15 * * * *", enabled = false))
+        assertEquals(listOf("r1"), SearchScoring.rankRoutines(listOf(r1, r2), "morning").map { it.automation.id })
+        assertEquals(listOf("r2"), SearchScoring.rankRoutines(listOf(r1, r2), "release").map { it.automation.id })
+    }
+
+    @Test
+    fun `SearchScoring formats direction-aware message titles and deduplicates paged hits`() {
+        val directBot = AgentSummary(id = "b1", name = "RokBot", isGroup = false)
+        val groupChat = AgentSummary(id = "g1", name = "Product Trio", isGroup = true)
+
+        assertEquals("RokBot to you", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "b1", role = "assistant"), directBot, false))
+        assertEquals("You to RokBot", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "b1", role = "user"), directBot, false))
+        assertEquals("In Product Trio", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "g1", role = "assistant"), groupChat, false))
+        assertEquals("You in Product Trio", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "g1", role = "user"), groupChat, false))
+
+        assertEquals("RokBot 发给你", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "b1", role = "assistant"), directBot, true))
+        assertEquals("你发给 RokBot", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "b1", role = "user"), directBot, true))
+        assertEquals("在 Product Trio 中", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "g1", role = "assistant"), groupChat, true))
+        assertEquals("你在 Product Trio 中", SearchScoring.formatMessageHitTitle(SearchAgentHit(agentId = "g1", role = "user"), groupChat, true))
+
+        val m1 = SearchAgentHit(agentId = "b1", entryId = "e1", snippet = "hello")
+        val m2 = SearchAgentHit(agentId = "b1", entryId = "e2", snippet = "world")
+        assertEquals(2, SearchScoring.dedupMessageHits(listOf(m1), listOf(m1, m2)).size)
+
+        val f1 = SearchMediaHit(agentId = "b1", entryId = "e1", path = "/a.pdf", fileName = "a.pdf")
+        val f2 = SearchMediaHit(agentId = "b1", entryId = "e2", path = "/b.pdf", fileName = "b.pdf")
+        assertEquals(2, SearchScoring.dedupFileHits(listOf(f1), listOf(f1, f2)).size)
+    }
+
+    @Test
+    fun `reorderSections moves sections cleanly within bounds`() {
+        val s1 = SidebarSection(id = "s1", name = "Alpha")
+        val s2 = SidebarSection(id = "s2", name = "Beta")
+        val s3 = SidebarSection(id = "s3", name = "Gamma")
+        val list = listOf(s1, s2, s3)
+
+        assertEquals(listOf("s2", "s1", "s3"), reorderSections(list, "s2", -1).map { it.id })
+        assertEquals(listOf("s1", "s3", "s2"), reorderSections(list, "s2", +1).map { it.id })
+        // Out of bounds no-op
+        assertEquals(listOf("s1", "s2", "s3"), reorderSections(list, "s1", -1).map { it.id })
+        assertEquals(listOf("s1", "s2", "s3"), reorderSections(list, "s3", +1).map { it.id })
+    }
+
+    @Test
+    fun `unread filter and offscreen UnreadJumpOverlay targets prioritize attention over unread`() {
+        val pendingBot = AgentSummary(id = "p1", name = "Pending", pendingAction = PendingAction("approval", 10L))
+        val unreadBot = AgentSummary(id = "u1", name = "Unread", hasUnread = true, unreadCount = 2)
+        val readBot = AgentSummary(id = "r1", name = "Read", hasUnread = false, unreadCount = 0)
+        val all = listOf(pendingBot, unreadBot, readBot)
+
+        assertEquals(3, filterAgentsByUnreadMode(all, "all").size)
+        assertEquals(listOf("p1", "u1"), filterAgentsByUnreadMode(all, "unread").map { it.id })
+        assertEquals(listOf("p1"), filterAgentsByUnreadMode(all, "attention").map { it.id })
+
+        val rows: List<HomeGroupKey?> = listOf(
+            null, // 0: header
+            HomeGroupKey.PENDING, // 1: offscreen above
+            HomeGroupKey.UNREAD,  // 2: offscreen above
+            HomeGroupKey.READ,    // 3: visible
+            HomeGroupKey.READ,    // 4: visible
+            HomeGroupKey.UNREAD,  // 5: offscreen below
+            HomeGroupKey.UNREAD   // 6: offscreen below
+        )
+        val (above, below) = computeUnreadJumpTargets(rows, setOf(3, 4))
+        assertNotNull(above)
+        assertTrue(above!!.isAttention)
+        assertEquals(1, above.count)
+        assertEquals(1, above.targetIndex)
+        assertTrue(above.isAbove)
+
+        assertNotNull(below)
+        assertFalse(below!!.isAttention)
+        assertEquals(2, below.count)
+        assertEquals(5, below.targetIndex)
+        assertFalse(below.isAbove)
+    }
+
+    @Test
+    fun `CreateBotSheet uses canonical named colors and organic shapes without Tailwind hexes`() {
+        assertEquals(12, CreateBotSwatches.size)
+        assertEquals(14, CreateBotShapes.size)
+        assertTrue(CreateBotColors.none { (id, _) -> id.startsWith("#") })
+        for (swatch in CreateBotSwatches) {
+            assertEquals(swatch.id, AvatarHelpers.canonicalColorId(swatch.id))
+        }
+    }
+
+    @Test
+    fun `rokbot_nav_state SharedPreferences stores pending jump agent and entry IDs`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ctx.getSharedPreferences("rokbot_nav_state", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("pending_jump_agent_id", "bot-42")
+            .putString("pending_jump_entry_id", "entry-99")
+            .apply()
+
+        assertEquals("bot-42", prefs.getString("pending_jump_agent_id", null))
+        assertEquals("entry-99", prefs.getString("pending_jump_entry_id", null))
+    }
+}

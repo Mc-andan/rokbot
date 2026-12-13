@@ -81,6 +81,27 @@ func resolveVncURL(baseURL: URL?, path: String, viewOnly: Bool = true) -> URL? {
     return URL(string: rebuilt) ?? url
 }
 
+@MainActor
+private final class VNCLaunchContextCache {
+    struct Entry {
+        let agentId: String
+        let agent: AgentSummary?
+        let globalStyle: BotAvatarStyle
+        let http: RokBotHTTPClient
+    }
+
+    static let shared = VNCLaunchContextCache()
+    private var entriesByURL: [String: Entry] = [:]
+
+    func store(url: URL, entry: Entry) {
+        entriesByURL[url.absoluteString] = entry
+    }
+
+    func entry(for url: URL) -> Entry? {
+        entriesByURL[url.absoluteString]
+    }
+}
+
 /// Ensures the bot's ForeverBox desktop is running (polling briefly if booting) before returning a VNC launch payload.
 @MainActor
 func ensureRunningVncURL(
@@ -89,19 +110,30 @@ func ensureRunningVncURL(
     interactive: Bool = false,
     ensureAction: (() async -> ForeverBoxStatus?)? = nil
 ) async -> VNCLaunchPayload? {
+    let agentTask = Task { try? await http.getAgent(id: agentId) }
+    let settingsTask = Task { try? await http.getHostSettings() }
+
     var status: ForeverBoxStatus?
     if let ensureAction {
         status = await ensureAction()
     } else {
         status = try? await http.ensureForeverBox(id: agentId)
     }
-    guard var current = status else { return nil }
+    guard var current = status else {
+        agentTask.cancel()
+        settingsTask.cancel()
+        return nil
+    }
 
     let startingStates: Set<String> = ["starting", "booting", "initializing"]
     var polls = 0
     while startingStates.contains(current.state.lowercased()), polls < 12 {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
-        if Task.isCancelled { return nil }
+        if Task.isCancelled {
+            agentTask.cancel()
+            settingsTask.cancel()
+            return nil
+        }
         guard let next = try? await http.getForeverBoxStatus(id: agentId) else { break }
         current = next
         polls += 1
@@ -110,9 +142,30 @@ func ensureRunningVncURL(
     guard current.state.lowercased() == "running",
           let path = current.vncUrl,
           let url = resolveVncURL(baseURL: await http.currentBaseURL(), path: path, viewOnly: !interactive) else {
+        agentTask.cancel()
+        settingsTask.cancel()
         return nil
     }
     let token = await http.currentToken()
+
+    let store = try? PersistenceStore(databaseURL: PersistenceStore.defaultDatabaseURL())
+    let storedStyle = await store?.loadGlobalAvatarStyle() ?? .orb
+    let hostId = await store?.loadHostProfile()?.hostId
+    let storedSnap = if let hostId { await store?.loadHomeSnapshot(hostId: hostId) } else { nil as HomeSnapshot? }
+    let storedAgent = storedSnap?.agents.first(where: { $0.id == agentId })
+
+    let fetchedAgent = await agentTask.value
+    let fetchedSettings = await settingsTask.value
+
+    VNCLaunchContextCache.shared.store(
+        url: url,
+        entry: VNCLaunchContextCache.Entry(
+            agentId: agentId,
+            agent: fetchedAgent ?? storedAgent,
+            globalStyle: fetchedSettings?.defaultBotAvatarStyle ?? storedStyle,
+            http: http
+        )
+    )
     return VNCLaunchPayload(url: url, token: token, interactive: interactive)
 }
 
@@ -291,6 +344,7 @@ struct VNCWebViewSheet: View {
     let vncURL: URL
     let token: String?
     let initialInteractive: Bool
+    let explicitAgentId: String?
     var onHandBack: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -300,20 +354,31 @@ struct VNCWebViewSheet: View {
     @State private var manualPasteText: String = ""
     @State private var keyboardActive = false
     @State private var feedbackToast: String? = nil
+    @State private var resolvedAgentId: String?
+    @State private var resolvedAgent: AgentSummary?
+    @State private var resolvedGlobalStyle: BotAvatarStyle
+    @State private var resolvedHTTP: RokBotHTTPClient?
 
     init(
         title: String,
         vncURL: URL,
         token: String?,
         interactive: Bool = false,
+        agentId: String? = nil,
         onHandBack: (() -> Void)? = nil
     ) {
         self.title = title
         self.vncURL = vncURL
         self.token = token
         self.initialInteractive = interactive
+        self.explicitAgentId = agentId
         self.onHandBack = onHandBack
+        let cached = VNCLaunchContextCache.shared.entry(for: vncURL)
         _controller = StateObject(wrappedValue: VNCWebController(interactive: interactive))
+        _resolvedAgentId = State(initialValue: agentId ?? cached?.agentId)
+        _resolvedAgent = State(initialValue: cached?.agent)
+        _resolvedGlobalStyle = State(initialValue: cached?.globalStyle ?? .orb)
+        _resolvedHTTP = State(initialValue: cached?.http)
     }
 
     private var displayBotName: String {
@@ -418,6 +483,9 @@ struct VNCWebViewSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .task(id: vncURL) {
+            await refreshAvatarContext()
+        }
         .sheet(isPresented: $showHelpSheet) {
             usingComputerHelpSheet
         }
@@ -454,14 +522,7 @@ struct VNCWebViewSheet: View {
             .accessibilityLabel(L10n.t("返回", "Back"))
 
             HStack(spacing: 9) {
-                RokBotLivingAvatar(
-                    style: .orb,
-                    seed: displayBotName,
-                    name: displayBotName,
-                    shape: "blob",
-                    size: 26,
-                    isActive: true
-                )
+                headerAvatar
                 Text(displayBotName)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
@@ -672,6 +733,83 @@ struct VNCWebViewSheet: View {
             )
             .ignoresSafeArea(edges: .bottom)
         )
+    }
+
+    @ViewBuilder
+    private var headerAvatar: some View {
+        if let agent = resolvedAgent {
+            AgentAvatarView(
+                agent: agent,
+                size: 26,
+                globalStyle: resolvedGlobalStyle,
+                http: resolvedHTTP
+            )
+        } else {
+            let aid = resolvedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fallbackSeed = aid.isEmpty ? "" : aid
+            let fallbackAccent = (aid.isEmpty || aid == "main") ? "#1084FE" : nil
+            RokBotLivingAvatar(
+                style: resolvedGlobalStyle,
+                seed: fallbackSeed,
+                name: displayBotName,
+                shape: "blob",
+                accentHex: fallbackAccent,
+                size: 26,
+                isActive: true
+            )
+        }
+    }
+
+    @MainActor
+    private func refreshAvatarContext() async {
+        let cached = VNCLaunchContextCache.shared.entry(for: vncURL)
+        if let cached {
+            if resolvedAgentId == nil { resolvedAgentId = cached.agentId }
+            if resolvedAgent == nil { resolvedAgent = cached.agent }
+            if resolvedHTTP == nil { resolvedHTTP = cached.http }
+            resolvedGlobalStyle = cached.globalStyle
+        }
+
+        if let store = try? PersistenceStore(databaseURL: PersistenceStore.defaultDatabaseURL()) {
+            if cached == nil {
+                resolvedGlobalStyle = await store.loadGlobalAvatarStyle()
+            }
+            if resolvedAgent == nil,
+               let hostId = await store.loadHostProfile()?.hostId,
+               let snap = await store.loadHomeSnapshot(hostId: hostId) {
+                let matched: AgentSummary?
+                if let aid = resolvedAgentId, !aid.isEmpty {
+                    matched = snap.agents.first(where: { $0.id == aid })
+                } else {
+                    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedTitle.isEmpty && trimmedTitle != "noVNC" {
+                        matched = snap.agents.first(where: { $0.name == trimmedTitle })
+                    } else {
+                        matched = nil
+                    }
+                }
+                if let matched {
+                    resolvedAgent = matched
+                    if resolvedAgentId == nil { resolvedAgentId = matched.id }
+                }
+            }
+        }
+
+        if let http = resolvedHTTP {
+            let targetAgentId = resolvedAgentId
+            async let settingsTask = try? http.getHostSettings()
+            async let agentTask: AgentSummary? = {
+                guard let aid = targetAgentId, !aid.isEmpty else { return nil }
+                if let fresh = try? await http.getAgent(id: aid) { return fresh }
+                return (try? await http.listAgents())?.first(where: { $0.id == aid })
+            }()
+            if let settings = await settingsTask {
+                resolvedGlobalStyle = settings.defaultBotAvatarStyle
+            }
+            if let fresh = await agentTask {
+                resolvedAgent = fresh
+            }
+        }
     }
 
     private func showToast(_ message: String) {

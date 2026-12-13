@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.ConnectorAccount
 import dev.rokbot.app.data.model.ConnectorInfo
 import dev.rokbot.app.data.model.ConnectorToolItem
 import dev.rokbot.app.data.model.CuaDriverStatus
@@ -102,6 +103,7 @@ fun ConnectorsScreen(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
 
     var selectedCategory by remember { mutableStateOf(ConnectorCategory.ALL) }
     var searchQuery by remember { mutableStateOf("") }
@@ -266,10 +268,18 @@ fun ConnectorsScreen(
                             status = cuaStatus,
                             onToggle = { enabled ->
                                 scope.launch {
-                                    val ok = repository.api.toggleCuaDriver(enabled)
+                                    val ok = runCatching { repository.api.toggleCuaDriver(enabled) }.getOrDefault(false)
                                     if (ok) {
+                                        haptics.confirm()
                                         cuaStatus = cuaStatus.copy(enabled = enabled, installed = true)
+                                        Toast.makeText(
+                                            context,
+                                            if (enabled) (if (isZh) "已启用桌面 CUA" else "Desktop CUA enabled")
+                                            else (if (isZh) "已停用桌面 CUA" else "Desktop CUA disabled"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     } else {
+                                        haptics.reject()
                                         Toast.makeText(context, if (isZh) "操作失败，请检查桌面端连接" else "Failed to toggle CUA driver", Toast.LENGTH_SHORT).show()
                                     }
                                 }
@@ -340,11 +350,13 @@ fun ConnectorsScreen(
                 scope.launch {
                     val res = repository.api.installCustomMcpConnector(name, url, transport, desc)
                     res.onSuccess {
+                        haptics.confirm()
                         showCustomMcpSheet = false
                         Toast.makeText(context, if (isZh) "已添加 $name" else "Added $name", Toast.LENGTH_SHORT).show()
                         reload()
                     }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                        haptics.reject()
+                        Toast.makeText(context, (if (isZh) "添加失败: " else "Add failed: ") + (err.message ?: ""), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -521,16 +533,49 @@ private fun ConnectorDetailSheet(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
 
-    var enabled by remember(connector) { mutableStateOf(connector.enabled) }
+    var installed by remember(connector) { mutableStateOf(connector.installed) }
+    var enabled by remember(connector) { mutableStateOf(connector.installed && connector.enabled) }
+    var togglingEnabled by remember { mutableStateOf(false) }
     var testResult by remember(connector) { mutableStateOf<String?>(null) }
     var isTesting by remember { mutableStateOf(false) }
     var tools by remember(connector) { mutableStateOf(connector.tools) }
     var selectedBotId by remember { mutableStateOf(initialAgentId ?: agents.firstOrNull()?.id.orEmpty()) }
     val permState = remember(connector.id, selectedBotId) { mutableStateMapOf<String, String>() }
 
+    var accounts by remember(connector) { mutableStateOf(connector.accounts) }
+    var accountsLoading by remember { mutableStateOf(false) }
+    var showAddAccount by remember { mutableStateOf(false) }
+    var addingAccount by remember { mutableStateOf(false) }
+    var managingAccount by remember { mutableStateOf<ConnectorAccount?>(null) }
+    var accountBusy by remember { mutableStateOf(false) }
+    var confirmRemoveConnector by remember { mutableStateOf(false) }
+    var removingConnector by remember { mutableStateOf(false) }
+
+    fun ok(zh: String, en: String) {
+        haptics.confirm()
+        Toast.makeText(context, if (isZh) zh else en, Toast.LENGTH_SHORT).show()
+    }
+
+    fun fail(err: Throwable?, zh: String, en: String) {
+        haptics.reject()
+        val prefix = if (isZh) zh else en
+        val detail = err?.message?.takeIf { it.isNotBlank() }
+        Toast.makeText(context, if (detail != null) "$prefix: $detail" else prefix, Toast.LENGTH_LONG).show()
+    }
+
+    suspend fun reloadAccounts() {
+        if (!installed) return
+        accountsLoading = true
+        runCatching { repository.api.listConnectorAccounts(connector.id) }
+            .onSuccess { accounts = it }
+        accountsLoading = false
+    }
+
     LaunchedEffect(connector.id) {
-        val loadedTools = repository.api.listConnectorTools(connector.id)
+        launch { reloadAccounts() }
+        val loadedTools = runCatching { repository.api.listConnectorTools(connector.id) }.getOrDefault(emptyList())
         if (loadedTools.isNotEmpty()) {
             tools = loadedTools
         } else if (tools.isEmpty()) {
@@ -561,15 +606,44 @@ private fun ConnectorDetailSheet(
                     Text(connector.name, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     if (!connector.url.isNullOrBlank()) {
                         Text(connector.url, color = colors.textMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    } else if (!installed) {
+                        Text(tr("未安装 · 打开开关即可安装", "Not installed · switch on to install"), color = colors.textMuted, fontSize = 12.sp)
                     }
+                }
+                if (togglingEnabled) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
                 }
                 RokBotSwitch(
                     checked = enabled,
+                    enabled = !togglingEnabled,
                     onCheckedChange = { next ->
+                        val wasInstalled = installed
                         enabled = next
+                        togglingEnabled = true
                         scope.launch {
-                            repository.api.toggleConnectorEnabled(connector.id, next)
-                            onRefresh()
+                            runCatching {
+                                if (!wasInstalled) {
+                                    if (next) repository.api.installConnectorStrict(context, connector, enabled = true)
+                                } else {
+                                    repository.api.setConnectorEnabledStrict(context, connector.id, next)
+                                }
+                            }.onSuccess {
+                                if (!wasInstalled && next) {
+                                    installed = true
+                                    ok("已安装并启用 ${connector.name}", "Installed & enabled ${connector.name}")
+                                    reloadAccounts()
+                                } else if (next) {
+                                    ok("已启用 ${connector.name}", "Enabled ${connector.name}")
+                                } else {
+                                    ok("已暂停 ${connector.name}", "Paused ${connector.name}")
+                                }
+                                onRefresh()
+                            }.onFailure {
+                                enabled = !next
+                                fail(it, "操作失败", "Couldn't update connector")
+                            }
+                            togglingEnabled = false
                         }
                     }
                 )
@@ -579,7 +653,7 @@ private fun ConnectorDetailSheet(
                 Text(connector.description, color = colors.textSecondary, fontSize = 13.sp)
             }
 
-            // Test Connection & OAuth Accounts
+            // Test Connection & Remove
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
@@ -588,6 +662,7 @@ private fun ConnectorDetailSheet(
                         scope.launch {
                             val res = repository.api.testConnectorConnection(connector.id, connector.url)
                             isTesting = false
+                            res.onSuccess { haptics.confirm() }.onFailure { haptics.reject() }
                             testResult = res.fold(
                                 onSuccess = { msg -> "✓ ${if (isZh) "连接正常" else "Healthy"}: $msg" },
                                 onFailure = { err -> "✕ ${err.message ?: "Error"}" }
@@ -600,15 +675,10 @@ private fun ConnectorDetailSheet(
                 ) {
                     Text(if (isTesting) tr("测试中…", "Testing…") else tr("测试连接", "Test Connection"))
                 }
-                if (connector.installed) {
+                if (installed) {
                     OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                repository.api.removeConnector(connector.id)
-                                onRefresh()
-                                onDismiss()
-                            }
-                        },
+                        onClick = { confirmRemoveConnector = true },
+                        enabled = !removingConnector,
                         shape = RoundedCornerShape(RokBotRadius.pill)
                     ) {
                         Text(tr("移除", "Remove"), color = colors.danger)
@@ -632,29 +702,42 @@ private fun ConnectorDetailSheet(
                 }
             }
 
-            if (connector.requiresAuth || connector.accounts.isNotEmpty()) {
-                SectionLabel(tr("OAuth 账号", "OAuth Accounts"))
+            if (connector.requiresAuth || accounts.isNotEmpty() || installed) {
+                SectionLabel(if (connector.requiresAuth) tr("OAuth 账号", "OAuth Accounts") else tr("账号", "Accounts"))
                 InsetGroup {
-                    if (connector.accounts.isEmpty()) {
+                    if (accountsLoading && accounts.isEmpty()) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                    if (accounts.isEmpty()) {
                         InsetNavRow(
                             title = tr("尚未绑定账号", "No account linked"),
-                            subtitle = tr("在 Host 管理端完成 OAuth 授权后同步", "Authorize via Host console"),
+                            subtitle = tr("点击添加账号（可填写 API Key）", "Tap to add an account (API key optional)"),
                             leadingIcon = Icons.Rounded.AccountCircle,
-                            trailingIcon = null,
-                            onClick = {}
+                            trailingIcon = Icons.Rounded.Add,
+                            onClick = { showAddAccount = true }
                         )
                     } else {
-                        connector.accounts.forEachIndexed { idx, acct ->
+                        accounts.forEachIndexed { idx, acct ->
                             if (idx > 0) InsetDivider()
                             InsetNavRow(
                                 title = acct.label.ifBlank { acct.id },
-                                subtitle = acct.email,
-                                trailingText = acct.status,
-                                leadingIcon = Icons.Rounded.AccountCircle,
-                                trailingIcon = null,
-                                onClick = {}
+                                subtitle = listOfNotNull(
+                                    acct.email?.takeIf { it.isNotBlank() },
+                                    if (acct.demo) tr("演示", "Demo") else null
+                                ).joinToString(" · ").ifBlank { null },
+                                trailingText = if (acct.isDefault) tr("默认", "Default") else acct.status,
+                                leadingIcon = if (acct.isDefault) Icons.Rounded.Star else Icons.Rounded.AccountCircle,
+                                onClick = { managingAccount = acct }
                             )
                         }
+                        InsetDivider()
+                        InsetNavRow(
+                            title = tr("添加账号", "Add account"),
+                            leadingIcon = Icons.Rounded.PersonAdd,
+                            trailingIcon = null,
+                            titleColor = colors.blueAccent,
+                            onClick = { showAddAccount = true }
+                        )
                     }
                 }
             }
@@ -696,15 +779,28 @@ private fun ConnectorDetailSheet(
                                     val selected = curPerm == key
                                     Surface(
                                         onClick = {
+                                            if (selectedBotId.isBlank()) {
+                                                fail(null, "请先选择一个 Bot", "Pick a Bot first")
+                                                return@Surface
+                                            }
+                                            val previous = curPerm
                                             permState[tool.name] = key
+                                            haptics.tick()
                                             scope.launch {
-                                                repository.api.setBotConnectorToolPermission(
-                                                    agentId = selectedBotId,
-                                                    connectorId = connector.id,
-                                                    toolName = tool.name,
-                                                    permission = key
-                                                )
-                                                Toast.makeText(context, "$label · ${tool.name}", Toast.LENGTH_SHORT).show()
+                                                val saved = runCatching {
+                                                    repository.api.setBotConnectorToolPermission(
+                                                        agentId = selectedBotId,
+                                                        connectorId = connector.id,
+                                                        toolName = tool.name,
+                                                        permission = key
+                                                    )
+                                                }
+                                                if (saved.getOrDefault(false)) {
+                                                    ok("$label · ${tool.name}", "$label · ${tool.name}")
+                                                } else {
+                                                    permState[tool.name] = previous
+                                                    fail(saved.exceptionOrNull(), "权限保存失败", "Couldn't save permission")
+                                                }
                                             }
                                         },
                                         shape = RoundedCornerShape(RokBotRadius.pill),
@@ -727,6 +823,130 @@ private fun ConnectorDetailSheet(
 
             Spacer(Modifier.height(20.dp))
         }
+    }
+
+    if (showAddAccount) {
+        AddConnectorAccountDialog(
+            connectorName = connector.name.ifBlank { connector.id },
+            isFirstAccount = accounts.isEmpty(),
+            saving = addingAccount,
+            onDismiss = { showAddAccount = false },
+            onSubmit = { label, email, apiKey, setDefault ->
+                addingAccount = true
+                scope.launch {
+                    runCatching {
+                        if (!installed) {
+                            // Catalog entry not on the Host yet: install it together with the account.
+                            repository.api.installConnectorStrict(
+                                context, connector, enabled = true,
+                                accountLabel = label, accountEmail = email, accountApiKey = apiKey
+                            )
+                            installed = true
+                            enabled = true
+                        } else {
+                            repository.api.addConnectorAccount(
+                                connectorId = connector.id,
+                                label = label,
+                                email = email.ifBlank { null },
+                                apiKey = apiKey.ifBlank { null },
+                                setDefault = setDefault
+                            )
+                        }
+                    }.onSuccess {
+                        showAddAccount = false
+                        reloadAccounts()
+                        onRefresh()
+                        ok("已添加账号「$label」", "Added account \"$label\"")
+                    }.onFailure {
+                        fail(it, "添加账号失败", "Couldn't add account")
+                    }
+                    addingAccount = false
+                }
+            }
+        )
+    }
+
+    managingAccount?.let { acct ->
+        ManageConnectorAccountDialog(
+            account = acct,
+            busy = accountBusy,
+            onDismiss = { managingAccount = null },
+            onRename = { newLabel ->
+                accountBusy = true
+                scope.launch {
+                    runCatching { repository.api.updateConnectorAccount(connector.id, acct.id, label = newLabel) }
+                        .onSuccess {
+                            managingAccount = null
+                            reloadAccounts()
+                            ok("已重命名为「$newLabel」", "Renamed to \"$newLabel\"")
+                        }
+                        .onFailure { fail(it, "重命名失败", "Rename failed") }
+                    accountBusy = false
+                }
+            },
+            onSetDefault = {
+                accountBusy = true
+                scope.launch {
+                    runCatching { repository.api.updateConnectorAccount(connector.id, acct.id, makeDefault = true) }
+                        .onSuccess {
+                            managingAccount = null
+                            reloadAccounts()
+                            ok("已设为默认账号", "Set as default account")
+                        }
+                        .onFailure { fail(it, "设置默认失败", "Couldn't set default") }
+                    accountBusy = false
+                }
+            },
+            onRemove = {
+                accountBusy = true
+                scope.launch {
+                    runCatching { repository.api.removeConnectorAccount(connector.id, acct.id) }
+                        .onSuccess {
+                            managingAccount = null
+                            accounts = accounts.filterNot { it.id == acct.id }
+                            reloadAccounts()
+                            onRefresh()
+                            ok("已移除账号「${acct.label.ifBlank { acct.id }}」", "Removed \"${acct.label.ifBlank { acct.id }}\"")
+                        }
+                        .onFailure { fail(it, "移除账号失败", "Couldn't remove account") }
+                    accountBusy = false
+                }
+            }
+        )
+    }
+
+    if (confirmRemoveConnector) {
+        AlertDialog(
+            onDismissRequest = { if (!removingConnector) confirmRemoveConnector = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("移除 ${connector.name}？", "Remove ${connector.name}?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr("连接器及其账号与工具权限将从 Host 移除。", "The connector, its accounts and tool permissions will be removed from the Host."),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = !removingConnector, onClick = {
+                    removingConnector = true
+                    scope.launch {
+                        val removed = runCatching { repository.api.removeConnector(connector.id) }
+                        if (removed.getOrDefault(false)) {
+                            confirmRemoveConnector = false
+                            ok("已移除 ${connector.name}", "Removed ${connector.name}")
+                            onRefresh()
+                            onDismiss()
+                        } else {
+                            fail(removed.exceptionOrNull(), "移除失败", "Remove failed")
+                        }
+                        removingConnector = false
+                    }
+                }) { Text(tr("移除", "Remove"), color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(enabled = !removingConnector, onClick = { confirmRemoveConnector = false }) { Text(tr("取消", "Cancel")) }
+            }
+        )
     }
 }
 

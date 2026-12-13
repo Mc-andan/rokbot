@@ -36,7 +36,6 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
-import dev.rokbot.design.tokens.RokBotAvatarPalette
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.launch
@@ -67,8 +66,8 @@ fun AvatarStyleScreen(
     var selectedShape by remember(targetAgent?.avatarShape) {
         mutableStateOf(
             targetAgent?.avatarShape?.takeIf {
-                it in setOf("blob", "cloud", "hex", "heart", "star", "square")
-            } ?: "blob"
+                it.isNotBlank() && it != "circle"
+            }?.let { normalizeProfileShape(it) } ?: "blob"
         )
     }
     var selectedColor by remember(targetAgent?.avatarColor, targetAgent?.id) {
@@ -79,6 +78,38 @@ fun AvatarStyleScreen(
                 }
             }.getOrNull() ?: AvatarHelpers.colorFor(agentId ?: "rokbot")
         )
+    }
+
+    val haptics = rememberRokBotHaptics()
+
+    /**
+     * Persist the per-Bot appearance. [HostApiService.patchAgentAppearance] returns null instead of
+     * throwing, so check the result explicitly and revert the optimistic selection on failure.
+     */
+    fun persistAppearance(style: BotAvatarStyle, shape: String, color: Color, revert: () -> Unit) {
+        val id = agentId ?: return
+        scope.launch {
+            val result = runCatching {
+                repository.api.patchAgentAppearance(
+                    id = id,
+                    avatarStyle = style.id,
+                    avatarShape = shape,
+                    avatarColor = colorToHex(color)
+                ) ?: error(if (isZh) "Host 未接受修改" else "Host rejected the change")
+            }
+            result.onSuccess {
+                haptics.confirm()
+                runCatching { repository.updateAgentAppearance(id, style.id, shape, colorToHex(color)) }
+            }.onFailure { err ->
+                haptics.reject()
+                revert()
+                Toast.makeText(
+                    context,
+                    (if (isZh) "外观保存失败: " else "Couldn't save appearance: ") + (err.message ?: ""),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     val previewShapes = remember {
@@ -189,22 +220,19 @@ fun AvatarStyleScreen(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 68.dp)
                             .clickable {
+                                val previous = selectedStyle
                                 selectedStyle = item
                                 if (agentId == null) {
                                     repository.setAvatarStyle(item.id)
+                                    haptics.confirm()
+                                    Toast.makeText(
+                                        context,
+                                        (if (isZh) "已应用：" else "Applied: ") + (if (isZh) item.nameZh else item.nameEn),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 } else {
-                                    scope.launch {
-                                        runCatching {
-                                            repository.updateAgentAppearance(
-                                                agentId = agentId,
-                                                avatarStyle = item.id,
-                                                avatarShape = selectedShape,
-                                                avatarColor = colorToHex(selectedColor)
-                                            )
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    haptics.tick()
+                                    persistAppearance(item, selectedShape, selectedColor) { selectedStyle = previous }
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -285,17 +313,10 @@ fun AvatarStyleScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
+                                            val previous = selectedShape
                                             selectedShape = key
-                                            scope.launch {
-                                                runCatching {
-                                                    repository.updateAgentAppearance(
-                                                        agentId = agentId,
-                                                        avatarStyle = selectedStyle.id,
-                                                        avatarShape = key,
-                                                        avatarColor = colorToHex(selectedColor)
-                                                    )
-                                                }
-                                            }
+                                            haptics.tick()
+                                            persistAppearance(selectedStyle, key, selectedColor) { selectedShape = previous }
                                         }
                                         .padding(6.dp)
                                 ) {
@@ -334,7 +355,7 @@ fun AvatarStyleScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            RokBotAvatarPalette.colors.forEach { c ->
+                            BOT_PROFILE_COLORS.mapNotNull { hexToColorOrNull(it) }.forEach { c ->
                                 val isColorPicked = colorToHex(c) == colorToHex(selectedColor)
                                 Box(
                                     modifier = Modifier
@@ -345,17 +366,10 @@ fun AvatarStyleScreen(
                                             if (isColorPicked) Modifier.border(2.5.dp, colors.textPrimary, CircleShape) else Modifier
                                         )
                                         .clickable {
+                                            val previous = selectedColor
                                             selectedColor = c
-                                            scope.launch {
-                                                runCatching {
-                                                    repository.updateAgentAppearance(
-                                                        agentId = agentId,
-                                                        avatarStyle = selectedStyle.id,
-                                                        avatarShape = selectedShape,
-                                                        avatarColor = colorToHex(c)
-                                                    )
-                                                }
-                                            }
+                                            haptics.tick()
+                                            persistAppearance(selectedStyle, selectedShape, c) { selectedColor = previous }
                                         }
                                 )
                             }

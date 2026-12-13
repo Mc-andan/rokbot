@@ -63,6 +63,7 @@ public class ComputerViewerActivity extends Activity {
     private volatile boolean mProxyRunning = false;
     private volatile boolean mDestroyed = false;
     private int mStartPollCount = 0;
+    private boolean mBootRequested = false;
     private View mRefreshButton;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final Runnable mPollRunnable = this::refreshStatus;
@@ -127,6 +128,8 @@ public class ComputerViewerActivity extends Activity {
         root.addView(mStatusLabel);
 
         mWebView = new WebView(this);
+        // Match the paper colour so the (white-by-default) WebView never flashes in dark mode.
+        mWebView.setBackgroundColor(p.bgPaper);
         WebSettings ws = mWebView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -138,13 +141,23 @@ public class ComputerViewerActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, android.webkit.WebResourceRequest req, android.webkit.WebResourceError err) {
                 if (req != null && req.isForMainFrame()) {
-                    mMain.post(() -> mStatusLabel.setText("VNC load error: " + err.getDescription()));
+                    mMain.post(() -> {
+                        if (mDestroyed) return;
+                        String msg = Localize.t(ComputerViewerActivity.this, "桌面加载失败: ", "Desktop load error: ") + err.getDescription();
+                        mStatusLabel.setText(msg);
+                        Toast.makeText(ComputerViewerActivity.this, msg, Toast.LENGTH_SHORT).show();
+                    });
                 }
             }
             @Override
             public void onReceivedHttpError(WebView view, android.webkit.WebResourceRequest req, android.webkit.WebResourceResponse resp) {
                 if (req != null && req.isForMainFrame()) {
-                    mMain.post(() -> mStatusLabel.setText("VNC HTTP " + resp.getStatusCode()));
+                    mMain.post(() -> {
+                        if (mDestroyed) return;
+                        String msg = Localize.t(ComputerViewerActivity.this, "桌面连接异常 HTTP ", "Desktop HTTP ") + resp.getStatusCode();
+                        mStatusLabel.setText(msg);
+                        Toast.makeText(ComputerViewerActivity.this, msg, Toast.LENGTH_SHORT).show();
+                    });
                 }
             }
         });
@@ -178,7 +191,16 @@ public class ComputerViewerActivity extends Activity {
     }
 
     private void ensureDesktop() {
+        if (mAgentId == null || mAgentId.isEmpty()) {
+            String msg = Localize.t(this, "未指定 Bot", "No Bot specified");
+            mStatusLabel.setText(msg);
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            return;
+        }
         mBootButton.setEnabled(false);
+        mBootButton.setAlpha(0.6f);
+        UiChrome.setIconButtonBusy(mRefreshButton, true);
+        mBootRequested = true;
         mStatusLabel.setText(Localize.t(this, "正在唤醒 Linux 桌面…", "Starting Linux desktop…"));
         new Thread(() -> {
             try {
@@ -186,8 +208,14 @@ public class ComputerViewerActivity extends Activity {
                 applyBoxStatus(st);
             } catch (Throwable t) {
                 mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mBootRequested = false;
                     mBootButton.setEnabled(true);
-                    Toast.makeText(this, "Error: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    mBootButton.setAlpha(1f);
+                    UiChrome.setIconButtonBusy(mRefreshButton, false);
+                    String msg = Localize.t(this, "桌面启动失败: ", "Couldn't start desktop: ") + t.getMessage();
+                    mStatusLabel.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                 });
             }
         }).start();
@@ -206,18 +234,31 @@ public class ComputerViewerActivity extends Activity {
             if (mDestroyed) return;
             UiChrome.setIconButtonBusy(mRefreshButton, false);
             mBootButton.setEnabled(true);
+            mBootButton.setAlpha(1f);
             boolean ready = !vncUrl.isEmpty();
             mBootButton.setVisibility(ready ? View.GONE : View.VISIBLE);
             mStatusLabel.setText(Localize.t(this,
                     "状态: " + finalState + " · 窗口数: " + winCount,
                     "State: " + finalState + " · Windows: " + winCount));
+            if (ready && mBootRequested) {
+                mBootRequested = false;
+                Toast.makeText(this, Localize.t(this, "桌面已就绪", "Desktop ready"), Toast.LENGTH_SHORT).show();
+            }
+            if (ready && mProxyPort <= 0) {
+                String msg = Localize.t(this, "本地桌面代理启动失败，请重新打开此页面", "Local desktop proxy failed to start — reopen this screen");
+                mStatusLabel.setText(msg);
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                return;
+            }
 
             if (ready && mProxyPort > 0) {
                 try {
                     URI u = URI.create(vncUrl);
                     String rawPath = u.getRawPath() != null ? u.getRawPath() : "/";
                     if (!isAllowedVncPath(rawPath, false)) {
-                        mStatusLabel.setText("Invalid VNC path");
+                        String msg = Localize.t(this, "桌面地址无效", "Invalid desktop URL");
+                        mStatusLabel.setText(msg);
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     mStartPollCount = 0;
@@ -234,7 +275,9 @@ public class ComputerViewerActivity extends Activity {
                             + mLoopbackSecret + "?next=" + URLEncoder.encode(pathAndQuery, "UTF-8");
                     mWebView.loadUrl(bootUrl);
                 } catch (Throwable t) {
-                    mStatusLabel.setText("VNC URL error: " + t.getMessage());
+                    String msg = Localize.t(this, "桌面地址解析失败: ", "Desktop URL error: ") + t.getMessage();
+                    mStatusLabel.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                 }
             } else if ("starting".equalsIgnoreCase(finalState)
                     || "booting".equalsIgnoreCase(finalState)
@@ -242,6 +285,10 @@ public class ComputerViewerActivity extends Activity {
                 if (mStartPollCount < 30) {
                     mStartPollCount++;
                     mMain.postDelayed(mPollRunnable, 2000L);
+                } else {
+                    mStatusLabel.setText(Localize.t(this,
+                            "桌面启动超时，请点击刷新或重新启动",
+                            "Desktop is taking too long — tap refresh or Boot again"));
                 }
             }
         });
@@ -284,7 +331,12 @@ public class ComputerViewerActivity extends Activity {
                     }
                 }
             }, "RokBotVncProxy").start();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            mProxyPort = -1;
+            if (mStatusLabel != null) {
+                mStatusLabel.setText(Localize.t(this, "本地桌面代理启动失败: ", "Local desktop proxy failed: ") + t.getMessage());
+            }
+        }
     }
 
     private void stopLoopbackProxy() {

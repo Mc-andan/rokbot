@@ -82,7 +82,11 @@ public class LibraryActivity extends Activity {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
-            startActivityForResult(i, REQ_PICK_LIB_FILE);
+            try {
+                startActivityForResult(i, REQ_PICK_LIB_FILE);
+            } catch (Throwable t) {
+                Toast.makeText(this, Localize.t(this, "无法打开文件选择器: ", "Couldn't open file picker: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
         });
         addFile.setContentDescription("library_add_file_button");
 
@@ -151,7 +155,12 @@ public class LibraryActivity extends Activity {
                     }
                 });
             } catch (Throwable t) {
-                mMain.post(() -> mStatus.setText(Localize.t(this, "错误: ", "Error: ") + t.getMessage()));
+                mMain.post(() -> {
+                    if (isFinishing()) return;
+                    String msg = Localize.t(this, "加载失败: ", "Couldn't load library: ") + t.getMessage();
+                    mStatus.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                });
             }
         }).start();
     }
@@ -199,7 +208,7 @@ public class LibraryActivity extends Activity {
         openBtn.setLayoutParams(olp);
         row.addView(openBtn);
 
-        TextView delBtn = makeSmallPill(Localize.t(this, "删除", "Del"), false, p, v -> deleteLibraryFile(name));
+        TextView delBtn = makeSmallPill(Localize.t(this, "删除", "Del"), false, p, v -> confirmDeleteLibraryFile(name));
         delBtn.setTextColor(p.danger);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -220,8 +229,11 @@ public class LibraryActivity extends Activity {
                     showPreviewDialog(name, contentType, bytes);
                 });
             } catch (Throwable t) {
-                mMain.post(() -> Toast.makeText(this,
-                        Localize.t(this, "下载失败: ", "Download failed: ") + t.getMessage(), Toast.LENGTH_LONG).show());
+                mMain.post(() -> {
+                    mStatus.setText(Localize.t(this, "下载失败: ", "Download failed: ") + t.getMessage());
+                    Toast.makeText(this,
+                            Localize.t(this, "下载失败: ", "Download failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }
@@ -256,22 +268,44 @@ public class LibraryActivity extends Activity {
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType(contentType);
             intent.putExtra(Intent.EXTRA_TITLE, name);
-            startActivityForResult(intent, REQ_SAVE_LIB_FILE);
+            try {
+                startActivityForResult(intent, REQ_SAVE_LIB_FILE);
+            } catch (Throwable t) {
+                mPendingSaveBytes = null;
+                Toast.makeText(this, Localize.t(this, "无法打开保存位置: ", "Couldn't open save picker: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
         });
         b.setNegativeButton(Localize.t(this, "关闭", "Close"), null);
         b.show();
     }
 
+    private void confirmDeleteLibraryFile(String name) {
+        RokBotSheet.showConfirm(
+                this,
+                Localize.t(this, "删除文件？", "Delete file?"),
+                Localize.t(this, "将从资料库永久删除「" + name + "」。", "\"" + name + "\" will be permanently removed from the Library."),
+                Localize.t(this, "删除", "Delete"),
+                true,
+                () -> deleteLibraryFile(name));
+    }
+
     private void deleteLibraryFile(String name) {
+        mStatus.setText(Localize.t(this, "正在删除 ", "Deleting ") + name + "…");
         new Thread(() -> {
             try {
                 HostApiClient.deleteLibraryFile(this, mAgentId, name);
                 mMain.post(() -> {
+                    if (isFinishing()) return;
                     Toast.makeText(this, Localize.t(this, "已删除 ", "Deleted ") + name, Toast.LENGTH_SHORT).show();
                     reload();
                 });
             } catch (Throwable t) {
-                mMain.post(() -> Toast.makeText(this, "Delete failed: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                mMain.post(() -> {
+                    if (isFinishing()) return;
+                    String msg = Localize.t(this, "删除失败: ", "Delete failed: ") + t.getMessage();
+                    mStatus.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }
@@ -315,7 +349,7 @@ public class LibraryActivity extends Activity {
             } catch (Throwable t) {
                 mMain.post(() -> {
                     mStatus.setText(Localize.t(this, "上传失败: ", "Upload failed: ") + t.getMessage());
-                    Toast.makeText(this, "Upload error: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, Localize.t(this, "上传失败: ", "Upload failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
                 });
             }
         }).start();
@@ -329,7 +363,7 @@ public class LibraryActivity extends Activity {
         if (requestCode == REQ_PICK_LIB_FILE) {
             new Thread(() -> {
                 try (InputStream is = getContentResolver().openInputStream(uri)) {
-                    if (is == null) return;
+                    if (is == null) throw new java.io.IOException(Localize.t(this, "无法打开所选文件", "Couldn't open the selected file"));
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
                     byte[] buf = new byte[8192];
                     long total = 0;
@@ -348,18 +382,20 @@ public class LibraryActivity extends Activity {
                     if (mime == null) mime = "application/octet-stream";
                     uploadBytes(name, mime, baos.toByteArray());
                 } catch (Throwable t) {
-                    mMain.post(() -> Toast.makeText(this, "Read failed: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                    mMain.post(() -> Toast.makeText(this, Localize.t(this, "读取文件失败: ", "Read failed: ") + t.getMessage(), Toast.LENGTH_LONG).show());
                 }
             }).start();
         } else if (requestCode == REQ_SAVE_LIB_FILE && mPendingSaveBytes != null) {
             byte[] outBytes = mPendingSaveBytes;
+            String outName = mPendingSaveName;
             mPendingSaveBytes = null;
             new Thread(() -> {
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                    if (os != null) os.write(outBytes);
-                    mMain.post(() -> Toast.makeText(this, Localize.t(this, "已保存 ", "Saved ") + mPendingSaveName, Toast.LENGTH_SHORT).show());
+                    if (os == null) throw new java.io.IOException(Localize.t(this, "无法写入目标位置", "Couldn't write to destination"));
+                    os.write(outBytes);
+                    mMain.post(() -> Toast.makeText(this, Localize.t(this, "已保存 ", "Saved ") + outName, Toast.LENGTH_SHORT).show());
                 } catch (Throwable t) {
-                    mMain.post(() -> Toast.makeText(this, "Save failed: " + t.getMessage(), Toast.LENGTH_LONG).show());
+                    mMain.post(() -> Toast.makeText(this, Localize.t(this, "保存失败: ", "Save failed: ") + t.getMessage(), Toast.LENGTH_LONG).show());
                 }
             }).start();
         }

@@ -106,7 +106,13 @@ public class BotContextActivity extends Activity {
     }
 
     private void reload() {
-        if (mLoading || mAgentId.isEmpty()) return;
+        if (mAgentId.isEmpty()) {
+            String msg = Localize.t(this, "未指定 Bot，无法读取上下文", "No Bot specified — can't load context");
+            mStatusLine.setText(msg);
+            renderErrorState(msg);
+            return;
+        }
+        if (mLoading) return;
         mLoading = true;
         UiChrome.setIconButtonBusy(mRefreshBtn, true);
         mStatusLine.setText(Localize.t(this, "正在读取上下文信息…", "Loading context window…"));

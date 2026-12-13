@@ -3,13 +3,15 @@ package dev.rokbot.app.ui.detail
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -19,7 +21,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +66,7 @@ fun BotDetailScreen(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
 
     val agent = remember(homeState.agents, agentId) {
         homeState.agents.find { it.id == agentId } ?: AgentSummary(id = agentId, name = agentId)
@@ -75,7 +82,8 @@ fun BotDetailScreen(
     var skills by remember { mutableStateOf<List<SkillItem>>(emptyList()) }
 
     var showMoreMenu by remember { mutableStateOf(false) }
-    var showEditDialog by remember { mutableStateOf(false) }
+    var showEditSheet by remember { mutableStateOf(false) }
+    var savingProfile by remember { mutableStateOf(false) }
     var showInstructionsDialog by remember { mutableStateOf(false) }
     var showAvatarSheet by remember { mutableStateOf(false) }
     var showAiAvatarDialog by remember { mutableStateOf(false) }
@@ -84,26 +92,57 @@ fun BotDetailScreen(
     var showModelRouteSheet by remember { mutableStateOf(false) }
     var showMembersSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showCompactConfirm by remember { mutableStateOf(false) }
+    var avatarBusy by remember { mutableStateOf(false) }
+    var ensuringBox by remember { mutableStateOf(false) }
+    var compacting by remember { mutableStateOf(false) }
+    var duplicating by remember { mutableStateOf(false) }
+
+    fun ok(zh: String, en: String) {
+        haptics.confirm()
+        context.detailToast(if (isZh) zh else en)
+    }
+
+    fun fail(err: Throwable?, zh: String, en: String) {
+        haptics.reject()
+        val prefix = if (isZh) zh else en
+        val detail = err?.detailMessage("")?.takeIf { it.isNotBlank() }
+        context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
+    }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val b64 = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { inp ->
-                            val bmp = BitmapFactory.decodeStream(inp) ?: return@runCatching null
-                            val scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true)
-                            val out = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
-                            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                        }
-                    }.getOrNull()
-                }
-                if (!b64.isNullOrBlank()) {
-                    runCatching { repository.api.setAgentAvatarBytes(agentId, b64) }
-                        .onSuccess { repository.refreshHomeFromHost() }
+        if (uri == null) {
+            context.detailToast(if (isZh) "未选择照片" else "No photo selected")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            avatarBusy = true
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        val bmp = BitmapFactory.decodeStream(inp) ?: return@use null
+                        val scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true)
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    }
                 }
             }
+            val b64 = decoded.getOrNull()
+            if (b64.isNullOrBlank()) {
+                avatarBusy = false
+                fail(decoded.exceptionOrNull(), "无法读取所选照片", "Couldn't read that photo")
+                return@launch
+            }
+            runCatching {
+                repository.api.setAgentAvatarBytes(agentId, b64)
+                repository.refreshHomeFromHost()
+            }.onSuccess {
+                ok("头像已更新", "Avatar updated")
+            }.onFailure {
+                fail(it, "头像上传失败", "Avatar upload failed")
+            }
+            avatarBusy = false
         }
     }
 
@@ -150,16 +189,29 @@ fun BotDetailScreen(
                         containerColor = colors.bgCard
                     ) {
                         DropdownMenuItem(
-                            text = { Text(tr("复制 Bot", "Duplicate")) },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                            text = { Text(tr("编辑资料", "Edit profile")) },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                             onClick = {
                                 showMoreMenu = false
+                                showEditSheet = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr("复制 Bot", "Duplicate")) },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                            enabled = !duplicating,
+                            onClick = {
+                                showMoreMenu = false
+                                duplicating = true
                                 scope.launch {
                                     runCatching { repository.api.duplicateAgent(agentId) }
                                         .onSuccess { dup ->
-                                            repository.refreshHomeFromHost()
-                                            onOpenChat(dup.id)
+                                            runCatching { repository.refreshHomeFromHost() }
+                                            ok("已复制为「${dup.name.ifBlank { dup.id }}」", "Duplicated as \"${dup.name.ifBlank { dup.id }}\"")
+                                            if (dup.id.isNotBlank()) onOpenChat(dup.id)
                                         }
+                                        .onFailure { fail(it, "复制失败", "Duplicate failed") }
+                                    duplicating = false
                                 }
                             }
                         )
@@ -190,13 +242,56 @@ fun BotDetailScreen(
                     .padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AgentAvatar(
-                    agent = agent,
-                    allAgents = homeState.agents,
-                    gatewayUrl = gatewayUrl,
-                    size = RokBotSize.detailAvatar,
-                    showRunningDot = agent.isRunning
-                )
+                Box(
+                    modifier = Modifier
+                        .size(RokBotSize.detailAvatar + 8.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !avatarBusy) {
+                            haptics.tick()
+                            showAvatarSheet = true
+                        }
+                        .semantics { contentDescription = if (isZh) "更换头像" else "Change avatar" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AgentAvatar(
+                        agent = agent,
+                        allAgents = homeState.agents,
+                        gatewayUrl = gatewayUrl,
+                        size = RokBotSize.detailAvatar,
+                        showRunningDot = false,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                    if (avatarBusy) {
+                        Box(
+                            modifier = Modifier
+                                .size(RokBotSize.detailAvatar)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    // Subtle camera / edit badge
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.bgCard,
+                        border = BorderStroke(1.dp, colors.border),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = null,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(
                     text = agent.name.ifBlank { agent.id },
@@ -204,33 +299,56 @@ fun BotDetailScreen(
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
                 )
-                if (agent.title.isNotBlank()) {
+                if (agent.title.isNotBlank() || agent.isRunning) {
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = agent.title,
-                        color = colors.textSecondary,
-                        fontSize = 15.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (agent.isRunning) {
+                            RunningStatusDot()
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tr("运行中", "Running"),
+                                color = colors.success,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (agent.title.isNotBlank()) {
+                                Text(" · ", color = colors.textMuted, fontSize = 15.sp)
+                            }
+                        }
+                        if (agent.title.isNotBlank()) {
+                            Text(
+                                text = agent.title,
+                                color = colors.textSecondary,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Surface(
-                    onClick = { showEditDialog = true },
+                    onClick = { showEditSheet = true },
                     shape = RoundedCornerShape(RokBotRadius.pill),
                     color = colors.bgSurface2
                 ) {
-                    Text(
-                        text = tr("编辑", "Edit"),
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = tr("编辑", "Edit"),
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Card 1: Routines, Library, Computer (or Members for groups)
+            // Card 1: Routines, Library, Computer
             InsetGroup {
                 InsetNavRow(
                     title = tr("例行任务", "Routines"),
@@ -242,26 +360,51 @@ fun BotDetailScreen(
                 InsetNavRow(
                     title = tr("资料库", "Library"),
                     leadingIcon = Icons.Rounded.FolderOpen,
-                    onClick = { NativeActivityLauncher.launchLibrary(context, agentId) }
+                    onClick = {
+                        runCatching { launchLibraryFor(context, agentId, agent.name) }
+                            .onFailure { fail(it, "无法打开资料库", "Couldn't open Library") }
+                    }
                 )
                 if (!agent.isGroup) {
                     InsetDivider()
-                    val boxLabel = when (boxStatus?.state) {
-                        "running" -> tr("运行中", "Running")
-                        "starting" -> tr("启动中", "Starting")
+                    val boxLabel = when {
+                        ensuringBox -> tr("启动中…", "Starting…")
+                        boxStatus?.state == "running" -> tr("运行中", "Running")
+                        boxStatus?.state == "starting" -> tr("启动中", "Starting")
                         else -> tr("空闲", "Idle")
                     }
                     InsetNavRow(
                         title = tr("电脑", "Computer"),
                         trailingText = boxLabel,
                         leadingIcon = Icons.Rounded.Computer,
+                        enabled = !ensuringBox,
                         onClick = {
+                            ensuringBox = true
                             scope.launch {
                                 runCatching { repository.api.ensureForeverBox(agentId) }
-                                NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
+                                    .onSuccess { st ->
+                                        boxStatus = st
+                                        haptics.confirm()
+                                    }
+                                    .onFailure {
+                                        fail(it, "电脑启动失败，可在查看器中重试", "Couldn't start computer — retry in viewer")
+                                    }
+                                ensuringBox = false
+                                runCatching { NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name) }
+                                    .onFailure { fail(it, "无法打开电脑查看器", "Couldn't open computer viewer") }
                             }
                         }
                     )
+                    if (ensuringBox) {
+                        LinearProgressIndicator(
+                            color = colors.blueAccent,
+                            trackColor = colors.bgSurface2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                                .height(3.dp)
+                        )
+                    }
                 }
             }
 
@@ -338,7 +481,7 @@ fun BotDetailScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // Card 4: Context
+            // Card 4: Context (+ compact now)
             InsetGroup {
                 val ctx = contextInfo
                 val usedLabel = if (ctx != null && ctx.contextWindowTokens > 0L) {
@@ -348,7 +491,10 @@ fun BotDetailScreen(
                     title = tr("上下文", "Context"),
                     trailingText = usedLabel,
                     leadingIcon = Icons.Rounded.DataUsage,
-                    onClick = { NativeActivityLauncher.launchBotContext(context, agentId, agent.name) }
+                    onClick = {
+                        runCatching { NativeActivityLauncher.launchBotContext(context, agentId, agent.name) }
+                            .onFailure { fail(it, "无法打开上下文", "Couldn't open Context") }
+                    }
                 )
                 if (ctx != null && ctx.contextWindowTokens > 0L) {
                     val ratio = (ctx.usedTokens.toFloat() / ctx.contextWindowTokens.toFloat()).coerceIn(0f, 1f)
@@ -360,6 +506,24 @@ fun BotDetailScreen(
                             .fillMaxWidth()
                             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                             .height(5.dp)
+                    )
+                }
+                InsetDivider()
+                InsetNavRow(
+                    title = if (compacting) tr("正在压缩上下文…", "Compacting context…") else tr("立即压缩上下文", "Compact context now"),
+                    leadingIcon = Icons.Rounded.Compress,
+                    trailingIcon = null,
+                    enabled = !compacting,
+                    onClick = { showCompactConfirm = true }
+                )
+                if (compacting) {
+                    LinearProgressIndicator(
+                        color = colors.blueAccent,
+                        trackColor = colors.bgSurface2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                            .height(3.dp)
                     )
                 }
             }
@@ -374,7 +538,14 @@ fun BotDetailScreen(
                     checked = agent.notifyOnUpdatesEnabled,
                     leadingIcon = Icons.Rounded.NotificationsNone,
                     onCheckedChange = { enabled ->
-                        scope.launch { runCatching { repository.setAgentNotify(agentId, enabled) } }
+                        scope.launch {
+                            runCatching { repository.setAgentNotify(agentId, enabled) }
+                                .onSuccess {
+                                    if (enabled) ok("已开启此 Bot 的通知", "Notifications on for this Bot")
+                                    else ok("已关闭此 Bot 的通知", "Notifications off for this Bot")
+                                }
+                                .onFailure { fail(it, "通知设置失败", "Couldn't update notifications") }
+                        }
                     }
                 )
             }
@@ -383,15 +554,32 @@ fun BotDetailScreen(
         }
     }
 
-    if (showEditDialog) {
-        EditBotProfileDialog(
+    if (showEditSheet) {
+        EditBotProfileSheet(
             agent = agent,
-            onDismiss = { showEditDialog = false },
-            onSave = { name, title, desc ->
-                showEditDialog = false
+            avatarStyle = resolvedAvatarStyle,
+            saving = savingProfile,
+            onDismiss = { showEditSheet = false },
+            onSave = { draft ->
+                savingProfile = true
                 scope.launch {
-                    runCatching { repository.api.updateAgent(agentId, name, title, desc) }
-                        .onSuccess { repository.refreshHomeFromHost() }
+                    runCatching {
+                        repository.api.updateAgent(
+                            id = agentId,
+                            name = draft.name,
+                            title = draft.title,
+                            description = draft.description,
+                            avatarShape = draft.avatarShape,
+                            avatarColor = draft.avatarColor
+                        )
+                        repository.refreshHomeFromHost()
+                    }.onSuccess {
+                        showEditSheet = false
+                        ok("资料已保存", "Profile saved")
+                    }.onFailure {
+                        fail(it, "保存失败", "Save failed")
+                    }
+                    savingProfile = false
                 }
             }
         )
@@ -404,8 +592,12 @@ fun BotDetailScreen(
             onSave = { desc ->
                 showInstructionsDialog = false
                 scope.launch {
-                    runCatching { repository.api.updateAgent(agentId, description = desc) }
-                        .onSuccess { repository.refreshHomeFromHost() }
+                    runCatching {
+                        repository.api.updateAgent(agentId, description = desc)
+                        repository.refreshHomeFromHost()
+                    }
+                        .onSuccess { ok("指令已保存", "Instructions saved") }
+                        .onFailure { fail(it, "指令保存失败", "Couldn't save instructions") }
                 }
             }
         )
@@ -418,9 +610,25 @@ fun BotDetailScreen(
             shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    tr("头像", "Avatar"),
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
+                )
                 InsetGroup {
                     InsetNavRow(
-                        title = tr("外观样式（${if (isZh) resolvedAvatarStyle.nameZh else resolvedAvatarStyle.nameEn}）", "Appearance style"),
+                        title = tr("轮廓、配色与资料", "Shape, color & profile"),
+                        leadingIcon = Icons.Rounded.Edit,
+                        onClick = {
+                            showAvatarSheet = false
+                            showEditSheet = true
+                        }
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("外观样式（${if (isZh) resolvedAvatarStyle.nameZh else resolvedAvatarStyle.nameEn}）", "Appearance style (${resolvedAvatarStyle.nameEn})"),
                         leadingIcon = Icons.Rounded.Style,
                         onClick = {
                             showAvatarSheet = false
@@ -433,7 +641,9 @@ fun BotDetailScreen(
                         leadingIcon = Icons.Rounded.PhotoLibrary,
                         onClick = {
                             showAvatarSheet = false
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            runCatching {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }.onFailure { fail(it, "无法打开相册", "Couldn't open photo picker") }
                         }
                     )
                     InsetDivider()
@@ -450,11 +660,18 @@ fun BotDetailScreen(
                         title = tr("清除头像", "Clear avatar"),
                         leadingIcon = Icons.Rounded.Clear,
                         titleColor = colors.danger,
+                        trailingIcon = null,
                         onClick = {
                             showAvatarSheet = false
+                            avatarBusy = true
                             scope.launch {
-                                runCatching { repository.api.setAgentAvatarBytes(agentId, "") }
-                                    .onSuccess { repository.refreshHomeFromHost() }
+                                runCatching {
+                                    repository.api.setAgentAvatarBytes(agentId, "")
+                                    repository.refreshHomeFromHost()
+                                }
+                                    .onSuccess { ok("已清除头像照片", "Avatar photo cleared") }
+                                    .onFailure { fail(it, "清除头像失败", "Couldn't clear avatar") }
+                                avatarBusy = false
                             }
                         }
                     )
@@ -477,6 +694,7 @@ fun BotDetailScreen(
                         value = prompt,
                         onValueChange = { prompt = it },
                         label = { Text(tr("描述头像风格", "Describe the avatar")) },
+                        enabled = !generating,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (generating) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -489,24 +707,25 @@ fun BotDetailScreen(
                         generating = true
                         scope.launch {
                             runCatching {
-                                val gen = repository.api.generateAvatar(prompt, agentId)
-                                val b64 = gen.imageBase64
+                                val gen = repository.api.generateAvatar(prompt.trim(), agentId)
+                                val b64 = gen.imageBase64?.takeIf { it.isNotBlank() }
                                     ?: gen.dataUrl?.substringAfter("base64,", "")
-                                if (!b64.isNullOrBlank()) {
-                                    repository.api.setAgentAvatarBytes(agentId, b64)
-                                    repository.refreshHomeFromHost()
-                                }
+                                if (b64.isNullOrBlank()) error(if (isZh) "未返回图片" else "No image returned")
+                                repository.api.setAgentAvatarBytes(agentId, b64)
+                                repository.refreshHomeFromHost()
+                            }.onSuccess {
+                                ok("AI 头像已生成", "AI avatar applied")
+                                showAiAvatarDialog = false
                             }.onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                                fail(err, "生成失败", "Generation failed")
                             }
                             generating = false
-                            showAiAvatarDialog = false
                         }
                     }
                 ) { Text(tr("生成", "Generate")) }
             },
             dismissButton = {
-                TextButton(onClick = { if (!generating) showAiAvatarDialog = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !generating, onClick = { showAiAvatarDialog = false }) { Text(tr("取消", "Cancel")) }
             }
         )
     }
@@ -537,18 +756,22 @@ fun BotDetailScreen(
             modelConfig = modelConfig,
             onSelectRoute = { profileId ->
                 scope.launch {
-                    val ok = repository.api.setBotModelRoute(agentId, profileId)
-                    if (ok) {
-                        modelConfig = runCatching { repository.api.getModelConfig() }.getOrNull()
+                    val result = runCatching { repository.api.setBotModelRoute(agentId, profileId) }
+                    if (result.getOrDefault(false)) {
+                        modelConfig = runCatching { repository.api.getModelConfig() }.getOrNull() ?: modelConfig
+                        val name = modelConfig?.config?.profiles?.find { it.id == profileId }?.name
+                        if (profileId == null) ok("已改为跟随全局默认模型", "Now following global default")
+                        else ok("模型已切换为 ${name ?: profileId}", "Model set to ${name ?: profileId}")
                     } else {
-                        Toast.makeText(context, if (isZh) "仅管理员或受信任设备可修改" else "Requires admin trust", Toast.LENGTH_SHORT).show()
+                        fail(result.exceptionOrNull(), "模型切换失败（需管理员或受信任设备）", "Couldn't change model (requires admin trust)")
                     }
                     showModelRouteSheet = false
                 }
             },
             onOpenGlobalModels = {
                 showModelRouteSheet = false
-                NativeActivityLauncher.launchModels(context)
+                runCatching { NativeActivityLauncher.launchModels(context) }
+                    .onFailure { fail(it, "无法打开模型设置", "Couldn't open model settings") }
             },
             onDismiss = { showModelRouteSheet = false }
         )
@@ -562,65 +785,81 @@ fun BotDetailScreen(
             onSave = { selected ->
                 showMembersSheet = false
                 scope.launch {
-                    runCatching { repository.api.setGroupMembers(agentId, selected) }
-                        .onSuccess { repository.refreshHomeFromHost() }
-                        .onFailure { Toast.makeText(context, it.message ?: "Failed", Toast.LENGTH_SHORT).show() }
+                    runCatching {
+                        repository.api.setGroupMembers(agentId, selected)
+                        repository.refreshHomeFromHost()
+                    }
+                        .onSuccess { ok("群成员已更新（${selected.size} 个）", "Members updated (${selected.size})") }
+                        .onFailure { fail(it, "群成员更新失败", "Couldn't update members") }
                 }
             }
         )
     }
 
-    if (showDeleteConfirm) {
+    if (showCompactConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { showCompactConfirm = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("立即压缩上下文？", "Compact context now?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr(
+                        "将立即对此 Bot 的上下文生成摘要（原始对话记录会保留，会消耗少量模型 Token）。",
+                        "Summarizes this Bot's context immediately (the original transcript is kept; uses a few model tokens)."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCompactConfirm = false
+                    compacting = true
+                    scope.launch {
+                        runCatching { repository.api.compactContext(agentId) }
+                            .onSuccess {
+                                contextInfo = runCatching { repository.api.getContextInspection(agentId) }.getOrNull() ?: contextInfo
+                                ok("上下文已压缩", "Context compacted")
+                            }
+                            .onFailure { fail(it, "压缩失败", "Compaction failed") }
+                        compacting = false
+                    }
+                }) { Text(tr("压缩", "Compact")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCompactConfirm = false }) { Text(tr("取消", "Cancel")) }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        var deleting by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!deleting) showDeleteConfirm = false },
             containerColor = colors.bgCard,
             title = { Text(tr("删除 Bot？", "Delete Bot?"), color = colors.textPrimary) },
             text = { Text(tr("将永久删除 ${agent.name}。", "This permanently deletes ${agent.name}."), color = colors.textSecondary) },
             confirmButton = {
-                TextButton(onClick = {
-                    showDeleteConfirm = false
+                TextButton(enabled = !deleting, onClick = {
+                    deleting = true
                     scope.launch {
                         runCatching { repository.deleteAgent(agentId) }
-                            .onSuccess { onDeleted() }
+                            .onSuccess {
+                                showDeleteConfirm = false
+                                ok("已删除 ${agent.name}", "Deleted ${agent.name}")
+                                onDeleted()
+                            }
+                            .onFailure {
+                                deleting = false
+                                fail(it, "删除失败", "Delete failed")
+                            }
                     }
                 }) { Text(tr("删除", "Delete"), color = colors.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !deleting, onClick = { showDeleteConfirm = false }) { Text(tr("取消", "Cancel")) }
             }
         )
     }
-}
-
-@Composable
-private fun EditBotProfileDialog(
-    agent: AgentSummary,
-    onDismiss: () -> Unit,
-    onSave: (name: String, title: String, desc: String) -> Unit
-) {
-    var name by remember { mutableStateOf(agent.name) }
-    var title by remember { mutableStateOf(agent.title) }
-    var desc by remember { mutableStateOf(agent.description) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = RokBotPalette.bgCard,
-        title = { Text(tr("编辑资料", "Edit Bot"), color = RokBotPalette.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(tr("名称", "Name")) }, singleLine = true)
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(tr("标题", "Title")) }, singleLine = true)
-                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text(tr("指令", "Instructions")) }, minLines = 3)
-            }
-        },
-        confirmButton = {
-            Button(enabled = name.isNotBlank(), onClick = { onSave(name.trim(), title.trim(), desc.trim()) }) {
-                Text(tr("保存", "Save"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("取消", "Cancel")) }
-        }
-    )
 }
 
 @Composable
@@ -637,9 +876,10 @@ private fun EditInstructionsDialog(
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { text = it.take(1000) },
                 minLines = 5,
                 maxLines = 10,
+                supportingText = { Text("${text.length}/1000") },
                 modifier = Modifier.fillMaxWidth()
             )
         },
@@ -660,15 +900,23 @@ private fun GroupMembersPickerSheet(
     onSave: (List<String>) -> Unit
 ) {
     val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
     val selected = remember { mutableStateListOf<String>().apply { addAll(initialMemberIds) } }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(tr("群成员（最多 6 个）", "Members (max 6)"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(tr("群成员（${selected.size}/6）", "Members (${selected.size}/6)"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Button(
                     enabled = selected.isNotEmpty(),
                     onClick = { onSave(selected.toList()) }
@@ -684,8 +932,16 @@ private fun GroupMembersPickerSheet(
                     Checkbox(
                         checked = isChecked,
                         onCheckedChange = { checked ->
-                            if (checked && selected.size < 6) selected.add(bot.id)
-                            else if (!checked) selected.remove(bot.id)
+                            if (checked && selected.size < 6) {
+                                haptics.tick()
+                                selected.add(bot.id)
+                            } else if (checked) {
+                                haptics.reject()
+                                context.detailToast(if (isZh) "群成员最多 6 个" else "A group can have at most 6 members")
+                            } else {
+                                haptics.tick()
+                                selected.remove(bot.id)
+                            }
                         }
                     )
                     Text(bot.name, color = colors.textPrimary, fontSize = 15.sp)
@@ -708,8 +964,26 @@ private fun RoutinesCrudSheet(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
     var editing by remember { mutableStateOf<AutomationItem?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<AutomationItem?>(null) }
+
+    fun ok(zh: String, en: String) {
+        haptics.confirm()
+        context.detailToast(if (isZh) zh else en)
+    }
+
+    fun fail(err: Throwable?, zh: String, en: String) {
+        haptics.reject()
+        val detail = err?.detailMessage("")?.takeIf { it.isNotBlank() }
+        val prefix = if (isZh) zh else en
+        context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
+    }
+
+    suspend fun refresh(fallback: List<AutomationItem>) {
+        onAutomationsChanged(runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(fallback))
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -755,7 +1029,12 @@ private fun RoutinesCrudSheet(
                             onCheckedChange = { enabled ->
                                 scope.launch {
                                     runCatching { repository.api.setAgentAutomationEnabled(agentId, auto.id, enabled) }
-                                    onAutomationsChanged(runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(automations))
+                                        .onSuccess {
+                                            if (enabled) ok("已启用「${auto.name}」", "Enabled \"${auto.name}\"")
+                                            else ok("已暂停「${auto.name}」", "Paused \"${auto.name}\"")
+                                        }
+                                        .onFailure { fail(it, "切换失败", "Couldn't update routine") }
+                                    refresh(automations)
                                 }
                             }
                         )
@@ -770,8 +1049,8 @@ private fun RoutinesCrudSheet(
                                 onClick = {
                                     scope.launch {
                                         runCatching { repository.api.runAgentAutomationNow(agentId, auto.id) }
-                                            .onSuccess { Toast.makeText(context, if (isZh) "已触发执行" else "Triggered", Toast.LENGTH_SHORT).show() }
-                                            .onFailure { Toast.makeText(context, it.message ?: "Failed", Toast.LENGTH_SHORT).show() }
+                                            .onSuccess { ok("已触发执行「${auto.name}」", "Triggered \"${auto.name}\"") }
+                                            .onFailure { fail(it, "触发失败", "Run failed") }
                                     }
                                 },
                                 shape = RoundedCornerShape(RokBotRadius.pill)
@@ -785,14 +1064,7 @@ private fun RoutinesCrudSheet(
                                 Text(tr("编辑", "Edit"), fontSize = 12.sp)
                             }
                             Spacer(Modifier.weight(1f))
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        runCatching { repository.api.deleteAgentAutomation(agentId, auto.id) }
-                                        onAutomationsChanged(runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(automations.filterNot { it.id == auto.id }))
-                                    }
-                                }
-                            ) {
+                            TextButton(onClick = { pendingDelete = auto }) {
                                 Text(tr("删除", "Delete"), color = colors.danger, fontSize = 12.sp)
                             }
                         }
@@ -803,13 +1075,39 @@ private fun RoutinesCrudSheet(
         }
     }
 
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("删除例行任务？", "Delete routine?"), color = colors.textPrimary) },
+            text = { Text(tr("将删除「${target.name}」。", "\"${target.name}\" will be removed."), color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    scope.launch {
+                        runCatching { repository.api.deleteAgentAutomation(agentId, target.id) }
+                            .onSuccess {
+                                ok("已删除「${target.name}」", "Deleted \"${target.name}\"")
+                                refresh(automations.filterNot { it.id == target.id })
+                            }
+                            .onFailure { fail(it, "删除失败", "Delete failed") }
+                    }
+                }) { Text(tr("删除", "Delete"), color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text(tr("取消", "Cancel")) }
+            }
+        )
+    }
+
     if (creating || editing != null) {
         val target = editing
         var name by remember(target) { mutableStateOf(target?.name ?: "") }
         var cron by remember(target) { mutableStateOf(target?.cron ?: "0 9 * * *") }
         var prompt by remember(target) { mutableStateOf(target?.prompt ?: "") }
+        var saving by remember(target) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { creating = false; editing = null },
+            onDismissRequest = { if (!saving) { creating = false; editing = null } },
             containerColor = colors.bgCard,
             title = { Text(if (target == null) tr("新建例行任务", "New Routine") else tr("编辑例行任务", "Edit Routine"), color = colors.textPrimary) },
             text = {
@@ -817,12 +1115,14 @@ private fun RoutinesCrudSheet(
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(tr("名称 *", "Name *")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = cron, onValueChange = { cron = it }, label = { Text("Cron (e.g. 0 9 * * *)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = prompt, onValueChange = { prompt = it }, label = { Text(tr("提示词 *", "Prompt *")) }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                    if (saving) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && cron.isNotBlank() && prompt.isNotBlank(),
+                    enabled = name.isNotBlank() && cron.isNotBlank() && prompt.isNotBlank() && !saving,
                     onClick = {
+                        saving = true
                         scope.launch {
                             runCatching {
                                 if (target == null) {
@@ -831,18 +1131,21 @@ private fun RoutinesCrudSheet(
                                     repository.api.updateAgentAutomation(agentId, target.id, name.trim(), cron.trim(), prompt.trim(), target.enabled)
                                 }
                             }.onSuccess {
-                                onAutomationsChanged(runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(automations))
+                                refresh(automations)
+                                if (target == null) ok("已创建「${name.trim()}」", "Created \"${name.trim()}\"")
+                                else ok("已保存「${name.trim()}」", "Saved \"${name.trim()}\"")
                                 creating = false
                                 editing = null
                             }.onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                                fail(err, "保存失败", "Save failed")
                             }
+                            saving = false
                         }
                     }
                 ) { Text(tr("保存", "Save")) }
             },
             dismissButton = {
-                TextButton(onClick = { creating = false; editing = null }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !saving, onClick = { creating = false; editing = null }) { Text(tr("取消", "Cancel")) }
             }
         )
     }
@@ -860,9 +1163,37 @@ private fun SkillsManagementSheet(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
     var activeSkill by remember { mutableStateOf<SkillItem?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var editName by remember { mutableStateOf("") }
+    var editDesc by remember { mutableStateOf("") }
     var editContent by remember { mutableStateOf("") }
     var revisions by remember { mutableStateOf<List<SkillRevision>>(emptyList()) }
+    var saving by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<SkillItem?>(null) }
+
+    fun ok(zh: String, en: String) {
+        haptics.confirm()
+        context.detailToast(if (isZh) zh else en)
+    }
+
+    fun fail(err: Throwable?, zh: String, en: String) {
+        haptics.reject()
+        val detail = err?.detailMessage("")?.takeIf { it.isNotBlank() }
+        val prefix = if (isZh) zh else en
+        context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
+    }
+
+    suspend fun refresh(fallback: List<SkillItem>) {
+        onSkillsChanged(runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(fallback))
+    }
+
+    fun closeEditor() {
+        activeSkill = null
+        creating = false
+        revisions = emptyList()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -877,9 +1208,33 @@ private fun SkillsManagementSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(tr("技能与工作流", "Skills & Workflows"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    tr("技能与工作流", "Skills & Workflows"),
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        editName = ""
+                        editDesc = ""
+                        editContent = ""
+                        revisions = emptyList()
+                        activeSkill = null
+                        creating = true
+                    },
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(tr("新建", "New"))
+                }
+            }
             if (skills.isEmpty()) {
-                Text(tr("暂无关联技能", "No skills yet"), color = colors.textMuted, modifier = Modifier.padding(vertical = 20.dp))
+                Text(tr("暂无关联技能，点击「新建」添加", "No skills yet — tap New to add one"), color = colors.textMuted, modifier = Modifier.padding(vertical = 20.dp))
             } else {
                 InsetGroup {
                     skills.forEachIndexed { idx, skill ->
@@ -889,10 +1244,14 @@ private fun SkillsManagementSheet(
                             subtitle = skill.description?.takeIf { it.isNotBlank() } ?: tr("点击查看、编辑或回滚版本", "Tap to edit or restore revisions"),
                             leadingIcon = Icons.Rounded.Psychology,
                             onClick = {
+                                creating = false
                                 activeSkill = skill
+                                editName = skill.name
+                                editDesc = skill.description.orEmpty()
                                 editContent = skill.content
+                                revisions = emptyList()
                                 scope.launch {
-                                    revisions = repository.api.getSkillRevisions(skill.id)
+                                    revisions = runCatching { repository.api.getSkillRevisions(skill.id) }.getOrDefault(emptyList())
                                 }
                             }
                         )
@@ -903,22 +1262,44 @@ private fun SkillsManagementSheet(
         }
     }
 
-    activeSkill?.let { skill ->
+    if (creating || activeSkill != null) {
+        val skill = activeSkill
         AlertDialog(
-            onDismissRequest = { activeSkill = null },
+            onDismissRequest = { if (!saving) closeEditor() },
             containerColor = colors.bgCard,
-            title = { Text(skill.name, color = colors.textPrimary) },
+            title = { Text(if (skill == null) tr("新建技能", "New Skill") else skill.name, color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text(tr("名称 *", "Name *")) },
+                        singleLine = true,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editDesc,
+                        onValueChange = { editDesc = it },
+                        label = { Text(tr("简介", "Description")) },
+                        singleLine = true,
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(
                         value = editContent,
                         onValueChange = { editContent = it },
                         label = { Text(tr("技能指令内容", "Skill Instructions")) },
                         minLines = 4,
                         maxLines = 8,
+                        enabled = !saving,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (revisions.isNotEmpty()) {
+                    if (saving) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (skill != null && revisions.isNotEmpty()) {
                         Text(tr("历史版本", "Revisions"), color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         revisions.take(3).forEach { rev ->
                             Row(
@@ -926,12 +1307,16 @@ private fun SkillsManagementSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(rev.summary.ifBlank { rev.id }, color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
+                                TextButton(enabled = !saving, onClick = {
                                     scope.launch {
-                                        val ok = repository.api.restoreSkillRevision(skill.id, rev.id)
-                                        if (ok) {
+                                        val restored = runCatching { repository.api.restoreSkillRevision(skill.id, rev.id) }.getOrDefault(false)
+                                        if (restored) {
                                             editContent = rev.content
-                                            Toast.makeText(context, if (isZh) "已恢复版本" else "Revision restored", Toast.LENGTH_SHORT).show()
+                                            revisions = runCatching { repository.api.getSkillRevisions(skill.id) }.getOrDefault(revisions)
+                                            refresh(skills)
+                                            ok("已恢复版本", "Revision restored")
+                                        } else {
+                                            fail(null, "恢复版本失败", "Couldn't restore revision")
                                         }
                                     }
                                 }) {
@@ -940,22 +1325,75 @@ private fun SkillsManagementSheet(
                             }
                         }
                     }
+                    if (skill != null) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = { confirmDelete = skill },
+                            modifier = Modifier.align(Alignment.Start)
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("删除技能", "Delete skill"), color = colors.danger)
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    scope.launch {
-                        val ok = repository.api.updateSkillContent(agentId, skill.id, skill.name, editContent)
-                        if (ok) {
-                            onSkillsChanged(runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(skills))
-                            Toast.makeText(context, if (isZh) "已保存" else "Saved", Toast.LENGTH_SHORT).show()
+                Button(
+                    enabled = editName.isNotBlank() && !saving,
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            val name = editName.trim()
+                            runCatching {
+                                if (skill == null) {
+                                    repository.api.createLocalSkill(context, agentId, name, editDesc.trim(), editContent)
+                                } else {
+                                    repository.api.updateLocalSkill(context, skill.id, name, editDesc.trim(), editContent)
+                                }
+                            }.onSuccess {
+                                refresh(skills)
+                                if (skill == null) ok("已创建技能「$name」", "Created skill \"$name\"")
+                                else ok("已保存「$name」", "Saved \"$name\"")
+                                closeEditor()
+                            }.onFailure {
+                                fail(it, "保存失败", "Save failed")
+                            }
+                            saving = false
                         }
-                        activeSkill = null
                     }
-                }) { Text(tr("保存", "Save")) }
+                ) { Text(tr("保存", "Save")) }
             },
             dismissButton = {
-                TextButton(onClick = { activeSkill = null }) { Text(tr("关闭", "Close")) }
+                TextButton(enabled = !saving, onClick = { closeEditor() }) { Text(tr("关闭", "Close")) }
+            }
+        )
+    }
+
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("删除技能？", "Delete skill?"), color = colors.textPrimary) },
+            text = { Text(tr("「${target.name}」及其历史版本将被删除。", "\"${target.name}\" and its revisions will be removed."), color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    saving = true
+                    scope.launch {
+                        runCatching { repository.api.deleteLocalSkill(context, target.id) }
+                            .onSuccess {
+                                refresh(skills.filterNot { it.id == target.id })
+                                ok("已删除「${target.name}」", "Deleted \"${target.name}\"")
+                                closeEditor()
+                            }
+                            .onFailure { fail(it, "删除失败", "Delete failed") }
+                        saving = false
+                    }
+                }) { Text(tr("删除", "Delete"), color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text(tr("取消", "Cancel")) }
             }
         )
     }
@@ -982,10 +1420,19 @@ private fun BotModelRouteSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(tr("当前 Bot 模型路由", "Model Route for This Bot"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            if (modelConfig == null) {
+                Text(
+                    tr("无法读取模型配置，请检查 Host 连接后重试。", "Couldn't load model config — check the Host connection and retry."),
+                    color = colors.textMuted,
+                    fontSize = 13.sp
+                )
+            }
             InsetGroup {
                 InsetNavRow(
                     title = tr("跟随全局默认", "Follow Global Default"),

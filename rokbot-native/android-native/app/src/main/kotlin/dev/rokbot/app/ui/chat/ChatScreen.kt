@@ -80,6 +80,7 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.AppContextHolder
@@ -1104,10 +1105,10 @@ fun ChatScreen(
                                 if (!isMultiSelect) {
                                     detectHorizontalDragGestures(
                                         onDragEnd = {
-                                            scope.launch { transcriptPeekOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
                                         },
                                         onDragCancel = {
-                                            scope.launch { transcriptPeekOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
                                         },
                                         onHorizontalDrag = { change, dragAmount ->
                                             val x = change.position.x
@@ -1141,7 +1142,27 @@ fun ChatScreen(
                             ) {
                                 itemsIndexed(
                                     items = displayRowsReversed,
-                                    key = { _, row -> row.key }
+                                    key = { _, row -> row.key },
+                                    contentType = { _, row ->
+                                        when (row) {
+                                            is ChatRowModel.TimestampHeader -> "timestamp_header"
+                                            is ChatRowModel.NewUnreadDivider -> "new_unread_divider"
+                                            is ChatRowModel.EntryRow -> when (val entry = row.item) {
+                                                is NormalizedChatItem.MessageBubble -> if (entry.isUser) "msg_user" else "msg_assistant"
+                                                is NormalizedChatItem.UserAttachmentTile -> "user_attachment"
+                                                is NormalizedChatItem.ReasoningCard -> "reasoning"
+                                                is NormalizedChatItem.ToolGroup -> "tool_group"
+                                                is NormalizedChatItem.ApprovalCard -> "approval"
+                                                is NormalizedChatItem.FormCard -> "form"
+                                                is NormalizedChatItem.HandoffBanner -> "handoff"
+                                                is NormalizedChatItem.SubagentRow -> "subagent"
+                                                is NormalizedChatItem.CompactionDivider -> "compaction"
+                                                is NormalizedChatItem.TurnErrorChip -> "turn_error"
+                                                is NormalizedChatItem.VoiceCallReceipt -> "voice_call_receipt"
+                                                else -> "entry_other"
+                                            }
+                                        }
+                                    }
                                 ) { _, row ->
                                     when (row) {
                                         is ChatRowModel.TimestampHeader -> {
@@ -3203,7 +3224,7 @@ private fun TranscriptEntryRowWrapper(
             pressed -> 0.975f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = RokBotMotion.dampedFloatSpring,
         label = "press_lift_scale"
     )
     val highlightColor by animateColorAsState(
@@ -3277,11 +3298,11 @@ private fun TranscriptEntryRowWrapper(
                                                 onSwipeQuote()
                                             }
                                             ticked = false
-                                            scope.launch { quoteDragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            scope.launch { quoteDragOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
                                         },
                                         onDragCancel = {
                                             ticked = false
-                                            scope.launch { quoteDragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            scope.launch { quoteDragOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
                                         },
                                         onHorizontalDrag = { change, dragAmount ->
                                             val x = change.position.x

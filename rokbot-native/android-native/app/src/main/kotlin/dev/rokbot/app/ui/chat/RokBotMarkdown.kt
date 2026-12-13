@@ -2,8 +2,14 @@ package dev.rokbot.app.ui.chat
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -11,10 +17,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -33,15 +43,23 @@ import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.ui.components.BotHues
+import dev.rokbot.app.ui.components.dampedSpring
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotMotion
+import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.delay
 
 enum class TableAlign {
     LEFT, CENTER, RIGHT
 }
+
+data class TaskItem(
+    val checked: Boolean,
+    val text: String
+)
 
 sealed interface MarkdownBlock {
     data class Prose(val markdown: String) : MarkdownBlock
@@ -51,8 +69,17 @@ sealed interface MarkdownBlock {
         val alignments: List<TableAlign>,
         val rows: List<List<String>>
     ) : MarkdownBlock
+    data class Blockquote(val lines: List<String>) : MarkdownBlock
+    data class TaskList(val items: List<TaskItem>) : MarkdownBlock
+    data class MathBlock(val expression: String) : MarkdownBlock
+    data class ThinkingBlock(val content: String, val isClosed: Boolean) : MarkdownBlock
     data object ThematicBreak : MarkdownBlock
 }
+
+private val TASK_LINE_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
+private val THINK_OPEN_REGEX = Regex("^<(think|thinking)>\\s*(.*)$", RegexOption.IGNORE_CASE)
+private val THINK_CLOSE_REGEX = Regex("</(think|thinking)>", RegexOption.IGNORE_CASE)
+private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$")
 
 object RokBotMarkdownParser {
     fun parseBlocks(raw: String): List<MarkdownBlock> {
@@ -98,7 +125,76 @@ object RokBotMarkdownParser {
                 continue
             }
 
-            // 2. Standalone Thematic Break (--- / *** / ___)
+            // 2. Collapsible <think> / <thinking> accordion (including streaming unclosed blocks)
+            val thinkMatch = THINK_OPEN_REGEX.matchEntire(trimmed)
+            if (thinkMatch != null) {
+                flushProse()
+                val tag = thinkMatch.groupValues[1].lowercase()
+                val closeTag = "</$tag>"
+                val afterOpen = thinkMatch.groupValues[2]
+                val closeIdxSameLine = afterOpen.indexOf(closeTag, ignoreCase = true)
+                if (closeIdxSameLine >= 0) {
+                    val inside = afterOpen.substring(0, closeIdxSameLine).trim()
+                    if (inside.isNotEmpty()) {
+                        out.add(MarkdownBlock.ThinkingBlock(content = inside, isClosed = true))
+                    }
+                    i++
+                    continue
+                }
+                val thinkLines = mutableListOf<String>()
+                if (afterOpen.isNotBlank()) thinkLines.add(afterOpen)
+                var closed = false
+                i++
+                while (i < lines.size) {
+                    val cur = lines[i]
+                    val closeMatch = THINK_CLOSE_REGEX.find(cur)
+                    if (closeMatch != null) {
+                        val beforeClose = cur.substring(0, closeMatch.range.first).trimEnd()
+                        if (beforeClose.isNotBlank()) thinkLines.add(beforeClose)
+                        closed = true
+                        i++
+                        break
+                    }
+                    thinkLines.add(cur)
+                    i++
+                }
+                out.add(MarkdownBlock.ThinkingBlock(content = thinkLines.joinToString("\n").trim(), isClosed = closed))
+                continue
+            }
+
+            // 3. Display Math block ($$ ... $$)
+            if (trimmed.startsWith("$$")) {
+                flushProse()
+                val rest = trimmed.drop(2)
+                val closeSameLine = rest.indexOf("$$")
+                if (closeSameLine >= 0 && rest.isNotBlank()) {
+                    out.add(MarkdownBlock.MathBlock(rest.substring(0, closeSameLine).trim()))
+                    i++
+                    continue
+                }
+                val mathLines = mutableListOf<String>()
+                if (rest.isNotBlank()) mathLines.add(rest)
+                i++
+                while (i < lines.size) {
+                    val cur = lines[i]
+                    val curTrim = cur.trim()
+                    if (curTrim.endsWith("$$")) {
+                        val before = curTrim.dropLast(2).trim()
+                        if (before.isNotBlank()) mathLines.add(before)
+                        i++
+                        break
+                    }
+                    mathLines.add(cur)
+                    i++
+                }
+                val expr = mathLines.joinToString("\n").trim()
+                if (expr.isNotEmpty()) {
+                    out.add(MarkdownBlock.MathBlock(expr))
+                }
+                continue
+            }
+
+            // 4. Standalone Thematic Break (--- / *** / ___)
             if (isThematicBreak(trimmed)) {
                 flushProse()
                 out.add(MarkdownBlock.ThematicBreak)
@@ -106,7 +202,7 @@ object RokBotMarkdownParser {
                 continue
             }
 
-            // 3. GFM Table (header line with | followed by separator line |---|)
+            // 5. GFM Table (header line with | followed by separator line |---|)
             if (i + 1 < lines.size && looksLikeTableRow(line) && isTableSeparator(lines[i + 1])) {
                 flushProse()
                 val headers = splitTableCells(line)
@@ -121,6 +217,34 @@ object RokBotMarkdownParser {
                     i++
                 }
                 out.add(MarkdownBlock.Table(headers = headers, alignments = alignments, rows = rows))
+                continue
+            }
+
+            // 6. Task checkbox list (- [ ] / - [x])
+            if (TASK_LINE_REGEX.matches(line)) {
+                flushProse()
+                val tasks = mutableListOf<TaskItem>()
+                while (i < lines.size) {
+                    val m = TASK_LINE_REGEX.matchEntire(lines[i]) ?: break
+                    val checked = m.groupValues[1].equals("x", ignoreCase = true)
+                    tasks.add(TaskItem(checked = checked, text = m.groupValues[2].trim()))
+                    i++
+                }
+                out.add(MarkdownBlock.TaskList(tasks))
+                continue
+            }
+
+            // 7. Blockquote (> ...)
+            if (trimmed.startsWith(">")) {
+                flushProse()
+                val quoteLines = mutableListOf<String>()
+                while (i < lines.size) {
+                    val qTrim = lines[i].trimStart()
+                    if (!qTrim.startsWith(">")) break
+                    quoteLines.add(qTrim.drop(1).removePrefix(" "))
+                    i++
+                }
+                out.add(MarkdownBlock.Blockquote(quoteLines))
                 continue
             }
 
@@ -206,8 +330,9 @@ fun RokBotMarkdown(
                     val proseText = if (isStreaming && isLast) "${block.markdown} ▍" else block.markdown
                     val hasFindHit = findQuery.isNotEmpty() && proseText.contains(findQuery, ignoreCase = true)
                     val hasGroupMention = isGroupChat && ASSISTANT_MENTION_REGEX.containsMatchIn(proseText)
+                    val hasInlineMath = INLINE_MATH_REGEX.containsMatchIn(proseText)
 
-                    if (hasFindHit || hasGroupMention) {
+                    if (hasFindHit || hasGroupMention || hasInlineMath) {
                         val styledProse = remember(
                             proseText, textColor, colors.blueAccent, colors.bgSurface2, colors.isDark,
                             findQuery, isActiveFindEntry, findHighlights.activeOccurrenceIndex, allAgents, isGroupChat
@@ -298,6 +423,37 @@ fun RokBotMarkdown(
                     )
                 }
 
+                is MarkdownBlock.Blockquote -> {
+                    BlockquoteCard(
+                        lines = block.lines,
+                        textColor = textColor,
+                        findQuery = findQuery,
+                        isActiveFindEntry = isActiveFindEntry,
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                    )
+                }
+
+                is MarkdownBlock.TaskList -> {
+                    TaskListCard(
+                        items = block.items,
+                        textColor = textColor,
+                        findQuery = findQuery,
+                        isActiveFindEntry = isActiveFindEntry,
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                    )
+                }
+
+                is MarkdownBlock.MathBlock -> {
+                    DisplayMathCard(expression = block.expression, textColor = textColor)
+                }
+
+                is MarkdownBlock.ThinkingBlock -> {
+                    ThinkingAccordionCard(
+                        content = block.content,
+                        isStreaming = isStreaming && isLast && !block.isClosed
+                    )
+                }
+
                 is MarkdownBlock.ThematicBreak -> {
                     HorizontalDivider(
                         thickness = RokBotSize.divider,
@@ -350,17 +506,24 @@ private fun CodeBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.bgCodeHeader)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = lang.ifBlank { "code" },
-                    color = colors.textSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.weight(1f)
-                )
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgCard,
+                    border = BorderStroke(0.8.dp, colors.border)
+                ) {
+                    Text(
+                        text = lang.ifBlank { "text" },
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = {
                         copyToClipboard(context, code)
@@ -437,9 +600,13 @@ private fun GfmTableCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .background(colors.tableHeaderBg)
                 ) {
                     for (c in 0 until colCount) {
+                        if (c > 0) {
+                            VerticalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                        }
                         val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
                         val cellText = table.headers.getOrElse(c) { "" }
                         val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
@@ -460,8 +627,16 @@ private fun GfmTableCard(
                     if (rIdx > 0) {
                         HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
                     }
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .background(if (rIdx % 2 == 1) colors.bgSurface2.copy(alpha = 0.35f) else Color.Transparent)
+                    ) {
                         for (c in 0 until colCount) {
+                            if (c > 0) {
+                                VerticalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                            }
                             val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
                             val cellText = row.getOrElse(c) { "" }
                             val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
@@ -552,6 +727,24 @@ private fun formatInlineText(
                     continue
                 }
             }
+            if (raw[i] == '$' && i + 1 < n && !raw[i + 1].isWhitespace()) {
+                val match = INLINE_MATH_REGEX.matchAt(raw, i)
+                if (match != null) {
+                    val expr = prettifyMathExpression(match.groupValues[1])
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            background = codeBg.copy(alpha = 0.72f),
+                            color = accentColor
+                        )
+                    ) {
+                        append(" $expr ")
+                    }
+                    i = match.range.last + 1
+                    continue
+                }
+            }
             if (raw[i] == '*' && (i + 1 < n && raw[i + 1] != ' ')) {
                 val end = raw.indexOf('*', i + 1)
                 if (end > i + 1) {
@@ -591,4 +784,219 @@ private fun formatInlineText(
             i++
         }
     }
+}
+
+@Composable
+private fun BlockquoteCard(
+    lines: List<String>,
+    textColor: Color,
+    findQuery: String,
+    isActiveFindEntry: Boolean,
+    activeOccurrenceIndex: Int
+) {
+    val colors = RokBotPalette
+    val joined = lines.joinToString("\n")
+    val styled = remember(joined, textColor, colors.blueAccent, colors.bgSurface2, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
+        val base = formatInlineText(joined, textColor.copy(alpha = 0.88f), colors.blueAccent, colors.bgSurface2)
+        if (findQuery.isNotEmpty()) applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex) else base
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp, topStart = 4.dp, bottomStart = 4.dp))
+            .background(colors.bgSurface2.copy(alpha = 0.55f))
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.5.dp)
+                .fillMaxHeight()
+                .background(colors.blueAccent.copy(alpha = 0.78f))
+        )
+        Text(
+            text = styled,
+            fontSize = 14.5.sp,
+            lineHeight = 21.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun TaskListCard(
+    items: List<TaskItem>,
+    textColor: Color,
+    findQuery: String,
+    isActiveFindEntry: Boolean,
+    activeOccurrenceIndex: Int
+) {
+    val colors = RokBotPalette
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items.forEach { task ->
+            val styled = remember(task.text, task.checked, textColor, colors.blueAccent, colors.bgSurface2, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
+                val base = formatInlineText(
+                    raw = task.text,
+                    textColor = if (task.checked) textColor.copy(alpha = 0.65f) else textColor,
+                    accentColor = colors.blueAccent,
+                    codeBg = colors.bgSurface2
+                )
+                if (findQuery.isNotEmpty()) applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex) else base
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = if (task.checked) colors.blueAccent else Color.Transparent,
+                    border = BorderStroke(1.2.dp, if (task.checked) colors.blueAccent else colors.textMuted.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .size(17.dp)
+                ) {
+                    if (task.checked) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = styled,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    textDecoration = if (task.checked) TextDecoration.LineThrough else TextDecoration.None,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DisplayMathCard(
+    expression: String,
+    textColor: Color
+) {
+    val colors = RokBotPalette
+    val formatted = remember(expression) { prettifyMathExpression(expression) }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.bgSurface2.copy(alpha = 0.62f),
+        border = BorderStroke(RokBotSize.divider, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = formatted,
+                color = textColor,
+                fontSize = 15.5.sp,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                lineHeight = 22.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThinkingAccordionCard(
+    content: String,
+    isStreaming: Boolean
+) {
+    val colors = RokBotPalette
+    var expanded by remember { mutableStateOf(false) }
+    val springSpec = remember { RokBotMotion.dampedSpring<androidx.compose.ui.unit.IntSize>() }
+    val fadeSpec = remember { RokBotMotion.dampedSpring<Float>() }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { expanded = !expanded },
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.toolBubble,
+            border = BorderStroke(RokBotSize.divider, colors.borderSubtle)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = null,
+                    tint = colors.blueAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (isStreaming) tr("正在思考…", "Thinking…") else tr("思考过程", "Thought process"),
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded && content.isNotBlank(),
+            enter = expandVertically(animationSpec = springSpec) + fadeIn(animationSpec = fadeSpec),
+            exit = shrinkVertically(animationSpec = springSpec) + fadeOut(animationSpec = fadeSpec)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.toolBubble.copy(alpha = 0.78f),
+                border = BorderStroke(RokBotSize.divider, colors.borderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                Text(
+                    text = content,
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+    }
+}
+
+private val MATH_REPLACEMENTS = listOf(
+    "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
+    "\\epsilon" to "ε", "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
+    "\\pi" to "π", "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω",
+    "\\Sigma" to "Σ", "\\Delta" to "Δ", "\\Omega" to "Ω",
+    "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\sqrt" to "√",
+    "\\infty" to "∞", "\\partial" to "∂", "\\nabla" to "∇",
+    "\\leq" to "≤", "\\geq" to "≥", "\\neq" to "≠", "\\approx" to "≈",
+    "\\equiv" to "≡", "\\times" to "×", "\\cdot" to "·", "\\div" to "÷",
+    "\\pm" to "±", "\\to" to "→", "\\rightarrow" to "→", "\\leftarrow" to "←",
+    "\\Rightarrow" to "⇒", "\\Leftrightarrow" to "⇔", "\\in" to "∈", "\\notin" to "∉"
+)
+
+private fun prettifyMathExpression(raw: String): String {
+    var out = raw.trim()
+    for ((latex, unicode) in MATH_REPLACEMENTS) {
+        out = out.replace(latex, unicode)
+    }
+    return out
 }

@@ -4,20 +4,24 @@ import android.util.Base64
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
@@ -768,4 +772,123 @@ fun ShimmerBox(modifier: Modifier = Modifier) {
             .alpha(alpha)
             .background(colors.bgSurface2, RoundedCornerShape(RokBotRadius.pill))
     )
+}
+
+/**
+ * Calibrated damped spring specs attached to [RokBotMotion] (`dampingRatio = 0.82f, stiffness = 460f`).
+ */
+fun <T> RokBotMotion.dampedSpring(
+    dampingRatio: Float = 0.82f,
+    stiffness: Float = 460f,
+    visibilityThreshold: T? = null
+): SpringSpec<T> = spring(
+    dampingRatio = dampingRatio,
+    stiffness = stiffness,
+    visibilityThreshold = visibilityThreshold
+)
+
+val RokBotMotion.dampedFloatSpring: SpringSpec<Float>
+    get() = spring(dampingRatio = 0.82f, stiffness = 460f)
+
+val RokBotMotion.dampedDpSpring: SpringSpec<Dp>
+    get() = spring(dampingRatio = 0.82f, stiffness = 460f)
+
+val RokBotMotion.dampedIntOffsetSpring: SpringSpec<IntOffset>
+    get() = spring(dampingRatio = 0.82f, stiffness = 460f)
+
+val RokBotMotion.dampedColorSpring: SpringSpec<Color>
+    get() = spring(dampingRatio = 0.82f, stiffness = 460f)
+
+/**
+ * Spring-sliding segmented pill tabs driven by [RokBotMotion.dampedDpSpring].
+ */
+@Composable
+fun <T> RokBotSegmentedTabs(
+    items: List<T>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    labelProvider: (T) -> String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = RokBotPalette.bgSurface2,
+    indicatorColor: Color = RokBotPalette.bgCard,
+    selectedTextColor: Color = RokBotPalette.textPrimary,
+    unselectedTextColor: Color = RokBotPalette.textSecondary
+) {
+    if (items.isEmpty()) return
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    val reducedMotion = LocalReducedMotion.current
+    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = containerColor,
+        border = BorderStroke(RokBotSize.border, colors.border)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp)
+        ) {
+            val tabWidth = maxWidth / items.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = tabWidth * safeIndex,
+                animationSpec = if (reducedMotion) snap() else RokBotMotion.dampedDpSpring,
+                label = "segmented_tab_indicator"
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(tabWidth)
+                    .height(34.dp)
+                    .shadow(elevation = if (colors.isDark) 0.dp else 1.5.dp, shape = RoundedCornerShape(RokBotRadius.pill))
+                    .clip(RoundedCornerShape(RokBotRadius.pill))
+                    .background(indicatorColor)
+                    .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(RokBotRadius.pill))
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val isSelected = idx == safeIndex
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) selectedTextColor else unselectedTextColor,
+                        animationSpec = if (reducedMotion) snap() else RokBotMotion.dampedColorSpring,
+                        label = "segmented_tab_text_$idx"
+                    )
+                    val interaction = remember(idx) { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(RokBotRadius.pill))
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null
+                            ) {
+                                if (!isSelected) {
+                                    haptics.tick()
+                                    onSelect(idx)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = labelProvider(item),
+                            color = textColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

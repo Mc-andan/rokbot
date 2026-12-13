@@ -792,7 +792,7 @@ private fun AttachmentListSection(
         otherRefs.forEach { ref ->
             when {
                 isAudioAttachment(ref) -> {
-                    VoiceMemoWaveformCard(
+                    AudioWaveformBubble(
                         ref = ref,
                         agentId = agentId,
                         repository = repository
@@ -970,7 +970,7 @@ private fun AttachmentImageCard(
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun createStreamingExoPlayer(
+internal fun createStreamingExoPlayer(
     context: Context,
     uri: Uri,
     headers: Map<String, String>
@@ -997,7 +997,7 @@ private fun createStreamingExoPlayer(
     }
 }
 
-private fun formatDurationSeconds(ms: Long): String {
+internal fun formatDurationSeconds(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
     val m = totalSec / 60
     val s = totalSec % 60
@@ -1102,7 +1102,7 @@ private suspend fun loadVideoPosterThumbnail(
     scaled.asImageBitmap()
 }
 
-private suspend fun resolvePlaybackSpec(
+internal suspend fun resolvePlaybackSpec(
     context: Context,
     ref: AttachmentRef,
     agentId: String,
@@ -1191,217 +1191,6 @@ private fun inferMimeFromExtension(name: String): String {
         "webp" -> "image/webp"
         "gif" -> "image/gif"
         else -> "application/octet-stream"
-    }
-}
-
-private val VOICE_WAVEFORM_BARS = listOf(
-    0.32f, 0.56f, 0.44f, 0.85f, 0.62f, 0.48f, 0.94f, 0.72f, 0.51f, 0.36f, 0.78f, 0.92f,
-    0.64f, 0.42f, 0.86f, 0.68f, 0.52f, 0.88f, 0.70f, 0.45f, 0.61f, 0.47f, 0.74f, 0.38f
-)
-
-@Composable
-private fun VoiceMemoWaveformCard(
-    ref: AttachmentRef,
-    agentId: String,
-    repository: ChatRepository
-) {
-    val context = LocalContext.current
-    val colors = RokBotPalette
-    val scope = rememberCoroutineScope()
-    var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
-    var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
-
-    DisposableEffect(streamSpec) {
-        val spec = streamSpec
-        if (spec == null) {
-            onDispose {}
-        } else {
-            val player = createStreamingExoPlayer(context, spec.first, spec.second).apply {
-                setPlaybackSpeed(speed)
-                playWhenReady = true
-            }
-            val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        isPlaying = false
-                        player.seekTo(0)
-                        player.pause()
-                        positionMs = 0L
-                    }
-                    if (player.duration > 0) durationMs = player.duration
-                }
-            }
-            player.addListener(listener)
-            playerInstance = player
-            onDispose {
-                player.removeListener(listener)
-                player.release()
-                playerInstance = null
-            }
-        }
-    }
-
-    LaunchedEffect(playerInstance, isPlaying) {
-        val player = playerInstance ?: return@LaunchedEffect
-        while (true) {
-            if (player.duration > 0) durationMs = player.duration
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            if (!isPlaying) break
-            delay(100)
-        }
-    }
-
-    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-
-    Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = colors.bgCard,
-        border = BorderStroke(1.dp, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                onClick = {
-                    val p = playerInstance
-                    if (p != null) {
-                        if (p.isPlaying) p.pause() else p.play()
-                    } else if (!loading) {
-                        loading = true
-                        scope.launch {
-                            streamSpec = resolvePlaybackSpec(context, ref, agentId, repository)
-                            loading = false
-                        }
-                    }
-                },
-                shape = CircleShape,
-                color = colors.blueAccent,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        loading -> CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        isPlaying -> Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = Color.White, modifier = Modifier.size(18.dp))
-                        else -> Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 24.dp)
-                        .pointerInput(playerInstance, durationMs) {
-                            detectTapGestures { offset ->
-                                val player = playerInstance
-                                if (player != null && durationMs > 0L) {
-                                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val target = (frac * durationMs).toLong()
-                                    player.seekTo(target)
-                                    positionMs = target
-                                }
-                            }
-                        }
-                        .pointerInput(playerInstance, durationMs) {
-                            detectHorizontalDragGestures { change, _ ->
-                                val player = playerInstance
-                                if (player != null && durationMs > 0L) {
-                                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val target = (frac * durationMs).toLong()
-                                    player.seekTo(target)
-                                    positionMs = target
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    val barWidthDp = 2.dp
-                    val barGapDp = 2.dp
-                    val barStepDp = 4.dp
-                    val barCount = (((maxWidth - barWidthDp) / barStepDp).toInt() + 1).coerceIn(10, 64)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(barGapDp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (idx in 0 until barCount) {
-                            val sampleIdx = (idx * VOICE_WAVEFORM_BARS.size) / barCount
-                            val amp = VOICE_WAVEFORM_BARS[sampleIdx.coerceIn(0, VOICE_WAVEFORM_BARS.lastIndex)]
-                            val active = idx.toFloat() / barCount.toFloat() <= progress
-                            val barHeightDp = max(3f, (amp.coerceIn(0f, 1f) * 20f).roundToInt().toFloat()).dp
-                            Box(
-                                modifier = Modifier
-                                    .width(barWidthDp)
-                                    .height(barHeightDp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(if (active) colors.blueAccent else colors.textMuted.copy(alpha = 0.34f))
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val timeLabel = if (durationMs > 0L) {
-                        "${formatDurationSeconds(positionMs)} / ${formatDurationSeconds(durationMs)}"
-                    } else {
-                        ref.resolvedName
-                    }
-                    Text(
-                        text = timeLabel,
-                        color = colors.textMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Surface(
-                onClick = {
-                    val next = when (speed) {
-                        1f -> 1.5f
-                        1.5f -> 2f
-                        else -> 1f
-                    }
-                    speed = next
-                    playerInstance?.setPlaybackSpeed(next)
-                },
-                shape = CircleShape,
-                color = colors.bgSurface2,
-                border = BorderStroke(1.dp, colors.border)
-            ) {
-                Text(
-                    text = if (speed == 1.5f) "1.5x" else "${speed.toInt()}x",
-                    color = colors.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
     }
 }
 
@@ -2166,88 +1955,12 @@ fun FormCardView(
     onSubmitForm: (JsonObject) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = RokBotPalette
-    Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        if (item.resolved) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, tint = colors.success, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(item.prompt, color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!item.resolvedSummary.isNullOrBlank()) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(item.resolvedSummary, color = colors.textMuted, fontSize = 13.sp)
-                }
-            }
-        } else {
-            val fieldValues = remember(item.entryId) { mutableStateMapOf<String, String>() }
-            var freeText by remember(item.entryId) { mutableStateOf("") }
-
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(item.prompt, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                if (item.formType == "widget") {
-                    if (item.options.isNotEmpty()) {
-                        item.options.forEach { opt ->
-                            OutlinedButton(
-                                onClick = { onRespondWidget(opt) },
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                border = BorderStroke(RokBotSize.border, colors.border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(opt, color = colors.textPrimary)
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = freeText,
-                            onValueChange = { freeText = it },
-                            placeholder = { Text(tr("输入回答…", "Type your reply…")) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onDismiss) { Text(tr("跳过", "Dismiss"), color = colors.textMuted) }
-                        if (item.options.isEmpty()) {
-                            Button(
-                                onClick = { onRespondWidget(freeText) },
-                                enabled = freeText.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                            ) { Text(tr("提交", "Submit"), color = colors.accentText) }
-                        }
-                    }
-                } else {
-                    item.fields.forEach { f ->
-                        OutlinedTextField(
-                            value = fieldValues[f.id] ?: "",
-                            onValueChange = { fieldValues[f.id] = it },
-                            label = { Text(if (f.required) "${f.label} *" else f.label) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onDismiss) { Text(tr("取消", "Dismiss"), color = colors.textMuted) }
-                        Button(
-                            onClick = {
-                                val obj = buildJsonObject {
-                                    fieldValues.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
-                                }
-                                onSubmitForm(obj)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                        ) { Text(tr("提交", "Submit"), color = colors.accentText) }
-                    }
-                }
-            }
-        }
-    }
+    InteractiveFormCard(
+        item = item,
+        onRespondWidget = onRespondWidget,
+        onSubmitForm = onSubmitForm,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable

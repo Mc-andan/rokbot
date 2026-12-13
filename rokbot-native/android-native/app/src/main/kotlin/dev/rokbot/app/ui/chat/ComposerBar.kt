@@ -17,16 +17,20 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,6 +79,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -172,6 +177,13 @@ data class FailedSendsSummary(
     val firstEntryId: String,
     val firstError: String?
 )
+
+private enum class ComposerRightAction {
+    EDIT,
+    SEND,
+    STOP,
+    DICTATE
+}
 
 enum class SuggestionChipKind {
     PHRASE,
@@ -1139,10 +1151,18 @@ fun ComposerBar(
 
                     // Text field with true VisualTransformation inline ghost completion + swipe-right/Tab/ArrowRight accept
                     val textBoxInteraction = remember { MutableInteractionSource() }
+                    @Suppress("DEPRECATION")
+                    val inputTextStyle = remember(colors.textPrimary) {
+                        TextStyle(
+                            color = colors.textPrimary,
+                            fontSize = RokBotType.inputSize,
+                            lineHeight = 22.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 36.dp)
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     awaitFirstDown(pass = PointerEventPass.Initial)
@@ -1161,7 +1181,6 @@ fun ComposerBar(
                                 keyboardController?.show()
                                 focusImeNonce += 1
                             }
-                            .padding(vertical = 6.dp)
                             .pointerInput(inlineCompletion) {
                                 if (inlineCompletion.isNotBlank()) {
                                     detectHorizontalDragGestures { _, dragAmount ->
@@ -1174,30 +1193,34 @@ fun ComposerBar(
                             },
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        if (textValue.text.isEmpty()) {
-                            Text(
-                                text = tr("向 ${agent.name} 提问", "Ask ${agent.name}"),
-                                color = colors.textMuted,
-                                fontSize = RokBotType.inputSize,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
                         BasicTextField(
                             value = textValue,
                             onValueChange = onTextChange,
-                            textStyle = TextStyle(
-                                color = colors.textPrimary,
-                                fontSize = RokBotType.inputSize,
-                                lineHeight = 21.sp
-                            ),
+                            textStyle = inputTextStyle,
                             visualTransformation = ghostTransformation,
                             cursorBrush = SolidColor(cursorColor),
                             maxLines = 6,
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (textValue.text.isEmpty()) {
+                                        Text(
+                                            text = tr("向 ${agent.name} 提问", "Ask ${agent.name}"),
+                                            style = inputTextStyle.copy(color = colors.textMuted),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 36.dp)
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { fs ->
                                     isComposerFocused = fs.isFocused
@@ -1227,88 +1250,26 @@ fun ComposerBar(
 
                     Spacer(Modifier.width(8.dp))
 
-                    // Trailing controls:
-                    // [🎤] dictation mic ALWAYS accessible (tap OR hold + slide-left-to-cancel),
-                    // paired with [↑] Send (when non-empty) OR [■]/[|||] Voice Call (when empty)!
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (editingState == null) {
-                            val cancelThresholdPx = with(density) { 88.dp.toPx() }
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.bgSurface2,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .pointerInput(Unit) {
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            var holdStarted = false
-                                            var cancelled = false
-                                            var tickedCancel = false
-                                            var totalDragX = 0f
-
-                                            val holdTimer = scope.launch {
-                                                delay(220L)
-                                                holdStarted = true
-                                                haptics.heavyClick()
-                                                startDictation(holdMode = true)
-                                            }
-
-                                            try {
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (!change.pressed) {
-                                                        break
-                                                    }
-                                                    if (holdStarted) {
-                                                        val dx = change.position.x - change.previousPosition.x
-                                                        totalDragX += dx
-                                                        val mix = ((-totalDragX) / cancelThresholdPx).coerceIn(0f, 1f)
-                                                        dictationCancelMix = mix
-                                                        if (mix >= 1f && !tickedCancel) {
-                                                            tickedCancel = true
-                                                            cancelled = true
-                                                            haptics.tick()
-                                                        } else if (mix < 0.75f) {
-                                                            tickedCancel = false
-                                                            cancelled = false
-                                                        }
-                                                    }
-                                                }
-                                            } finally {
-                                                holdTimer.cancel()
-                                            }
-
-                                            if (holdStarted) {
-                                                if (cancelled || dictationCancelMix >= 0.9f) {
-                                                    cancelDictation()
-                                                } else {
-                                                    stopDictation(sendDirect = false)
-                                                }
-                                            } else {
-                                                haptics.tick()
-                                                startDictation(holdMode = false)
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = tr("语音输入", "Dictate"),
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        when {
-                            editingState != null -> {
+                    // Single morphing trailing control:
+                    // [🎤] dictation when empty & idle -> [↑] Send when non-empty -> [■] Stop when streaming -> [✓] in Edit mode
+                    val rightAction = when {
+                        editingState != null -> ComposerRightAction.EDIT
+                        showSendButton -> ComposerRightAction.SEND
+                        isRunning -> ComposerRightAction.STOP
+                        else -> ComposerRightAction.DICTATE
+                    }
+                    val actionMorphSpring = remember { spring<Float>(dampingRatio = 0.80f, stiffness = 500f) }
+                    AnimatedContent(
+                        targetState = rightAction,
+                        transitionSpec = {
+                            (scaleIn(initialScale = 0.80f, animationSpec = actionMorphSpring) + fadeIn(actionMorphSpring))
+                                .togetherWith(scaleOut(targetScale = 0.80f, animationSpec = actionMorphSpring) + fadeOut(actionMorphSpring))
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "composer_right_action"
+                    ) { action ->
+                        when (action) {
+                            ComposerRightAction.EDIT -> {
                                 Surface(
                                     onClick = {
                                         if (canSend) {
@@ -1330,7 +1291,7 @@ fun ComposerBar(
                                     }
                                 }
                             }
-                            showSendButton -> {
+                            ComposerRightAction.SEND -> {
                                 Surface(
                                     onClick = {
                                         if (canSend) {
@@ -1352,7 +1313,7 @@ fun ComposerBar(
                                     }
                                 }
                             }
-                            isRunning -> {
+                            ComposerRightAction.STOP -> {
                                 Surface(
                                     onClick = {
                                         haptics.tick()
@@ -1371,46 +1332,76 @@ fun ComposerBar(
                                         )
                                     }
                                 }
-                                if (!agent.isGroup) {
-                                    Surface(
-                                        onClick = {
-                                            haptics.tick()
-                                            onOpenVoiceCall()
-                                        },
-                                        shape = CircleShape,
-                                        color = colors.bgSurface2,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.GraphicEq,
-                                                contentDescription = tr("语音通话", "Voice call"),
-                                                tint = colors.textPrimary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
                             }
-                            else -> {
-                                if (!agent.isGroup) {
-                                    Surface(
-                                        onClick = {
-                                            haptics.tick()
-                                            onOpenVoiceCall()
-                                        },
-                                        shape = CircleShape,
-                                        color = primaryAccent,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.GraphicEq,
-                                                contentDescription = tr("语音通话", "Voice call"),
-                                                tint = primaryAccentInk,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                            ComposerRightAction.DICTATE -> {
+                                val cancelThresholdPx = with(density) { 88.dp.toPx() }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.bgSurface2,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .pointerInput(Unit) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                var holdStarted = false
+                                                var cancelled = false
+                                                var tickedCancel = false
+                                                var totalDragX = 0f
+
+                                                val holdTimer = scope.launch {
+                                                    delay(220L)
+                                                    holdStarted = true
+                                                    haptics.heavyClick()
+                                                    startDictation(holdMode = true)
+                                                }
+
+                                                try {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                        if (!change.pressed) {
+                                                            break
+                                                        }
+                                                        if (holdStarted) {
+                                                            val dx = change.position.x - change.previousPosition.x
+                                                            totalDragX += dx
+                                                            val mix = ((-totalDragX) / cancelThresholdPx).coerceIn(0f, 1f)
+                                                            dictationCancelMix = mix
+                                                            if (mix >= 1f && !tickedCancel) {
+                                                                tickedCancel = true
+                                                                cancelled = true
+                                                                haptics.tick()
+                                                            } else if (mix < 0.75f) {
+                                                                tickedCancel = false
+                                                                cancelled = false
+                                                            }
+                                                        }
+                                                    }
+                                                } finally {
+                                                    holdTimer.cancel()
+                                                }
+
+                                                if (holdStarted) {
+                                                    if (cancelled || dictationCancelMix >= 0.9f) {
+                                                        cancelDictation()
+                                                    } else {
+                                                        stopDictation(sendDirect = false)
+                                                    }
+                                                } else {
+                                                    haptics.tick()
+                                                    startDictation(holdMode = false)
+                                                }
+                                            }
                                         }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mic,
+                                            contentDescription = tr("语音输入", "Dictate"),
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
                             }

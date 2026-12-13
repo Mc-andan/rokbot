@@ -34,6 +34,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -56,8 +57,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -75,10 +80,14 @@ import dev.rokbot.app.data.model.VoiceOptionsResponse
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.LocalBotTint
+import dev.rokbot.app.ui.components.dampedFloatSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.DarkRokBotColors
+import dev.rokbot.design.tokens.LocalRokBotColors
+import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.VoiceCallService
@@ -229,7 +238,7 @@ fun VoiceCallOverlay(
 
     var showVoiceGear by remember { mutableStateOf(false) }
     var showTranscriptDrawer by remember { mutableStateOf(false) }
-    var isExpandedPage by remember { mutableStateOf(false) }
+    var isExpandedPage by remember { mutableStateOf(true) }
     var pullDragDp by remember { mutableFloatStateOf(0f) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
     var feedbackSubmitted by remember { mutableStateOf(false) }
@@ -862,45 +871,55 @@ fun VoiceCallOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val pulseScale by animateFloatAsState(
-                    targetValue = 1f + (audioLevel * 0.08f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.06f else 0f),
-                    label = "pill_avatar_pulse"
-                )
-                Box(
-                    modifier = Modifier.size((38f * pulseScale).dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            haptics.tick()
+                            isExpandedPage = true
+                        },
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AgentAvatar(
-                        agent = agent,
-                        allAgents = allAgents,
-                        gatewayUrl = gatewayUrl,
-                        size = 38.dp,
-                        showRunningDot = phase == VoiceCallPhase.LIVE
+                    val pulseScale by animateFloatAsState(
+                        targetValue = 1f + (audioLevel * 0.08f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.06f else 0f),
+                        label = "pill_avatar_pulse"
                     )
-                }
+                    Box(
+                        modifier = Modifier.size((38f * pulseScale).dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AgentAvatar(
+                            agent = agent,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            size = 38.dp,
+                            showRunningDot = phase == VoiceCallPhase.LIVE
+                        )
+                    }
 
-                Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(10.dp))
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    DottedVoiceWaveform(
-                        phase = phase,
-                        activity = activity,
-                        level = audioLevel,
-                        isMuted = isMuted,
-                        accentColor = accentColor,
-                        dotCount = 14
-                    )
-                    Text(
-                        text = statusSubtitleText,
-                        color = if (phase == VoiceCallPhase.FAILED || errorLine != null) colors.danger else colors.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        DottedVoiceWaveform(
+                            phase = phase,
+                            activity = activity,
+                            level = audioLevel,
+                            isMuted = isMuted,
+                            accentColor = accentColor,
+                            dotCount = 14
+                        )
+                        Text(
+                            text = statusSubtitleText,
+                            color = if (phase == VoiceCallPhase.FAILED || errorLine != null) colors.danger else colors.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(8.dp))
@@ -1183,7 +1202,7 @@ fun VoiceCallOverlay(
         }
     }
 
-    // Full-Screen Expandable VoiceCallPage (`CallHead` + `LiveTranscript` + `CallToolbar` + inline Settings)
+    // Official Phone-Call Modal Sheet (opens by default from top-right [📞], collapses cleanly to Call Pill)
     if (isExpandedPage) {
         VoiceCallExpandedPage(
             agent = agent,
@@ -1210,6 +1229,12 @@ fun VoiceCallOverlay(
                 haptics.tick()
                 val sample = if (isZh) "你好，请简要汇报当前工作进度" else "Hi, give me a brief status update"
                 sendVoiceTextTurn(sample)
+            },
+            onReconnect = {
+                haptics.tick()
+                errorLine = null
+                phase = VoiceCallPhase.CONNECTING
+                reconnectAttempt += 1
             },
             voices = mergedVoices,
             loadingVoices = loadingVoiceOptions,
@@ -1768,6 +1793,7 @@ private fun VoiceCallExpandedPage(
     onLiveInputChange: (String) -> Unit,
     onSendTextTurn: () -> Unit,
     onPushPrompt: () -> Unit,
+    onReconnect: () -> Unit,
     voices: List<VoiceOption>,
     loadingVoices: Boolean,
     selectedVoiceId: String?,
@@ -1784,240 +1810,407 @@ private fun VoiceCallExpandedPage(
     accentColor: Color,
     onAccentColor: Color
 ) {
-    val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     var showInlineSettings by remember { mutableStateOf(false) }
+    var showCaptions by remember { mutableStateOf(true) }
+
+    val stateChipColor = when {
+        phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
+        phase == VoiceCallPhase.RECONNECTING -> Color(0xFFF59E0B)
+        phase == VoiceCallPhase.CONNECTING -> Color(0xFF60A5FA)
+        activity == VoiceCallActivity.AGENT_SPEAKING -> accentColor
+        activity == VoiceCallActivity.CALLER_SPEAKING -> Color(0xFF34D399)
+        else -> Color(0xFF22C55E)
+    }
+    val stateChipLabel = when {
+        phase == VoiceCallPhase.CONNECTING -> tr("连接中", "Connecting")
+        phase == VoiceCallPhase.RECONNECTING -> tr("重连中", "Reconnecting")
+        phase == VoiceCallPhase.FAILED -> tr("已断开", "Disconnected")
+        phase == VoiceCallPhase.ENDING -> tr("结束中", "Ending")
+        activity == VoiceCallActivity.AGENT_SPEAKING -> tr("回复中", "Speaking")
+        activity == VoiceCallActivity.AGENT_THINKING -> tr("思考中", "Thinking")
+        activity == VoiceCallActivity.CALLER_SPEAKING -> tr("聆听中", "Listening")
+        isMuted -> tr("已静音", "Muted")
+        else -> tr("通话中", "On Call")
+    }
+
+    val acousticTransition = rememberInfiniteTransition(label = "phone_call_rings")
+    val ringPulse by acousticTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = when (activity) {
+                    VoiceCallActivity.AGENT_SPEAKING -> 1400
+                    VoiceCallActivity.CALLER_SPEAKING -> 1200
+                    VoiceCallActivity.AGENT_THINKING -> 1800
+                    VoiceCallActivity.QUIET -> 2800
+                },
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring_pulse"
+    )
+    val orbBreath by acousticTransition.animateFloat(
+        initialValue = 0.985f,
+        targetValue = 1.035f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "orb_breath"
+    )
+    val reactiveScale by animateFloatAsState(
+        targetValue = orbBreath + (audioLevel * 0.10f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.05f else 0f),
+        animationSpec = RokBotMotion.dampedFloatSpring,
+        label = "orb_reactive_scale"
+    )
 
     Dialog(
         onDismissRequest = onCollapse,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Surface(
-            color = colors.bgPaper,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Column(
+        CompositionLocalProvider(LocalRokBotColors provides DarkRokBotColors) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xF5111623),
+                                Color(0xF70B0E16),
+                                Color(0xFA080A10)
+                            )
+                        )
+                    )
             ) {
-                // CallHead: collapse chevron + Bot avatar + reactive aura + timer
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = onCollapse,
-                        shape = CircleShape,
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = tr("收起", "Collapse"),
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when (phase) {
-                                            VoiceCallPhase.LIVE -> colors.success
-                                            VoiceCallPhase.RECONNECTING -> Color(0xFFF59E0B)
-                                            VoiceCallPhase.FAILED -> colors.danger
-                                            else -> colors.textMuted
-                                        }
-                                    )
-                            )
-                            Text(
-                                text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                                color = colors.textPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.width(38.dp))
+                // Subtle ambient glow behind the centered 116.dp Bot Orb
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.24f else 0.14f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.30f),
+                            radius = size.minDimension * 0.55f
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.30f),
+                        radius = size.minDimension * 0.55f
+                    )
                 }
 
-                // Centered Bot Avatar + Reactive Waveform
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    val haloScale by animateFloatAsState(
-                        targetValue = 1f + (audioLevel * 0.12f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.08f else 0f),
-                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                        label = "full_page_halo"
-                    )
-                    Box(
-                        modifier = Modifier.size((84f * haloScale).dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AgentAvatar(
-                            agent = agent,
-                            allAgents = allAgents,
-                            gatewayUrl = gatewayUrl,
-                            size = 76.dp,
-                            showRunningDot = phase == VoiceCallPhase.LIVE
-                        )
-                    }
-                    Text(
-                        text = agent.name.ifBlank { agent.id },
-                        color = colors.textPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    DottedVoiceWaveform(
-                        phase = phase,
-                        activity = activity,
-                        level = audioLevel,
-                        isMuted = isMuted,
-                        accentColor = accentColor,
-                        dotCount = 16
-                    )
-                    Text(
-                        text = statusSubtitle,
-                        color = if (phase == VoiceCallPhase.FAILED) colors.danger else colors.textSecondary,
-                        fontSize = 12.5.sp
-                    )
-                }
-
-                // Inline VoiceSettingsGroup when toggled
-                AnimatedVisibility(visible = showInlineSettings) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border),
+                    // Top Bar: [⌄] collapse-to-pill | live call timer + state chip | [⚙️] voice/speed selector
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        VoiceSettingsPanel(
-                            voices = voices,
-                            loadingVoices = loadingVoices,
-                            selectedVoiceId = selectedVoiceId,
-                            selectedSpeed = selectedSpeed,
-                            selectedLanguage = selectedLanguage,
-                            isSpeaker = isSpeaker,
-                            preferenceFeedback = preferenceFeedback,
-                            accentColor = accentColor,
-                            onSelectVoice = onSelectVoice,
-                            onSelectSpeed = onSelectSpeed,
-                            onSelectLanguage = onSelectLanguage,
-                            onToggleSpeaker = onToggleSpeaker,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(14.dp)
-                        )
-                    }
-                }
-
-                // LiveTranscript list
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    VoiceTranscriptListBox(
-                        turns = liveTurns,
-                        streamingBotLine = streamingBotLine,
-                        agentName = agent.name.ifBlank { "Bot" },
-                        maxHeightDp = 600,
-                        isZh = isZh
-                    )
-                }
-
-                // Input bar
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    VoiceTurnInputBar(
-                        value = liveInputText,
-                        onValueChange = onLiveInputChange,
-                        enabled = phase == VoiceCallPhase.LIVE,
-                        accentColor = accentColor,
-                        onAccentColor = onAccentColor,
-                        onSend = onSendTextTurn,
-                        onPushPrompt = onPushPrompt
-                    )
-                }
-
-                // CallToolbar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ToolbarCircleAction(
-                        icon = Icons.Rounded.Settings,
-                        label = tr("设置", "Settings"),
-                        active = showInlineSettings,
-                        activeBg = accentColor,
-                        activeTint = onAccentColor,
-                        onClick = { showInlineSettings = !showInlineSettings }
-                    )
-                    ToolbarCircleAction(
-                        icon = if (isSpeaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing,
-                        label = if (isSpeaker) tr("扬声器", "Speaker") else tr("听筒", "Earpiece"),
-                        active = isSpeaker,
-                        activeBg = accentColor,
-                        activeTint = onAccentColor,
-                        onClick = onToggleSpeaker
-                    )
-                    ToolbarCircleAction(
-                        icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        label = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
-                        active = isMuted,
-                        activeBg = colors.danger.copy(alpha = 0.18f),
-                        activeTint = colors.danger,
-                        onClick = onToggleMute
-                    )
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Surface(
-                            onClick = onHangup,
+                            onClick = onCollapse,
                             shape = CircleShape,
-                            color = colors.danger,
-                            modifier = Modifier.size(52.dp)
+                            color = Color(0x1FFFFFFF),
+                            border = BorderStroke(RokBotSize.border, Color(0x2EFFFFFF)),
+                            modifier = Modifier.size(42.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CallEnd,
-                                    contentDescription = tr("挂断", "End call"),
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = tr("收起为悬浮条", "Collapse to pill"),
                                     tint = Color.White,
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
-                        Text(tr("挂断", "End"), color = colors.textSecondary, fontSize = 11.sp)
+
+                        Spacer(Modifier.weight(1f))
+
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = Color(0x1EFFFFFF),
+                            border = BorderStroke(RokBotSize.border, Color(0x2BFFFFFF))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(stateChipColor)
+                                )
+                                Text(
+                                    text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "· $stateChipLabel",
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        Surface(
+                            onClick = { showInlineSettings = !showInlineSettings },
+                            shape = CircleShape,
+                            color = if (showInlineSettings) accentColor else Color(0x1FFFFFFF),
+                            border = BorderStroke(
+                                RokBotSize.border,
+                                if (showInlineSettings) accentColor else Color(0x2EFFFFFF)
+                            ),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = tr("音色与语速设置", "Voice and speed settings"),
+                                    tint = if (showInlineSettings) onAccentColor else Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Voice & Speed selector drawer
+                    AnimatedVisibility(visible = showInlineSettings) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFF171C28),
+                            border = BorderStroke(RokBotSize.border, Color(0x33FFFFFF)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            VoiceSettingsPanel(
+                                voices = voices,
+                                loadingVoices = loadingVoices,
+                                selectedVoiceId = selectedVoiceId,
+                                selectedSpeed = selectedSpeed,
+                                selectedLanguage = selectedLanguage,
+                                isSpeaker = isSpeaker,
+                                preferenceFeedback = preferenceFeedback,
+                                accentColor = accentColor,
+                                onSelectVoice = onSelectVoice,
+                                onSelectSpeed = onSelectSpeed,
+                                onSelectLanguage = onSelectLanguage,
+                                onToggleSpeaker = onToggleSpeaker,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(14.dp)
+                            )
+                        }
+                    }
+
+                    // Centered 116.dp breathing Bot Orb with reactive concentric acoustic rings + Bot name
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(196.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val ringColor = when {
+                                phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
+                                activity == VoiceCallActivity.CALLER_SPEAKING -> Color(0xFF34D399)
+                                else -> accentColor
+                            }
+                            val energyBoost = when {
+                                phase == VoiceCallPhase.FAILED -> 0.0f
+                                activity == VoiceCallActivity.AGENT_SPEAKING -> 0.85f
+                                activity == VoiceCallActivity.CALLER_SPEAKING -> maxOf(audioLevel, 0.45f)
+                                activity == VoiceCallActivity.AGENT_THINKING -> 0.45f
+                                else -> 0.20f
+                            }
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val baseRadius = 58.dp.toPx()
+                                val maxRadius = size.minDimension * 0.48f
+                                for (ringIdx in 0 until 3) {
+                                    val t = (ringPulse + ringIdx / 3f) % 1f
+                                    val radius = baseRadius + (maxRadius - baseRadius) * t * (0.55f + 0.45f * energyBoost)
+                                    val alpha = (1f - t) * (0.45f * energyBoost + 0.08f)
+                                    drawCircle(
+                                        color = ringColor.copy(alpha = alpha.coerceIn(0.02f, 0.55f)),
+                                        radius = radius,
+                                        style = Stroke(width = (2.2f - ringIdx * 0.35f).dp.toPx())
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(116.dp)
+                                    .scale(reactiveScale),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AgentAvatar(
+                                    agent = agent,
+                                    allAgents = allAgents,
+                                    gatewayUrl = gatewayUrl,
+                                    size = 116.dp,
+                                    showRunningDot = phase == VoiceCallPhase.LIVE
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = agent.name.ifBlank { agent.id },
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        DottedVoiceWaveform(
+                            phase = phase,
+                            activity = activity,
+                            level = audioLevel,
+                            isMuted = isMuted,
+                            accentColor = accentColor,
+                            dotCount = 16
+                        )
+
+                        Text(
+                            text = statusSubtitle,
+                            color = if (phase == VoiceCallPhase.FAILED) Color(0xFFF87171) else Color(0xFFB4BAC6),
+                            fontSize = 12.5.sp
+                        )
+
+                        if (phase == VoiceCallPhase.FAILED) {
+                            Surface(
+                                onClick = onReconnect,
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = accentColor
+                            ) {
+                                Text(
+                                    text = tr("重新连接", "Reconnect"),
+                                    color = onAccentColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Rolling Captions + In-Call Text Input
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showCaptions,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color(0x14FFFFFF),
+                                border = BorderStroke(RokBotSize.border, Color(0x22FFFFFF)),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Box(modifier = Modifier.padding(10.dp)) {
+                                    VoiceTranscriptListBox(
+                                        turns = liveTurns,
+                                        streamingBotLine = streamingBotLine,
+                                        agentName = agent.name.ifBlank { "Bot" },
+                                        maxHeightDp = 600,
+                                        isZh = isZh
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        VoiceTurnInputBar(
+                            value = liveInputText,
+                            onValueChange = onLiveInputChange,
+                            enabled = phase == VoiceCallPhase.LIVE,
+                            accentColor = accentColor,
+                            onAccentColor = onAccentColor,
+                            onSend = onSendTextTurn,
+                            onPushPrompt = onPushPrompt
+                        )
+                    }
+
+                    // Bottom 4-Button Phone Call Dock: [🎤 静音] [🔊 扬声器] [💬 字幕] [🔴 📞 挂断]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ToolbarCircleAction(
+                            icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            label = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
+                            active = isMuted,
+                            activeBg = Color(0x33EF4444),
+                            activeTint = Color(0xFFF87171),
+                            onClick = onToggleMute
+                        )
+                        ToolbarCircleAction(
+                            icon = if (isSpeaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing,
+                            label = if (isSpeaker) tr("扬声器", "Speaker") else tr("听筒", "Earpiece"),
+                            active = isSpeaker,
+                            activeBg = accentColor,
+                            activeTint = onAccentColor,
+                            onClick = onToggleSpeaker
+                        )
+                        ToolbarCircleAction(
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            label = tr("字幕", "Captions"),
+                            active = showCaptions,
+                            activeBg = accentColor,
+                            activeTint = onAccentColor,
+                            onClick = { showCaptions = !showCaptions }
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Surface(
+                                onClick = onHangup,
+                                shape = CircleShape,
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.size(54.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CallEnd,
+                                        contentDescription = tr("挂断", "Hang up"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            Text(tr("挂断", "End"), color = Color(0xFFD1D5DB), fontSize = 11.sp)
+                        }
                     }
                 }
             }
@@ -2034,25 +2227,24 @@ private fun ToolbarCircleAction(
     activeTint: Color,
     onClick: () -> Unit
 ) {
-    val colors = RokBotPalette
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Surface(
             onClick = onClick,
             shape = CircleShape,
-            color = if (active) activeBg else colors.bgCard,
-            border = BorderStroke(RokBotSize.border, if (active) activeBg else colors.border),
-            modifier = Modifier.size(48.dp)
+            color = if (active) activeBg else Color(0x1FFFFFFF),
+            border = BorderStroke(RokBotSize.border, if (active) activeBg else Color(0x2EFFFFFF)),
+            modifier = Modifier.size(54.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (active) activeTint else colors.textPrimary,
-                    modifier = Modifier.size(22.dp)
+                    tint = if (active) activeTint else Color.White,
+                    modifier = Modifier.size(23.dp)
                 )
             }
         }
-        Text(label, color = colors.textSecondary, fontSize = 11.sp)
+        Text(label, color = Color(0xFFD1D5DB), fontSize = 11.sp)
     }
 }
 

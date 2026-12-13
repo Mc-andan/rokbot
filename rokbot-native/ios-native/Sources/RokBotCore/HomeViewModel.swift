@@ -5,21 +5,34 @@ import Foundation
 @MainActor
 @Observable
 public final class HomeViewModel {
+    public static let listArrangementDefaultsKey = "rokbot.listArrangement"
+
     public private(set) var agents: [AgentSummary] = []
     public private(set) var settings: HostSettings = HostSettings()
     public private(set) var groups: [HomeSectionGroup] = []
+    public private(set) var flatAgents: [AgentSummary] = []
+    /// Persisted session list arrangement: `"lastMessage"` (4 collapsible status sections) or `"official"` (flat default order).
+    public private(set) var listArrangement: String = HomeListArrangement.lastMessage.rawValue
     public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
     public private(set) var collapseState: SectionCollapseState = SectionCollapseState()
     public private(set) var searchResults: [SearchHit] = []
     public private(set) var isSearching: Bool = false
 
+    public var isGroupedArrangement: Bool {
+        listArrangement == HomeListArrangement.lastMessage.rawValue
+    }
+
     private let http: RokBotHTTPClient
     private let store: PersistenceStore
+    private let userDefaults: UserDefaults
     private var hostId: String = ""
 
-    public init(http: RokBotHTTPClient, store: PersistenceStore) {
+    public init(http: RokBotHTTPClient, store: PersistenceStore, userDefaults: UserDefaults = .standard) {
         self.http = http
         self.store = store
+        self.userDefaults = userDefaults
+        let saved = userDefaults.string(forKey: Self.listArrangementDefaultsKey)
+        self.listArrangement = HomeListArrangement.normalized(saved).rawValue
     }
 
     public func configure(hostId: String) async {
@@ -33,9 +46,26 @@ public final class HomeViewModel {
         agents = []
         settings = HostSettings()
         groups = []
+        flatAgents = []
         draftsByAgentId = [:]
         collapseState = SectionCollapseState()
         searchResults = []
+    }
+
+    public func setListArrangement(_ value: String) {
+        let normalized = HomeListArrangement.normalized(value).rawValue
+        listArrangement = normalized
+        userDefaults.set(normalized, forKey: Self.listArrangementDefaultsKey)
+        rebuildGroups()
+    }
+
+    @discardableResult
+    public func toggleListArrangement() -> String {
+        let next = isGroupedArrangement
+            ? HomeListArrangement.official.rawValue
+            : HomeListArrangement.lastMessage.rawValue
+        setListArrangement(next)
+        return next
     }
 
     public func applyCachedSnapshot(_ snap: HomeSnapshot) async {
@@ -197,5 +227,6 @@ public final class HomeViewModel {
 
     private func rebuildGroups() {
         groups = HomeArrangement.arrange(agents: agents, pinnedIds: settings.pinnedAgentIds)
+        flatAgents = HomeArrangement.arrangeFlat(agents: agents, pinnedIds: settings.pinnedAgentIds)
     }
 }

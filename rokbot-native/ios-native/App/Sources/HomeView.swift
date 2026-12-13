@@ -40,14 +40,19 @@ struct HomeView: View {
                     Spacer()
 
                     NotificationBellButton(
-                        enabled: session.notificationsEnabled,
-                        unread: session.hasUnreadNotification,
+                        isGrouped: home.isGroupedArrangement,
+                        hasUnreadNotifications: session.hasUnreadNotification,
                         onTap: {
-                            Task { await session.openNotifications() }
-                            showNotificationsSheet = true
+                            let next = home.toggleListArrangement()
+                            session.showToast(
+                                next == HomeListArrangement.lastMessage.rawValue
+                                    ? L10n.t("会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序", "Session list: Needs attention → In progress → Unread → Read, sorted by last message")
+                                    : L10n.t("会话列表：默认排序", "Session list: Default order")
+                            )
                         },
                         onLongPress: {
-                            Task { await session.setNotificationsEnabled(!session.notificationsEnabled) }
+                            Task { await session.openNotifications() }
+                            showNotificationsSheet = true
                         }
                     )
 
@@ -65,57 +70,30 @@ struct HomeView: View {
                 bannersView(palette: p)
 
                 // Main Roster List
-                if home.groups.isEmpty {
+                if home.flatAgents.isEmpty {
                     emptyStateView(palette: p)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(home.groups) { group in
-                                let collapsed = home.collapseState.isCollapsed(group.key, rowCount: group.agents.count)
-                                sectionHeader(group: group, collapsed: collapsed, palette: p)
+                            if home.isGroupedArrangement {
+                                ForEach(home.groups) { group in
+                                    let collapsed = home.collapseState.isCollapsed(group.key, rowCount: group.agents.count)
+                                    sectionHeader(group: group, collapsed: collapsed, palette: p)
 
-                                if !collapsed {
-                                    ForEach(group.agents) { agent in
-                                        AgentListRow(
-                                            agent: agent,
-                                            groupKey: group.key,
-                                            members: home.memberAvatars(for: agent),
-                                            draft: home.draftsByAgentId[agent.id],
-                                            isPinned: home.isPinned(agent.id),
-                                            isOffline: session.connectionState != .connected || session.isSnapshotStale,
-                                            pulseActive: pulseActive,
-                                            globalStyle: session.globalAvatarStyle,
-                                            timeZone: resolvedTimeZone,
-                                            http: session.http
-                                        )
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            onOpenAgent(agent.id)
-                                        }
-                                        .contextMenu {
-                                            rowMenu(agent: agent, isPinned: home.isPinned(agent.id))
-                                        }
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            Button(role: .destructive) {
-                                                deleteCandidate = agent
-                                            } label: {
-                                                Label(L10n.t("删除", "Delete"), systemImage: "trash")
-                                            }
-                                            Button {
-                                                Task { try? await home.toggleReadState(agent) }
-                                            } label: {
-                                                Label(
-                                                    agent.hasUnread ? L10n.t("标为已读", "Mark read") : L10n.t("标为未读", "Mark unread"),
-                                                    systemImage: agent.hasUnread ? "envelope.open" : "envelope.badge"
-                                                )
-                                            }
-                                            .tint(p.blueAccent)
+                                    if !collapsed {
+                                        ForEach(group.agents) { agent in
+                                            agentRow(agent: agent, groupKey: group.key, home: home, palette: p)
                                         }
                                     }
+                                }
+                            } else {
+                                ForEach(home.flatAgents) { agent in
+                                    agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), home: home, palette: p)
                                 }
                             }
                             Spacer().frame(height: 84)
                         }
+                        .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
                     }
                     .refreshable {
                         await session.refreshAll()
@@ -224,7 +202,7 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showNotificationsSheet) {
-            NotificationHistorySheet(session: session) { agentId in
+            NotificationsCenterSheet(session: session) { agentId in
                 showNotificationsSheet = false
                 onOpenAgent(agentId)
             }
@@ -317,6 +295,44 @@ struct HomeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 16)
             }
+        }
+    }
+
+    private func agentRow(agent: AgentSummary, groupKey: HomeGroupKey, home: HomeViewModel, palette p: RokBotPalette) -> some View {
+        AgentListRow(
+            agent: agent,
+            groupKey: groupKey,
+            members: home.memberAvatars(for: agent),
+            draft: home.draftsByAgentId[agent.id],
+            isPinned: home.isPinned(agent.id),
+            isOffline: session.connectionState != .connected || session.isSnapshotStale,
+            pulseActive: pulseActive,
+            globalStyle: session.globalAvatarStyle,
+            timeZone: resolvedTimeZone,
+            http: session.http
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onOpenAgent(agent.id)
+        }
+        .contextMenu {
+            rowMenu(agent: agent, isPinned: home.isPinned(agent.id))
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                deleteCandidate = agent
+            } label: {
+                Label(L10n.t("删除", "Delete"), systemImage: "trash")
+            }
+            Button {
+                Task { try? await home.toggleReadState(agent) }
+            } label: {
+                Label(
+                    agent.hasUnread ? L10n.t("标为已读", "Mark read") : L10n.t("标为未读", "Mark unread"),
+                    systemImage: agent.hasUnread ? "envelope.open" : "envelope.badge"
+                )
+            }
+            .tint(p.blueAccent)
         }
     }
 
@@ -577,55 +593,58 @@ private struct NewActionSheet: View {
     }
 }
 
-/// Home bell: `bell.fill` (on) / `bell.badge.fill` (unread) / `bell.slash` (muted).
-/// Tap opens the notification center; long-press toggles the master switch.
+/// Home top-bar bell: toggles session list grouping (`"lastMessage"` warm amber `p.warning` vs `"official"` monochrome `p.textPrimary`).
+/// Long-press opens `NotificationsCenterSheet` (`通知中心`).
 private struct NotificationBellButton: View {
-    let enabled: Bool
-    let unread: Bool
+    let isGrouped: Bool
+    let hasUnreadNotifications: Bool
     let onTap: () -> Void
     let onLongPress: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var pressed = false
 
-    private var symbol: String {
-        if !enabled { return "bell.slash" }
-        return unread ? "bell.badge.fill" : "bell.fill"
-    }
-
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let tint: Color = !enabled ? p.textMuted : (unread ? p.warning : p.textPrimary)
-        Image(systemName: symbol)
-            .symbolRenderingMode(unread && enabled ? .multicolor : .monochrome)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(tint)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-            .background(p.bgCard)
-            .clipShape(Circle())
-            .overlay(Circle().stroke(unread && enabled ? p.warning.opacity(0.6) : p.border, lineWidth: RokBotSize.border))
-            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
-            .scaleEffect(pressed ? 0.92 : 1)
-            .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
-            .contentShape(Rectangle())
-            .animation(.spring(response: 0.28, dampingFraction: 0.7), value: symbol)
-            .onTapGesture {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onTap()
+        let tint: Color = isGrouped ? p.warning : p.textPrimary
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "bell")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                .background(p.bgCard)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(isGrouped ? p.warning.opacity(0.35) : p.border, lineWidth: RokBotSize.border))
+                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+
+            if hasUnreadNotifications {
+                Circle()
+                    .fill(p.warning)
+                    .frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(p.bgCard, lineWidth: 1.5))
+                    .offset(x: -5, y: 5)
             }
-            .onLongPressGesture(minimumDuration: 0.45, perform: {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                onLongPress()
-            }, onPressingChanged: { isPressing in
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { pressed = isPressing }
-            })
-            .accessibilityElement()
-            .accessibilityLabel(enabled
-                                ? L10n.t("通知", "Notifications")
-                                : L10n.t("通知（已静音）", "Notifications (muted)"))
-            .accessibilityHint(L10n.t("长按切换静音", "Long press to toggle mute"))
-            .accessibilityAddTraits(.isButton)
+        }
+        .scaleEffect(pressed ? 0.92 : 1)
+        .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.28, dampingFraction: 0.7), value: isGrouped)
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onTap()
+        }
+        .onLongPressGesture(minimumDuration: 0.45, perform: {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onLongPress()
+        }, onPressingChanged: { isPressing in
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { pressed = isPressing }
+        })
+        .accessibilityElement()
+        .accessibilityLabel(isGrouped
+                            ? L10n.t("会话列表：状态分组已开启", "Session list: Grouped by status")
+                            : L10n.t("会话列表：默认排序", "Session list: Default order"))
+        .accessibilityHint(L10n.t("轻点切换会话分组，长按打开通知中心", "Tap to toggle session grouping, long press for Notification Center"))
+        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -1110,7 +1129,7 @@ private struct HomeSearchSheet: View {
     }
 }
 
-private struct NotificationHistorySheet: View {
+private struct NotificationsCenterSheet: View {
     let session: AppSessionViewModel
     let onOpenAgent: (String) -> Void
     @Environment(\.dismiss) private var dismiss

@@ -159,6 +159,73 @@ struct HomeArrangementTests {
         #expect(state.isCollapsed(.read, rowCount: 21) == true)
         #expect(state.isCollapsed(.pending, rowCount: 50) == false)
     }
+
+    @Test("Flat official arrangement pins first then sorts newest activity descending")
+    func arrangesFlatOfficial() {
+        let pending = AgentSummary(id: "a1", name: "Deploy", lastMessageAt: 100, pendingAction: PendingAction(kind: .approval, since: 100, entryId: "e1"))
+        let running = AgentSummary(id: "a2", name: "Scraper", isRunning: true, lastMessageAt: 500)
+        let unread = AgentSummary(id: "a3", name: "Report", hasUnread: true, unreadCount: 2, lastMessageAt: 300)
+        let readPinned = AgentSummary(id: "a5", name: "Travel", lastMessageAt: 50, lastViewedAt: 250)
+        var hidden = AgentSummary(id: "a6", name: "Hidden", lastMessageAt: 999)
+        hidden.isHiddenFromSidebar = true
+
+        let flat = HomeArrangement.arrangeFlat(agents: [pending, running, unread, readPinned, hidden], pinnedIds: ["a5"])
+        #expect(flat.map(\.id) == ["a5", "a2", "a3", "a1"])
+    }
+
+    @Test("HomeViewModel persists listArrangement in UserDefaults and toggles lastMessage <-> official")
+    @MainActor
+    func persistsListArrangement() throws {
+        let suiteName = "rokbot.test.arrangement.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = try PersistenceStore(databaseURL: nil)
+        let http = RokBotHTTPClient()
+        let vm1 = HomeViewModel(http: http, store: store, userDefaults: defaults)
+        #expect(vm1.listArrangement == "lastMessage")
+        #expect(vm1.isGroupedArrangement == true)
+
+        let toggled = vm1.toggleListArrangement()
+        #expect(toggled == "official")
+        #expect(vm1.listArrangement == "official")
+        #expect(vm1.isGroupedArrangement == false)
+
+        let vm2 = HomeViewModel(http: http, store: store, userDefaults: defaults)
+        #expect(vm2.listArrangement == "official")
+        #expect(vm2.isGroupedArrangement == false)
+
+        let toggledBack = vm2.toggleListArrangement()
+        #expect(toggledBack == "lastMessage")
+        #expect(vm2.isGroupedArrangement == true)
+    }
+
+    @Test("AgentSummary decodes structured activeProgress steps and fraction")
+    func decodesActiveProgress() {
+        let json: JSONValue = [
+            "id": "bot-dev",
+            "name": "研发助手",
+            "isRunning": true,
+            "activeProgress": [
+                "title": "正在构建与验证多端补丁",
+                "currentStep": "运行回归测试",
+                "done": 2,
+                "total": 4,
+                "steps": [
+                    ["id": "s1", "title": "完成流式分句 TTS", "status": "done"],
+                    ["id": "s2", "title": "运行回归测试", "status": "running", "detail": "执行 voice-services"],
+                ],
+            ],
+        ]
+        let agent = AgentSummary(json: json)!
+        #expect(agent.activeProgress != nil)
+        #expect(agent.activeProgress?.headline == "运行回归测试")
+        #expect(agent.activeProgress?.cardTitle == "正在构建与验证多端补丁")
+        #expect(agent.activeProgress?.progressFraction == 0.5)
+        #expect(agent.activeProgress?.steps.count == 2)
+        #expect(agent.activeProgress?.steps[0].isDone == true)
+        #expect(agent.activeProgress?.steps[1].isActive == true)
+    }
 }
 
 @Suite("SSE Line Parser & Backoff")

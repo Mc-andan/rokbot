@@ -9,14 +9,28 @@ struct VoiceCallView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @State private var showOptionsSheet = false
+    @State private var showInlineOptions = false
     @State private var voices: [(id: String, name: String)] = []
     @State private var selectedVoiceId: String = ""
     @State private var selectedSpeed: Double = 1.0
+    @State private var isLoadingVoices = false
+
+    private var voicePills: [(id: String, name: String)] {
+        let autoItem = (id: "", name: L10n.t("自动（按 Bot 匹配）", "Auto (match Bot)"))
+        if voices.isEmpty {
+            return [
+                autoItem,
+                (id: "gentle-female", name: L10n.t("温柔女声", "Warm Female")),
+                (id: "calm-narrator", name: L10n.t("沉稳解说", "Calm Narrator")),
+                (id: "crisp-studio", name: "Crisp Studio"),
+            ]
+        }
+        return [autoItem] + voices
+    }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             HStack {
                 CircleIconButton(systemName: "chevron.down", accessibilityLabel: L10n.t("收起", "Minimize")) {
                     dismiss()
@@ -26,19 +40,48 @@ struct VoiceCallView: View {
                     .font(.system(size: 14, weight: .semibold, design: .monospaced))
                     .foregroundStyle(p.textSecondary)
                 Spacer()
-                CircleIconButton(systemName: "gearshape", accessibilityLabel: L10n.t("音色设置", "Voice options")) {
-                    Task { await loadVoiceOptions() }
-                    showOptionsSheet = true
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        showInlineOptions.toggle()
+                    }
+                    if showInlineOptions && voices.isEmpty {
+                        Task { await loadVoiceOptions() }
+                    }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(showInlineOptions ? p.accentText : p.textPrimary)
+                        .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                        .background(showInlineOptions ? p.accent : p.bgCard)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(showInlineOptions ? p.accent : p.border, lineWidth: RokBotSize.border))
+                        .shadow(color: p.shadowAmbient, radius: 4, y: 2)
                 }
+                .buttonStyle(.plain)
+                .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+                .accessibilityLabel(L10n.t("通话设置", "Voice options"))
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
+
+            if showInlineOptions {
+                inlineOptionsCard(palette: p)
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             Spacer()
 
             VStack(spacing: 12) {
                 if let agent {
-                    AgentAvatarView(agent: agent, size: 96, http: session.http)
+                    AgentAvatarView(
+                        agent: agent,
+                        size: 96,
+                        showRunningDot: engine.state == .botSpeaking,
+                        globalStyle: session.globalAvatarStyle,
+                        http: session.http
+                    )
                 }
                 Text(agent?.name ?? agentId)
                     .font(.system(size: 24, weight: .bold))
@@ -133,38 +176,106 @@ struct VoiceCallView: View {
                 await engine.startCall(agentId: agentId)
             }
         }
-        .sheet(isPresented: $showOptionsSheet) {
-            NavigationStack {
-                Form {
-                    Picker(L10n.t("音色", "Voice"), selection: $selectedVoiceId) {
-                        ForEach(voices, id: \.id) { v in
-                            Text(v.name).tag(v.id)
-                        }
-                    }
-                    HStack {
-                        Text(L10n.t("语速", "Speed"))
-                        Slider(value: $selectedSpeed, in: 0.75...1.5, step: 0.05)
-                        Text(String(format: "%.2fx", selectedSpeed))
-                            .monospacedDigit()
-                    }
+    }
+
+    private func inlineOptionsCard(palette p: RokBotPalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(L10n.t("通话设置", "Call settings"))
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                if isLoadingVoices {
+                    ProgressView().scaleEffect(0.7)
                 }
-                .navigationTitle(L10n.t("语音选项", "Voice options"))
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(L10n.t("保存", "Save")) {
-                            Task {
-                                try? await session.http.putVoicePreference(
-                                    agentId: agentId,
-                                    voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                                    speed: selectedSpeed
-                                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.t("音色", "Voice"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.textSecondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(voicePills, id: \.id) { voice in
+                            let selected = selectedVoiceId == voice.id
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                selectedVoiceId = voice.id
+                                persistVoicePreference()
+                            } label: {
+                                Text(voice.name)
+                                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                    .foregroundStyle(p.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 32)
+                                    .background(selected ? p.bgSurface2 : p.bgCard)
+                                    .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule().stroke(
+                                            selected ? p.accent : p.border,
+                                            lineWidth: selected ? 1.5 : 1
+                                        )
+                                    )
                             }
-                            showOptionsSheet = false
+                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            .presentationDetents([.medium])
+
+            HStack(spacing: 10) {
+                Text(L10n.t("语速", "Speed"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.textSecondary)
+
+                Slider(value: $selectedSpeed, in: 0.75...1.5, step: 0.05) { editing in
+                    if !editing {
+                        persistVoicePreference()
+                    }
+                }
+                .tint(p.accent)
+
+                Text(String(format: "%.1f×", selectedSpeed))
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(width: 38, alignment: .trailing)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    selectedSpeed = 1.0
+                    persistVoicePreference()
+                } label: {
+                    Text(L10n.t("默认", "Reset"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.textSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(L10n.t("设置按 Bot 保存，通话中更改从下一句回复开始生效。", "Saved per Bot. Changes apply starting from the next reply."))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(14)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(p.border, lineWidth: 1))
+        .shadow(color: p.shadowAmbient, radius: 10, y: 4)
+    }
+
+    private func persistVoicePreference() {
+        Task {
+            try? await session.http.putVoicePreference(
+                agentId: agentId,
+                voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
+                speed: selectedSpeed
+            )
         }
     }
 
@@ -213,13 +324,12 @@ struct VoiceCallView: View {
     }
 
     private func loadVoiceOptions() async {
+        isLoadingVoices = true
+        defer { isLoadingVoices = false }
         guard let json = try? await session.http.getVoiceOptions() else { return }
         voices = (json["voices"]?.array ?? []).compactMap { v in
             guard let id = v["id"]?.text else { return nil }
             return (id, v["name"]?.text ?? id)
-        }
-        if selectedVoiceId.isEmpty, let first = voices.first {
-            selectedVoiceId = first.id
         }
     }
 }

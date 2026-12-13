@@ -66,6 +66,15 @@ public struct SectionCollapseState: Sendable, Codable, Equatable {
     }
 }
 
+public enum HomeListArrangement: String, Sendable, CaseIterable, Codable, Equatable {
+    case lastMessage = "lastMessage"
+    case official = "official"
+
+    public static func normalized(_ raw: String?) -> HomeListArrangement {
+        raw == HomeListArrangement.official.rawValue ? .official : .lastMessage
+    }
+}
+
 public enum HomeArrangement {
     public static func groupFor(_ agent: AgentSummary) -> HomeGroupKey {
         if agent.pendingAction != nil || agent.awaitingUserResponse {
@@ -82,7 +91,36 @@ public enum HomeArrangement {
         return .read
     }
 
-    /// Groups and sorts agents per `UX_SPEC` §3.2:
+    private static func sortAgents(_ items: inout [AgentSummary], pinOrder: [String: Int]) {
+        items.sort { a, b in
+            let pa = pinOrder[a.id]
+            let pb = pinOrder[b.id]
+            switch (pa, pb) {
+            case let (.some(ia), .some(ib)):
+                if ia != ib { return ia < ib }
+            case (.some, .none):
+                return true
+            case (.none, .some):
+                return false
+            case (.none, .none):
+                break
+            }
+            if a.sortTimestamp != b.sortTimestamp {
+                return a.sortTimestamp > b.sortTimestamp
+            }
+            return a.id < b.id
+        }
+    }
+
+    /// Flat default order ("official"): no status headers; pinned first (in pin order), then newest activity descending.
+    public static func arrangeFlat(agents: [AgentSummary], pinnedIds: [String]) -> [AgentSummary] {
+        let pinOrder = Dictionary(pinnedIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        var visible = agents.filter { !$0.isHiddenFromSidebar }
+        sortAgents(&visible, pinOrder: pinOrder)
+        return visible
+    }
+
+    /// Groups and sorts agents per `UX_SPEC` §3.2 ("lastMessage"):
     /// - Hidden agents excluded
     /// - Empty groups omitted
     /// - Pinned agents sort first within their group (in pin order), then by `sortTimestamp` descending.
@@ -97,24 +135,7 @@ public enum HomeArrangement {
 
         return HomeGroupKey.allCases.compactMap { key in
             guard var items = buckets[key], !items.isEmpty else { return nil }
-            items.sort { a, b in
-                let pa = pinOrder[a.id]
-                let pb = pinOrder[b.id]
-                switch (pa, pb) {
-                case let (.some(ia), .some(ib)):
-                    if ia != ib { return ia < ib }
-                case (.some, .none):
-                    return true
-                case (.none, .some):
-                    return false
-                case (.none, .none):
-                    break
-                }
-                if a.sortTimestamp != b.sortTimestamp {
-                    return a.sortTimestamp > b.sortTimestamp
-                }
-                return a.id < b.id
-            }
+            sortAgents(&items, pinOrder: pinOrder)
             return HomeSectionGroup(key: key, agents: items)
         }
     }

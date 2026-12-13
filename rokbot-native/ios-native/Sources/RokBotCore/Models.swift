@@ -15,6 +15,121 @@ public struct PendingAction: Sendable, Hashable, Codable {
     }
 }
 
+public struct AgentProgressStep: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var title: String
+    public var detail: String?
+    public var status: String
+
+    public init(id: String, title: String, detail: String? = nil, status: String = "pending") {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.status = status
+    }
+
+    public init?(json: JSONValue, index: Int) {
+        let label = json["title"]?.text ?? json["label"]?.text ?? json["name"]?.text ?? json["text"]?.text ?? json["summary"]?.text
+        guard let label, !label.isEmpty else { return nil }
+        self.id = json["id"]?.text ?? "step-\(index)"
+        self.title = label
+        self.detail = json["detail"]?.text ?? json["subtitle"]?.text ?? json["statusText"]?.text
+        let rawStatus = json["status"]?.text?.lowercased()
+        if let rawStatus, !rawStatus.isEmpty {
+            self.status = rawStatus
+        } else if json["done"]?.bool == true || json["completed"]?.bool == true {
+            self.status = "done"
+        } else {
+            self.status = "pending"
+        }
+    }
+
+    public var isDone: Bool {
+        status == "done" || status == "completed" || status == "success"
+    }
+
+    public var isActive: Bool {
+        status == "running" || status == "in_progress" || status == "in-progress" || status == "active"
+    }
+
+    public var isFailed: Bool {
+        status == "failed" || status == "error" || status == "blocked"
+    }
+}
+
+public struct AgentActiveProgress: Sendable, Hashable, Codable {
+    public var title: String?
+    public var summary: String?
+    public var currentStep: String?
+    public var phase: String?
+    public var done: Int
+    public var total: Int
+    public var open: Int
+    public var blocked: Int
+    public var steps: [AgentProgressStep]
+
+    public init(title: String? = nil, summary: String? = nil, currentStep: String? = nil,
+                phase: String? = nil, done: Int = 0, total: Int = 0, open: Int = 0,
+                blocked: Int = 0, steps: [AgentProgressStep] = []) {
+        self.title = title
+        self.summary = summary
+        self.currentStep = currentStep
+        self.phase = phase
+        self.done = done
+        self.total = total
+        self.open = open
+        self.blocked = blocked
+        self.steps = steps
+    }
+
+    public init?(json: JSONValue) {
+        guard !json.isNull, json.object != nil else { return nil }
+        let title = json["title"]?.text
+        let summary = json["summary"]?.text ?? json["text"]?.text
+        let currentStep = json["currentStep"]?.text ?? json["step"]?.text
+        let phase = json["phase"]?.text
+        let done = json["done"]?.int ?? json["completedCount"]?.int ?? 0
+        let total = json["total"]?.int ?? json["totalCount"]?.int ?? 0
+        let open = json["open"]?.int ?? 0
+        let blocked = json["blocked"]?.int ?? 0
+        let rawSteps = json["steps"]?.array ?? json["tasks"]?.array ?? json["items"]?.array ?? []
+        let steps = rawSteps.enumerated().compactMap { AgentProgressStep(json: $1, index: $0) }
+        if title == nil && summary == nil && currentStep == nil && total == 0 && steps.isEmpty {
+            return nil
+        }
+        self.init(
+            title: title,
+            summary: summary,
+            currentStep: currentStep,
+            phase: phase,
+            done: done,
+            total: total,
+            open: open,
+            blocked: blocked,
+            steps: steps
+        )
+    }
+
+    public var headline: String {
+        currentStep ?? title ?? summary ?? L10n.t("正在处理…", "Working…")
+    }
+
+    public var cardTitle: String {
+        title ?? summary ?? currentStep ?? L10n.t("任务实时进度", "Live Task Progress")
+    }
+
+    public var progressFraction: Double? {
+        if total > 0 {
+            return min(1.0, max(0.0, Double(done) / Double(total)))
+        }
+        if !steps.isEmpty {
+            let completed = steps.filter(\.isDone).count
+            return Double(completed) / Double(steps.count)
+        }
+        return nil
+    }
+}
+
 /// A Bot or group row. Decoded leniently from the raw JSON so that unknown or
 /// missing fields never break the roster.
 public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
@@ -50,6 +165,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var isGroup: Bool
     public var memberIds: [String]
     public var progressText: String?
+    public var activeProgress: AgentActiveProgress?
 
     public init(id: String, name: String, title: String = "", description: String = "",
                 isRunning: Bool = false, hasUnread: Bool = false, unreadCount: Int = 0,
@@ -87,6 +203,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         self.isGroup = isGroup
         self.memberIds = memberIds
         self.progressText = nil
+        self.activeProgress = nil
     }
 
     public init?(json: JSONValue) {
@@ -132,6 +249,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         isGroup = json["isGroup"]?.bool ?? false
         memberIds = json["memberIds"]?.array?.compactMap(\.string) ?? []
         if let p = json["activeProgress"] {
+            activeProgress = AgentActiveProgress(json: p)
             progressText = p["summary"]?.string ?? p["title"]?.string ?? p["text"]?.string ?? p["currentStep"]?.string
         }
     }

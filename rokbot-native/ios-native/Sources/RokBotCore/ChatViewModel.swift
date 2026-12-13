@@ -36,6 +36,7 @@ public final class ChatViewModel {
     public private(set) var firstNewEntryId: String?
     public private(set) var unreadBelowCount: Int = 0
     public private(set) var taskProgressText: String?
+    public private(set) var activeProgress: AgentActiveProgress?
 
     // Composer & drafts
     public var composerText: String = "" {
@@ -97,6 +98,8 @@ public final class ChatViewModel {
         if let agent = session.home.agent(for: agentId) {
             isRunning = agent.isRunning || agent.isComposingMessage
             lastViewedAtOnOpen = agent.lastViewedAt
+            activeProgress = agent.activeProgress
+            taskProgressText = agent.progressText ?? agent.activeProgress?.headline
         }
 
         if !hostId.isEmpty {
@@ -717,8 +720,9 @@ public final class ChatViewModel {
 
         case "task-progress":
             guard event.payload["agentId"]?.text == agentId else { return }
-            let snap = event.payload["snapshot"]
-            taskProgressText = snap?["summary"]?.text ?? snap?["title"]?.text ?? snap?["currentStep"]?.text
+            let snap = event.payload["snapshot"] ?? event.payload["activeProgress"]
+            activeProgress = snap.flatMap(AgentActiveProgress.init(json:))
+            taskProgressText = snap?["summary"]?.text ?? snap?["title"]?.text ?? snap?["currentStep"]?.text ?? activeProgress?.headline
 
         default:
             break

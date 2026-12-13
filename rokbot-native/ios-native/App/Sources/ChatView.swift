@@ -18,6 +18,7 @@ struct ChatView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
     @State private var showVoiceCall = false
+    @State private var showTaskProgressCard = false
     @State private var showSearchInChat = false
     @State private var showStartFreshConfirm = false
     @State private var showDeleteConfirm = false
@@ -44,6 +45,36 @@ struct ChatView: View {
 
     private var agent: AgentSummary? { session.home.agent(for: agentId) }
 
+    private var resolvedActiveProgress: AgentActiveProgress? {
+        vm.activeProgress ?? agent?.activeProgress
+    }
+
+    private var isAgentActiveRunning: Bool {
+        vm.isRunning || (agent?.isRunning ?? false)
+    }
+
+    private var shouldShowTaskCapsule: Bool {
+        isAgentActiveRunning || resolvedActiveProgress != nil || (vm.taskProgressText?.isEmpty == false)
+    }
+
+    private var resolvedTaskHeadline: String {
+        if let step = resolvedActiveProgress?.currentStep, !step.isEmpty { return step }
+        if let title = resolvedActiveProgress?.title, !title.isEmpty { return title }
+        if let summary = resolvedActiveProgress?.summary, !summary.isEmpty { return summary }
+        if let txt = vm.taskProgressText, !txt.isEmpty { return txt }
+        return L10n.t("正在处理…", "Working…")
+    }
+
+    private var resolvedTaskSubtitle: String {
+        if let prog = resolvedActiveProgress, prog.total > 0 {
+            return "\(prog.done)/\(prog.total) · \(isAgentActiveRunning ? L10n.t("后台运行中", "Running") : L10n.t("任务进度", "Progress"))"
+        }
+        if isAgentActiveRunning {
+            return "• \(L10n.t("后台运行中", "Running"))"
+        }
+        return L10n.t("任务进度", "Task progress")
+    }
+
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         VStack(spacing: 0) {
@@ -52,31 +83,6 @@ struct ChatView: View {
                 multiSelectHeader(palette: p)
             } else {
                 chatHeader(palette: p)
-            }
-
-            if vm.isRunning || (vm.taskProgressText?.isEmpty == false) {
-                HStack(spacing: 8) {
-                    MiniProgressOrb(size: 16)
-                    Text(vm.taskProgressText ?? L10n.t("正在一点点推进…", "Making steady progress…"))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                    Spacer()
-                    if vm.isRunning {
-                        ProgressView()
-                            .scaleEffect(0.68)
-                            .tint(p.blueAccent)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(p.bgCard)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.border, lineWidth: 1))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 4)
-                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             // Transcript
@@ -228,6 +234,23 @@ struct ChatView: View {
                         .padding(.trailing, 16)
                         .padding(.bottom, 12)
                     }
+                }
+
+                if showTaskProgressCard && shouldShowTaskCapsule {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                showTaskProgressCard = false
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            taskProgressCard(palette: p)
+                                .padding(.top, 4)
+                                .padding(.trailing, 14)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .zIndex(20)
                 }
             }
 
@@ -430,7 +453,7 @@ struct ChatView: View {
     // MARK: - Top Bars
 
     private func chatHeader(palette p: RokBotPalette) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back"), action: onBack)
 
             Button {
@@ -442,7 +465,7 @@ struct ChatView: View {
                             agent: agent,
                             members: session.home.memberAvatars(for: agent),
                             size: 28,
-                            showRunningDot: vm.isRunning,
+                            showRunningDot: isAgentActiveRunning,
                             globalStyle: session.globalAvatarStyle,
                             http: session.http
                         )
@@ -462,7 +485,12 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
 
-            Spacer()
+            if shouldShowTaskCapsule {
+                taskProgressCapsuleButton(palette: p)
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+            }
+
+            Spacer(minLength: 2)
 
             Menu {
                 Button {
@@ -516,6 +544,221 @@ struct ChatView: View {
         }
         .padding(.horizontal, RokBotPad.headerHorizontal)
         .padding(.vertical, RokBotPad.headerVertical)
+    }
+
+    private func taskProgressCapsuleButton(palette p: RokBotPalette) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                showTaskProgressCard.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if isAgentActiveRunning {
+                    ProgressView()
+                        .scaleEffect(0.72)
+                        .tint(p.textPrimary)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.success)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(resolvedTaskHeadline)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Text(resolvedTaskSubtitle)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(p.textMuted)
+                    .rotationEffect(.degrees(showTaskProgressCard ? 180 : 0))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: RokBotSize.circleButton)
+            .frame(maxWidth: 168)
+            .background(p.bgCard)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.t("任务进度", "Task progress"))
+    }
+
+    private func taskProgressCard(palette p: RokBotPalette) -> some View {
+        let progress = resolvedActiveProgress
+        let fraction = progress?.progressFraction
+        let steps = progress?.steps ?? []
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if isAgentActiveRunning {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                        .tint(p.textPrimary)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(p.success)
+                }
+                Text(progress?.cardTitle ?? resolvedTaskHeadline)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        showTaskProgressCard = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(p.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("关闭", "Close"))
+            }
+
+            if let fraction {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(p.bgSurface2)
+                        Capsule()
+                            .fill(p.accent)
+                            .frame(width: max(6, geo.size.width * fraction))
+                    }
+                }
+                .frame(height: 3)
+            } else {
+                Capsule()
+                    .fill(p.borderSubtle)
+                    .frame(height: 1)
+            }
+
+            if !steps.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(steps.prefix(6)) { step in
+                        HStack(alignment: .top, spacing: 8) {
+                            Group {
+                                if step.isDone {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(p.textPrimary)
+                                } else if step.isActive {
+                                    ProgressView()
+                                        .scaleEffect(0.62)
+                                        .tint(p.blueAccent)
+                                } else if step.isFailed {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(p.danger)
+                                } else {
+                                    Image(systemName: "circle.dashed")
+                                        .foregroundStyle(p.textMuted)
+                                }
+                            }
+                            .font(.system(size: 14))
+                            .frame(width: 18, height: 18)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(step.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(p.textPrimary)
+                                    .lineLimit(2)
+                                if let detail = step.detail, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    MiniProgressOrb(size: 16)
+                    Text(progress?.summary ?? vm.taskProgressText ?? L10n.t("正在处理当前请求并推进子步骤…", "Executing active run steps…"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(3)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.bgSurface2)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            HStack(spacing: 10) {
+                if let agent {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { try? await session.home.toggleNotifications(agent) }
+                    } label: {
+                        Image(systemName: agent.notifyOnUpdatesEnabled ? "bell.fill" : "bell")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(agent.notifyOnUpdatesEnabled ? p.accentText : p.textPrimary)
+                            .frame(width: 30, height: 30)
+                            .background(agent.notifyOnUpdatesEnabled ? p.accent : p.bgSurface2)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(agent.notifyOnUpdatesEnabled ? L10n.t("关闭任务提醒", "Mute updates") : L10n.t("开启任务提醒", "Notify on updates"))
+                }
+
+                if isAgentActiveRunning {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showTaskProgressCard = false
+                        Task { await vm.stopRun() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 10))
+                            Text(L10n.t("停止", "Stop"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(p.danger)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(p.danger.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                if let fraction {
+                    Text("\(Int(round(fraction * 100)))%")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textSecondary)
+                } else if isAgentActiveRunning {
+                    Text(L10n.t("进行中", "Running"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.textSecondary)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 296)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(p.border, lineWidth: 1))
+        .shadow(color: p.shadowAmbient.opacity(1.6), radius: 14, y: 6)
     }
 
     private func multiSelectHeader(palette p: RokBotPalette) -> some View {
@@ -789,34 +1032,59 @@ struct ChatView: View {
             .disabled(!vm.canSend)
             .accessibilityLabel(L10n.t("发送", "Send"))
         } else if vm.isRunning {
-            Button {
-                Task { await vm.stopRun() }
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(p.accentText)
-                    .frame(width: 36, height: 36)
-                    .background(p.accent)
-                    .clipShape(Circle())
-            }
-            .accessibilityLabel(L10n.t("停止", "Stop"))
-        } else {
-            Button {
-                if vm.audioHelper.isRecording {
-                    Task { await vm.stopDictationAndTranscribe() }
-                } else {
-                    try? vm.audioHelper.startDictationRecording()
+            HStack(spacing: 8) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Task { await vm.stopRun() }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .background(p.bgSurface2)
+                        .clipShape(Circle())
                 }
-            } label: {
-                Image(systemName: vm.audioHelper.isRecording ? "waveform" : "mic")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(vm.audioHelper.isRecording ? .white : p.textPrimary)
-                    .frame(width: 36, height: 36)
-                    .background(vm.audioHelper.isRecording ? p.danger : p.bgSurface2)
-                    .clipShape(Circle())
+                .accessibilityLabel(L10n.t("停止", "Stop"))
+
+                voiceCallWaveformButton(palette: p)
             }
-            .accessibilityLabel(L10n.t("语音输入", "Voice dictation"))
+        } else {
+            HStack(spacing: 8) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if vm.audioHelper.isRecording {
+                        Task { await vm.stopDictationAndTranscribe() }
+                    } else {
+                        try? vm.audioHelper.startDictationRecording()
+                    }
+                } label: {
+                    Image(systemName: vm.audioHelper.isRecording ? "stop.fill" : "mic")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(vm.audioHelper.isRecording ? .white : p.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .background(vm.audioHelper.isRecording ? p.danger : p.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel(L10n.t("语音输入", "Voice dictation"))
+
+                voiceCallWaveformButton(palette: p)
+            }
         }
+    }
+
+    private func voiceCallWaveformButton(palette p: RokBotPalette) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showVoiceCall = true
+        } label: {
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(p.accentText)
+                .frame(width: 36, height: 36)
+                .background(p.accent)
+                .clipShape(Circle())
+        }
+        .accessibilityLabel(L10n.t("语音通话", "Voice call"))
     }
 
     private func attachSheet(palette p: RokBotPalette) -> some View {

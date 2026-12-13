@@ -53,8 +53,9 @@ linux:
   category: Utility
   icon: assets/logo
   desktop:
-    Name: RokBot
-    MimeType: x-scheme-handler/rokbot-local
+    entry:
+      Name: RokBot
+      MimeType: x-scheme-handler/rokbot-local
   target:
     - target: AppImage
       arch:

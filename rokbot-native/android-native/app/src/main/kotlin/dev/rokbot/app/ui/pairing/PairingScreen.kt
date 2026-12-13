@@ -541,32 +541,6 @@ fun PairingScreen(
 
                             Spacer(Modifier.height(14.dp))
 
-                            // Tailcat toggle with unified RokBotSwitch
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = tr("尝试 Tailcat 直连", "Try Tailcat Direct"),
-                                        color = colors.textPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = tr("失败自动回退公网通道", "Auto-fallback to relay if unavailable"),
-                                        color = colors.textMuted,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                RokBotSwitch(
-                                    checked = useTailcat,
-                                    onCheckedChange = { useTailcat = it }
-                                )
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-
                             val userTapSource = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
@@ -723,7 +697,30 @@ fun PairingScreen(
                             onClick = { showDevOptions = !showDevOptions }
                         )
                         AnimatedVisibility(visible = showDevOptions) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tr("尝试 Tailcat 直连", "Try Tailcat Direct"),
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = tr("失败自动回退公网通道", "Auto-fallback to relay if unavailable"),
+                                            color = colors.textMuted,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    RokBotSwitch(
+                                        checked = useTailcat,
+                                        onCheckedChange = { useTailcat = it }
+                                    )
+                                }
+                                HorizontalDivider(color = colors.borderSubtle)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ActionChipPill(
                                         icon = Icons.Rounded.Computer,

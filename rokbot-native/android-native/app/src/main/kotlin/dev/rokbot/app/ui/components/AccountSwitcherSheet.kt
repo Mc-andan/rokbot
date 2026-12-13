@@ -44,15 +44,23 @@ private data class SwitcherAccountUi(
     val isActive: Boolean
 )
 
+private fun extractMetaUsername(meta: String): String {
+    val first = meta.split(" · ").firstOrNull()?.trim().orEmpty()
+    return if (first.startsWith("@") && first.length > 1) first.substring(1).trim() else ""
+}
+
 private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<SwitcherAccountUi> {
     val history = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
-    val storedRecords = state.savedAccounts.ifEmpty {
-        runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
-    }
+    val storedRecords = SavedAccountStore.dedupe(
+        state.savedAccounts.ifEmpty {
+            runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
+        }
+    )
     val byId = storedRecords.associateBy { it.id }
 
     if (history.isNotEmpty()) {
-        return history.map { entry ->
+        val deduped = LinkedHashMap<String, SwitcherAccountUi>()
+        history.forEach { entry ->
             val active = runCatching { ConnectionHistory.isCurrent(context, entry) }.getOrDefault(false)
             val rec = byId[entry.id]
             val role = if (active) {
@@ -67,7 +75,11 @@ private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<Swi
                 entry.displayName()
             }
             val meta = entry.accountMetaLine(context).ifBlank { entry.address.orEmpty() }
-            SwitcherAccountUi(
+            val normHost = SavedAccountStore.normalizeHostUrl(entry.address.orEmpty())
+            val normUser = rec?.username?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (active) Storage.getAccountUsername(context).orEmpty().trim() else extractMetaUsername(meta)
+            val key = SavedAccountStore.dedupeKey(normHost, normUser, entry.id)
+            val ui = SwitcherAccountUi(
                 id = entry.id,
                 title = title,
                 subtitle = meta,
@@ -75,7 +87,12 @@ private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<Swi
                 deviceId = entry.deviceId.orEmpty(),
                 isActive = active
             )
+            val existing = deduped[key]
+            if (existing == null || (ui.isActive && !existing.isActive)) {
+                deduped[key] = ui
+            }
         }
+        return deduped.values.toList()
     }
 
     return storedRecords.map { rec ->

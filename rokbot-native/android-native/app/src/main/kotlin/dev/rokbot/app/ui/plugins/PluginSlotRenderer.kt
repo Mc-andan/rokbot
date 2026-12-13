@@ -367,8 +367,8 @@ fun PluginSlotHost(
                             }
                         },
                         shape = CircleShape,
-                        color = colors.bgGlass,
-                        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                        color = colors.bgCard,
+                        border = BorderStroke(RokBotSize.border, colors.border),
                         shadowElevation = 2.dp,
                         modifier = Modifier.size(40.dp)
                     ) {
@@ -471,8 +471,8 @@ fun PluginSlotHost(
                                     }
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                color = colors.blueAccent.copy(alpha = if (colors.isDark) 0.16f else 0.09f),
-                                border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.35f)),
+                                color = colors.bgCard,
+                                border = BorderStroke(RokBotSize.border, colors.border),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {

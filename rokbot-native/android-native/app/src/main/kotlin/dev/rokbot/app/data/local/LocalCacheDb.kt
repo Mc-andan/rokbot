@@ -242,13 +242,54 @@ abstract class LocalCacheDb : RoomDatabase() {
 object SavedAccountStore {
     private const val PREF_SAVED_ACCOUNTS = "saved_accounts_v1"
 
+    fun normalizeHostUrl(hostUrl: String): String =
+        hostUrl.trim().trimEnd('/').lowercase()
+
+    internal fun dedupeKey(hostUrl: String, username: String, fallbackId: String): String {
+        val normHost = normalizeHostUrl(hostUrl)
+        val normUser = username.trim().lowercase()
+        return if (normHost.isNotBlank() || normUser.isNotBlank()) {
+            "$normHost|$normUser"
+        } else {
+            "id:$fallbackId"
+        }
+    }
+
+    fun dedupe(records: List<SavedAccountRecord>): List<SavedAccountRecord> {
+        val byKey = LinkedHashMap<String, SavedAccountRecord>()
+        for (raw in records) {
+            val normalized = raw.copy(
+                hostUrl = normalizeHostUrl(raw.hostUrl),
+                username = raw.username.trim(),
+                token = ""
+            )
+            val key = dedupeKey(normalized.hostUrl, normalized.username, normalized.id)
+            val existing = byKey[key]
+            if (existing == null || normalized.updatedAtMs > existing.updatedAtMs) {
+                byKey[key] = normalized
+            }
+        }
+        return byKey.values.sortedByDescending { it.updatedAtMs }
+    }
+
+    private fun extractUsernameFromMeta(context: Context, entry: ConnectionHistory.Entry): String {
+        val meta = runCatching { entry.accountMetaLine(context) }.getOrDefault("")
+        val firstPart = meta.split(" · ").firstOrNull()?.trim().orEmpty()
+        return if (firstPart.startsWith("@") && firstPart.length > 1) {
+            firstPart.substring(1).trim()
+        } else {
+            ""
+        }
+    }
+
     fun load(context: Context): List<SavedAccountRecord> {
         val raw = runCatching { Storage.getStringPref(context, PREF_SAVED_ACCOUNTS, "") }.getOrDefault("")
-        val persisted = if (raw.isNullOrBlank()) {
+        val persistedRaw = if (raw.isNullOrBlank()) {
             emptyList()
         } else {
             runCatching { HostEventDecoder.json.decodeFromString<List<SavedAccountRecord>>(raw) }.getOrDefault(emptyList())
         }
+        val persisted = dedupe(persistedRaw)
         val history = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
         val merged = LinkedHashMap<String, SavedAccountRecord>()
         persisted.forEach { rec ->
@@ -257,12 +298,23 @@ object SavedAccountStore {
         // Merge Keystore-backed ConnectionHistory entries (preserves pre-R16 accounts cleanly)
         history.forEach { entry ->
             val active = runCatching { ConnectionHistory.isCurrent(context, entry) }.getOrDefault(false)
+            val normHost = normalizeHostUrl(entry.address.orEmpty())
+            val metaUsername = extractUsernameFromMeta(context, entry)
             val existing = merged[entry.id]
-            val hostUrl = entry.address.orEmpty()
+                ?: merged.values.firstOrNull { rec ->
+                    (!entry.deviceId.isNullOrBlank() && rec.deviceId == entry.deviceId) ||
+                        (metaUsername.isNotBlank() &&
+                            normalizeHostUrl(rec.hostUrl) == normHost &&
+                            rec.username.trim().equals(metaUsername, ignoreCase = true))
+                }
+            if (existing != null && existing.id != entry.id) {
+                merged.remove(existing.id)
+            }
             val username = if (active) {
-                Storage.getAccountUsername(context).orEmpty().ifBlank { existing?.username.orEmpty() }
+                Storage.getAccountUsername(context).orEmpty().trim()
+                    .ifBlank { metaUsername.ifBlank { existing?.username.orEmpty().trim() } }
             } else {
-                existing?.username.orEmpty()
+                existing?.username.orEmpty().trim().ifBlank { metaUsername }
             }
             val displayName = if (active) {
                 Storage.getAccountDisplayName(context).orEmpty().ifBlank { entry.displayName() }
@@ -276,11 +328,11 @@ object SavedAccountStore {
             }
             merged[entry.id] = SavedAccountRecord(
                 id = entry.id,
-                hostUrl = hostUrl,
+                hostUrl = normHost,
                 username = username,
                 displayName = displayName,
                 role = role,
-                token = existing?.token.orEmpty(),
+                token = "",
                 deviceId = entry.deviceId.orEmpty(),
                 clientDeviceId = if (active) Storage.getActiveClientDeviceId(context).orEmpty() else existing?.clientDeviceId.orEmpty(),
                 isTailcat = entry.type == "tailcat",
@@ -289,12 +341,12 @@ object SavedAccountStore {
         }
         // Preserve existing single-account session if not yet in history
         if (Storage.isPaired(context)) {
-            val gw = Storage.getGatewayUrl(context).orEmpty()
-            val user = Storage.getAccountUsername(context).orEmpty()
+            val gw = normalizeHostUrl(Storage.getGatewayUrl(context).orEmpty())
+            val user = Storage.getAccountUsername(context).orEmpty().trim()
             val devId = Storage.getDeviceId(context).orEmpty()
             val alreadyPresent = merged.values.any {
                 (devId.isNotBlank() && it.deviceId == devId) ||
-                    (it.hostUrl.equals(gw, ignoreCase = true) && it.username.equals(user, ignoreCase = true))
+                    (normalizeHostUrl(it.hostUrl) == gw && it.username.trim().equals(user, ignoreCase = true))
             }
             if (!alreadyPresent && gw.isNotBlank()) {
                 val fallbackId = "acct-${HostKeyHelper.hostId(gw, devId.ifBlank { user })}"
@@ -312,8 +364,8 @@ object SavedAccountStore {
                 )
             }
         }
-        val list = merged.values.sortedByDescending { it.updatedAtMs }
-        if (list.isNotEmpty() && raw.isNullOrBlank()) {
+        val list = dedupe(merged.values.toList())
+        if (list.isNotEmpty() && (raw.isNullOrBlank() || list.size != persistedRaw.size)) {
             saveRaw(context, list)
         }
         return list
@@ -331,17 +383,19 @@ object SavedAccountStore {
         val currentHistory = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
         val activeEntry = currentHistory.firstOrNull { runCatching { ConnectionHistory.isCurrent(context, it) }.getOrDefault(false) }
         val existing = load(context).toMutableList()
+        val normHost = normalizeHostUrl(activeEntry?.address ?: hostUrl)
+        val trimmedUser = username.trim()
         val id = activeEntry?.id
             ?: existing.firstOrNull {
                 (deviceId.isNotBlank() && it.deviceId == deviceId) ||
-                    (it.hostUrl.equals(hostUrl, ignoreCase = true) && it.username.equals(username, ignoreCase = true))
+                    (normalizeHostUrl(it.hostUrl) == normHost && it.username.trim().equals(trimmedUser, ignoreCase = true))
             }?.id
             ?: UUID.randomUUID().toString()
         val updated = SavedAccountRecord(
             id = id,
-            hostUrl = activeEntry?.address ?: hostUrl,
-            username = username,
-            displayName = displayName.ifBlank { activeEntry?.displayName().orEmpty() }.ifBlank { username.ifBlank { hostUrl } },
+            hostUrl = normHost,
+            username = trimmedUser,
+            displayName = displayName.ifBlank { activeEntry?.displayName().orEmpty() }.ifBlank { trimmedUser.ifBlank { normHost } },
             role = role.ifBlank { "member" },
             token = "",
             deviceId = deviceId.ifBlank { activeEntry?.deviceId.orEmpty() },
@@ -349,10 +403,14 @@ object SavedAccountStore {
             isTailcat = activeEntry?.type == "tailcat" || Storage.isTailcatEnabled(context),
             updatedAtMs = System.currentTimeMillis()
         )
-        existing.removeAll { it.id == id }
+        val targetKey = dedupeKey(updated.hostUrl, updated.username, updated.id)
+        existing.removeAll {
+            it.id == id || dedupeKey(it.hostUrl, it.username, it.id) == targetKey
+        }
         existing.add(0, updated)
-        saveRaw(context, existing)
-        return existing
+        val deduped = dedupe(existing)
+        saveRaw(context, deduped)
+        return deduped
     }
 
     fun remove(context: Context, accountId: String): List<SavedAccountRecord> {
@@ -369,15 +427,15 @@ object SavedAccountStore {
             return runCatching { ConnectionHistory.isCurrent(context, entry) }.getOrDefault(false)
         }
         val activeDev = Storage.getDeviceId(context).orEmpty()
-        val activeGw = Storage.getGatewayUrl(context).orEmpty()
-        val activeUser = Storage.getAccountUsername(context).orEmpty()
+        val activeGw = normalizeHostUrl(Storage.getGatewayUrl(context).orEmpty())
+        val activeUser = Storage.getAccountUsername(context).orEmpty().trim()
         return (activeDev.isNotBlank() && activeDev == record.deviceId) ||
-            (activeGw.equals(record.hostUrl, ignoreCase = true) && activeUser.equals(record.username, ignoreCase = true))
+            (activeGw == normalizeHostUrl(record.hostUrl) && activeUser.equals(record.username.trim(), ignoreCase = true))
     }
 
     private fun saveRaw(context: Context, records: List<SavedAccountRecord>) {
         // Never store plaintext tokens in unencrypted prefs when ConnectionHistory holds the Keystore-sealed token.
-        val sanitized = records.take(20).map { it.copy(token = "") }
+        val sanitized = dedupe(records).take(20)
         runCatching {
             Storage.setStringPref(context, PREF_SAVED_ACCOUNTS, HostEventDecoder.json.encodeToString(sanitized))
         }

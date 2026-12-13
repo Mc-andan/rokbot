@@ -16,6 +16,7 @@
 		5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C666FDBDED74B7E3B21DC87 /* HomeView.swift */; };
 		E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */; };
 		1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */; };
+		332E1BEB31FB6788ED6DC88A /* MessageReactionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */; };
 		03C340B68544B2FA00405172 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500D0669DFE22EFCEDDE8DDF /* PairingView.swift */; };
 		C2A313FF218DC99CA39807B2 /* RokBotApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73502310076D97A625073B6C /* RokBotApp.swift */; };
 		31876122D4A89B133E8DF8B1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E31AAFE485E043C801E4D669 /* SettingsView.swift */; };
@@ -37,6 +38,7 @@
 		9C666FDBDED74B7E3B21DC87 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeView.swift"; sourceTree = "<group>"; };
 		C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LivingBrandViews.swift"; sourceTree = "<group>"; };
 		B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MarkdownRenderer.swift"; sourceTree = "<group>"; };
+		0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageReactionOverlay.swift"; sourceTree = "<group>"; };
 		500D0669DFE22EFCEDDE8DDF /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairingView.swift"; sourceTree = "<group>"; };
 		73502310076D97A625073B6C /* RokBotApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RokBotApp.swift"; sourceTree = "<group>"; };
 		E31AAFE485E043C801E4D669 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
@@ -86,6 +88,7 @@
 				9C666FDBDED74B7E3B21DC87 /* HomeView.swift */,
 				C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */,
 				B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */,
+				0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */,
 				500D0669DFE22EFCEDDE8DDF /* PairingView.swift */,
 				73502310076D97A625073B6C /* RokBotApp.swift */,
 				E31AAFE485E043C801E4D669 /* SettingsView.swift */,
@@ -204,6 +207,7 @@
 				5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */,
 				E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */,
 				1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */,
+				332E1BEB31FB6788ED6DC88A /* MessageReactionOverlay.swift in Sources */,
 				03C340B68544B2FA00405172 /* PairingView.swift in Sources */,
 				C2A313FF218DC99CA39807B2 /* RokBotApp.swift in Sources */,
 				31876122D4A89B133E8DF8B1 /* SettingsView.swift in Sources */,

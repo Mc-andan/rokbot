@@ -153,8 +153,13 @@ public final class HomeViewModel {
         }
     }
 
-    public func createBot(name: String, title: String?, description: String?) async throws -> AgentSummary {
-        let created = try await http.createAgent(name: name, title: title, description: description)
+    public func createBot(name: String, title: String?, description: String?,
+                          avatarShape: String? = nil, avatarColor: String? = nil,
+                          avatarStyle: String? = nil) async throws -> AgentSummary {
+        let created = try await http.createAgent(
+            name: name, title: title, description: description,
+            avatarShape: avatarShape, avatarColor: avatarColor, avatarStyle: avatarStyle
+        )
         upsertAgent(created)
         return created
     }

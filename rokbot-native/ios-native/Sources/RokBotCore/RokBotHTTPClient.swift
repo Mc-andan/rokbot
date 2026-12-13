@@ -146,8 +146,13 @@ public actor RokBotHTTPClient {
         return AgentSummary(json: json)
     }
 
-    public func createAgent(name: String, title: String? = nil, description: String? = nil) async throws -> AgentSummary {
+    public func createAgent(name: String, title: String? = nil, description: String? = nil,
+                            avatarShape: String? = nil, avatarColor: String? = nil,
+                            avatarStyle: String? = nil) async throws -> AgentSummary {
         var payload: [String: JSONValue] = ["name": .string(name)]
+        if let avatarShape, !avatarShape.isEmpty { payload["avatarShape"] = .string(avatarShape) }
+        if let avatarColor, !avatarColor.isEmpty { payload["avatarColor"] = .string(avatarColor) }
+        if let avatarStyle, !avatarStyle.isEmpty { payload["avatarStyle"] = .string(avatarStyle) }
         if let title, !title.isEmpty { payload["title"] = .string(title) }
         if let description, !description.isEmpty { payload["description"] = .string(description) }
         let json = try await rpc("createAgent", args: .object(payload))
@@ -350,6 +355,17 @@ public actor RokBotHTTPClient {
             "agentId": .string(agentId),
             "entryId": .string(entryId),
             "vote": .string(vote),
+        ]))
+    }
+
+    /// Toggles `emoji` for the current user on a transcript entry (API_CONTRACT `reactToMessage`).
+    /// `reaction` is the contract key; `emoji` is sent alongside for hosts that read either.
+    public func reactToMessage(agentId: String, entryId: String, emoji: String) async throws {
+        _ = try await rpc("reactToMessage", args: .object([
+            "agentId": .string(agentId),
+            "entryId": .string(entryId),
+            "reaction": .string(emoji),
+            "emoji": .string(emoji),
         ]))
     }
 
@@ -729,6 +745,15 @@ public actor RokBotHTTPClient {
         return try await sendJSON("POST", path: "/local/agents/\(urlEscaped(agentId))/skills", body: .object(body))
     }
 
+    /// Deletes a skill. Tries the agent-scoped route first, then the flat `/local/skills/{id}` route.
+    public func deleteAgentSkill(agentId: String, skillId: String) async throws {
+        do {
+            _ = try await sendJSON("DELETE", path: "/local/agents/\(urlEscaped(agentId))/skills/\(urlEscaped(skillId))", body: nil)
+        } catch {
+            _ = try await sendJSON("DELETE", path: "/local/skills/\(urlEscaped(skillId))", body: nil)
+        }
+    }
+
     public func getSkillRevisions(agentId: String, skillId: String) async throws -> [JSONValue] {
         let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/skills/\(urlEscaped(skillId))/revisions")
         return json["revisions"]?.array ?? json.array ?? []
@@ -770,6 +795,16 @@ public actor RokBotHTTPClient {
     public func getNotifications() async throws -> [HostNotification] {
         let json = try await getJSON("/notifications")
         return (json.array ?? []).compactMap(HostNotification.init(json:))
+    }
+
+    public func clearNotifications() async throws {
+        _ = try await sendJSON("DELETE", path: "/notifications", body: nil)
+    }
+
+    public func sendTestPush(agentId: String? = nil) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["bypassForeground": .bool(true)]
+        if let agentId { body["agentId"] = .string(agentId) }
+        return try await sendJSON("POST", path: "/local/device/push/test", body: .object(body))
     }
 
     public func transcribeAudio(wavBase64: String, language: String? = nil) async throws -> String {

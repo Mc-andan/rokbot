@@ -185,6 +185,8 @@ public struct HostSettings: Sendable, Hashable {
 
     public var pinnedAgentIds: [String] { raw["pinnedAgentIds"]?.array?.compactMap(\.string) ?? [] }
     public var notificationsEnabled: Bool { raw.value(at: "notifications.isEnabled")?.bool ?? false }
+    /// True only when the Host explicitly reports notifications off (a missing key is not "muted").
+    public var notificationsMuted: Bool { raw.value(at: "notifications.isEnabled")?.bool == false }
     public var autoReviewEnabled: Bool { raw.value(at: "autoReviewInstructions.isEnabled")?.bool ?? false }
     public var localToolPermission: String { raw["localToolPermission"]?.string ?? "ask" }
     public var userTimeZone: String? { raw["userTimeZone"]?.string }

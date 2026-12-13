@@ -433,6 +433,34 @@ public final class ChatViewModel {
         session.showToast(up ? L10n.t("已赞", "Liked") : L10n.t("已反馈", "Feedback sent"))
     }
 
+    // MARK: - Reactions (optimistic, reconciled by SSE `transcript` `updated`)
+
+    /// Identity used to mark "my" reaction inside `reactions[emoji]`.
+    public var myReactorId: String {
+        session.hostProfile?.user?.id ?? session.hostProfile?.user?.username ?? session.hostProfile?.deviceId ?? "me"
+    }
+
+    public func entry(withId id: String) -> TranscriptEntry? {
+        entries.first(where: { $0.id == id })
+    }
+
+    /// Toggles `emoji` on the entry immediately, then confirms with the Host.
+    /// On failure the previous reactions are restored and a toast is shown.
+    public func toggleReaction(entryId: String, emoji: String) async {
+        guard let idx = entries.firstIndex(where: { $0.id == entryId }) else { return }
+        let before = entries[idx]
+        guard before.localSendStatus == nil else { return }
+        entries[idx] = before.togglingReaction(emoji, reactor: myReactorId)
+        do {
+            try await http.reactToMessage(agentId: agentId, entryId: entryId, emoji: emoji)
+        } catch {
+            if let again = entries.firstIndex(where: { $0.id == entryId }) {
+                entries[again].reactions = before.reactions
+            }
+            session.showToast(error.localizedDescription)
+        }
+    }
+
     // MARK: - Quote, Multi-Select & Delete (§4.5, §4.7)
 
     public func quoteEntry(_ entry: TranscriptEntry) {

@@ -242,7 +242,7 @@ struct PairingView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 if isConnecting {
-                                    ProgressView().tint(p.accentText)
+                                    ProgressView().tint(canSubmit ? p.accentText : p.textPrimary)
                                 } else {
                                     Image(systemName: "arrow.right.circle.fill")
                                         .font(.system(size: 17))
@@ -250,13 +250,18 @@ struct PairingView: View {
                                 Text(isConnecting ? L10n.t("正在登录…", "Signing in…") : L10n.t("登录", "Sign In"))
                                     .font(.system(size: 16, weight: .bold))
                             }
-                            .foregroundStyle(p.accentText)
+                            // Enabled: solid accent pill. Disabled: neutral track with a crisp,
+                            // high-contrast label (≥4.5:1 in both Light & Dark) instead of washed-out white.
+                            .foregroundStyle(canSubmit ? p.accentText : p.textPrimary.opacity(0.72))
                             .frame(maxWidth: .infinity)
                             .frame(height: 50)
-                            .background(canSubmit ? p.accent : p.textMuted.opacity(0.35))
+                            .background(canSubmit ? p.accent : p.border)
                             .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(canSubmit ? Color.clear : p.textMuted.opacity(0.35), lineWidth: 1)
+                            )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LoginCTAButtonStyle())
                         .disabled(!canSubmit || isConnecting)
 
                         // Collapsible Developer Options
@@ -500,5 +505,16 @@ private final class LanHostScanner {
     func stop() {
         browser?.cancel()
         browser = nil
+    }
+}
+
+
+/// Plain press style that does NOT apply the system disabled dimming, so the disabled `登录`
+/// label keeps the crisp contrast chosen in the CTA (the built-in `.plain` fades it to ~35%).
+private struct LoginCTAButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

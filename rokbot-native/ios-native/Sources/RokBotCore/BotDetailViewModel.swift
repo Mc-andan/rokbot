@@ -70,54 +70,118 @@ public final class BotDetailViewModel {
         }
     }
 
+    // MARK: - Status feedback
+
+    /// Runs `work`, surfaces a success toast (when provided) and always surfaces failures,
+    /// so every Bot Detail action gives the user visible feedback.
+    @discardableResult
+    private func perform<T>(success: String?, _ work: () async throws -> T) async -> T? {
+        do {
+            let value = try await work()
+            if let success { session.showToast(success) }
+            return value
+        } catch {
+            session.showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
     public func updateProfile(name: String, title: String, description: String) async throws {
-        if let updated = try await http.updateAgent(id: agentId, name: name, title: title, description: description) {
-            agent = updated
-            session.home.upsertAgent(updated)
+        do {
+            if let updated = try await http.updateAgent(id: agentId, name: name, title: title, description: description) {
+                agent = updated
+                session.home.upsertAgent(updated)
+            }
+            session.showToast(L10n.t("已保存", "Saved"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 
     public func toggleNotifications() async throws {
         guard let current = agent else { return }
-        try await session.home.toggleNotifications(current)
-        agent?.notifyOnUpdatesEnabled.toggle()
+        do {
+            try await session.home.toggleNotifications(current)
+            agent?.notifyOnUpdatesEnabled.toggle()
+            let on = agent?.notifyOnUpdatesEnabled ?? false
+            session.showToast(on ? L10n.t("已开启此 Bot 的通知", "Notifications on for this Bot")
+                                 : L10n.t("已关闭此 Bot 的通知", "Notifications off for this Bot"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 
     public func duplicate() async throws -> AgentSummary? {
-        let dup = try await http.duplicateAgent(id: agentId)
-        if let dup { session.home.upsertAgent(dup) }
-        return dup
+        do {
+            let dup = try await http.duplicateAgent(id: agentId)
+            if let dup { session.home.upsertAgent(dup) }
+            session.showToast(L10n.t("已复制 Bot", "Bot duplicated"))
+            return dup
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 
     public func deleteBot() async throws {
-        try await session.home.deleteAgent(agentId)
+        do {
+            try await session.home.deleteAgent(agentId)
+            session.showToast(L10n.t("已删除 Bot", "Bot deleted"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 
     public func generateAvatar(prompt: String) async throws {
-        guard let raw = try await http.generateAvatar(prompt: prompt, agentId: agentId) else { return }
-        let b64: String
-        if let comma = raw.firstIndex(of: ",") {
-            b64 = String(raw[raw.index(after: comma)...])
-        } else {
-            b64 = raw
-        }
-        if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: b64) {
-            agent = updated
-            session.home.upsertAgent(updated)
+        session.showToast(L10n.t("正在生成头像…", "Generating avatar…"))
+        do {
+            guard let raw = try await http.generateAvatar(prompt: prompt, agentId: agentId) else {
+                session.showToast(L10n.t("头像生成失败", "Avatar generation failed"))
+                return
+            }
+            let b64: String
+            if let comma = raw.firstIndex(of: ",") {
+                b64 = String(raw[raw.index(after: comma)...])
+            } else {
+                b64 = raw
+            }
+            if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: b64) {
+                agent = updated
+                session.home.upsertAgent(updated)
+            }
+            session.showToast(L10n.t("头像已更新", "Avatar updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 
     public func uploadAvatar(pngBase64: String) async throws {
-        if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: pngBase64) {
-            agent = updated
-            session.home.upsertAgent(updated)
+        do {
+            if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: pngBase64) {
+                agent = updated
+                session.home.upsertAgent(updated)
+            }
+            session.showToast(L10n.t("头像已更新", "Avatar updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 
     public func updateGroupMembers(_ memberIds: [String]) async throws {
-        if let updated = try await http.setGroupMembers(id: agentId, memberAgentIds: memberIds) {
-            agent = updated
-            session.home.upsertAgent(updated)
+        do {
+            if let updated = try await http.setGroupMembers(id: agentId, memberAgentIds: memberIds) {
+                agent = updated
+                session.home.upsertAgent(updated)
+            }
+            session.showToast(L10n.t("成员已更新", "Members updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 
@@ -139,50 +203,76 @@ public final class BotDetailViewModel {
     }
 
     public func compactContext() async {
-        _ = try? await http.compactContext(agentId: agentId, force: true)
-        contextInfo = try? await http.getContextInspection(agentId: agentId, includeItems: true)
+        let ok: Void? = await perform(success: L10n.t("上下文已压缩", "Context compacted")) {
+            _ = try await http.compactContext(agentId: agentId, force: true)
+        }
+        if ok != nil {
+            contextInfo = try? await http.getContextInspection(agentId: agentId, includeItems: true)
+        }
     }
 
     public func toggleAutomation(id: String, enabled: Bool) async {
-        try? await http.setAgentAutomationEnabled(id: agentId, automationId: id, enabled: enabled)
+        await perform(success: enabled ? L10n.t("例行任务已启用", "Routine enabled") : L10n.t("例行任务已暂停", "Routine paused")) {
+            try await http.setAgentAutomationEnabled(id: agentId, automationId: id, enabled: enabled)
+        }
         automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
     }
 
     public func runAutomationNow(id: String) async {
-        try? await http.runAgentAutomationNow(id: agentId, automationId: id)
-        session.showToast(L10n.t("已触发执行", "Automation triggered"))
+        await perform(success: L10n.t("已触发执行", "Automation triggered")) {
+            try await http.runAgentAutomationNow(id: agentId, automationId: id)
+        }
     }
 
     public func createAutomation(name: String, prompt: String, cron: String) async {
-        _ = try? await http.createAgentAutomation(id: agentId, name: name, prompt: prompt, cron: cron)
+        await perform(success: L10n.t("例行任务已创建", "Routine created")) {
+            _ = try await http.createAgentAutomation(id: agentId, name: name, prompt: prompt, cron: cron)
+        }
         automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
     }
 
     public func updateAutomation(id: String, name: String, prompt: String, cron: String, enabled: Bool) async {
-        try? await http.updateAgentAutomation(id: agentId, automationId: id, name: name, prompt: prompt, cron: cron, enabled: enabled)
+        await perform(success: L10n.t("例行任务已保存", "Routine saved")) {
+            try await http.updateAgentAutomation(id: agentId, automationId: id, name: name, prompt: prompt, cron: cron, enabled: enabled)
+        }
         automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
     }
 
     public func deleteAutomation(id: String) async {
-        try? await http.deleteAgentAutomation(id: agentId, automationId: id)
-        automations.removeAll { $0["id"]?.text == id }
+        let ok: Void? = await perform(success: L10n.t("例行任务已删除", "Routine deleted")) {
+            try await http.deleteAgentAutomation(id: agentId, automationId: id)
+        }
+        if ok != nil { automations.removeAll { $0["id"]?.text == id } }
     }
 
     public func setAvatarStyle(_ style: BotAvatarStyle) async {
-        try? await session.setAgentAvatarStyle(agentId: agentId, style: style)
+        await perform(success: L10n.t("外观样式已更新", "Appearance updated")) {
+            try await session.setAgentAvatarStyle(agentId: agentId, style: style)
+        }
         agent = session.home.agent(for: agentId) ?? agent
     }
 
     public func updateToolPermissions(_ updated: BotToolPermissions) async {
         toolPermissions = updated
-        if let saved = try? await http.putBotToolPermissions(agentId: agentId, permissions: updated) {
+        if let saved = await perform(success: L10n.t("权限已保存", "Permissions saved"), {
+            try await http.putBotToolPermissions(agentId: agentId, permissions: updated)
+        }) {
             toolPermissions = saved
         }
     }
 
     public func saveSkill(skillId: String?, name: String, content: String) async {
-        _ = try? await http.saveAgentSkill(agentId: agentId, skillId: skillId, name: name, content: content)
-        skills = (try? await http.getAgentSkills(agentId: agentId)) ?? skills
+        let ok: JSONValue? = await perform(success: skillId == nil ? L10n.t("技能已创建", "Skill created") : L10n.t("技能已保存", "Skill saved")) {
+            try await http.saveAgentSkill(agentId: agentId, skillId: skillId, name: name, content: content)
+        }
+        if ok != nil { skills = (try? await http.getAgentSkills(agentId: agentId)) ?? skills }
+    }
+
+    public func deleteSkill(skillId: String) async {
+        let ok: Void? = await perform(success: L10n.t("技能已删除", "Skill deleted")) {
+            try await http.deleteAgentSkill(agentId: agentId, skillId: skillId)
+        }
+        if ok != nil { skills.removeAll { $0["id"]?.text == skillId } }
     }
 
     public func loadSkillRevisions(skillId: String) async -> [JSONValue] {
@@ -190,18 +280,32 @@ public final class BotDetailViewModel {
     }
 
     public func restoreSkillRevision(skillId: String, revisionId: String) async {
-        _ = try? await http.restoreSkillRevision(agentId: agentId, skillId: skillId, revisionId: revisionId)
+        await perform(success: L10n.t("已恢复历史版本", "Revision restored")) {
+            _ = try await http.restoreSkillRevision(agentId: agentId, skillId: skillId, revisionId: revisionId)
+        }
         skills = (try? await http.getAgentSkills(agentId: agentId)) ?? skills
     }
 
     public func uploadFile(name: String, data: Data) async throws {
-        _ = try await http.uploadLibraryFile(agentId: agentId, fileName: name, contentType: nil, data: data)
-        libraryFiles = (try? await http.listLibraryFiles(agentId: agentId)) ?? libraryFiles
+        do {
+            _ = try await http.uploadLibraryFile(agentId: agentId, fileName: name, contentType: nil, data: data)
+            libraryFiles = (try? await http.listLibraryFiles(agentId: agentId)) ?? libraryFiles
+            session.showToast(L10n.t("已上传 \(name)", "Uploaded \(name)"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 
     public func deleteFile(name: String) async throws {
-        try await http.deleteLibraryFile(agentId: agentId, name: name)
-        libraryFiles.removeAll { $0["name"]?.text == name }
+        do {
+            try await http.deleteLibraryFile(agentId: agentId, name: name)
+            libraryFiles.removeAll { $0["name"]?.text == name }
+            session.showToast(L10n.t("已删除 \(name)", "Deleted \(name)"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 
     public func setBotModelRoute(profileId: String?) async throws {
@@ -219,6 +323,12 @@ public final class BotDetailViewModel {
             modelProfileName = availableProfiles.first(where: { $0.id == defId })?.name ?? defId
         }
         cfg["botRoutes"] = .object(botRoutes)
-        _ = try await http.putModelConfig(.object(cfg))
+        do {
+            _ = try await http.putModelConfig(.object(cfg))
+            session.showToast(L10n.t("模型已更新", "Model updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
     }
 }

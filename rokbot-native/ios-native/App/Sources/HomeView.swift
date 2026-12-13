@@ -39,14 +39,17 @@ struct HomeView: View {
 
                     Spacer()
 
-                    CircleIconButton(
-                        systemName: "bell",
-                        accessibilityLabel: L10n.t("通知", "Notifications"),
-                        tint: session.hasUnreadNotification ? p.warning : p.textPrimary
-                    ) {
-                        Task { await session.openNotifications() }
-                        showNotificationsSheet = true
-                    }
+                    NotificationBellButton(
+                        enabled: session.notificationsEnabled,
+                        unread: session.hasUnreadNotification,
+                        onTap: {
+                            Task { await session.openNotifications() }
+                            showNotificationsSheet = true
+                        },
+                        onLongPress: {
+                            Task { await session.setNotificationsEnabled(!session.notificationsEnabled) }
+                        }
+                    )
 
                     CircleIconButton(
                         systemName: "plus",
@@ -574,34 +577,162 @@ private struct NewActionSheet: View {
     }
 }
 
+/// Home bell: `bell.fill` (on) / `bell.badge.fill` (unread) / `bell.slash` (muted).
+/// Tap opens the notification center; long-press toggles the master switch.
+private struct NotificationBellButton: View {
+    let enabled: Bool
+    let unread: Bool
+    let onTap: () -> Void
+    let onLongPress: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var pressed = false
+
+    private var symbol: String {
+        if !enabled { return "bell.slash" }
+        return unread ? "bell.badge.fill" : "bell.fill"
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let tint: Color = !enabled ? p.textMuted : (unread ? p.warning : p.textPrimary)
+        Image(systemName: symbol)
+            .symbolRenderingMode(unread && enabled ? .multicolor : .monochrome)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(tint)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+            .background(p.bgCard)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(unread && enabled ? p.warning.opacity(0.6) : p.border, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+            .scaleEffect(pressed ? 0.92 : 1)
+            .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+            .contentShape(Rectangle())
+            .animation(.spring(response: 0.28, dampingFraction: 0.7), value: symbol)
+            .onTapGesture {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onTap()
+            }
+            .onLongPressGesture(minimumDuration: 0.45, perform: {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onLongPress()
+            }, onPressingChanged: { isPressing in
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { pressed = isPressing }
+            })
+            .accessibilityElement()
+            .accessibilityLabel(enabled
+                                ? L10n.t("通知", "Notifications")
+                                : L10n.t("通知（已静音）", "Notifications (muted)"))
+            .accessibilityHint(L10n.t("长按切换静音", "Long press to toggle mute"))
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct BotPersonaPreset: Identifiable {
+    let id: String
+    let icon: String
+    let name: String
+    let title: String
+    let instructions: String
+
+    static let all: [BotPersonaPreset] = [
+        BotPersonaPreset(
+            id: "general", icon: "sparkles",
+            name: L10n.t("全能助手", "All-round Assistant"),
+            title: L10n.t("日常事务的得力帮手", "Your everyday right hand"),
+            instructions: L10n.t(
+                "你是一位可靠的全能助手。先弄清用户真正想要什么，再给出简洁、可执行的答案；信息不足时主动追问一个关键问题。",
+                "You are a dependable all-round assistant. Work out what the user really wants, then answer concisely with actionable steps; ask one key question when information is missing."
+            )
+        ),
+        BotPersonaPreset(
+            id: "code-review", icon: "chevron.left.forwardslash.chevron.right",
+            name: L10n.t("代码审查", "Code Reviewer"),
+            title: L10n.t("严谨细致的代码评审", "Careful, rigorous code review"),
+            instructions: L10n.t(
+                "你是资深代码审查员。按严重程度列出缺陷、安全隐患与可维护性问题，并给出最小改动的修复建议和示例代码。",
+                "You are a senior code reviewer. List defects, security risks and maintainability issues by severity, each with a minimal fix and a short example."
+            )
+        ),
+        BotPersonaPreset(
+            id: "writing", icon: "pencil.and.outline",
+            name: L10n.t("写作润色", "Writing Polisher"),
+            title: L10n.t("让文字更清晰有力", "Make your words clear and strong"),
+            instructions: L10n.t(
+                "你是写作编辑。保持作者原意与语气，修正语病、精简冗余、提升节奏，并简要说明每处主要改动的理由。",
+                "You are a writing editor. Preserve the author's meaning and voice, fix grammar, trim filler, improve rhythm, and briefly explain each major change."
+            )
+        ),
+        BotPersonaPreset(
+            id: "research", icon: "magnifyingglass.circle",
+            name: L10n.t("研究分析", "Research Analyst"),
+            title: L10n.t("检索、对比、给出结论", "Search, compare, conclude"),
+            instructions: L10n.t(
+                "你是研究分析师。拆解问题、检索并交叉验证来源，用要点和对比表呈现结论，同时标明不确定之处与信息来源。",
+                "You are a research analyst. Break the question down, gather and cross-check sources, present findings as bullets and comparison tables, and flag uncertainty and sources."
+            )
+        ),
+    ]
+}
+
 private struct CreateBotSheet: View {
     let home: HomeViewModel
     let onCreated: (AgentSummary) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
+    private struct Swatch: Identifiable {
+        let id: String // wire value for `avatarColor`
+        let hex: String
+    }
+
+    private static let swatches: [Swatch] = [
+        Swatch(id: "blue", hex: "#1084FE"),
+        Swatch(id: "violet", hex: "#9159FE"),
+        Swatch(id: "teal", hex: "#00BCA6"),
+        Swatch(id: "orange", hex: "#FF6700"),
+        Swatch(id: "magenta", hex: "#FF309B"),
+        Swatch(id: "green", hex: "#00C972"),
+        Swatch(id: "red", hex: "#FF263C"),
+    ]
+
     @State private var name = ""
     @State private var title = ""
     @State private var description = ""
+    @State private var shape: BotAvatarShapeKind = .blob
+    @State private var colorId = "blue"
+    @State private var style: BotAvatarStyle = .orb
+    @State private var presetId: String?
     @State private var error: String?
     @State private var isCreating = false
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
-            Form {
-                Section(L10n.t("基本信息", "Details")) {
-                    TextField(L10n.t("名称（必填）", "Name (required)"), text: $name)
-                    TextField(L10n.t("角色副标题（可选）", "Subtitle (optional)"), text: $title)
+            ScrollView {
+                VStack(spacing: 18) {
+                    preview(palette: p)
+                    card(title: L10n.t("轮廓", "Shape"), palette: p) { shapeChips(palette: p) }
+                    card(title: L10n.t("颜色", "Color"), palette: p) { colorSwatches(palette: p) }
+                    card(title: L10n.t("风格", "Style"), palette: p) { stylePills(palette: p) }
+                    card(title: L10n.t("快速人设", "Quick persona"), palette: p) { presetChips(palette: p) }
+                    card(title: L10n.t("基本信息", "Details"), palette: p) { fields(palette: p) }
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    }
                 }
-                Section(L10n.t("指令 / 描述（可选）", "Instructions (optional)")) {
-                    TextEditor(text: $description)
-                        .frame(minHeight: 100)
-                }
-                if let error {
-                    Text(error).foregroundStyle(p.danger)
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.bgPaper.ignoresSafeArea())
             .navigationTitle(L10n.t("新建 Bot", "New Bot"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -609,29 +740,240 @@ private struct CreateBotSheet: View {
                     Button(L10n.t("取消", "Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.t("创建", "Create")) {
+                    Button {
                         Task { await create() }
+                    } label: {
+                        if isCreating { ProgressView() } else { Text(L10n.t("创建", "Create")).fontWeight(.semibold) }
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreating)
+                    .disabled(trimmedName.isEmpty || isCreating)
                 }
             }
         }
     }
 
+    // MARK: Pieces
+
+    private func card<Content: View>(title: String, palette p: RokBotPalette, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(p.textSecondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+    }
+
+    private func preview(palette p: RokBotPalette) -> some View {
+        VStack(spacing: 10) {
+            RokBotLivingAvatar(
+                style: style,
+                seed: trimmedName.isEmpty ? "new-bot" : trimmedName,
+                name: trimmedName.isEmpty ? "Bot" : trimmedName,
+                shape: shape.rawValue,
+                accentHex: colorId,
+                size: 104,
+                isActive: true
+            )
+            .animation(.spring(response: 0.4, dampingFraction: 0.72), value: shape)
+            .animation(.easeInOut(duration: 0.25), value: colorId)
+            Text(trimmedName.isEmpty ? L10n.t("你的新 Bot", "Your new Bot") : trimmedName)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(p.textPrimary)
+            Text(title.isEmpty ? style.nameZhOrEn : title)
+                .font(.system(size: 13))
+                .foregroundStyle(p.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+    }
+
+    private func shapeChips(palette p: RokBotPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(BotAvatarShapeKind.allCases) { kind in
+                    let selected = kind == shape
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { shape = kind }
+                    } label: {
+                        VStack(spacing: 6) {
+                            BotAvatarClipShape(kind: kind)
+                                .fill(selected ? accentColor : p.textMuted.opacity(0.45))
+                                .frame(width: 34, height: 34)
+                            Text(kind.label)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? p.textPrimary : p.textSecondary)
+                        }
+                        .frame(width: 62, height: 70)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(selected ? accentColor.opacity(0.12) : p.bgSurface2)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(selected ? accentColor : Color.clear, lineWidth: 1.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(kind.label)
+                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+        }
+    }
+
+    private var accentColor: Color {
+        Color(rokHex: Self.swatches.first(where: { $0.id == colorId })?.hex ?? "#1084FE")
+    }
+
+    private func colorSwatches(palette p: RokBotPalette) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Self.swatches) { sw in
+                let selected = sw.id == colorId
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.2)) { colorId = sw.id }
+                } label: {
+                    Circle()
+                        .fill(Color(rokHex: sw.hex))
+                        .frame(width: 30, height: 30)
+                        .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: selected ? 2.5 : 0))
+                        .padding(3)
+                        .overlay(Circle().stroke(selected ? Color(rokHex: sw.hex) : Color.clear, lineWidth: 2))
+                        .scaleEffect(selected ? 1.1 : 1.0)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel(sw.id)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+    }
+
+    private func stylePills(palette p: RokBotPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(BotAvatarStyle.allCases) { s in
+                    let selected = s == style
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { style = s }
+                    } label: {
+                        Text(s.nameZhOrEn)
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? p.accentText : p.textPrimary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(Capsule().fill(selected ? p.accent : p.bgSurface2))
+                            .overlay(Capsule().stroke(selected ? Color.clear : p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+        }
+    }
+
+    private func presetChips(palette p: RokBotPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(BotPersonaPreset.all) { preset in
+                    let selected = presetId == preset.id
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                            presetId = preset.id
+                            name = preset.name
+                            title = preset.title
+                            description = preset.instructions
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: preset.icon).font(.system(size: 12, weight: .semibold))
+                            Text(preset.name).font(.system(size: 13, weight: .medium))
+                        }
+                        .foregroundStyle(selected ? p.blueAccent : p.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(Capsule().fill(selected ? p.blueAccent.opacity(0.12) : p.bgSurface2))
+                        .overlay(Capsule().stroke(selected ? p.blueAccent : p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func fields(palette p: RokBotPalette) -> some View {
+        VStack(spacing: 10) {
+            field(L10n.t("名称（必填）", "Name (required)"), text: $name, palette: p)
+            field(L10n.t("角色副标题（可选）", "Subtitle (optional)"), text: $title, palette: p)
+            ZStack(alignment: .topLeading) {
+                if description.isEmpty {
+                    Text(L10n.t("指令 / 描述（可选）", "Instructions (optional)"))
+                        .font(.system(size: 15))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                }
+                TextEditor(text: $description)
+                    .scrollContentBackground(.hidden)
+                    .font(.system(size: 15))
+                    .foregroundStyle(p.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 110)
+            }
+            .background(p.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+        }
+    }
+
+    private func field(_ placeholder: String, text: Binding<String>, palette p: RokBotPalette) -> some View {
+        TextField(placeholder, text: text)
+            .font(.system(size: 15))
+            .foregroundStyle(p.textPrimary)
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .background(p.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+    }
+
     private func create() async {
+        guard !trimmedName.isEmpty else { return }
         isCreating = true
+        error = nil
         defer { isCreating = false }
         do {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
             let bot = try await home.createBot(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                title: title.isEmpty ? nil : title,
-                description: description.isEmpty ? nil : description
+                name: trimmedName,
+                title: trimmedTitle.isEmpty ? nil : trimmedTitle,
+                description: trimmedDesc.isEmpty ? nil : trimmedDesc,
+                avatarShape: shape.rawValue,
+                avatarColor: colorId,
+                avatarStyle: style.rawValue
             )
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
             onCreated(bot)
         } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
             self.error = error.localizedDescription
         }
     }
+}
+
+private extension BotAvatarStyle {
+    var nameZhOrEn: String { L10n.t(nameZh, nameEn) }
 }
 
 private struct CreateGroupSheet: View {
@@ -772,39 +1114,163 @@ private struct NotificationHistorySheet: View {
     let session: AppSessionViewModel
     let onOpenAgent: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var showClearConfirm = false
+    @State private var isSendingTest = false
 
     var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
             List {
-                if session.notifications.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("暂无通知", "No notifications"),
-                        systemImage: "bell.slash"
-                    )
-                } else {
-                    ForEach(session.notifications) { item in
-                        Button {
-                            if let aid = item.agentId {
-                                onOpenAgent(aid)
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: session.notificationsEnabled ? "bell.fill" : "bell.slash")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(session.notificationsEnabled ? p.blueAccent : p.textMuted)
+                            .frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("通知", "Notifications"))
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text(session.notificationsEnabled
+                                 ? L10n.t("Bot 的回复与任务进展会提醒你", "You'll be alerted to replies and task updates")
+                                 : L10n.t("已静音，不再推送新通知", "Muted — no new alerts"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { session.notificationsEnabled },
+                            set: { val in Task { await session.setNotificationsEnabled(val) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(RokBotToggleStyle())
+                    }
+                    .padding(.vertical, 4)
+
+                    HStack(spacing: 10) {
+                        actionPill(
+                            icon: "paperplane",
+                            title: L10n.t("发送测试通知", "Send test"),
+                            busy: isSendingTest,
+                            palette: p
+                        ) {
+                            isSendingTest = true
+                            Task {
+                                await session.sendTestNotification()
+                                isSendingTest = false
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title).font(.headline)
-                                if !item.body.isEmpty {
-                                    Text(item.body).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                        actionPill(
+                            icon: "checkmark.circle",
+                            title: L10n.t("全部已读", "Mark all read"),
+                            disabled: session.unreadNotificationCount == 0,
+                            palette: p
+                        ) {
+                            session.markAllNotificationsRead()
+                        }
+                        actionPill(
+                            icon: "trash",
+                            title: L10n.t("清空", "Clear"),
+                            destructive: true,
+                            disabled: session.notifications.isEmpty,
+                            palette: p
+                        ) {
+                            showClearConfirm = true
+                        }
+                    }
+                    .listRowSeparator(.hidden)
+                }
+
+                Section {
+                    if session.notifications.isEmpty {
+                        ContentUnavailableView(
+                            L10n.t("暂无通知", "No notifications"),
+                            systemImage: "bell.slash"
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(session.notifications) { item in
+                            let unread = session.isNotificationUnread(item.id)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                session.markNotificationRead(item.id)
+                                if let aid = item.agentId, !aid.isEmpty {
+                                    onOpenAgent(aid)
                                 }
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Circle()
+                                        .fill(unread ? p.blueAccent : Color.clear)
+                                        .frame(width: 8, height: 8)
+                                        .padding(.top, 6)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title)
+                                            .font(.system(size: 15, weight: unread ? .bold : .semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                        if !item.body.isEmpty {
+                                            Text(item.body)
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(p.textSecondary)
+                                                .lineLimit(3)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    if item.agentId != nil {
+                                        ChevronGlyph()
+                                    }
+                                }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            .navigationTitle(L10n.t("通知历史", "Notifications"))
+            .navigationTitle(L10n.t("通知中心", "Notifications"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.t("关闭", "Close")) { dismiss() }
                 }
             }
+            .confirmationDialog(
+                L10n.t("清空所有通知？", "Clear all notifications?"),
+                isPresented: $showClearConfirm,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.t("清空", "Clear"), role: .destructive) {
+                    Task { await session.clearAllNotifications() }
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            }
         }
+    }
+
+    private func actionPill(icon: String, title: String, busy: Bool = false, destructive: Bool = false,
+                            disabled: Bool = false, palette p: RokBotPalette,
+                            action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                if busy {
+                    ProgressView().scaleEffect(0.7)
+                } else {
+                    Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                }
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(destructive ? p.danger : p.textPrimary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(Capsule().fill(p.bgSurface2))
+            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+            .opacity(disabled ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled || busy)
     }
 }

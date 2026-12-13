@@ -201,6 +201,7 @@ public final class AppSessionViewModel {
     public private(set) var profileAvatarDataUrl: String?
     public private(set) var notifications: [HostNotification] = []
     public private(set) var hasUnreadNotification: Bool = false
+    public private(set) var unreadNotificationIds: Set<String> = []
     public private(set) var isSnapshotStale: Bool = false
 
     public var appearance: AppAppearance = .system
@@ -364,6 +365,7 @@ public final class AppSessionViewModel {
         isSettingsPresented = false
         home.reset()
         notifications = []
+        unreadNotificationIds = []
         hasUnreadNotification = false
         needsModel = false
         diskPressureWarning = nil
@@ -440,9 +442,68 @@ public final class AppSessionViewModel {
     }
 
     public func openNotifications() async {
-        hasUnreadNotification = false
         if let list = try? await http.getNotifications() {
             self.notifications = list
+        }
+    }
+
+    /// Global notifications switch as last reported by the Host.
+    public var notificationsEnabled: Bool { !home.settings.notificationsMuted }
+
+    public var unreadNotificationCount: Int { unreadNotificationIds.count }
+
+    public func isNotificationUnread(_ id: String) -> Bool { unreadNotificationIds.contains(id) }
+
+    public func markNotificationRead(_ id: String) {
+        unreadNotificationIds.remove(id)
+        hasUnreadNotification = !unreadNotificationIds.isEmpty
+    }
+
+    public func markAllNotificationsRead() {
+        unreadNotificationIds.removeAll()
+        hasUnreadNotification = false
+    }
+
+    /// Master notifications switch (`HostSettings.notifications.isEnabled`), applied optimistically.
+    public func setNotificationsEnabled(_ enabled: Bool) async {
+        let previous = home.settings
+        var raw = previous.raw.object ?? [:]
+        var notif = raw["notifications"]?.object ?? [:]
+        notif["isEnabled"] = .bool(enabled)
+        raw["notifications"] = .object(notif)
+        home.updateSettings(HostSettings(raw: .object(raw)))
+        do {
+            let updated = try await http.setHostSettings(["notifications": .object(["isEnabled": .bool(enabled)])])
+            home.updateSettings(updated)
+            showToast(enabled ? L10n.t("通知已开启", "Notifications on") : L10n.t("通知已静音", "Notifications muted"))
+        } catch {
+            home.updateSettings(previous)
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func clearAllNotifications() async {
+        do {
+            try await http.clearNotifications()
+            notifications = []
+            markAllNotificationsRead()
+            showToast(L10n.t("已清空通知", "Notifications cleared"))
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func sendTestNotification() async {
+        do {
+            let res = try await http.sendTestPush()
+            if res["delivered"]?.bool == false, let reason = res["reason"]?.text {
+                showToast(reason)
+            } else {
+                showToast(L10n.t("测试通知已发送", "Test notification sent"))
+            }
+            if let list = try? await http.getNotifications() { notifications = list }
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 
@@ -828,6 +889,7 @@ public final class AppSessionViewModel {
                 notifications.insert(notif, at: 0)
             }
             if activeChatAgentId != notif.agentId {
+                unreadNotificationIds.insert(notif.id)
                 hasUnreadNotification = true
             }
         }

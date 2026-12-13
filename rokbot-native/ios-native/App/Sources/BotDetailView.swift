@@ -31,6 +31,7 @@ struct BotDetailView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var avatarPrompt = ""
+    @State private var showAvatarOptions = false
 
     init(agentId: String, session: AppSessionViewModel, onBack: @escaping () -> Void, onDeleted: @escaping () -> Void, onOpenAgent: @escaping (String) -> Void) {
         self.agentId = agentId
@@ -94,13 +95,33 @@ struct BotDetailView: View {
                 VStack(spacing: 18) {
                     // Hero (UX_SPEC §5)
                     VStack(spacing: 10) {
-                        AgentAvatarView(
-                            agent: agent,
-                            members: session.home.memberAvatars(for: agent),
-                            size: RokBotSize.detailAvatar,
-                            globalStyle: session.globalAvatarStyle,
-                            http: session.http
-                        )
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if agent.isGroup {
+                                showEditSheet = true
+                            } else {
+                                showAvatarOptions = true
+                            }
+                        } label: {
+                            AgentAvatarView(
+                                agent: agent,
+                                members: session.home.memberAvatars(for: agent),
+                                size: RokBotSize.detailAvatar,
+                                globalStyle: session.globalAvatarStyle,
+                                http: session.http
+                            )
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "paintbrush.pointed.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(p.accentText)
+                                    .frame(width: 26, height: 26)
+                                    .background(Circle().fill(p.accent))
+                                    .overlay(Circle().stroke(p.bgPaper, lineWidth: 2))
+                                    .offset(x: 2, y: 2)
+                            }
+                        }
+                        .buttonStyle(AvatarHeroPressStyle())
+                        .accessibilityLabel(L10n.t("自定义头像与外观", "Customize avatar & style"))
 
                         Text(agent.name)
                             .font(.system(size: 24, weight: .bold))
@@ -269,11 +290,27 @@ struct BotDetailView: View {
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         }
+        .confirmationDialog(L10n.t("自定义头像", "Customize avatar"), isPresented: $showAvatarOptions, titleVisibility: .visible) {
+            Button(L10n.t("外观样式与轮廓", "Appearance style & shape")) {
+                showAvatarStyleSheet = true
+            }
+            Button(L10n.t("AI 生成头像", "Generate avatar")) {
+                showGenerateAvatar = true
+            }
+            Button(L10n.t("从相册选择头像", "Choose photo")) {
+                showPhotoPicker = true
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        }
         .confirmationDialog(L10n.t("删除 Bot？", "Delete Bot?"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button(L10n.t("删除", "Delete"), role: .destructive) {
                 Task {
-                    try? await vm.deleteBot()
-                    onDeleted()
+                    do {
+                        try await vm.deleteBot()
+                        onDeleted()
+                    } catch {
+                        // `vm` already surfaced the failure toast; stay on the page.
+                    }
                 }
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
@@ -558,26 +595,48 @@ private struct RoutineEditorSheet: View {
 private struct BotSkillsSheet: View {
     @Bindable var vm: BotDetailViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showNew = false
+    @State private var showEditor = false
     @State private var editingSkill: JSONValue?
+    @State private var deleteCandidate: JSONValue?
 
     var body: some View {
         NavigationStack {
             List {
                 if vm.skills.isEmpty {
-                    ContentUnavailableView(L10n.t("暂无技能", "No skills"), systemImage: "wand.and.stars")
+                    VStack(spacing: 14) {
+                        ContentUnavailableView(L10n.t("暂无技能", "No skills"), systemImage: "wand.and.stars")
+                        Button {
+                            editingSkill = nil
+                            showEditor = true
+                        } label: {
+                            Label(L10n.t("新建技能", "New Skill"), systemImage: "plus")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
                 } else {
                     ForEach(Array(vm.skills.enumerated()), id: \.offset) { _, skill in
                         let name = skill["name"]?.text ?? skill["id"]?.text ?? "Skill"
                         let summary = skill["summary"]?.text ?? skill["content"]?.text ?? ""
                         Button {
                             editingSkill = skill
-                            showNew = true
+                            showEditor = true
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(name).font(.headline)
                                 if !summary.isEmpty {
                                     Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if skill["id"]?.text != nil {
+                                Button(role: .destructive) {
+                                    deleteCandidate = skill
+                                } label: {
+                                    Label(L10n.t("删除", "Delete"), systemImage: "trash")
                                 }
                             }
                         }
@@ -591,14 +650,28 @@ private struct BotSkillsSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         editingSkill = nil
-                        showNew = true
+                        showEditor = true
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityLabel(L10n.t("新建技能", "New Skill"))
                 }
             }
-            .sheet(isPresented: $showNew) {
+            .sheet(isPresented: $showEditor) {
                 SkillEditorSheet(vm: vm, existing: editingSkill)
+            }
+            .confirmationDialog(
+                L10n.t("删除技能？", "Delete skill?"),
+                isPresented: Binding(get: { deleteCandidate != nil }, set: { if !$0 { deleteCandidate = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button(L10n.t("删除", "Delete"), role: .destructive) {
+                    if let sid = deleteCandidate?["id"]?.text {
+                        Task { await vm.deleteSkill(skillId: sid) }
+                    }
+                    deleteCandidate = nil
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) { deleteCandidate = nil }
             }
         }
     }
@@ -611,6 +684,7 @@ private struct SkillEditorSheet: View {
     @State private var name = ""
     @State private var content = ""
     @State private var revisions: [JSONValue] = []
+    @State private var showDeleteConfirm = false
 
     var body: some View {
         NavigationStack {
@@ -618,6 +692,24 @@ private struct SkillEditorSheet: View {
                 TextField(L10n.t("技能名称", "Skill name"), text: $name)
                 Section(L10n.t("技能指令", "Skill content")) {
                     TextEditor(text: $content).frame(minHeight: 160)
+                }
+                if let sid = existing?["id"]?.text {
+                    Section {
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label(L10n.t("删除技能", "Delete Skill"), systemImage: "trash")
+                        }
+                        .confirmationDialog(L10n.t("删除技能？", "Delete skill?"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                                Task {
+                                    await vm.deleteSkill(skillId: sid)
+                                    dismiss()
+                                }
+                            }
+                            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+                        }
+                    }
                 }
                 if !revisions.isEmpty {
                     Section(L10n.t("历史版本", "Revisions")) {
@@ -807,5 +899,14 @@ private struct GroupMembersSheet: View {
                 }
             }
         }
+    }
+}
+
+
+private struct AvatarHeroPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .animation(.spring(response: 0.26, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }

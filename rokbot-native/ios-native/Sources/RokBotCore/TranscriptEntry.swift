@@ -183,7 +183,95 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
     }
 }
 
+// MARK: - Reactions & Feedback (persisted on the wire entry)
+
+extension TranscriptEntry {
+    /// Canonical quick-reaction bar (7 emoji) shown by the long-press overlay.
+    public static let quickReactions: [String] = ["👍", "❤️", "😂", "😮", "😢", "🔥", "👎"]
+
+    /// Extended 28-emoji picker behind the `+` button.
+    public static let extendedReactions: [String] = [
+        "👍", "👎", "❤️", "🔥", "😂", "😮", "😢", "😡",
+        "🎉", "👏", "🙏", "💯", "🤔", "😍", "🥳", "😎",
+        "🤯", "😅", "🙌", "💪", "✅", "❌", "⭐️", "💡",
+        "👀", "🚀", "🤝", "☕️",
+    ]
+
+    /// `reactions: { emoji: [reactorId] }` as carried on transcript entries.
+    public var reactions: [String: [String]] {
+        get { TranscriptNormaliser.parseReactions(raw["reactions"]) }
+        set {
+            var obj = raw.object ?? [:]
+            let cleaned = newValue.filter { !$0.value.isEmpty }
+            if cleaned.isEmpty {
+                obj.removeValue(forKey: "reactions")
+            } else {
+                obj["reactions"] = .object(cleaned.mapValues { .array($0.map(JSONValue.string)) })
+            }
+            raw = .object(obj)
+        }
+    }
+
+    /// Legacy thumbs feedback (`"up"` / `"down"`) if the Host recorded one.
+    public var feedback: String? {
+        get { raw["feedback"]?.text }
+        set {
+            var obj = raw.object ?? [:]
+            if let newValue { obj["feedback"] = .string(newValue) } else { obj.removeValue(forKey: "feedback") }
+            raw = .object(obj)
+        }
+    }
+
+    /// Reactions sorted for display: quick-bar order first, then by count, then alphabetically.
+    public var reactionSummaries: [ReactionSummary] {
+        let map = reactions
+        let order = Self.extendedReactions
+        return map.map { ReactionSummary(emoji: $0.key, reactors: $0.value) }
+            .sorted { a, b in
+                let ia = order.firstIndex(of: a.emoji) ?? Int.max
+                let ib = order.firstIndex(of: b.emoji) ?? Int.max
+                if ia != ib { return ia < ib }
+                return a.emoji < b.emoji
+            }
+    }
+
+    /// Returns a copy with `reactor`'s reaction toggled (optimistic local mutation).
+    public func togglingReaction(_ emoji: String, reactor: String) -> TranscriptEntry {
+        var copy = self
+        var map = reactions
+        var list = map[emoji] ?? []
+        if let idx = list.firstIndex(of: reactor) { list.remove(at: idx) } else { list.append(reactor) }
+        map[emoji] = list
+        copy.reactions = map
+        return copy
+    }
+}
+
+public struct ReactionSummary: Sendable, Hashable, Identifiable {
+    public var emoji: String
+    public var reactors: [String]
+    public var id: String { emoji }
+    public var count: Int { reactors.count }
+    public func includes(_ reactor: String) -> Bool { reactors.contains(reactor) }
+}
+
 public enum TranscriptNormaliser {
+    /// Parses the wire `reactions` object. Tolerates arrays of reactor ids, a bare count number,
+    /// and drops empty / malformed buckets.
+    public static func parseReactions(_ value: JSONValue?) -> [String: [String]] {
+        guard let obj = value?.object else { return [:] }
+        var out: [String: [String]] = [:]
+        for (emoji, v) in obj {
+            if let arr = v.array {
+                let ids = arr.compactMap { $0.string }
+                if !ids.isEmpty { out[emoji] = ids }
+            } else if let n = v.int, n > 0 {
+                out[emoji] = (0..<n).map { "anon-\($0)" }
+            }
+        }
+        return out
+    }
+
     public static let approvalTypes: Set<String> = [
         "auto-review-approval",
         "local-tool-permission",

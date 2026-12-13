@@ -29,6 +29,9 @@ struct ChatView: View {
     @State private var lightboxImage: UIImage?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var isNearBottom: Bool = true
+    @State private var overlayEntryId: String?
+    @State private var jumpTargetId: String?
+    @State private var highlightedEntryId: String?
     @FocusState private var composerFocused: Bool
 
     init(agentId: String, session: AppSessionViewModel, onBack: @escaping () -> Void, onOpenDetail: @escaping (String) -> Void) {
@@ -141,7 +144,14 @@ struct ChatView: View {
                                         showDeleteConfirm = true
                                     },
                                     onReadAloud: { text in Task { await vm.readAloud(text) } },
-                                    onVote: { up in Task { await vm.vote(entry, up: up) } },
+                                    myReactorId: vm.myReactorId,
+                                    isHighlighted: highlightedEntryId == entry.id,
+                                    onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
+                                    onLongPress: {
+                                        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                                            overlayEntryId = entry.id
+                                        }
+                                    },
                                     onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
                                     onDiscardFailed: { Task { await vm.discardFailedEntry(entry) } },
                                     onResolveApproval: { decision in Task { await vm.resolveApproval(entry, decision: decision) } },
@@ -177,6 +187,20 @@ struct ChatView: View {
                                 }
                             }
                     )
+                    .onChange(of: jumpTargetId) { _, target in
+                        guard let target else { return }
+                        withAnimation(.easeInOut(duration: 0.45)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                        withAnimation(.easeIn(duration: 0.2)) { highlightedEntryId = target }
+                        jumpTargetId = nil
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            withAnimation(.easeOut(duration: 0.4)) {
+                                if highlightedEntryId == target { highlightedEntryId = nil }
+                            }
+                        }
+                    }
                     .onChange(of: vm.visibleEntries.count) { _, _ in
                         if isNearBottom {
                             withAnimation(.easeOut(duration: 0.18)) {
@@ -226,6 +250,7 @@ struct ChatView: View {
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
+        .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
         .task(id: agentId) {
             if vm.agentId != agentId {
@@ -274,7 +299,27 @@ struct ChatView: View {
             VoiceCallView(agent: agent, agentId: agentId, session: session, engine: vm.voiceCall)
         }
         .sheet(isPresented: $showSearchInChat) {
-            ChatSearchSheet(vm: vm)
+            ChatSearchSheet(vm: vm) { hit in
+                showSearchInChat = false
+                guard let eid = hit.entryId else { return }
+                Task {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    if !vm.visibleEntries.contains(where: { $0.id == eid }) {
+                        // Older than the loaded window: page backwards until it appears.
+                        var pages = 0
+                        while !vm.visibleEntries.contains(where: { $0.id == eid }), vm.nextBeforeSeq != nil, pages < 12 {
+                            await vm.loadOlderPage()
+                            pages += 1
+                        }
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                    }
+                    if vm.visibleEntries.contains(where: { $0.id == eid }) {
+                        jumpTargetId = eid
+                    } else {
+                        session.showToast(L10n.t("未找到该消息", "Message not found"))
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showVNC) {
             if let vncURL {
@@ -333,6 +378,52 @@ struct ChatView: View {
                 Task { await vm.deleteSelectedMessages() }
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        }
+    }
+
+    // MARK: - Long-press message overlay
+
+    @ViewBuilder
+    private var messageOverlay: some View {
+        if let id = overlayEntryId, let entry = vm.entry(withId: id) {
+            let text = entry.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let deletable = TranscriptNormaliser.isDeletable(entry)
+            let failed = entry.localSendStatus == .failed
+            MessageActionOverlay(
+                entry: entry,
+                myReactorId: vm.myReactorId,
+                actions: MessageOverlayActions(
+                    canCopy: !text.isEmpty,
+                    canQuote: deletable && !failed,
+                    canReadAloud: entry.role != "user" && !text.isEmpty,
+                    canSelect: deletable && !failed,
+                    canDelete: deletable && !failed,
+                    canRetryDiscard: failed,
+                    canReact: entry.localSendStatus == nil,
+                    onReact: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
+                    onCopy: {
+                        UIPasteboard.general.string = entry.content ?? ""
+                        session.showToast(L10n.t("已复制", "Copied"))
+                    },
+                    onQuote: {
+                        vm.quoteEntry(entry)
+                        composerFocused = true
+                    },
+                    onReadAloud: { Task { await vm.readAloud(entry.content ?? "") } },
+                    onSelect: { vm.enterMultiSelect(initialId: entry.id) },
+                    onDelete: {
+                        vm.enterMultiSelect(initialId: entry.id)
+                        showDeleteConfirm = true
+                    },
+                    onRetry: { Task { await vm.retryFailedEntry(entry) } },
+                    onDiscard: { Task { await vm.discardFailedEntry(entry) } }
+                ),
+                onDismiss: {
+                    withAnimation(.easeOut(duration: 0.18)) { overlayEntryId = nil }
+                }
+            )
+            .transition(.opacity)
+            .zIndex(50)
         }
     }
 
@@ -822,7 +913,10 @@ private struct TranscriptRowView: View {
     let onEnterMultiSelect: () -> Void
     let onDeleteSingle: () -> Void
     let onReadAloud: (String) -> Void
-    let onVote: (Bool) -> Void
+    let myReactorId: String
+    let isHighlighted: Bool
+    let onToggleReaction: (String) -> Void
+    let onLongPress: () -> Void
     let onRetryFailed: () -> Void
     let onDiscardFailed: () -> Void
     let onResolveApproval: (String) -> Void
@@ -835,6 +929,21 @@ private struct TranscriptRowView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var dragX: CGFloat = 0
     @State private var hapticFired = false
+    @State private var pressed = false
+
+    private var isMessageLike: Bool {
+        guard entry.localSendStatus == nil || entry.localSendStatus == .failed else { return false }
+        switch entry.kind {
+        case "message", "send-message", "agent-message":
+            return !(entry.content ?? "").isEmpty || !entry.attachments.isEmpty
+        case "user-attachment":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var isUserSide: Bool { entry.role == "user" || entry.kind == "user-attachment" }
 
     private var deletable: Bool { TranscriptNormaliser.isDeletable(entry) }
 
@@ -865,8 +974,25 @@ private struct TranscriptRowView: View {
                             .padding(.leading, 4)
                     }
 
-                    contentBody(palette: p)
-                        .offset(x: dragX)
+                    VStack(alignment: isUserSide ? .trailing : .leading, spacing: 4) {
+                        contentBody(palette: p)
+                        if isMessageLike, !entry.reactions.isEmpty {
+                            ReactionPillsRow(
+                                summaries: entry.reactionSummaries,
+                                myReactorId: myReactorId,
+                                alignTrailing: isUserSide,
+                                onToggle: onToggleReaction
+                            )
+                            .padding(.horizontal, 4)
+                        }
+                    }
+                    .scaleEffect(pressed ? 0.97 : 1.0)
+                    .background(
+                        RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous)
+                            .fill(p.blueAccent.opacity(isHighlighted ? 0.18 : 0))
+                            .padding(-4)
+                    )
+                    .offset(x: dragX)
                 }
             }
             .offset(x: timestampPeekOffset)
@@ -902,9 +1028,15 @@ private struct TranscriptRowView: View {
                         hapticFired = false
                     }
             )
-            .contextMenu {
-                bubbleContextMenu
-            }
+            .onLongPressGesture(minimumDuration: 0.38, maximumDistance: 14, perform: {
+                guard isMessageLike, !isMultiSelect else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pressed = false }
+                onLongPress()
+            }, onPressingChanged: { isPressing in
+                guard isMessageLike, !isMultiSelect else { return }
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.62)) { pressed = isPressing }
+            })
         }
     }
 
@@ -1032,55 +1164,6 @@ private struct TranscriptRowView: View {
                     }
                 }
                 Spacer(minLength: 36)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var bubbleContextMenu: some View {
-        let text = entry.content ?? ""
-        if !text.isEmpty {
-            Button {
-                UIPasteboard.general.string = text
-            } label: {
-                Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
-            }
-        }
-        if deletable && !isMultiSelect {
-            Button(action: onQuote) {
-                Label(L10n.t("引用", "Quote"), systemImage: "arrowshape.turn.up.left")
-            }
-            Button(action: onEnterMultiSelect) {
-                Label(L10n.t("多选", "Select"), systemImage: "checkmark.circle")
-            }
-            if entry.role != "user" && !text.isEmpty {
-                Button {
-                    onReadAloud(text)
-                } label: {
-                    Label(L10n.t("朗读", "Read aloud"), systemImage: "speaker.wave.2")
-                }
-                Button {
-                    onVote(true)
-                } label: {
-                    Label("👍", systemImage: "hand.thumbsup")
-                }
-                Button {
-                    onVote(false)
-                } label: {
-                    Label("👎", systemImage: "hand.thumbsdown")
-                }
-            }
-            if entry.localSendStatus == .failed {
-                Button(action: onRetryFailed) {
-                    Label(L10n.t("重试", "Retry"), systemImage: "arrow.clockwise")
-                }
-                Button(role: .destructive, action: onDiscardFailed) {
-                    Label(L10n.t("丢弃", "Discard"), systemImage: "trash")
-                }
-            } else {
-                Button(role: .destructive, action: onDeleteSingle) {
-                    Label(L10n.t("删除", "Delete"), systemImage: "trash")
-                }
             }
         }
     }
@@ -1550,18 +1633,36 @@ private struct RemoteAttachmentImage: View {
 
 private struct ChatSearchSheet: View {
     @Bindable var vm: ChatViewModel
+    let onSelect: (SearchHit) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List(vm.searchHits) { hit in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(hit.snippet)
-                        .font(.subheadline)
-                    Text(RokBotDateFormatter.listTime(hit.timestampMs))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelect(hit)
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hit.snippet)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(3)
+                            Text(RokBotDateFormatter.listTime(hit.timestampMs))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(hit.entryId == nil)
             }
             .searchable(text: $vm.searchQuery, prompt: L10n.t("搜索当前会话", "Search in chat"))
             .onChange(of: vm.searchQuery) { _, _ in

@@ -43,7 +43,7 @@ html, body, #noVNC_container, #noVNC_screen {
   width: 100% !important;
   height: 100% !important;
   overflow: hidden !important;
-  background: #0B1120 !important;
+  background: #000000 !important;
   border-radius: 0 !important;
   touch-action: none !important;
   overscroll-behavior: none !important;
@@ -60,7 +60,7 @@ html, body, #noVNC_container, #noVNC_screen {
   align-items: center !important;
   justify-content: center !important;
   overflow: hidden !important;
-  background: #0B1120 !important;
+  background: #000000 !important;
   touch-action: none !important;
 }
 #noVNC_container canvas,
@@ -173,7 +173,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         if (saved === 'trackpad' || saved === 'direct') return saved;
       }
     } catch (_e) {}
-    return detectTouchDevice() ? 'trackpad' : 'direct';
+    return 'direct';
   }
 
   function savePointerMode(mode) {
@@ -997,7 +997,10 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       vo.checked = desiredViewOnly;
       vo.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    if (!desiredViewOnly) focusCanvas();
+    if (!desiredViewOnly) {
+      focusCanvas();
+      setTimeout(focusCanvas, 32);
+    }
     renderCursorOverlay();
     return emitState();
   }
@@ -1111,6 +1114,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     for (var pi = 0; pi < pointerCaptureTypes.length; pi++) {
       document.addEventListener(pointerCaptureTypes[pi], function (e) {
         if (!e || !e.isTrusted) return;
+        if (e.type === 'pointerdown' && e.pointerType !== 'touch' && getViewOnly() && isStageEvent(e)) {
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ rokbotVnc: 1, event: 'watchClick' }, '*');
+            }
+          } catch (_e) {}
+        }
         if (e.pointerType === 'touch' && isStageEvent(e)) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -1232,6 +1242,26 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           var dfbY = (dy / effScale) * MOVE_SENSITIVITY;
           cursorFbX = Math.max(0, Math.min(m.fbWidth - 1, cursorFbX + dfbX));
           cursorFbY = Math.max(0, Math.min(m.fbHeight - 1, cursorFbY + dfbY));
+          if (zoomScale > 1.01) {
+            var curPt = fbToClient(cursorFbX, cursorFbY);
+            var pad = 16;
+            var leftEdge = (m.canvasCenterX - m.stageW / 2) + pad;
+            var rightEdge = (m.canvasCenterX + m.stageW / 2) - pad;
+            var topEdge = (m.canvasCenterY - m.stageH / 2) + pad;
+            var bottomEdge = (m.canvasCenterY + m.stageH / 2) - pad;
+            var adjPanX = panX;
+            var adjPanY = panY;
+            if (curPt.x < leftEdge) adjPanX += (leftEdge - curPt.x);
+            else if (curPt.x > rightEdge) adjPanX -= (curPt.x - rightEdge);
+            if (curPt.y < topEdge) adjPanY += (topEdge - curPt.y);
+            else if (curPt.y > bottomEdge) adjPanY -= (curPt.y - bottomEdge);
+            if (adjPanX !== panX || adjPanY !== panY) {
+              var autoPanned = clampPan(adjPanX, adjPanY, zoomScale, false);
+              panX = autoPanned.x;
+              panY = autoPanned.y;
+              applyViewportTransform();
+            }
+          }
           dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, g.dragLocked ? 1 : 0);
           renderCursorOverlay();
         } else if (!g.longPressFired) {

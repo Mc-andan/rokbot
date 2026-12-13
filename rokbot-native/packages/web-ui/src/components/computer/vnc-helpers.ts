@@ -87,12 +87,6 @@ export function formatVncZoomPercent(scale: number): string {
 }
 
 export function detectDefaultPointerMode(): VncPointerMode {
-  if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) {
-    return 'trackpad';
-  }
-  if (typeof window !== 'undefined' && 'ontouchstart' in window) {
-    return 'trackpad';
-  }
   return 'direct';
 }
 

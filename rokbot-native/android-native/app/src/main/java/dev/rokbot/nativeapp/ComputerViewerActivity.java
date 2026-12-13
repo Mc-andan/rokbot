@@ -7,7 +7,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -18,14 +17,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
-import android.text.style.ForegroundColorSpan;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -45,9 +43,10 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -76,26 +75,29 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Full-screen dark Cloud Computer Workstation (ForeverBox / noVNC Desktop) viewer
- * with embedded loopback HTTP + WebSocket proxy, Watch <-> Take Control toggle,
- * virtual keyboard + quick keys, X11 clipboard sync, Fit <-> 1:1 toggle, and orientation switch.
+ * 1:1 Pure #000000 Cloud Computer Viewer matching RokBot's original mobile design:
+ * - Minimal floating SandHeader: [<] + [Bot Avatar + Name] on left, [?] (or [⋯] + [?] in control) on right
+ * - Floating DesktopActionBar over subtle bottom gradient scrim (rides above soft keyboard when open)
+ *   - Watch mode: centered [Take control / 取得控制权]
+ *   - Control mode: [Clipboard] [Stop / I'm done] ([Esc] [Tab] when keyboard open) [Keyboard]
+ * - [⋯] Overflow menu (Control mode only): Trackpad mode switch, Recenter pointer, Reset zoom
+ * - [?] Help sheet: "Using the computer / 使用电脑说明"
  */
 public class ComputerViewerActivity extends Activity {
     public static final String EXTRA_AGENT_ID = "agentId";
     public static final String EXTRA_AGENT_NAME = "agentName";
     public static final String EXTRA_INTERACTIVE = "interactive";
 
-    private static final int COLOR_BG_ROOT = 0xFF0B1120;
-    private static final int COLOR_BG_BAR = 0xFF111827;
-    private static final int COLOR_BG_SURFACE = 0xFF1E293B;
-    private static final int COLOR_BORDER = 0xFF334155;
-    private static final int COLOR_TEXT_PRIMARY = 0xFFF8FAFC;
-    private static final int COLOR_TEXT_SECONDARY = 0xFF94A3B8;
-    private static final int COLOR_ACCENT_BLUE = 0xFF2563EB;
-    private static final int COLOR_ACCENT_BLUE_LIGHT = 0xFF60A5FA;
-    private static final int COLOR_ACCENT_GREEN = 0xFF22C55E;
-    private static final int COLOR_ACCENT_AMBER = 0xFFF59E0B;
-    private static final int COLOR_ACCENT_RED = 0xFFEF4444;
+    private static final int COLOR_BG_ROOT = 0xFF000000;
+    private static final int COLOR_CIRCLE_BTN_FILL = 0x26FFFFFF;
+    private static final int COLOR_CIRCLE_BTN_STROKE = 0x2EFFFFFF;
+    private static final int COLOR_PILL_FILL = 0xEB262629;
+    private static final int COLOR_PILL_STROKE = 0x33FFFFFF;
+    private static final int COLOR_PILL_PRIMARY_FILL = 0xFFFFFFFF;
+    private static final int COLOR_PILL_PRIMARY_TEXT = 0xFF141414;
+    private static final int COLOR_PILL_ACTIVE_FILL = 0xFF2563EB;
+    private static final int COLOR_TEXT_PRIMARY = 0xFFFFFFFF;
+    private static final int COLOR_TEXT_SECONDARY = 0xB3FFFFFF;
 
     private static final Pattern SECURE_ATTR_PATTERN = Pattern.compile(";\\s*secure\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern DOMAIN_ATTR_PATTERN = Pattern.compile(";\\s*domain=[^;]*", Pattern.CASE_INSENSITIVE);
@@ -106,59 +108,50 @@ public class ComputerViewerActivity extends Activity {
 
     private static final String PREFS_VNC = "rokbot_vnc_prefs";
     private static final String KEY_POINTER_MODE = "rokbot.vncPointerMode";
-    private static final long DOCK_AUTO_HIDE_MS = 5500L;
 
     private String mAgentId;
     private String mAgentName;
     private boolean mInteractive = false;
-    private String mResizeMode = "scale";
-    private String mPointerMode = "trackpad";
+    private boolean mHasActiveHandoff = false;
+    private final String mResizeMode = "scale";
+    private String mPointerMode = "direct";
     private double mZoomScale = 1.0;
     private String mRemoteClipboard = "";
-    private boolean mStickyCtrl = false;
-    private boolean mStickyAlt = false;
-    private boolean mStickyShift = false;
-    private boolean mStickyMeta = false;
-    private boolean mIsLandscape = false;
     private boolean mKeyboardVisible = false;
-    private boolean mDockHidden = false;
+    private boolean mSuppressInputWatcher = false;
 
     private String mVncPhase = "connecting";
     private String mStatusError = null;
-    private int mRemoteWidth = 0;
-    private int mRemoteHeight = 0;
+    private boolean mBoxReady = false;
     private boolean mSyncedOnConnect = false;
 
     private volatile String mVncOrigin = null;
     private final String mLoopbackSecret = generateLoopbackSecret();
 
+    private final List<AgentOption> mSwitchableBots = new ArrayList<>();
+
+    private FrameLayout mAvatarSlot;
     private TextView mTitleLabel;
-    private TextView mStatusBadge;
-    private TextView mZoomPill;
-    private TextView mBootButton;
-    private TextView mControlToggleButton;
-    private TextView mWatchModePill;
-    private TextView mRefreshButton;
+    private LinearLayout mHeaderTitleRow;
+    private TextView mMoreButton;
     private TextView mHelpButton;
-    private TextView mPointerModeBtn;
-    private TextView mRecenterBtn;
-    private TextView mZoomOutBtn;
-    private TextView mZoomFitBtn;
-    private TextView mZoomInBtn;
-    private TextView mKeyboardDockBtn;
-    private TextView mClipboardDockBtn;
-    private TextView mScaleDockBtn;
-    private TextView mOrientationDockBtn;
-    private TextView mModCtrlBtn;
-    private TextView mModAltBtn;
-    private TextView mModShiftBtn;
-    private TextView mModMetaBtn;
-    private LinearLayout mTopBarContainer;
-    private LinearLayout mBottomChromeContainer;
-    private LinearLayout mDockContent;
-    private TextView mDockShowPill;
-    private LinearLayout mKeyboardBar;
-    private EditText mTextInput;
+
+    private LinearLayout mCenterLoadingView;
+    private TextView mCenterLoadingLabel;
+    private LinearLayout mCenterErrorView;
+    private TextView mCenterErrorText;
+    private TextView mCenterRetryBtn;
+
+    private FrameLayout mBottomBarScrim;
+    private LinearLayout mActionRow;
+    private TextView mWatchTakeControlBtn;
+    private TextView mClipboardBtn;
+    private TextView mControlStopOrDoneBtn;
+    private TextView mEscBtn;
+    private TextView mTabBtn;
+    private TextView mKeyboardBtn;
+    private EditText mHiddenImeInput;
+
     private WebView mWebView;
 
     private ServerSocket mProxySocket;
@@ -170,7 +163,18 @@ public class ComputerViewerActivity extends Activity {
     private boolean mAutoBootAttempted = false;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final Runnable mPollRunnable = this::refreshStatus;
-    private final Runnable mDockAutoHideRunnable = this::hideDockIfEligible;
+
+    private static final class AgentOption {
+        final String id;
+        final String name;
+        final RokBotAvatars.Look look;
+
+        AgentOption(String id, String name, RokBotAvatars.Look look) {
+            this.id = id;
+            this.name = name;
+            this.look = look;
+        }
+    }
 
     private static String generateLoopbackSecret() {
         byte[] bytes = new byte[24];
@@ -196,10 +200,11 @@ public class ComputerViewerActivity extends Activity {
             mAgentName = Localize.t(this, "Bot", "Bot");
         }
         mInteractive = getIntent().getBooleanExtra(EXTRA_INTERACTIVE, false);
-        mIsLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        mHasActiveHandoff = mInteractive;
         mPointerMode = loadPointerModePref();
 
         buildUi();
+        loadBotAvatarAndRoster();
         startLoopbackProxy();
         refreshStatus();
     }
@@ -207,10 +212,10 @@ public class ComputerViewerActivity extends Activity {
     private String loadPointerModePref() {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_VNC, Context.MODE_PRIVATE);
-            String saved = sp.getString(KEY_POINTER_MODE, "trackpad");
-            return "direct".equals(saved) ? "direct" : "trackpad";
+            String saved = sp.getString(KEY_POINTER_MODE, "direct");
+            return "trackpad".equals(saved) ? "trackpad" : "direct";
         } catch (Throwable ignored) {
-            return "trackpad";
+            return "direct";
         }
     }
 
@@ -224,6 +229,7 @@ public class ComputerViewerActivity extends Activity {
     }
 
     private void finishWithTransition() {
+        hideSoftKeyboard();
         finish();
         try {
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.slide_out_right);
@@ -234,7 +240,7 @@ public class ComputerViewerActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (mKeyboardVisible) {
-            toggleKeyboardBar();
+            setKeyboardVisible(false);
             return;
         }
         finishWithTransition();
@@ -243,8 +249,6 @@ public class ComputerViewerActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        mIsLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
-        updateDockButtons();
         mMain.postDelayed(() -> {
             if (mDestroyed || mWebView == null) return;
             try {
@@ -257,7 +261,6 @@ public class ComputerViewerActivity extends Activity {
     protected void onDestroy() {
         mDestroyed = true;
         mMain.removeCallbacks(mPollRunnable);
-        mMain.removeCallbacks(mDockAutoHideRunnable);
         stopLoopbackProxy();
         if (mWebView != null) {
             try {
@@ -272,14 +275,13 @@ public class ComputerViewerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(COLOR_BG_ROOT);
 
-        // 1. Full-screen VNC WebView Stage (#0B1120)
+        // 1. Pure #000000 Full-screen VNC WebView Canvas
         mWebView = new WebView(this);
         mWebView.setBackgroundColor(COLOR_BG_ROOT);
         WebSettings ws = mWebView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        // Disable WebView built-in zoom so vnc.ts focal pinch-zoom (1.0x-4.0x) & Trackpad gestures own touch
         ws.setSupportZoom(false);
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
@@ -335,9 +337,10 @@ public class ComputerViewerActivity extends Activity {
                     mMain.post(() -> {
                         if (mDestroyed) return;
                         mVncPhase = "error";
-                        mStatusError = Localize.t(ComputerViewerActivity.this, "桌面加载失败: ", "Desktop load error: ") + err.getDescription();
-                        updateStatusBadge();
-                        Toast.makeText(ComputerViewerActivity.this, mStatusError, Toast.LENGTH_SHORT).show();
+                        mStatusError = err != null && err.getDescription() != null
+                                ? err.getDescription().toString()
+                                : Localize.t(ComputerViewerActivity.this, "连接失败", "Connection failed");
+                        updateStageAndChrome();
                     });
                 }
             }
@@ -348,9 +351,8 @@ public class ComputerViewerActivity extends Activity {
                     mMain.post(() -> {
                         if (mDestroyed) return;
                         mVncPhase = "error";
-                        mStatusError = Localize.t(ComputerViewerActivity.this, "桌面连接异常 HTTP ", "Desktop HTTP ") + resp.getStatusCode();
-                        updateStatusBadge();
-                        Toast.makeText(ComputerViewerActivity.this, mStatusError, Toast.LENGTH_SHORT).show();
+                        mStatusError = "HTTP " + resp.getStatusCode();
+                        updateStageAndChrome();
                     });
                 }
             }
@@ -358,393 +360,364 @@ public class ComputerViewerActivity extends Activity {
         mWebView.setContentDescription("computer_vnc_webview");
         root.addView(mWebView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2. Top Floating HUD Bar
-        LinearLayout topWrap = new LinearLayout(this);
-        topWrap.setOrientation(LinearLayout.VERTICAL);
-        topWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        // 2. Centered Loading / Unreachable Overlay (matches d_computer_open.png on #000000)
+        mCenterLoadingView = new LinearLayout(this);
+        mCenterLoadingView.setOrientation(LinearLayout.VERTICAL);
+        mCenterLoadingView.setGravity(Gravity.CENTER);
+        mCenterLoadingView.setVisibility(View.GONE);
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        spinLp.bottomMargin = dp(12);
+        mCenterLoadingView.addView(spinner, spinLp);
+        mCenterLoadingLabel = new TextView(this);
+        mCenterLoadingLabel.setText(Localize.t(this, "正在启动桌面…", "Starting desktop…"));
+        mCenterLoadingLabel.setTextColor(COLOR_TEXT_SECONDARY);
+        mCenterLoadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        mCenterLoadingView.addView(mCenterLoadingLabel);
+        FrameLayout.LayoutParams loadLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        loadLp.gravity = Gravity.CENTER;
+        root.addView(mCenterLoadingView, loadLp);
 
-        mTopBarContainer = new LinearLayout(this);
-        mTopBarContainer.setOrientation(LinearLayout.HORIZONTAL);
-        mTopBarContainer.setGravity(Gravity.CENTER_VERTICAL);
-        mTopBarContainer.setBackgroundColor(0xD90F172A);
-        mTopBarContainer.setPadding(dp(10), dp(8), dp(10), dp(8));
+        mCenterErrorView = new LinearLayout(this);
+        mCenterErrorView.setOrientation(LinearLayout.VERTICAL);
+        mCenterErrorView.setGravity(Gravity.CENTER);
+        mCenterErrorView.setPadding(dp(28), dp(16), dp(28), dp(16));
+        mCenterErrorView.setVisibility(View.GONE);
+        mCenterErrorText = new TextView(this);
+        mCenterErrorText.setTextColor(0xE6FFFFFF);
+        mCenterErrorText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        mCenterErrorText.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams errTxtLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errTxtLp.bottomMargin = dp(14);
+        mCenterErrorView.addView(mCenterErrorText, errTxtLp);
+
+        mCenterRetryBtn = makePillButton(
+                Localize.t(this, "重试", "Retry"),
+                0x26FFFFFF,
+                0x38FFFFFF,
+                COLOR_TEXT_PRIMARY,
+                v -> retryConnection()
+        );
+        mCenterRetryBtn.setPadding(dp(22), dp(9), dp(22), dp(9));
+        mCenterRetryBtn.setContentDescription("retry_computer_button");
+        mCenterErrorView.addView(mCenterRetryBtn);
+        FrameLayout.LayoutParams errLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errLp.gravity = Gravity.CENTER;
+        root.addView(mCenterErrorView, errLp);
+
+        // 3. Minimal Floating SandHeader: [<] [Avatar + BotName] ... ([⋯]) [?]
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(16), dp(10), dp(16), dp(10));
 
         TextView backBtn = makeCircleGlyphButton("‹", "back_computer_button", v -> finishWithTransition());
-        mTopBarContainer.addView(backBtn);
+        topBar.addView(backBtn);
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams titleColLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleColLp.leftMargin = dp(10);
-        titleColLp.rightMargin = dp(6);
-        titleCol.setLayoutParams(titleColLp);
+        mHeaderTitleRow = new LinearLayout(this);
+        mHeaderTitleRow.setOrientation(LinearLayout.HORIZONTAL);
+        mHeaderTitleRow.setGravity(Gravity.CENTER_VERTICAL);
+        mHeaderTitleRow.setOnClickListener(v -> maybeOpenComputerSwitcher());
+        LinearLayout.LayoutParams titleRowLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleRowLp.leftMargin = dp(14);
+        titleRowLp.rightMargin = dp(12);
+        mHeaderTitleRow.setLayoutParams(titleRowLp);
+
+        mAvatarSlot = new FrameLayout(this);
+        LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        avatarLp.rightMargin = dp(10);
+        mHeaderTitleRow.addView(mAvatarSlot, avatarLp);
+        renderAvatarSlot(null);
 
         mTitleLabel = new TextView(this);
-        mTitleLabel.setText(Localize.t(this, mAgentName + " 的云电脑", mAgentName + "'s Cloud Computer"));
+        mTitleLabel.setText(mAgentName);
         mTitleLabel.setTextColor(COLOR_TEXT_PRIMARY);
-        mTitleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        mTitleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         mTitleLabel.setTypeface(Typeface.DEFAULT_BOLD);
         mTitleLabel.setSingleLine(true);
         mTitleLabel.setEllipsize(TextUtils.TruncateAt.END);
-        titleCol.addView(mTitleLabel);
+        mHeaderTitleRow.addView(mTitleLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        topBar.addView(mHeaderTitleRow);
 
-        mStatusBadge = new TextView(this);
-        mStatusBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        mStatusBadge.setSingleLine(true);
-        mStatusBadge.setEllipsize(TextUtils.TruncateAt.END);
-        mStatusBadge.setPadding(0, dp(2), 0, 0);
-        titleCol.addView(mStatusBadge);
-        mTopBarContainer.addView(titleCol);
-
-        mBootButton = makeActionPill(Localize.t(this, "启动", "Boot"), COLOR_ACCENT_BLUE, COLOR_ACCENT_BLUE, COLOR_TEXT_PRIMARY, v -> ensureDesktop());
-        mBootButton.setVisibility(View.GONE);
-        LinearLayout.LayoutParams bootLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bootLp.rightMargin = dp(6);
-        mTopBarContainer.addView(mBootButton, bootLp);
-
-        mZoomPill = makeActionPill("100%", COLOR_BG_SURFACE, COLOR_BORDER, COLOR_TEXT_PRIMARY, v -> resetRemoteZoom());
-        mZoomPill.setContentDescription("zoom_reset_pill");
-        LinearLayout.LayoutParams zoomPillLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        zoomPillLp.rightMargin = dp(6);
-        mTopBarContainer.addView(mZoomPill, zoomPillLp);
+        mMoreButton = makeCircleGlyphButton("⋯", "more_computer_button", v -> showOverflowMenu());
+        mMoreButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        moreLp.rightMargin = dp(10);
+        topBar.addView(mMoreButton, moreLp);
 
         mHelpButton = makeCircleGlyphButton("?", "help_computer_button", v -> showUsingComputerHelpSheet());
-        LinearLayout.LayoutParams helpLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        helpLp.rightMargin = dp(6);
-        mTopBarContainer.addView(mHelpButton, helpLp);
+        topBar.addView(mHelpButton);
 
-        mRefreshButton = makeCircleGlyphButton("↻", "refresh_computer_button", v -> refreshStatus());
-        mTopBarContainer.addView(mRefreshButton);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.gravity = Gravity.TOP;
+        root.addView(topBar, topLp);
 
-        topWrap.addView(mTopBarContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        topWrap.addView(makeHairline());
-
-        // Slim top Watch-mode pill below top bar (never overlaps X11 bottom taskbar)
-        mWatchModePill = new TextView(this);
-        mWatchModePill.setText(Localize.t(this, "观看模式 · 点击「接管控制」以操作", "Watch mode · Tap Take Control to interact"));
-        mWatchModePill.setTextColor(COLOR_TEXT_PRIMARY);
-        mWatchModePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        mWatchModePill.setTypeface(Typeface.DEFAULT_BOLD);
-        mWatchModePill.setPadding(dp(12), dp(6), dp(12), dp(6));
-        mWatchModePill.setBackground(roundRect(0xD90F172A, dp(18), COLOR_BORDER, Math.max(1, dp(1))));
-        mWatchModePill.setSingleLine(true);
-        mWatchModePill.setEllipsize(TextUtils.TruncateAt.END);
-        mWatchModePill.setContentDescription("watch_mode_pill");
-        mWatchModePill.setOnClickListener(v -> setInteractiveMode(true, false));
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.topMargin = dp(8);
-        pillLp.leftMargin = dp(16);
-        pillLp.rightMargin = dp(16);
-        topWrap.addView(mWatchModePill, pillLp);
-
-        FrameLayout.LayoutParams topWrapLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        topWrapLp.gravity = Gravity.TOP;
-        root.addView(topWrap, topWrapLp);
-
-        // 3. Bottom Floating Auto-Hiding Workstation Dock + Keyboard Strip
-        mBottomChromeContainer = new LinearLayout(this);
-        mBottomChromeContainer.setOrientation(LinearLayout.VERTICAL);
-        mBottomChromeContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        mKeyboardBar = buildKeyboardBar();
-        mKeyboardBar.setVisibility(View.GONE);
-        mBottomChromeContainer.addView(mKeyboardBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        mDockContent = buildBottomDock();
-        mBottomChromeContainer.addView(mDockContent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bottomLp.gravity = Gravity.BOTTOM;
-        root.addView(mBottomChromeContainer, bottomLp);
-
-        // Compact floating pill to restore auto-hidden dock
-        mDockShowPill = makeActionPill(Localize.t(this, "⌃ 工具栏", "⌃ Controls"), 0xE60F172A, COLOR_BORDER, COLOR_TEXT_PRIMARY, v -> showDock(true));
-        mDockShowPill.setContentDescription("show_dock_pill");
-        mDockShowPill.setVisibility(View.GONE);
-        FrameLayout.LayoutParams showPillLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        showPillLp.gravity = Gravity.BOTTOM | Gravity.END;
-        showPillLp.rightMargin = dp(14);
-        showPillLp.bottomMargin = dp(14);
-        root.addView(mDockShowPill, showPillLp);
-
-        setContentView(root);
-        applyDarkWorkstationInsets(root, topWrap, mBottomChromeContainer, mDockShowPill);
-        updateControlChrome();
-        updateDockButtons();
-        updateStatusBadge();
-        scheduleDockAutoHide();
-    }
-
-    private LinearLayout buildKeyboardBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setBackgroundColor(0xF00F172A);
-        bar.addView(makeHairline());
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(dp(10), dp(8), dp(10), dp(8));
-
-        // Row 1: Sticky modifiers + Arrow keys
-        HorizontalScrollView modScroll = new HorizontalScrollView(this);
-        modScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout modRow = new LinearLayout(this);
-        modRow.setOrientation(LinearLayout.HORIZONTAL);
-        modRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        mModCtrlBtn = makeQuickKeyChip("Ctrl", v -> toggleStickyModifier("ctrl"));
-        mModAltBtn = makeQuickKeyChip("Alt", v -> toggleStickyModifier("alt"));
-        mModShiftBtn = makeQuickKeyChip("Shift", v -> toggleStickyModifier("shift"));
-        mModMetaBtn = makeQuickKeyChip("Win", v -> toggleStickyModifier("meta"));
-        modRow.addView(mModCtrlBtn);
-        modRow.addView(mModAltBtn);
-        modRow.addView(mModShiftBtn);
-        modRow.addView(mModMetaBtn);
-
-        modRow.addView(makeQuickKeyChip("←", v -> sendKeyWithSticky("ArrowLeft", "ArrowLeft")));
-        modRow.addView(makeQuickKeyChip("↑", v -> sendKeyWithSticky("ArrowUp", "ArrowUp")));
-        modRow.addView(makeQuickKeyChip("↓", v -> sendKeyWithSticky("ArrowDown", "ArrowDown")));
-        modRow.addView(makeQuickKeyChip("→", v -> sendKeyWithSticky("ArrowRight", "ArrowRight")));
-
-        modScroll.addView(modRow);
-        LinearLayout.LayoutParams modLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        modLp.bottomMargin = dp(6);
-        inner.addView(modScroll, modLp);
-
-        // Row 2: Special & shortcut keys
-        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
-        chipScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        chipRow.addView(makeQuickKeyChip("Esc", v -> sendKeyWithSticky("Escape", "Escape")));
-        chipRow.addView(makeQuickKeyChip("Tab", v -> sendKeyWithSticky("Tab", "Tab")));
-        chipRow.addView(makeQuickKeyChip("Enter", v -> sendKeyWithSticky("Enter", "Enter")));
-        chipRow.addView(makeQuickKeyChip("⌫", v -> sendKeyWithSticky("Backspace", "Backspace")));
-        chipRow.addView(makeQuickKeyChip("Ctrl+C", v -> { resetStickyModifiers(); sendRemoteKey("c", "KeyC", true, false, false, false); }));
-        chipRow.addView(makeQuickKeyChip("Ctrl+V", v -> { resetStickyModifiers(); sendRemoteKey("v", "KeyV", true, false, false, false); }));
-        chipRow.addView(makeQuickKeyChip("Ctrl+Alt+Del", v -> { resetStickyModifiers(); sendCtrlAltDel(); }));
-
-        chipScroll.addView(chipRow);
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.bottomMargin = dp(8);
-        inner.addView(chipScroll, chipLp);
-
-        // Row 3: Native IME text entry
-        LinearLayout inputRow = new LinearLayout(this);
-        inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        mTextInput = new EditText(this);
-        mTextInput.setHint(Localize.t(this, "输入文本发送到云电脑…", "Type text to remote computer…"));
-        mTextInput.setTextColor(COLOR_TEXT_PRIMARY);
-        mTextInput.setHintTextColor(COLOR_TEXT_SECONDARY);
-        mTextInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        mTextInput.setSingleLine(true);
-        mTextInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        mTextInput.setPadding(dp(12), dp(9), dp(12), dp(9));
-        mTextInput.setBackground(roundRect(COLOR_BG_SURFACE, dp(10), COLOR_BORDER, Math.max(1, dp(1))));
-        mTextInput.setOnEditorActionListener((tv, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND
+        // 4. Hidden soft-keyboard text forwarder (keeps screen unobstructed when keyboard open)
+        mHiddenImeInput = new EditText(this);
+        mHiddenImeInput.setBackgroundColor(Color.TRANSPARENT);
+        mHiddenImeInput.setTextColor(Color.TRANSPARENT);
+        mHiddenImeInput.setCursorVisible(false);
+        mHiddenImeInput.setSingleLine(true);
+        mHiddenImeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        mHiddenImeInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        mHiddenImeInput.setAlpha(0.01f);
+        mHiddenImeInput.setOnEditorActionListener((tv, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE
                     || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                sendTypedInput();
+                sendRemoteKey("Enter", "Enter");
                 return true;
             }
             return false;
         });
-        mTextInput.setOnKeyListener((v, keyCode, event) -> {
-            if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DEL) {
-                if (mTextInput.getText() == null || mTextInput.getText().length() == 0) {
-                    sendKeyWithSticky("Backspace", "Backspace");
+        mHiddenImeInput.setOnKeyListener((v, keyCode, event) -> {
+            if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (keyCode == KeyEvent.KEYCODE_DEL) {
+                    sendRemoteKey("Backspace", "Backspace");
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    sendRemoteKey("Escape", "Escape");
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_TAB) {
+                    sendRemoteKey("Tab", "Tab");
                     return true;
                 }
             }
             return false;
         });
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        inputLp.rightMargin = dp(8);
-        inputRow.addView(mTextInput, inputLp);
+        mHiddenImeInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
 
-        TextView sendBtn = makeActionPill(Localize.t(this, "发送", "Send"), COLOR_ACCENT_BLUE, COLOR_ACCENT_BLUE, COLOR_TEXT_PRIMARY, v -> sendTypedInput());
-        inputRow.addView(sendBtn);
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
-        inner.addView(inputRow);
-        bar.addView(inner);
-        updateModifierChips();
-        return bar;
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (mSuppressInputWatcher || s == null || s.length() == 0) return;
+                String typed = s.toString();
+                mSuppressInputWatcher = true;
+                s.clear();
+                mSuppressInputWatcher = false;
+                sendTypeText(typed);
+            }
+        });
+        FrameLayout.LayoutParams imeLp = new FrameLayout.LayoutParams(dp(1), dp(1));
+        imeLp.gravity = Gravity.BOTTOM | Gravity.START;
+        root.addView(mHiddenImeInput, imeLp);
+
+        // 5. Floating Bottom DesktopActionBar over subtle bottom gradient scrim
+        mBottomBarScrim = new FrameLayout(this);
+        GradientDrawable scrim = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0x8C000000, 0x4D000000, 0x00000000}
+        );
+        mBottomBarScrim.setBackground(scrim);
+        mBottomBarScrim.setPadding(dp(16), dp(20), dp(16), dp(14));
+
+        mActionRow = new LinearLayout(this);
+        mActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        mActionRow.setGravity(Gravity.CENTER);
+
+        mWatchTakeControlBtn = makePillButton(
+                Localize.t(this, "取得控制权", "Take control"),
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> setInteractiveMode(true, false)
+        );
+        mWatchTakeControlBtn.setContentDescription("toggle_control_button");
+        mActionRow.addView(mWatchTakeControlBtn);
+
+        mClipboardBtn = makePillButton(
+                "⎘",
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> showClipboardMenu()
+        );
+        mClipboardBtn.setContentDescription("clipboard_computer_button");
+        mActionRow.addView(mClipboardBtn, makeActionGapLp());
+
+        mControlStopOrDoneBtn = makePillButton(
+                Localize.t(this, "停止", "Stop"),
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> onStopOrDoneClicked()
+        );
+        mControlStopOrDoneBtn.setContentDescription("stop_or_done_computer_button");
+        mActionRow.addView(mControlStopOrDoneBtn, makeActionGapLp());
+
+        mEscBtn = makePillButton(
+                "Esc",
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> sendRemoteKey("Escape", "Escape")
+        );
+        mEscBtn.setContentDescription("esc_computer_button");
+        mActionRow.addView(mEscBtn, makeActionGapLp());
+
+        mTabBtn = makePillButton(
+                "Tab",
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> sendRemoteKey("Tab", "Tab")
+        );
+        mTabBtn.setContentDescription("tab_computer_button");
+        mActionRow.addView(mTabBtn, makeActionGapLp());
+
+        mKeyboardBtn = makePillButton(
+                "⌨",
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> setKeyboardVisible(!mKeyboardVisible)
+        );
+        mKeyboardBtn.setContentDescription("keyboard_computer_button");
+        mActionRow.addView(mKeyboardBtn);
+
+        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
+        mBottomBarScrim.addView(mActionRow, rowLp);
+
+        FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bottomLp.gravity = Gravity.BOTTOM;
+        root.addView(mBottomBarScrim, bottomLp);
+
+        setContentView(root);
+        applyPureBlackInsets(root, topBar, mBottomBarScrim);
+        updateStageAndChrome();
     }
 
-    private LinearLayout buildBottomDock() {
-        LinearLayout dock = new LinearLayout(this);
-        dock.setOrientation(LinearLayout.VERTICAL);
-        dock.setBackground(roundRect(0xE80F172A, dp(18), COLOR_BORDER, Math.max(1, dp(1))));
-        dock.setPadding(dp(10), dp(8), dp(10), dp(8));
-        LinearLayout.LayoutParams dockOuterLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dockOuterLp.leftMargin = dp(10);
-        dockOuterLp.rightMargin = dp(10);
-        dockOuterLp.bottomMargin = dp(10);
-        dock.setLayoutParams(dockOuterLp);
-
-        // Primary row: Take control / Watch Only + Trackpad/Direct + Recenter + Zoom -/Fit/+
-        HorizontalScrollView row1Scroll = new HorizontalScrollView(this);
-        row1Scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER_VERTICAL);
-
-        mControlToggleButton = makeActionPill("", COLOR_ACCENT_BLUE, COLOR_ACCENT_BLUE, COLOR_TEXT_PRIMARY, v -> {
-            resetDockAutoHide();
-            toggleControlMode();
-        });
-        mControlToggleButton.setContentDescription("toggle_control_button");
-        LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ctrlLp.rightMargin = dp(6);
-        row1.addView(mControlToggleButton, ctrlLp);
-
-        mPointerModeBtn = makeQuickKeyChip("", v -> {
-            resetDockAutoHide();
-            togglePointerMode();
-        });
-        mPointerModeBtn.setContentDescription("pointer_mode_button");
-        row1.addView(mPointerModeBtn);
-
-        mRecenterBtn = makeQuickKeyChip(Localize.t(this, "回中", "Recenter"), v -> {
-            resetDockAutoHide();
-            recenterRemoteCursor();
-        });
-        mRecenterBtn.setContentDescription("recenter_pointer_button");
-        row1.addView(mRecenterBtn);
-
-        mZoomOutBtn = makeQuickKeyChip("−", v -> {
-            resetDockAutoHide();
-            adjustRemoteZoom(-0.25);
-        });
-        row1.addView(mZoomOutBtn);
-
-        mZoomFitBtn = makeQuickKeyChip("Fit", v -> {
-            resetDockAutoHide();
-            resetRemoteZoom();
-        });
-        row1.addView(mZoomFitBtn);
-
-        mZoomInBtn = makeQuickKeyChip("+", v -> {
-            resetDockAutoHide();
-            adjustRemoteZoom(0.25);
-        });
-        row1.addView(mZoomInBtn);
-
-        TextView hideBtn = makeQuickKeyChip("⌄", v -> hideDock(true));
-        hideBtn.setContentDescription("hide_dock_button");
-        row1.addView(hideBtn);
-
-        row1Scroll.addView(row1);
-        LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row1Lp.bottomMargin = dp(6);
-        dock.addView(row1Scroll, row1Lp);
-
-        // Secondary row: Keys, Clipboard, Fit/1:1, Orientation
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER_VERTICAL);
-
-        mKeyboardDockBtn = makeDockButton(Localize.t(this, "⌨ 键盘", "⌨ Keys"), v -> {
-            resetDockAutoHide();
-            toggleKeyboardBar();
-        });
-        mClipboardDockBtn = makeDockButton(Localize.t(this, "📋 剪贴板", "📋 Clipboard"), v -> {
-            resetDockAutoHide();
-            openClipboardPrompt();
-        });
-        mScaleDockBtn = makeDockButton("", v -> {
-            resetDockAutoHide();
-            toggleResizeMode();
-        });
-        mOrientationDockBtn = makeDockButton("", v -> {
-            resetDockAutoHide();
-            toggleOrientation();
-        });
-
-        row2.addView(mKeyboardDockBtn);
-        row2.addView(mClipboardDockBtn);
-        row2.addView(mScaleDockBtn);
-        row2.addView(mOrientationDockBtn);
-        dock.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return dock;
+    private LinearLayout.LayoutParams makeActionGapLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+        lp.rightMargin = dp(10);
+        return lp;
     }
 
-    private TextView makeDockButton(String label, View.OnClickListener onClick) {
-        TextView btn = new TextView(this);
-        btn.setText(label);
-        btn.setTextColor(COLOR_TEXT_PRIMARY);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setGravity(Gravity.CENTER);
-        btn.setSingleLine(true);
-        btn.setEllipsize(TextUtils.TruncateAt.END);
-        btn.setPadding(dp(6), dp(9), dp(6), dp(9));
-        btn.setBackground(roundRect(COLOR_BG_SURFACE, dp(10), COLOR_BORDER, Math.max(1, dp(1))));
-        btn.setOnClickListener(onClick);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.leftMargin = dp(3);
-        lp.rightMargin = dp(3);
-        btn.setLayoutParams(lp);
-        return btn;
+    private void renderAvatarSlot(RokBotAvatars.Look look) {
+        if (mAvatarSlot == null) return;
+        mAvatarSlot.removeAllViews();
+        if (look != null && look.imageDataUrl != null) {
+            View v = RokBotAvatars.makeView(this, look, 26, UiChrome.palette(this));
+            mAvatarSlot.addView(v, new FrameLayout.LayoutParams(dp(26), dp(26)));
+            return;
+        }
+        RokBotAvatarView avatar = new RokBotAvatarView(this);
+        avatar.setStyleId(RokBotAvatarManager.getStyle(this));
+        avatar.setShape(look != null ? look.shape : RokBotAvatarShapes.defaultShapeForId(mAgentId));
+        avatar.setBaseColor(RokBotAvatarShapes.color(look != null ? look.color : RokBotAvatarShapes.defaultColorForId(mAgentId)));
+        avatar.setActive(true);
+        mAvatarSlot.addView(avatar, new FrameLayout.LayoutParams(dp(26), dp(26)));
     }
 
-    private TextView makeQuickKeyChip(String label, View.OnClickListener onClick) {
-        TextView chip = new TextView(this);
-        chip.setText(label);
-        chip.setTextColor(COLOR_TEXT_PRIMARY);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        chip.setPadding(dp(11), dp(6), dp(11), dp(6));
-        chip.setBackground(roundRect(COLOR_BG_SURFACE, dp(8), COLOR_BORDER, Math.max(1, dp(1))));
-        chip.setOnClickListener(onClick);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(6);
-        chip.setLayoutParams(lp);
-        return chip;
+    private void loadBotAvatarAndRoster() {
+        new Thread(() -> {
+            RokBotAvatars.Look look = RokBotAvatars.lookForAgent(this, mAgentId);
+            List<AgentOption> bots = new ArrayList<>();
+            try {
+                JSONArray agents = HostApiClient.listAgents(this);
+                if (agents != null) {
+                    RokBotAvatars.remember(this, agents);
+                    for (int i = 0; i < agents.length(); i++) {
+                        JSONObject a = agents.optJSONObject(i);
+                        if (a == null || a.optBoolean("isGroup", false)) continue;
+                        String id = UiChrome.jsonStr(a, "id");
+                        String name = UiChrome.jsonStr(a, "name");
+                        if (!id.isEmpty()) {
+                            bots.add(new AgentOption(id, name.isEmpty() ? id : name, RokBotAvatars.lookOf(a)));
+                        }
+                    }
+                    if (look == null) {
+                        look = RokBotAvatars.lookForAgent(this, mAgentId);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            final RokBotAvatars.Look resolvedLook = look;
+            mMain.post(() -> {
+                if (mDestroyed) return;
+                renderAvatarSlot(resolvedLook);
+                if (resolvedLook != null && resolvedLook.name != null && !resolvedLook.name.isEmpty()) {
+                    mAgentName = resolvedLook.name;
+                    if (mTitleLabel != null) mTitleLabel.setText(mAgentName);
+                }
+                mSwitchableBots.clear();
+                mSwitchableBots.addAll(bots);
+            });
+        }, "RokBotComputerMeta").start();
+    }
+
+    private void maybeOpenComputerSwitcher() {
+        if (mSwitchableBots.size() <= 1) return;
+        String[] labels = new String[mSwitchableBots.size()];
+        for (int i = 0; i < mSwitchableBots.size(); i++) {
+            AgentOption opt = mSwitchableBots.get(i);
+            labels[i] = opt.id.equals(mAgentId) ? (opt.name + " ✓") : opt.name;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(Localize.t(this, "切换云电脑", "Switch computer"))
+                .setItems(labels, (d, which) -> {
+                    AgentOption picked = mSwitchableBots.get(which);
+                    if (!picked.id.equals(mAgentId)) {
+                        switchAgentComputer(picked);
+                    }
+                })
+                .show();
+    }
+
+    private void switchAgentComputer(AgentOption picked) {
+        mAgentId = picked.id;
+        mAgentName = picked.name;
+        if (mTitleLabel != null) mTitleLabel.setText(mAgentName);
+        renderAvatarSlot(picked.look);
+        mBoxReady = false;
+        mStatusError = null;
+        mVncPhase = "connecting";
+        mAutoBootAttempted = false;
+        mBootRequested = false;
+        mStartPollCount = 0;
+        mSyncedOnConnect = false;
+        updateStageAndChrome();
+        refreshStatus();
     }
 
     private TextView makeCircleGlyphButton(String glyph, String contentDesc, View.OnClickListener onClick) {
         TextView btn = new TextView(this);
         btn.setText(glyph);
         btn.setTextColor(COLOR_TEXT_PRIMARY);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
         btn.setGravity(Gravity.CENTER);
         btn.setContentDescription(contentDesc);
-        int size = dp(36);
+        int size = dp(38);
         btn.setLayoutParams(new LinearLayout.LayoutParams(size, size));
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(COLOR_BG_SURFACE);
-        bg.setStroke(Math.max(1, dp(1)), COLOR_BORDER);
+        bg.setColor(COLOR_CIRCLE_BTN_FILL);
+        bg.setStroke(Math.max(1, dp(0.75f)), COLOR_CIRCLE_BTN_STROKE);
         btn.setBackground(bg);
         btn.setOnClickListener(onClick);
         return btn;
     }
 
-    private TextView makeActionPill(String label, int fillColor, int strokeColor, int textColor, View.OnClickListener onClick) {
+    private TextView makePillButton(String label, int fillColor, int strokeColor, int textColor, View.OnClickListener onClick) {
         TextView pill = new TextView(this);
         pill.setText(label);
         pill.setTextColor(textColor);
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         pill.setTypeface(Typeface.DEFAULT_BOLD);
         pill.setSingleLine(true);
         pill.setGravity(Gravity.CENTER);
-        pill.setPadding(dp(12), dp(7), dp(12), dp(7));
-        pill.setBackground(roundRect(fillColor, dp(18), strokeColor, Math.max(1, dp(1))));
+        pill.setMinHeight(dp(38));
+        pill.setPadding(dp(15), dp(8), dp(15), dp(8));
+        pill.setBackground(roundRect(fillColor, dp(19), strokeColor, Math.max(1, dp(0.75f))));
         pill.setOnClickListener(onClick);
         return pill;
-    }
-
-    private View makeHairline() {
-        View line = new View(this);
-        line.setBackgroundColor(0xFF1E293B);
-        line.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-        return line;
     }
 
     private static GradientDrawable roundRect(int fill, float radiusPx, int stroke, int strokePx) {
@@ -762,7 +735,7 @@ public class ComputerViewerActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private void applyDarkWorkstationInsets(View root, View topWrap, View bottomWrap, View showPill) {
+    private void applyPureBlackInsets(View root, View topBar, View bottomBar) {
         try {
             if (getActionBar() != null) {
                 getActionBar().hide();
@@ -773,8 +746,8 @@ public class ComputerViewerActivity extends Activity {
                 decor.setBackgroundColor(COLOR_BG_ROOT);
                 window.setBackgroundDrawable(new ColorDrawable(COLOR_BG_ROOT));
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    window.setStatusBarColor(COLOR_BG_BAR);
-                    window.setNavigationBarColor(COLOR_BG_BAR);
+                    window.setStatusBarColor(COLOR_BG_ROOT);
+                    window.setNavigationBarColor(COLOR_BG_ROOT);
                 }
                 if (Build.VERSION.SDK_INT >= 30) {
                     WindowInsetsController controller = window.getInsetsController();
@@ -800,17 +773,11 @@ public class ComputerViewerActivity extends Activity {
                                     | WindowInsets.Type.displayCutout()
                                     | WindowInsets.Type.ime()
                     );
-                    if (topWrap != null) {
-                        topWrap.setPadding(bars.left, bars.top, bars.right, 0);
+                    if (topBar != null) {
+                        topBar.setPadding(bars.left + dp(16), bars.top + dp(10), bars.right + dp(16), dp(10));
                     }
-                    if (bottomWrap != null) {
-                        bottomWrap.setPadding(bars.left, 0, bars.right, bars.bottom);
-                    }
-                    if (showPill != null) {
-                        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) showPill.getLayoutParams();
-                        lp.bottomMargin = bars.bottom + dp(14);
-                        lp.rightMargin = bars.right + dp(14);
-                        showPill.setLayoutParams(lp);
+                    if (bottomBar != null) {
+                        bottomBar.setPadding(bars.left + dp(16), dp(20), bars.right + dp(16), bars.bottom + dp(14));
                     }
                     return WindowInsets.CONSUMED;
                 });
@@ -818,217 +785,92 @@ public class ComputerViewerActivity extends Activity {
             } else {
                 int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
                 int topFallback = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
-                if (topWrap != null) {
-                    topWrap.setPadding(0, topFallback, 0, 0);
+                if (topBar != null) {
+                    topBar.setPadding(dp(16), topFallback + dp(10), dp(16), dp(10));
                 }
             }
         } catch (Throwable ignored) {}
     }
 
-    private void scheduleDockAutoHide() {
-        mMain.removeCallbacks(mDockAutoHideRunnable);
-        if (mInteractive && !mKeyboardVisible && !mDockHidden) {
-            mMain.postDelayed(mDockAutoHideRunnable, DOCK_AUTO_HIDE_MS);
-        }
-    }
+    private void updateStageAndChrome() {
+        boolean hasError = mStatusError != null && !mStatusError.isEmpty();
+        boolean isConnected = "connected".equals(mVncPhase) || "reconnected".equals(mVncPhase);
+        boolean isLive = mBoxReady && !hasError;
 
-    private void resetDockAutoHide() {
-        if (mDockHidden) {
-            showDock(false);
-        }
-        scheduleDockAutoHide();
-    }
-
-    private void hideDockIfEligible() {
-        if (mDestroyed || !mInteractive || mKeyboardVisible) return;
-        hideDock(false);
-    }
-
-    private void hideDock(boolean userInitiated) {
-        mMain.removeCallbacks(mDockAutoHideRunnable);
-        mDockHidden = true;
-        if (mBottomChromeContainer != null) {
-            mBottomChromeContainer.animate()
-                    .alpha(0f)
-                    .translationY(dp(24))
-                    .setDuration(180L)
-                    .withEndAction(() -> {
-                        if (mDockHidden && mBottomChromeContainer != null) {
-                            mBottomChromeContainer.setVisibility(View.GONE);
-                        }
-                    })
-                    .start();
-        }
-        if (mDockShowPill != null) {
-            mDockShowPill.setVisibility(View.VISIBLE);
-            mDockShowPill.setAlpha(0f);
-            mDockShowPill.animate().alpha(1f).setDuration(180L).start();
-        }
-    }
-
-    private void showDock(boolean resetTimer) {
-        mDockHidden = false;
-        if (mBottomChromeContainer != null) {
-            mBottomChromeContainer.setVisibility(View.VISIBLE);
-            mBottomChromeContainer.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(180L)
-                    .start();
-        }
-        if (mDockShowPill != null) {
-            mDockShowPill.setVisibility(View.GONE);
-        }
-        if (resetTimer) {
-            scheduleDockAutoHide();
-        }
-    }
-
-    private void updateControlChrome() {
-        if (mControlToggleButton != null) {
-            if (mInteractive) {
-                mControlToggleButton.setText(Localize.t(this, "仅观看", "Watch Only"));
-                mControlToggleButton.setTextColor(0xFFFBBF24);
-                mControlToggleButton.setBackground(roundRect(COLOR_BG_SURFACE, dp(18), COLOR_ACCENT_AMBER, Math.max(1, dp(1))));
-            } else {
-                mControlToggleButton.setText(Localize.t(this, "接管控制", "Take Control"));
-                mControlToggleButton.setTextColor(COLOR_TEXT_PRIMARY);
-                mControlToggleButton.setBackground(roundRect(COLOR_ACCENT_BLUE, dp(18), COLOR_ACCENT_BLUE, Math.max(1, dp(1))));
+        if (mCenterErrorView != null) {
+            mCenterErrorView.setVisibility(hasError ? View.VISIBLE : View.GONE);
+            if (hasError && mCenterErrorText != null) {
+                mCenterErrorText.setText(Localize.t(
+                        this,
+                        "无法连接 " + mAgentName + " 的屏幕",
+                        "Can't reach " + mAgentName + "'s screen"
+                ));
             }
         }
-        if (mWatchModePill != null) {
-            mWatchModePill.setVisibility(mInteractive ? View.GONE : View.VISIBLE);
+        if (mCenterLoadingView != null) {
+            mCenterLoadingView.setVisibility(!hasError && (!mBoxReady || !isConnected) ? View.VISIBLE : View.GONE);
         }
-        if (!mInteractive && mDockHidden) {
-            showDock(false);
+
+        // Top bar right: [?] only in Watch/Error/Loading; [⋯] + [?] in Control mode
+        if (mMoreButton != null) {
+            mMoreButton.setVisibility((isLive && mInteractive) ? View.VISIBLE : View.GONE);
+        }
+
+        // Bottom DesktopActionBar
+        if (mBottomBarScrim != null) {
+            mBottomBarScrim.setVisibility(isLive ? View.VISIBLE : View.GONE);
+        }
+        if (isLive) {
+            if (!mInteractive) {
+                mWatchTakeControlBtn.setVisibility(View.VISIBLE);
+                mClipboardBtn.setVisibility(View.GONE);
+                mControlStopOrDoneBtn.setVisibility(View.GONE);
+                mEscBtn.setVisibility(View.GONE);
+                mTabBtn.setVisibility(View.GONE);
+                mKeyboardBtn.setVisibility(View.GONE);
+            } else {
+                mWatchTakeControlBtn.setVisibility(View.GONE);
+                mClipboardBtn.setVisibility(View.VISIBLE);
+                mControlStopOrDoneBtn.setVisibility(View.VISIBLE);
+                if (mHasActiveHandoff) {
+                    mControlStopOrDoneBtn.setText(Localize.t(this, "我完成了", "I'm done"));
+                    mControlStopOrDoneBtn.setTextColor(COLOR_PILL_PRIMARY_TEXT);
+                    mControlStopOrDoneBtn.setBackground(roundRect(COLOR_PILL_PRIMARY_FILL, dp(19), COLOR_PILL_PRIMARY_FILL, 0));
+                } else {
+                    mControlStopOrDoneBtn.setText(Localize.t(this, "停止", "Stop"));
+                    mControlStopOrDoneBtn.setTextColor(COLOR_TEXT_PRIMARY);
+                    mControlStopOrDoneBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(19), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
+                }
+                mEscBtn.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
+                mTabBtn.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
+                mKeyboardBtn.setVisibility(View.VISIBLE);
+                mKeyboardBtn.setBackground(roundRect(
+                        mKeyboardVisible ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
+                        dp(19),
+                        mKeyboardVisible ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_STROKE,
+                        Math.max(1, dp(0.75f))
+                ));
+            }
+        }
+    }
+
+    private void onStopOrDoneClicked() {
+        setKeyboardVisible(false);
+        if (mHasActiveHandoff) {
+            mHasActiveHandoff = false;
+            setInteractiveMode(false, true);
+            finishWithTransition();
         } else {
-            scheduleDockAutoHide();
+            setInteractiveMode(false, false);
         }
-        updateStatusBadge();
-    }
-
-    private void updateDockButtons() {
-        boolean isTrackpad = "trackpad".equals(mPointerMode);
-        if (mPointerModeBtn != null) {
-            mPointerModeBtn.setText(isTrackpad
-                    ? Localize.t(this, "触控板", "Trackpad")
-                    : Localize.t(this, "直触", "Direct"));
-            int bg = isTrackpad ? 0xFF1D4ED8 : COLOR_BG_SURFACE;
-            int stroke = isTrackpad ? COLOR_ACCENT_BLUE_LIGHT : COLOR_BORDER;
-            mPointerModeBtn.setBackground(roundRect(bg, dp(8), stroke, Math.max(1, dp(1))));
-        }
-        if (mRecenterBtn != null) {
-            mRecenterBtn.setVisibility(isTrackpad ? View.VISIBLE : View.GONE);
-        }
-        if (mZoomPill != null) {
-            int pct = (int) Math.round(mZoomScale * 100.0);
-            mZoomPill.setText(pct + "%");
-            boolean zoomed = pct > 101;
-            mZoomPill.setBackground(roundRect(
-                    zoomed ? 0xFF1E3A8A : COLOR_BG_SURFACE,
-                    dp(16),
-                    zoomed ? COLOR_ACCENT_BLUE_LIGHT : COLOR_BORDER,
-                    Math.max(1, dp(1))
-            ));
-        }
-        if (mKeyboardDockBtn != null) {
-            int bg = mKeyboardVisible ? COLOR_ACCENT_BLUE : COLOR_BG_SURFACE;
-            int stroke = mKeyboardVisible ? COLOR_ACCENT_BLUE : COLOR_BORDER;
-            mKeyboardDockBtn.setBackground(roundRect(bg, dp(10), stroke, Math.max(1, dp(1))));
-        }
-        if (mScaleDockBtn != null) {
-            boolean isFit = !"off".equals(mResizeMode);
-            mScaleDockBtn.setText(isFit
-                    ? Localize.t(this, "⊞ 自适应", "⊞ Fit")
-                    : "⊞ 1:1");
-            int bg = isFit ? COLOR_BG_SURFACE : 0xFF1D4ED8;
-            int stroke = isFit ? COLOR_BORDER : COLOR_ACCENT_BLUE_LIGHT;
-            mScaleDockBtn.setBackground(roundRect(bg, dp(10), stroke, Math.max(1, dp(1))));
-        }
-        if (mOrientationDockBtn != null) {
-            mOrientationDockBtn.setText(mIsLandscape
-                    ? Localize.t(this, "⟳ 竖屏", "⟳ Portrait")
-                    : Localize.t(this, "⟳ 横屏", "⟳ Landscape"));
-        }
-    }
-
-    private void updateModifierChips() {
-        applyModifierChipStyle(mModCtrlBtn, mStickyCtrl);
-        applyModifierChipStyle(mModAltBtn, mStickyAlt);
-        applyModifierChipStyle(mModShiftBtn, mStickyShift);
-        applyModifierChipStyle(mModMetaBtn, mStickyMeta);
-    }
-
-    private void applyModifierChipStyle(TextView chip, boolean active) {
-        if (chip == null) return;
-        chip.setBackground(roundRect(
-                active ? COLOR_ACCENT_BLUE : COLOR_BG_SURFACE,
-                dp(8),
-                active ? COLOR_ACCENT_BLUE_LIGHT : COLOR_BORDER,
-                Math.max(1, dp(1))
-        ));
-        chip.setTextColor(active ? 0xFFFFFFFF : COLOR_TEXT_PRIMARY);
-    }
-
-    private void toggleStickyModifier(String mod) {
-        if ("ctrl".equals(mod)) mStickyCtrl = !mStickyCtrl;
-        else if ("alt".equals(mod)) mStickyAlt = !mStickyAlt;
-        else if ("shift".equals(mod)) mStickyShift = !mStickyShift;
-        else if ("meta".equals(mod)) mStickyMeta = !mStickyMeta;
-        updateModifierChips();
-    }
-
-    private void resetStickyModifiers() {
-        if (!mStickyCtrl && !mStickyAlt && !mStickyShift && !mStickyMeta) return;
-        mStickyCtrl = false;
-        mStickyAlt = false;
-        mStickyShift = false;
-        mStickyMeta = false;
-        updateModifierChips();
-    }
-
-    private void sendKeyWithSticky(String key, String code) {
-        sendRemoteKey(key, code, mStickyCtrl, mStickyAlt, mStickyShift, mStickyMeta);
-        resetStickyModifiers();
-    }
-
-    private void updateStatusBadge() {
-        if (mStatusBadge == null) return;
-        int dotColor;
-        String text;
-        if (mStatusError != null && !mStatusError.isEmpty()) {
-            dotColor = COLOR_ACCENT_RED;
-            text = "● " + mStatusError;
-        } else if ("connected".equals(mVncPhase) || "reconnected".equals(mVncPhase)) {
-            dotColor = mInteractive ? COLOR_ACCENT_BLUE_LIGHT : COLOR_ACCENT_GREEN;
-            String stateText = mInteractive
-                    ? Localize.t(this, "操作中", "Controlling")
-                    : Localize.t(this, "观看中", "Watching");
-            String resSuffix = (mRemoteWidth > 0 && mRemoteHeight > 0)
-                    ? (" · " + mRemoteWidth + "×" + mRemoteHeight)
-                    : "";
-            text = "● " + stateText + resSuffix;
-        } else if ("disconnected".equals(mVncPhase)) {
-            dotColor = COLOR_ACCENT_RED;
-            text = "● " + Localize.t(this, "已断开", "Disconnected");
-        } else {
-            dotColor = COLOR_ACCENT_AMBER;
-            text = "● " + Localize.t(this, "连接中…", "Connecting…");
-        }
-
-        SpannableStringBuilder ssb = new SpannableStringBuilder(text);
-        ssb.setSpan(new ForegroundColorSpan(dotColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        ssb.setSpan(new ForegroundColorSpan(COLOR_TEXT_SECONDARY), 1, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        mStatusBadge.setText(ssb);
-    }
-
-    private void toggleControlMode() {
-        setInteractiveMode(!mInteractive, mInteractive);
     }
 
     private void setInteractiveMode(boolean interactive, boolean callHandBackRpc) {
         mInteractive = interactive;
-        updateControlChrome();
+        if (!interactive) {
+            setKeyboardVisible(false);
+        }
+        updateStageAndChrome();
         try {
             JSONObject cmd = new JSONObject()
                     .put("rokbotVncCmd", "setViewOnly")
@@ -1044,15 +886,198 @@ public class ComputerViewerActivity extends Activity {
         }
     }
 
-    private void togglePointerMode() {
-        mPointerMode = "trackpad".equals(mPointerMode) ? "direct" : "trackpad";
-        savePointerModePref(mPointerMode);
-        updateDockButtons();
+    private void setKeyboardVisible(boolean visible) {
+        mKeyboardVisible = visible;
+        updateStageAndChrome();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (visible) {
+            mHiddenImeInput.requestFocus();
+            if (imm != null) {
+                imm.showSoftInput(mHiddenImeInput, InputMethodManager.SHOW_IMPLICIT);
+            }
+        } else {
+            hideSoftKeyboard();
+        }
+    }
+
+    private void hideSoftKeyboard() {
         try {
-            execVncCommand(new JSONObject()
-                    .put("rokbotVncCmd", "setPointerMode")
-                    .put("mode", mPointerMode));
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && mHiddenImeInput != null) {
+                imm.hideSoftInputFromWindow(mHiddenImeInput.getWindowToken(), 0);
+            }
         } catch (Throwable ignored) {}
+    }
+
+    private void showOverflowMenu() {
+        final Dialog sheet = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        Window win = sheet.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(0x80000000));
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setOnClickListener(v -> sheet.dismiss());
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(0xFF1C1C1E);
+        float r = dp(20);
+        cardBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        card.setBackground(cardBg);
+        card.setPadding(dp(18), dp(16), dp(18), dp(26));
+        card.setOnClickListener(v -> {});
+
+        boolean isTrackpad = "trackpad".equals(mPointerMode);
+
+        LinearLayout trackpadRow = new LinearLayout(this);
+        trackpadRow.setOrientation(LinearLayout.HORIZONTAL);
+        trackpadRow.setGravity(Gravity.CENTER_VERTICAL);
+        trackpadRow.setPadding(dp(8), dp(12), dp(8), dp(12));
+
+        TextView trackpadTitle = new TextView(this);
+        trackpadTitle.setText(Localize.t(this, "触控板模式", "Trackpad mode"));
+        trackpadTitle.setTextColor(COLOR_TEXT_PRIMARY);
+        trackpadTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        trackpadTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        trackpadRow.addView(trackpadTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Switch sw = new Switch(this);
+        sw.setChecked(isTrackpad);
+        sw.setOnCheckedChangeListener((btn, checked) -> {
+            mPointerMode = checked ? "trackpad" : "direct";
+            savePointerModePref(mPointerMode);
+            try {
+                execVncCommand(new JSONObject()
+                        .put("rokbotVncCmd", "setPointerMode")
+                        .put("mode", mPointerMode));
+            } catch (Throwable ignored) {}
+            sheet.dismiss();
+        });
+        trackpadRow.addView(sw);
+        card.addView(trackpadRow);
+
+        if (isTrackpad) {
+            card.addView(makeMenuDivider());
+            card.addView(makeOverflowActionRow(
+                    Localize.t(this, "指针回中", "Recenter pointer"),
+                    v -> {
+                        sheet.dismiss();
+                        recenterRemoteCursor();
+                    }
+            ));
+        }
+
+        if (mZoomScale > 1.05) {
+            card.addView(makeMenuDivider());
+            card.addView(makeOverflowActionRow(
+                    Localize.t(this, "重置缩放 (" + Math.round(mZoomScale * 100) + "%)", "Reset zoom (" + Math.round(mZoomScale * 100) + "%)"),
+                    v -> {
+                        sheet.dismiss();
+                        resetRemoteZoom();
+                    }
+            ));
+        }
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.gravity = Gravity.BOTTOM;
+        overlay.addView(card, cardLp);
+        sheet.setContentView(overlay);
+        sheet.show();
+    }
+
+    private View makeMenuDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(0x1FFFFFFF);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+        return v;
+    }
+
+    private TextView makeOverflowActionRow(String label, View.OnClickListener onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(COLOR_TEXT_PRIMARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tv.setPadding(dp(8), dp(14), dp(8), dp(14));
+        tv.setOnClickListener(onClick);
+        return tv;
+    }
+
+    private void showClipboardMenu() {
+        String[] options = new String[]{
+                Localize.t(this, "复制到手机", "Copy to phone"),
+                Localize.t(this, "从手机粘贴", "Paste from phone"),
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        copyRemoteToPhone();
+                    } else {
+                        pastePhoneToRemote();
+                    }
+                })
+                .show();
+    }
+
+    private void copyRemoteToPhone() {
+        if (mRemoteClipboard == null || mRemoteClipboard.isEmpty()) {
+            Toast.makeText(this, Localize.t(this, "云电脑剪贴板为空", "Remote clipboard is empty"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("RokBot Remote", mRemoteClipboard));
+                Toast.makeText(this, Localize.t(this, "已复制到手机", "Copied to phone"), Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void pastePhoneToRemote() {
+        String clipInitial = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData clip = cm.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) {
+                    CharSequence seq = clip.getItemAt(0).coerceToText(this);
+                    if (seq != null) clipInitial = seq.toString();
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (!clipInitial.isEmpty()) {
+            try {
+                execVncCommand(new JSONObject()
+                        .put("rokbotVncCmd", "sendClipboard")
+                        .put("text", clipInitial));
+                Toast.makeText(this, Localize.t(this, "已粘贴到云电脑", "Pasted to computer"), Toast.LENGTH_SHORT).show();
+                return;
+            } catch (Throwable ignored) {}
+        }
+
+        final EditText edit = new EditText(this);
+        edit.setHint(Localize.t(this, "输入或粘贴文本", "Type or paste text"));
+        edit.setTextColor(COLOR_TEXT_PRIMARY);
+        edit.setHintTextColor(COLOR_TEXT_SECONDARY);
+        edit.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(Localize.t(this, "从手机粘贴", "Paste from phone"))
+                .setView(edit)
+                .setPositiveButton(Localize.t(this, "粘贴", "Paste"), (d, w) -> {
+                    String txt = edit.getText() != null ? edit.getText().toString() : "";
+                    if (txt.isEmpty()) return;
+                    try {
+                        execVncCommand(new JSONObject()
+                                .put("rokbotVncCmd", "sendClipboard")
+                                .put("text", txt));
+                        Toast.makeText(this, Localize.t(this, "已粘贴到云电脑", "Pasted to computer"), Toast.LENGTH_SHORT).show();
+                    } catch (Throwable ignored) {}
+                })
+                .setNegativeButton(Localize.t(this, "取消", "Cancel"), null)
+                .show();
     }
 
     private void recenterRemoteCursor() {
@@ -1062,24 +1087,8 @@ public class ComputerViewerActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
-    private void adjustRemoteZoom(double delta) {
-        double target = Math.max(1.0, Math.min(4.0, Math.round((mZoomScale + delta) * 100.0) / 100.0));
-        mZoomScale = target;
-        updateDockButtons();
-        try {
-            if (target <= 1.0) {
-                execVncCommand(new JSONObject().put("rokbotVncCmd", "resetZoom"));
-            } else {
-                execVncCommand(new JSONObject()
-                        .put("rokbotVncCmd", "setZoom")
-                        .put("scale", target));
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private void resetRemoteZoom() {
         mZoomScale = 1.0;
-        updateDockButtons();
         try {
             execVncCommand(new JSONObject().put("rokbotVncCmd", "resetZoom"));
         } catch (Throwable ignored) {}
@@ -1118,33 +1127,33 @@ public class ComputerViewerActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(0xFFF8FAFC);
+        cardBg.setColor(0xFFF4F4F5);
         float r = dp(24);
         cardBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         card.setBackground(cardBg);
         card.setPadding(dp(20), dp(18), dp(20), dp(24));
-        card.setOnClickListener(v -> {}); // consume taps inside sheet
+        card.setOnClickListener(v -> {});
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView closeBtn = new TextView(this);
         closeBtn.setText("✕");
-        closeBtn.setTextColor(0xFF0F172A);
+        closeBtn.setTextColor(0xFF141414);
         closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
         closeBtn.setGravity(Gravity.CENTER);
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setShape(GradientDrawable.OVAL);
         closeBg.setColor(0xFFFFFFFF);
-        closeBg.setStroke(Math.max(1, dp(1)), 0xFFE2E8F0);
+        closeBg.setStroke(Math.max(1, dp(0.75f)), 0xFFE4E4E7);
         closeBtn.setBackground(closeBg);
         closeBtn.setOnClickListener(v -> sheet.dismiss());
         header.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         TextView sheetTitle = new TextView(this);
-        sheetTitle.setText(Localize.t(this, "使用说明", "Using the computer"));
-        sheetTitle.setTextColor(0xFF0F172A);
+        sheetTitle.setText(Localize.t(this, "使用电脑说明", "Using the computer"));
+        sheetTitle.setTextColor(0xFF141414);
         sheetTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         sheetTitle.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1161,47 +1170,57 @@ public class ComputerViewerActivity extends Activity {
         LinearLayout movingGroup = makeHelpGroupCard();
         movingGroup.addView(makeHelpRow("◉",
                 Localize.t(this, "接管控制", "Take control"),
-                Localize.t(this, "默认处于观看模式，点击底部「接管控制」即可点击与输入；Bot 请求协助时将自动进入控制模式。",
+                Localize.t(this, "默认处于观看模式，点击底部「取得控制权」即可点击与输入；Bot 请求协助时将自动进入控制模式。",
                         "You start out watching. Tap Take control in the bottom bar to click and type. When the Bot asks for help, you start in control.")));
         movingGroup.addView(makeHelpDivider());
         movingGroup.addView(makeHelpRow("⇅",
-                Localize.t(this, "双指滚动", "Scroll"),
-                Localize.t(this, "100% 缩放下，双指上下/左右滑动可滚动远程窗口内容。",
+                Localize.t(this, "滚动", "Scroll"),
+                Localize.t(this, "双指滑动即可滚动。",
                         "Drag with two fingers.")));
         movingGroup.addView(makeHelpDivider());
         movingGroup.addView(makeHelpRow("◹",
                 Localize.t(this, "点击与拖拽", "Click and drag"),
-                Localize.t(this, "直触模式下轻点即点击、单指拖拽即框选；触控板模式下可移动虚拟指针，双击并按住即可拖拽。",
+                Localize.t(this, "轻点即可点击所指位置，单指拖动即可拖拽。",
                         "Tap to click where you tapped. One finger drags.")));
         movingGroup.addView(makeHelpDivider());
         movingGroup.addView(makeHelpRow("☰",
-                Localize.t(this, "右键菜单", "Right-click"),
-                Localize.t(this, "双指轻点（触控板与直触通用）或直触模式下长按即可触发右键。",
+                Localize.t(this, "右键点击", "Right-click"),
+                Localize.t(this, "双指轻点，或长按触发右键。",
                         "Tap with two fingers, or press and hold.")));
         movingGroup.addView(makeHelpDivider());
         movingGroup.addView(makeHelpRow("⊕",
-                Localize.t(this, "双指缩放 (1.0x–4.0x)", "Zoom in"),
-                Localize.t(this, "双指捏合围绕中心放大至 400%；放大后双指拖拽可平移画布，点击顶部百分比可重置。",
+                Localize.t(this, "双指缩放", "Zoom in"),
+                Localize.t(this, "双指捏合放大画面；放大后双指滑动变为平移画布。",
                         "Pinch to zoom. Zoomed in, two fingers pan instead of scrolling.")));
         body.addView(movingGroup);
 
-        body.addView(makeHelpSectionHeader(Localize.t(this, "指针、键盘与剪贴板", "Trackpad, keyboard & clipboard")));
-        LinearLayout extraGroup = makeHelpGroupCard();
-        extraGroup.addView(makeHelpRow("🖱",
+        body.addView(makeHelpSectionHeader(Localize.t(this, "输入与剪贴板", "Typing and the clipboard")));
+        LinearLayout typingGroup = makeHelpGroupCard();
+        typingGroup.addView(makeHelpRow("⌨",
+                Localize.t(this, "键盘", "Keyboard"),
+                Localize.t(this, "点击底部栏中的键盘按钮即可输入。",
+                        "Tap the keyboard button in the bottom bar.")));
+        typingGroup.addView(makeHelpDivider());
+        typingGroup.addView(makeHelpRow("⎘",
+                Localize.t(this, "复制和粘贴", "Copy and paste"),
+                Localize.t(this, "点击底部栏中的剪贴板按钮可使用「复制到手机」和「从手机粘贴」。",
+                        "Tap the clipboard button in the bottom bar for Copy to phone and Paste from phone.")));
+        body.addView(typingGroup);
+
+        body.addView(makeHelpSectionHeader(Localize.t(this, "使用指针更顺手时", "When a pointer is easier")));
+        LinearLayout pointerGroup = makeHelpGroupCard();
+        pointerGroup.addView(makeHelpRow("⊡",
                 Localize.t(this, "触控板模式", "Trackpad mode"),
-                Localize.t(this, "底部栏可随时切换「触控板 / 直触」，并使用「回中」将虚拟光标快速移回屏幕中央。",
-                        "Switch Trackpad vs Direct Touch in the bottom dock, and tap Recenter to snap the virtual cursor back to center.")));
-        extraGroup.addView(makeHelpDivider());
-        extraGroup.addView(makeHelpRow("⌨",
-                Localize.t(this, "键盘与修饰键", "Keyboard & shortcuts"),
-                Localize.t(this, "展开键盘条可使用 Ctrl / Alt / Shift / Win 粘滞修饰键、方向键、常用组合键及系统输入法。",
-                        "Open Keys for sticky modifiers (Ctrl/Alt/Shift/Win), arrow keys, shortcuts, and native text input.")));
-        extraGroup.addView(makeHelpDivider());
-        extraGroup.addView(makeHelpRow("📋",
-                Localize.t(this, "双向剪贴板", "Clipboard sync"),
-                Localize.t(this, "支持从本机粘贴发送到云电脑，也可一键将远程剪贴板内容复制回手机。",
-                        "Send local text to the remote clipboard or copy remote clipboard text back to your phone.")));
-        body.addView(extraGroup);
+                Localize.t(this, "在 ⋯ 菜单中开启。单指移动指针，轻点点击，双击并按住拖拽；指针偏移时可点击指针回中。",
+                        "Turn on from the ⋯ menu. Your finger moves the pointer; tap to click there, double-tap and hold to drag. Recenter pointer if it drifts.")));
+        if (mHasActiveHandoff) {
+            pointerGroup.addView(makeHelpDivider());
+            pointerGroup.addView(makeHelpRow("↩",
+                    Localize.t(this, "我完成了", "I'm done"),
+                    Localize.t(this, "Bot 等待你操作时点击「我完成了」交还控制权；直接返回会让它继续等待。",
+                            "Tap I'm done when the Bot is waiting. Going back leaves it waiting.")));
+        }
+        body.addView(pointerGroup);
 
         scroll.addView(body);
         card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1216,7 +1235,7 @@ public class ComputerViewerActivity extends Activity {
     private TextView makeHelpSectionHeader(String title) {
         TextView tv = new TextView(this);
         tv.setText(title);
-        tv.setTextColor(0xFF94A3B8);
+        tv.setTextColor(0xFF71717A);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1230,7 +1249,7 @@ public class ComputerViewerActivity extends Activity {
     private LinearLayout makeHelpGroupCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(0xFFFFFFFF, dp(16), 0xFFE2E8F0, Math.max(1, dp(1))));
+        card.setBackground(roundRect(0xFFFFFFFF, dp(16), 0xFFE4E4E7, Math.max(1, dp(0.75f))));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(10);
         card.setLayoutParams(lp);
@@ -1245,7 +1264,7 @@ public class ComputerViewerActivity extends Activity {
 
         TextView icon = new TextView(this);
         icon.setText(glyph);
-        icon.setTextColor(0xFF64748B);
+        icon.setTextColor(0xFF52525B);
         icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         icon.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(24));
@@ -1256,14 +1275,14 @@ public class ComputerViewerActivity extends Activity {
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView titleTv = new TextView(this);
         titleTv.setText(title);
-        titleTv.setTextColor(0xFF0F172A);
+        titleTv.setTextColor(0xFF141414);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
         textCol.addView(titleTv);
 
         TextView descTv = new TextView(this);
         descTv.setText(desc);
-        descTv.setTextColor(0xFF64748B);
+        descTv.setTextColor(0xFF71717A);
         descTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         descLp.topMargin = dp(3);
@@ -1275,7 +1294,7 @@ public class ComputerViewerActivity extends Activity {
 
     private View makeHelpDivider() {
         View v = new View(this);
-        v.setBackgroundColor(0xFFF1F5F9);
+        v.setBackgroundColor(0xFFF4F4F5);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
         lp.leftMargin = dp(54);
         v.setLayoutParams(lp);
@@ -1308,189 +1327,22 @@ public class ComputerViewerActivity extends Activity {
         }, "RokBotHandBack").start();
     }
 
-    private void toggleKeyboardBar() {
-        mKeyboardVisible = !mKeyboardVisible;
-        mKeyboardBar.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
-        updateDockButtons();
-        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (mKeyboardVisible) {
-            mMain.removeCallbacks(mDockAutoHideRunnable);
-            mTextInput.requestFocus();
-            if (imm != null) {
-                imm.showSoftInput(mTextInput, InputMethodManager.SHOW_IMPLICIT);
-            }
-        } else {
-            if (imm != null) {
-                imm.hideSoftInputFromWindow(mTextInput.getWindowToken(), 0);
-            }
-            scheduleDockAutoHide();
-        }
-    }
-
-    private void sendTypedInput() {
-        if (mTextInput == null) return;
-        String text = mTextInput.getText() != null ? mTextInput.getText().toString() : "";
-        if (text.isEmpty()) return;
+    private void sendTypeText(String text) {
+        if (text == null || text.isEmpty()) return;
         try {
             execVncCommand(new JSONObject()
                     .put("rokbotVncCmd", "typeText")
                     .put("text", text));
-            mTextInput.setText("");
         } catch (Throwable ignored) {}
     }
 
-    private void sendRemoteKey(String key, String code, boolean ctrl, boolean alt, boolean shift, boolean meta) {
-        try {
-            JSONObject cmd = new JSONObject()
-                    .put("rokbotVncCmd", "sendKey")
-                    .put("key", key)
-                    .put("code", code)
-                    .put("ctrl", ctrl)
-                    .put("alt", alt)
-                    .put("shift", shift)
-                    .put("meta", meta);
-            execVncCommand(cmd);
-        } catch (Throwable ignored) {}
-    }
-
-    private void sendCtrlAltDel() {
-        try {
-            execVncCommand(new JSONObject().put("rokbotVncCmd", "sendCtrlAltDel"));
-        } catch (Throwable ignored) {}
-    }
-
-    private void openClipboardPrompt() {
-        String clipInitial = "";
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
-                ClipData clip = cm.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0) {
-                    CharSequence seq = clip.getItemAt(0).coerceToText(this);
-                    if (seq != null) clipInitial = seq.toString();
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(18), dp(12), dp(18), dp(8));
-
-        // 1. Remote -> Local copy section
-        TextView remoteLabel = new TextView(this);
-        remoteLabel.setText(Localize.t(this, "来自云电脑的剪贴板", "From Remote Computer"));
-        remoteLabel.setTextColor(COLOR_TEXT_SECONDARY);
-        remoteLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        remoteLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        wrap.addView(remoteLabel);
-
-        LinearLayout remoteRow = new LinearLayout(this);
-        remoteRow.setOrientation(LinearLayout.HORIZONTAL);
-        remoteRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams remoteRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        remoteRowLp.topMargin = dp(6);
-        remoteRowLp.bottomMargin = dp(14);
-
-        TextView remotePreview = new TextView(this);
-        remotePreview.setText(mRemoteClipboard.isEmpty()
-                ? Localize.t(this, "（暂无远程剪贴板内容）", "(Empty)")
-                : mRemoteClipboard);
-        remotePreview.setTextColor(mRemoteClipboard.isEmpty() ? COLOR_TEXT_SECONDARY : COLOR_TEXT_PRIMARY);
-        remotePreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        remotePreview.setMaxLines(3);
-        remotePreview.setEllipsize(TextUtils.TruncateAt.END);
-        remotePreview.setPadding(dp(10), dp(8), dp(10), dp(8));
-        remotePreview.setBackground(roundRect(COLOR_BG_SURFACE, dp(10), COLOR_BORDER, Math.max(1, dp(1))));
-        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        prevLp.rightMargin = dp(8);
-        remoteRow.addView(remotePreview, prevLp);
-
-        TextView copyLocalBtn = makeActionPill(
-                Localize.t(this, "复制到本机", "Copy"),
-                mRemoteClipboard.isEmpty() ? COLOR_BG_SURFACE : COLOR_ACCENT_GREEN,
-                mRemoteClipboard.isEmpty() ? COLOR_BORDER : COLOR_ACCENT_GREEN,
-                mRemoteClipboard.isEmpty() ? COLOR_TEXT_SECONDARY : 0xFF052E16,
-                v -> {
-                    if (mRemoteClipboard.isEmpty()) return;
-                    try {
-                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("RokBot Remote", mRemoteClipboard));
-                            Toast.makeText(this, Localize.t(this, "已复制到本机剪贴板", "Copied to phone clipboard"), Toast.LENGTH_SHORT).show();
-                        }
-                    } catch (Throwable ignored) {}
-                }
-        );
-        remoteRow.addView(copyLocalBtn);
-        wrap.addView(remoteRow, remoteRowLp);
-
-        // 2. Local -> Remote paste section
-        TextView sendLabel = new TextView(this);
-        sendLabel.setText(Localize.t(this, "发送到云电脑剪贴板", "Paste to Remote Computer"));
-        sendLabel.setTextColor(COLOR_TEXT_SECONDARY);
-        sendLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        sendLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams sendLabelLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sendLabelLp.bottomMargin = dp(6);
-        wrap.addView(sendLabel, sendLabelLp);
-
-        final EditText edit = new EditText(this);
-        edit.setText(clipInitial);
-        edit.setHint(Localize.t(this, "粘贴或输入要发送到 Linux 剪贴板的文本", "Paste or enter text for remote X11 clipboard"));
-        edit.setTextColor(COLOR_TEXT_PRIMARY);
-        edit.setHintTextColor(COLOR_TEXT_SECONDARY);
-        edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        edit.setMinLines(2);
-        edit.setMaxLines(5);
-        edit.setPadding(dp(12), dp(10), dp(12), dp(10));
-        edit.setBackground(roundRect(COLOR_BG_SURFACE, dp(10), COLOR_BORDER, Math.max(1, dp(1))));
-        wrap.addView(edit);
-
-        AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(Localize.t(this, "双向剪贴板", "Clipboard Sync"))
-                .setView(wrap)
-                .setPositiveButton(Localize.t(this, "发送到云电脑", "Paste to Remote"), (d, which) -> {
-                    String txt = edit.getText() != null ? edit.getText().toString() : "";
-                    try {
-                        execVncCommand(new JSONObject()
-                                .put("rokbotVncCmd", "sendClipboard")
-                                .put("text", txt));
-                        Toast.makeText(this, Localize.t(this, "已推送到远程剪贴板", "Sent to remote clipboard"), Toast.LENGTH_SHORT).show();
-                    } catch (Throwable ignored) {}
-                })
-                .setNegativeButton(Localize.t(this, "关闭", "Close"), null)
-                .create();
-        dialog.show();
-        try {
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setBackgroundDrawable(roundRect(COLOR_BG_BAR, dp(18), COLOR_BORDER, Math.max(1, dp(1))));
-            }
-            if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(COLOR_ACCENT_BLUE_LIGHT);
-            }
-            if (dialog.getButton(AlertDialog.BUTTON_NEGATIVE) != null) {
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(COLOR_TEXT_SECONDARY);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private void toggleResizeMode() {
-        mResizeMode = "off".equals(mResizeMode) ? "scale" : "off";
-        updateDockButtons();
+    private void sendRemoteKey(String key, String code) {
         try {
             execVncCommand(new JSONObject()
-                    .put("rokbotVncCmd", "setResizeMode")
-                    .put("mode", mResizeMode));
+                    .put("rokbotVncCmd", "sendKey")
+                    .put("key", key)
+                    .put("code", code));
         } catch (Throwable ignored) {}
-        resetRemoteZoom();
-    }
-
-    private void toggleOrientation() {
-        mIsLandscape = !mIsLandscape;
-        setRequestedOrientation(mIsLandscape
-                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        updateDockButtons();
     }
 
     private void execVncCommand(JSONObject cmd) {
@@ -1510,8 +1362,6 @@ public class ComputerViewerActivity extends Activity {
                 JSONObject obj = new JSONObject(rawJson);
                 if (obj.optInt("rokbotVnc", 0) != 1) return;
                 String phase = obj.optString("phase", "");
-                int width = obj.optInt("width", 0);
-                int height = obj.optInt("height", 0);
                 boolean hasViewOnly = obj.has("viewOnly");
                 boolean bridgeViewOnly = obj.optBoolean("viewOnly", !mInteractive);
                 double bridgeZoom = obj.has("zoom") ? obj.optDouble("zoom", mZoomScale) : mZoomScale;
@@ -1525,10 +1375,6 @@ public class ComputerViewerActivity extends Activity {
                         if ("connected".equals(phase) || "reconnected".equals(phase)) {
                             mStatusError = null;
                         }
-                    }
-                    if (width > 0 && height > 0) {
-                        mRemoteWidth = width;
-                        mRemoteHeight = height;
                     }
                     if (Double.isFinite(bridgeZoom) && bridgeZoom >= 1.0 && bridgeZoom <= 4.0) {
                         mZoomScale = bridgeZoom;
@@ -1548,8 +1394,7 @@ public class ComputerViewerActivity extends Activity {
                             syncBridgeState();
                         }
                     }
-                    updateDockButtons();
-                    updateStatusBadge();
+                    updateStageAndChrome();
                 });
             } catch (Throwable ignored) {}
         }
@@ -1567,7 +1412,7 @@ public class ComputerViewerActivity extends Activity {
                 if (part.isEmpty()) continue;
                 int eq = part.indexOf('=');
                 String key = eq >= 0 ? part.substring(0, eq) : part;
-                if ("autoconnect".equals(key) || "resize".equals(key) || "view_only".equals(key)) {
+                if ("autoconnect".equals(key) || "resize".equals(key) || "view_only".equals(key) || "reconnect".equals(key)) {
                     continue;
                 }
                 if ("encrypt".equals(key) && eq >= 0) {
@@ -1581,29 +1426,32 @@ public class ComputerViewerActivity extends Activity {
             }
         }
         kept.add("autoconnect=true");
+        kept.add("reconnect=true");
         kept.add("resize=" + ("off".equals(resizeMode) ? "off" : "scale"));
         kept.add("view_only=" + (interactive ? "false" : "true"));
         return basePath + "?" + String.join("&", kept);
     }
 
-    private void setRefreshBusy(boolean busy) {
-        if (mRefreshButton == null) return;
-        mRefreshButton.setAlpha(busy ? 0.5f : 1f);
-        mRefreshButton.setEnabled(!busy);
+    private void retryConnection() {
+        mStatusError = null;
+        mVncPhase = "connecting";
+        mBoxReady = false;
+        mAutoBootAttempted = false;
+        updateStageAndChrome();
+        refreshStatus();
     }
 
     private void refreshStatus() {
         if (mAgentId == null || mAgentId.isEmpty()) {
             mStatusError = Localize.t(this, "未指定 Bot", "No Bot specified");
-            updateStatusBadge();
+            updateStageAndChrome();
             return;
         }
-        setRefreshBusy(true);
         mStatusError = null;
         if (!"connected".equals(mVncPhase) && !"reconnected".equals(mVncPhase)) {
             mVncPhase = "connecting";
         }
-        updateStatusBadge();
+        updateStageAndChrome();
         new Thread(() -> {
             try {
                 JSONObject st = HostApiClient.getForeverBoxStatus(this, mAgentId);
@@ -1611,11 +1459,9 @@ public class ComputerViewerActivity extends Activity {
             } catch (Throwable t) {
                 mMain.post(() -> {
                     if (mDestroyed) return;
-                    setRefreshBusy(false);
                     mVncPhase = "error";
-                    mStatusError = Localize.t(this, "读取状态失败: ", "Error: ") + t.getMessage();
-                    updateStatusBadge();
-                    Toast.makeText(this, mStatusError, Toast.LENGTH_SHORT).show();
+                    mStatusError = t.getMessage() != null ? t.getMessage() : "Error";
+                    updateStageAndChrome();
                 });
             }
         }).start();
@@ -1624,17 +1470,13 @@ public class ComputerViewerActivity extends Activity {
     private void ensureDesktop() {
         if (mAgentId == null || mAgentId.isEmpty()) {
             mStatusError = Localize.t(this, "未指定 Bot", "No Bot specified");
-            updateStatusBadge();
-            Toast.makeText(this, mStatusError, Toast.LENGTH_SHORT).show();
+            updateStageAndChrome();
             return;
         }
-        mBootButton.setEnabled(false);
-        mBootButton.setAlpha(0.6f);
-        setRefreshBusy(true);
         mBootRequested = true;
         mStatusError = null;
         mVncPhase = "connecting";
-        updateStatusBadge();
+        updateStageAndChrome();
         new Thread(() -> {
             try {
                 JSONObject st = HostApiClient.ensureForeverBox(this, mAgentId);
@@ -1643,13 +1485,9 @@ public class ComputerViewerActivity extends Activity {
                 mMain.post(() -> {
                     if (mDestroyed) return;
                     mBootRequested = false;
-                    mBootButton.setEnabled(true);
-                    mBootButton.setAlpha(1f);
-                    setRefreshBusy(false);
                     mVncPhase = "error";
-                    mStatusError = Localize.t(this, "桌面启动失败: ", "Couldn't start desktop: ") + t.getMessage();
-                    updateStatusBadge();
-                    Toast.makeText(this, mStatusError, Toast.LENGTH_LONG).show();
+                    mStatusError = t.getMessage() != null ? t.getMessage() : "Boot error";
+                    updateStageAndChrome();
                 });
             }
         }).start();
@@ -1660,37 +1498,25 @@ public class ComputerViewerActivity extends Activity {
         String state = UiChrome.jsonStr(st, "state");
         if (state.isEmpty()) state = "unknown";
         String vncUrl = UiChrome.jsonStr(st, "vncUrl");
-        JSONArray windows = st.optJSONArray("windows");
-        if (windows != null && windows.length() > 0) {
-            JSONObject w0 = windows.optJSONObject(0);
-            if (w0 != null) {
-                int w = w0.optInt("width", 0);
-                int h = w0.optInt("height", 0);
-                if (w > 0 && h > 0) {
-                    mRemoteWidth = w;
-                    mRemoteHeight = h;
-                }
-            }
-        }
+        boolean hasHandoff = st != null && st.opt("handoff") != null && !JSONObject.NULL.equals(st.opt("handoff"));
 
         final String finalState = state;
         mMain.post(() -> {
             if (mDestroyed) return;
-            setRefreshBusy(false);
-            mBootButton.setEnabled(true);
-            mBootButton.setAlpha(1f);
+            if (hasHandoff) {
+                mHasActiveHandoff = true;
+            }
             boolean isRunning = "running".equalsIgnoreCase(finalState);
             boolean ready = isRunning && !vncUrl.isEmpty();
-            mBootButton.setVisibility(ready ? View.GONE : View.VISIBLE);
+            mBoxReady = ready;
             if (ready && mBootRequested) {
                 mBootRequested = false;
-                Toast.makeText(this, Localize.t(this, "桌面已就绪", "Desktop ready"), Toast.LENGTH_SHORT).show();
             }
             if (ready && mProxyPort <= 0) {
+                mBoxReady = false;
                 mVncPhase = "error";
-                mStatusError = Localize.t(this, "本地桌面代理启动失败，请重新打开此页面", "Local desktop proxy failed — reopen this screen");
-                updateStatusBadge();
-                Toast.makeText(this, mStatusError, Toast.LENGTH_LONG).show();
+                mStatusError = Localize.t(this, "本地桌面代理启动失败", "Local desktop proxy failed");
+                updateStageAndChrome();
                 return;
             }
 
@@ -1702,10 +1528,10 @@ public class ComputerViewerActivity extends Activity {
                     URI u = URI.create(normalizedVncUrl);
                     String rawPath = u.getRawPath() != null ? u.getRawPath() : "/";
                     if (!isAllowedVncPath(rawPath, false)) {
+                        mBoxReady = false;
                         mVncPhase = "error";
                         mStatusError = Localize.t(this, "桌面地址无效", "Invalid desktop URL");
-                        updateStatusBadge();
-                        Toast.makeText(this, mStatusError, Toast.LENGTH_SHORT).show();
+                        updateStageAndChrome();
                         return;
                     }
                     mStartPollCount = 0;
@@ -1721,13 +1547,13 @@ public class ComputerViewerActivity extends Activity {
                     mSyncedOnConnect = false;
                     mStatusError = null;
                     mVncPhase = "connecting";
-                    updateStatusBadge();
+                    updateStageAndChrome();
                     mWebView.loadUrl(bootUrl);
                 } catch (Throwable t) {
+                    mBoxReady = false;
                     mVncPhase = "error";
-                    mStatusError = Localize.t(this, "桌面地址解析失败: ", "Desktop URL error: ") + t.getMessage();
-                    updateStatusBadge();
-                    Toast.makeText(this, mStatusError, Toast.LENGTH_SHORT).show();
+                    mStatusError = t.getMessage() != null ? t.getMessage() : "URL error";
+                    updateStageAndChrome();
                 }
             } else if ("stopped".equalsIgnoreCase(finalState) && !mAutoBootAttempted && !mBootRequested) {
                 mAutoBootAttempted = true;
@@ -1736,21 +1562,22 @@ public class ComputerViewerActivity extends Activity {
                     || "booting".equalsIgnoreCase(finalState)
                     || "initializing".equalsIgnoreCase(finalState)) {
                 mVncPhase = "connecting";
-                updateStatusBadge();
+                updateStageAndChrome();
                 if (mStartPollCount < 30) {
                     mStartPollCount++;
                     mMain.postDelayed(mPollRunnable, 2000L);
                 } else {
                     mBootRequested = false;
                     mVncPhase = "error";
-                    mStatusError = Localize.t(this,
-                            "桌面启动超时，请点击刷新或重新启动",
-                            "Desktop timed out — tap refresh or Boot again");
-                    updateStatusBadge();
+                    mStatusError = Localize.t(this, "桌面启动超时", "Desktop timed out");
+                    updateStageAndChrome();
                 }
             } else {
                 mBootRequested = false;
-                updateStatusBadge();
+                if ("error".equalsIgnoreCase(finalState)) {
+                    mStatusError = Localize.t(this, "桌面不可用", "Desktop unavailable");
+                }
+                updateStageAndChrome();
             }
         });
     }
@@ -1796,8 +1623,8 @@ public class ComputerViewerActivity extends Activity {
         } catch (Throwable t) {
             mProxyPort = -1;
             mVncPhase = "error";
-            mStatusError = Localize.t(this, "本地桌面代理启动失败: ", "Local desktop proxy failed: ") + t.getMessage();
-            updateStatusBadge();
+            mStatusError = t.getMessage() != null ? t.getMessage() : "Proxy failed";
+            updateStageAndChrome();
         }
     }
 

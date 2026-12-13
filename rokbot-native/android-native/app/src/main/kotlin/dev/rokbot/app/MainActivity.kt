@@ -268,7 +268,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 "connection" -> {
-                    navController.navigate("pairing?host=&code=")
+                    navController.navigate("pairing?host=&username=&password=")
                     return
                 }
                 "appearance", "theme" -> {
@@ -335,6 +335,11 @@ private fun RokBotNavHost(
                 },
                 onOpenPairing = {
                     navController.navigate("pairing?host=&username=&password=")
+                },
+                onOpenNotificationSettings = {
+                    // Settings home, highlighting the Notifications section (master switch,
+                    // frequency, sound preview, push provider).
+                    navController.navigate("settings?anchor=notifications") { launchSingleTop = true }
                 }
             )
         }

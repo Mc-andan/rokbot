@@ -78,7 +78,8 @@ fun HomeScreen(
     onOpenChat: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenConnectors: () -> Unit,
-    onOpenPairing: () -> Unit
+    onOpenPairing: () -> Unit,
+    onOpenNotificationSettings: () -> Unit = onOpenSettings
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -86,9 +87,12 @@ fun HomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val rbHaptics = rememberRokBotHaptics()
 
     var showNewSheet by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
+    var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var togglingGlobalNotif by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
@@ -125,8 +129,24 @@ fun HomeScreen(
                     onAvatarClick = onOpenSettings,
                     onAvatarLongClick = { showAccountSwitcherSheet = true },
                     onBellClick = {
-                        repository.markAllNotificationsRead()
+                        rbHaptics.tick()
                         showNotificationsSheet = true
+                    },
+                    onBellLongClick = {
+                        if (!togglingGlobalNotif) {
+                            val next = !state.hostSettings.notifications.isEnabled
+                            togglingGlobalNotif = true
+                            rbHaptics.tick()
+                            snackbarMessage = if (next) zhEn(isZh, "通知已开启", "Notifications on") else zhEn(isZh, "通知已静音", "Notifications muted")
+                            scope.launch {
+                                runCatching { repository.setGlobalNotificationsEnabled(next) }
+                                    .onFailure { err ->
+                                        rbHaptics.reject()
+                                        snackbarMessage = zhEn(isZh, "通知设置失败：", "Failed to update notifications: ") + (err.message ?: "")
+                                    }
+                                togglingGlobalNotif = false
+                            }
+                        }
                     },
                     onPlusClick = { showNewSheet = true }
                 )
@@ -205,6 +225,7 @@ fun HomeScreen(
                                                 scope.launch {
                                                     val makeUnread = groupKey != HomeGroupKey.UNREAD
                                                     runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
                                                 }
                                             },
                                             onDelete = { deleteConfirmAgent = agent },
@@ -242,25 +263,31 @@ fun HomeScreen(
             },
             onNewGroup = {
                 showNewSheet = false
-                NativeActivityLauncher.launchCreateGroup(context)
+                showCreateGroupSheet = true
             }
         )
     }
 
     if (showCreateBotDialog) {
-        CreateBotDialog(
+        CreateBotSheet(
+            repository = repository,
             onDismiss = { showCreateBotDialog = false },
-            onCreate = { name, title, desc ->
-                scope.launch {
-                    runCatching { repository.createBot(name, title, desc) }
-                        .onSuccess { created ->
-                            showCreateBotDialog = false
-                            onOpenChat(created.id)
-                        }
-                        .onFailure { err ->
-                            snackbarMessage = err.message ?: "Failed to create Bot"
-                        }
-                }
+            onCreated = { id ->
+                showCreateBotDialog = false
+                onOpenChat(id)
+            }
+        )
+    }
+
+    if (showCreateGroupSheet) {
+        CreateGroupSheet(
+            repository = repository,
+            agents = state.agents,
+            gatewayUrl = gatewayUrl,
+            onDismiss = { showCreateGroupSheet = false },
+            onCreated = { id ->
+                showCreateGroupSheet = false
+                onOpenChat(id)
             }
         )
     }
@@ -275,19 +302,38 @@ fun HomeScreen(
             onDismiss = { contextMenuAgent = null },
             onTogglePin = {
                 contextMenuAgent = null
-                scope.launch { runCatching { repository.togglePinAgent(target.id) } }
+                scope.launch {
+                    runCatching { repository.togglePinAgent(target.id) }
+                        .onSuccess { snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned") }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
             },
             onToggleUnread = {
                 contextMenuAgent = null
-                scope.launch { runCatching { repository.setAgentUnread(target.id, !isUnread) } }
+                scope.launch {
+                    runCatching { repository.setAgentUnread(target.id, !isUnread) }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
             },
             onToggleNotify = {
                 contextMenuAgent = null
-                scope.launch { runCatching { repository.setAgentNotify(target.id, !target.notifyOnUpdatesEnabled) } }
+                val nextNotify = !target.notifyOnUpdatesEnabled
+                scope.launch {
+                    runCatching { repository.setAgentNotify(target.id, nextNotify) }
+                        .onSuccess {
+                            snackbarMessage = if (nextNotify) zhEn(isZh, "已开启 ${target.name} 的通知", "Notifications on for ${target.name}")
+                            else zhEn(isZh, "已静音 ${target.name}", "${target.name} muted")
+                        }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
             },
             onHide = {
                 contextMenuAgent = null
-                scope.launch { runCatching { repository.hideAgent(target.id) } }
+                scope.launch {
+                    runCatching { repository.hideAgent(target.id) }
+                        .onSuccess { snackbarMessage = zhEn(isZh, "已隐藏 ${target.name}", "${target.name} hidden") }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
             },
             onDelete = {
                 contextMenuAgent = null
@@ -313,7 +359,8 @@ fun HomeScreen(
                     deleteConfirmAgent = null
                     scope.launch {
                         runCatching { repository.deleteAgent(toDelete.id) }
-                            .onFailure { snackbarMessage = it.message }
+                            .onSuccess { snackbarMessage = zhEn(isZh, "已删除 ${toDelete.name}", "${toDelete.name} deleted") }
+                            .onFailure { snackbarMessage = failMsg(isZh, it) }
                     }
                 }) {
                     Text(tr("删除", "Delete"), color = colors.danger)
@@ -341,12 +388,16 @@ fun HomeScreen(
 
     if (showNotificationsSheet) {
         NotificationHistorySheet(
-            notifications = state.notifications,
-            agents = state.agents,
+            repository = repository,
+            gatewayUrl = gatewayUrl,
             onDismiss = { showNotificationsSheet = false },
             onOpenAgent = { agentId ->
                 showNotificationsSheet = false
                 onOpenChat(agentId)
+            },
+            onOpenNotificationSettings = {
+                showNotificationsSheet = false
+                onOpenNotificationSettings()
             }
         )
     }
@@ -367,6 +418,12 @@ fun HomeScreen(
     }
 }
 
+private fun zhEn(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en
+
+private fun failMsg(isZh: Boolean, err: Throwable): String =
+    (if (isZh) "操作失败：" else "Action failed: ") + (err.message ?: if (isZh) "未知错误" else "unknown error")
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeTopBar(
     state: HomeUiState,
@@ -374,6 +431,7 @@ private fun HomeTopBar(
     onAvatarClick: () -> Unit,
     onAvatarLongClick: () -> Unit,
     onBellClick: () -> Unit,
+    onBellLongClick: () -> Unit,
     onPlusClick: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -438,12 +496,11 @@ private fun HomeTopBar(
 
         Spacer(Modifier.weight(1f))
 
-        CircleIconButton(
-            icon = Icons.Rounded.NotificationsNone,
-            contentDescription = tr("通知", "Notifications"),
-            tint = if (state.unreadNotificationCount > 0) colors.warning else colors.textPrimary,
-            badgeCount = state.unreadNotificationCount,
-            onClick = onBellClick
+        NotificationBellButton(
+            enabled = state.hostSettings.notifications.isEnabled,
+            unreadCount = state.unreadNotificationCount,
+            onClick = onBellClick,
+            onLongClick = onBellLongClick
         )
         Spacer(Modifier.width(6.dp))
         CircleIconButton(
@@ -1030,63 +1087,6 @@ private fun NewChatChooserModal(
 }
 
 @Composable
-private fun CreateBotDialog(
-    onDismiss: () -> Unit,
-    onCreate: (name: String, title: String?, desc: String?) -> Unit
-) {
-    val colors = RokBotPalette
-    var name by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgCard,
-        title = { Text(tr("新建 Bot", "New Bot"), color = colors.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(tr("名称 *", "Name *")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text(tr("角色 / 副标题", "Title / Role")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = desc,
-                    onValueChange = { desc = it },
-                    label = { Text(tr("指令 / 描述", "Instructions / Description")) },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onCreate(name.trim(), title.trim().ifBlank { null }, desc.trim().ifBlank { null }) },
-                enabled = name.trim().isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-            ) {
-                Text(tr("创建", "Create"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(tr("取消", "Cancel"), color = colors.textPrimary)
-            }
-        }
-    )
-}
-
-@Composable
 private fun AgentRowActionSheet(
     agent: AgentSummary,
     isPinned: Boolean,
@@ -1168,6 +1168,7 @@ private fun HomeSearchSheet(
     var agentHits by remember { mutableStateOf<List<SearchAgentHit>>(emptyList()) }
     var mediaHits by remember { mutableStateOf<List<SearchMediaHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     val state by repository.homeState.collectAsState()
 
@@ -1180,11 +1181,16 @@ private fun HomeSearchSheet(
                 return@launch
             }
             isSearching = true
+            searchError = null
             runCatching {
                 if (tab == 0) {
                     agentHits = repository.api.searchAgents(q).items
                 } else {
                     mediaHits = repository.api.searchMedia(query = q.ifBlank { null }).items
+                }
+            }.onFailure { err ->
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    searchError = err.message ?: "error"
                 }
             }
             isSearching = false
@@ -1236,6 +1242,14 @@ private fun HomeSearchSheet(
             if (isSearching) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
             }
+            searchError?.let { err ->
+                Text(
+                    text = tr("搜索失败：$err", "Search failed: $err"),
+                    color = colors.danger,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                )
+            }
             LazyColumn(modifier = Modifier.weight(1f)) {
                 if (tab == 0) {
                     items(agentHits) { hit ->
@@ -1264,63 +1278,6 @@ private fun HomeSearchSheet(
 }
 
 @Composable
-private fun NotificationHistorySheet(
-    notifications: List<NotificationItem>,
-    agents: List<AgentSummary>,
-    onDismiss: () -> Unit,
-    onOpenAgent: (String) -> Unit
-) {
-    val colors = RokBotPalette
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = tr("通知", "Notifications"),
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-            if (notifications.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(tr("暂无通知", "No notifications yet"), color = colors.textMuted)
-                }
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(notifications, key = { it.id }) { n ->
-                        val agentName = agents.find { it.id == n.agentId }?.name ?: n.title
-                        Surface(
-                            onClick = { if (n.agentId.isNotBlank()) onOpenAgent(n.agentId) },
-                            shape = RoundedCornerShape(RokBotRadius.card),
-                            color = colors.bgCard,
-                            border = BorderStroke(RokBotSize.border, colors.border)
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                                Text(agentName.ifBlank { "RokBot" }, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(4.dp))
-                                Text(n.body, color = colors.textSecondary, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-    }
-}
-
-@Composable
 private fun AccountSwitcherSheet(
     state: HomeUiState,
     onDismiss: () -> Unit,
@@ -1343,7 +1300,7 @@ private fun AccountSwitcherSheet(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
-                text = tr("切换或配对 Host", "Switch or pair Host"),
+                text = tr("切换或添加 Host", "Switch or add Host"),
                 color = colors.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,

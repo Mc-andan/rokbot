@@ -62,14 +62,29 @@ struct BotDetailView: View {
                             Label(L10n.t("复制 Bot", "Duplicate"), systemImage: "doc.on.doc")
                         }
                         Button {
+                            showAvatarStyleSheet = true
+                        } label: {
+                            Label(L10n.t("外观样式与轮廓配色", "Appearance style & shape"), systemImage: "paintbrush")
+                        }
+                        Button {
                             showGenerateAvatar = true
                         } label: {
-                            Label(L10n.t("AI 生成头像", "Generate avatar"), systemImage: "sparkles")
+                            Label(L10n.t("AI 生成头像", "AI Generate Avatar"), systemImage: "sparkles")
                         }
                         Button {
                             showPhotoPicker = true
                         } label: {
-                            Label(L10n.t("从相册选择头像", "Choose photo"), systemImage: "photo")
+                            Label(L10n.t("从相册选择头像", "Choose Photo"), systemImage: "photo")
+                        }
+                        if agent.avatarUrl != nil || agent.avatarDataUrl != nil {
+                            Button(role: .destructive) {
+                                Task {
+                                    await AvatarImageCache.shared.clear(for: agentId)
+                                    try? await vm.clearAvatar()
+                                }
+                            } label: {
+                                Label(L10n.t("清除自定义头像", "Clear Custom Avatar"), systemImage: "arrow.uturn.backward")
+                            }
                         }
                     }
                     Divider()
@@ -278,29 +293,49 @@ struct BotDetailView: View {
         .onChange(of: selectedPhoto) { _, item in
             Task {
                 if let item, let data = try? await item.loadTransferable(type: Data.self) {
-                    try? await vm.uploadAvatar(pngBase64: data.base64EncodedString())
+                    let pngBase64 = Self.normalizedAvatarPNGBase64(from: data) ?? data.base64EncodedString()
+                    await AvatarImageCache.shared.clear(for: agentId)
+                    try? await vm.uploadAvatar(pngBase64: pngBase64)
                 }
                 selectedPhoto = nil
             }
         }
-        .alert(L10n.t("AI 生成头像", "Generate avatar"), isPresented: $showGenerateAvatar) {
-            TextField(L10n.t("描述头像风格…", "Describe style…"), text: $avatarPrompt)
-            Button(L10n.t("生成", "Generate")) {
-                Task { try? await vm.generateAvatar(prompt: avatarPrompt) }
-            }
-            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        .sheet(isPresented: $showAvatarOptions) {
+            BotAvatarStudioSheet(
+                agent: agent,
+                session: session,
+                onStyleAndShape: {
+                    showAvatarOptions = false
+                    showAvatarStyleSheet = true
+                },
+                onPickPhoto: {
+                    showAvatarOptions = false
+                    showPhotoPicker = true
+                },
+                onGenerateAI: {
+                    showAvatarOptions = false
+                    showGenerateAvatar = true
+                },
+                onClearAvatar: {
+                    showAvatarOptions = false
+                    Task {
+                        await AvatarImageCache.shared.clear(for: agentId)
+                        try? await vm.clearAvatar()
+                    }
+                }
+            )
+            .presentationDetents([.height(470)])
+            .presentationCornerRadius(RokBotRadius.sheet)
         }
-        .confirmationDialog(L10n.t("自定义头像", "Customize avatar"), isPresented: $showAvatarOptions, titleVisibility: .visible) {
-            Button(L10n.t("外观样式与轮廓", "Appearance style & shape")) {
-                showAvatarStyleSheet = true
+        .sheet(isPresented: $showGenerateAvatar) {
+            GenerateAvatarSheet(
+                agent: agent,
+                session: session,
+                vm: vm,
+                initialPrompt: avatarPrompt
+            ) {
+                showGenerateAvatar = false
             }
-            Button(L10n.t("AI 生成头像", "Generate avatar")) {
-                showGenerateAvatar = true
-            }
-            Button(L10n.t("从相册选择头像", "Choose photo")) {
-                showPhotoPicker = true
-            }
-            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         }
         .confirmationDialog(L10n.t("删除 Bot？", "Delete Bot?"), isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button(L10n.t("删除", "Delete"), role: .destructive) {
@@ -338,7 +373,11 @@ struct BotDetailView: View {
             BotModelPickerSheet(vm: vm)
         }
         .sheet(isPresented: $showMembersSheet) {
-            GroupMembersSheet(vm: vm, allBots: session.home.agents.filter { !$0.isGroup })
+            GroupMembersSheet(
+                vm: vm,
+                session: session,
+                allBots: session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
+            )
         }
         .fullScreenCover(isPresented: $showAvatarStyleSheet) {
             AvatarStyleView(session: session, targetAgentId: agentId)
@@ -402,6 +441,25 @@ struct BotDetailView: View {
         vncToken = await session.http.currentToken()
         vncURL = url
         showVNC = true
+    }
+
+    private static func normalizedAvatarPNGBase64(from data: Data) -> String? {
+        guard let image = UIImage(data: data) else { return nil }
+        let targetSize = CGSize(width: 256, height: 256)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let cropped = renderer.image { _ in
+            let scale = max(targetSize.width / image.size.width, targetSize.height / image.size.height)
+            let drawW = image.size.width * scale
+            let drawH = image.size.height * scale
+            let rect = CGRect(
+                x: (targetSize.width - drawW) / 2,
+                y: (targetSize.height - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            image.draw(in: rect)
+        }
+        return cropped.pngData()?.base64EncodedString()
     }
 }
 
@@ -862,11 +920,14 @@ private struct BotModelPickerSheet: View {
 
 private struct GroupMembersSheet: View {
     @Bindable var vm: BotDetailViewModel
+    let session: AppSessionViewModel
     let allBots: [AgentSummary]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var selected: [String] = []
 
     var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
             List(allBots) { bot in
                 let active = selected.contains(bot.id)
@@ -877,10 +938,20 @@ private struct GroupMembersSheet: View {
                         selected.append(bot.id)
                     }
                 } label: {
-                    HStack {
+                    HStack(spacing: 10) {
+                        AgentAvatarView(
+                            agent: bot,
+                            size: 28,
+                            globalStyle: session.globalAvatarStyle,
+                            http: session.http
+                        )
                         Text(bot.name)
+                            .foregroundStyle(p.textPrimary)
                         Spacer()
-                        if active { Image(systemName: "checkmark.circle.fill") }
+                        if active {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(p.blueAccent)
+                        }
                     }
                 }
             }
@@ -898,6 +969,356 @@ private struct GroupMembersSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Full Avatar Studio & AI Generate Preview Sheets
+
+private struct BotAvatarStudioSheet: View {
+    let agent: AgentSummary
+    let session: AppSessionViewModel
+    let onStyleAndShape: () -> Void
+    let onPickPhoto: () -> Void
+    let onGenerateAI: () -> Void
+    let onClearAvatar: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var hasCustomImage: Bool {
+        (agent.avatarUrl?.isEmpty == false) || (agent.avatarDataUrl?.isEmpty == false)
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        VStack(spacing: 16) {
+            VStack(spacing: 8) {
+                AgentAvatarView(
+                    agent: agent,
+                    size: 76,
+                    globalStyle: session.globalAvatarStyle,
+                    http: session.http
+                )
+                Text(L10n.t("自定义头像与外观", "Avatar Studio"))
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+            }
+            .padding(.top, 10)
+
+            RokBotCardGroup {
+                studioRow(
+                    icon: "paintbrush.pointed",
+                    title: L10n.t("外观样式与轮廓配色", "Style, Shape & Color"),
+                    subtitle: L10n.t("6 种有机轮廓 · 7 种活力配色 · 5 款灵动样式", "6 organic shapes · 7 colors · 5 living styles"),
+                    palette: p,
+                    action: onStyleAndShape
+                )
+                RokBotDivider()
+                studioRow(
+                    icon: "photo.on.rectangle",
+                    title: L10n.t("从相册选择头像", "Choose Photo"),
+                    subtitle: L10n.t("上传本地图片作为 Bot 头像", "Upload a local photo as Bot avatar"),
+                    palette: p,
+                    action: onPickPhoto
+                )
+                RokBotDivider()
+                studioRow(
+                    icon: "sparkles",
+                    title: L10n.t("AI 生成头像", "AI Generate Avatar"),
+                    subtitle: L10n.t("输入提示词或选择风格，预览后设为头像", "Generate a 256×256 preview and apply"),
+                    palette: p,
+                    action: onGenerateAI
+                )
+                RokBotDivider()
+                studioRow(
+                    icon: "arrow.uturn.backward",
+                    title: L10n.t("清除自定义头像", "Clear Custom Avatar"),
+                    subtitle: hasCustomImage
+                        ? L10n.t("恢复默认灵动有机 Bot 头像", "Restore default living organic Bot avatar")
+                        : L10n.t("当前已使用灵动有机头像", "Currently using living organic avatar"),
+                    destructive: hasCustomImage,
+                    palette: p,
+                    action: onClearAvatar
+                )
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .background(p.bgPaper.ignoresSafeArea())
+    }
+
+    private func studioRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        destructive: Bool = false,
+        palette p: RokBotPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(destructive ? p.danger : p.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(p.bgSurface2)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(destructive ? p.danger : p.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                ChevronGlyph()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct GenerateAvatarSheet: View {
+    let agent: AgentSummary
+    let session: AppSessionViewModel
+    @Bindable var vm: BotDetailViewModel
+    let initialPrompt: String
+    let onApplied: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var prompt: String = ""
+    @State private var generatedBase64: String?
+    @State private var generatedImage: UIImage?
+    @State private var isGenerating = false
+    @State private var isApplying = false
+    @State private var errorMessage: String?
+
+    private static let styleChips: [(label: String, prompt: String)] = [
+        (L10n.t("赛博工程师", "Cyber Engineer"), L10n.t("赛博工程师，霓虹蓝紫光影，极简精致头像", "Cyberpunk engineer portrait, neon blue violet lighting, crisp avatar")),
+        (L10n.t("星空猫咪", "Starry Cat"), L10n.t("星空猫咪，深邃银河与暖金星光，柔和插画头像", "Starry galaxy cat portrait, warm golden stars, soft illustration avatar")),
+        (L10n.t("温暖柴犬", "Warm Shiba"), L10n.t("温暖柴犬，阳光奶油色调，治愈系扁平插画头像", "Warm Shiba Inu portrait, sunny cream palette, cozy flat illustration avatar")),
+        (L10n.t("极简几何", "Minimal Geo"), L10n.t("极简几何艺术头像，高级感渐变与柔和留白", "Minimalist geometric abstract avatar, refined gradient and clean negative space")),
+    ]
+
+    private var trimmedPrompt: String {
+        prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    // Live 256x256 Preview Stage
+                    VStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(p.bgSurface2)
+                                .frame(width: 256, height: 256)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                        .stroke(p.border, lineWidth: 1)
+                                )
+
+                            if let img = generatedImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 256, height: 256)
+                                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                            } else if isGenerating {
+                                VStack(spacing: 12) {
+                                    ProgressView()
+                                        .scaleEffect(1.2)
+                                    Text(L10n.t("正在生成 256×256 头像…", "Generating 256×256 avatar…"))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(p.textSecondary)
+                                }
+                            } else {
+                                VStack(spacing: 10) {
+                                    AgentAvatarView(
+                                        agent: agent,
+                                        size: 108,
+                                        globalStyle: session.globalAvatarStyle,
+                                        http: session.http
+                                    )
+                                    Text(L10n.t("输入描述或选择风格生成预览", "Describe a style or pick a chip below"))
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(p.textMuted)
+                                }
+                            }
+                        }
+                        .animation(.easeInOut(duration: 0.25), value: generatedImage != nil)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(p.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+
+                    // 4 Quick Style Chips
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.t("快速风格", "Quick Styles"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Self.styleChips, id: \.label) { chip in
+                                    let active = prompt == chip.prompt
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        prompt = chip.prompt
+                                    } label: {
+                                        Text(chip.label)
+                                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? p.accentText : p.textPrimary)
+                                            .padding(.horizontal, 13)
+                                            .frame(height: 34)
+                                            .background(Capsule().fill(active ? p.accent : p.bgCard))
+                                            .overlay(Capsule().stroke(active ? Color.clear : p.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    // Prompt Field + Generate Button
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L10n.t("头像描述", "Prompt"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+
+                        TextField(
+                            L10n.t("例如：极简科技感的蓝色机器人头像…", "e.g. Minimalist blue bot avatar…"),
+                            text: $prompt,
+                            axis: .vertical
+                        )
+                        .lineLimit(2...4)
+                        .font(.system(size: 15))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(12)
+                        .background(p.bgCard)
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous).stroke(p.border, lineWidth: 1))
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.danger)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await runGenerate() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isGenerating {
+                                        ProgressView().scaleEffect(0.8).tint(p.textPrimary)
+                                    } else {
+                                        Image(systemName: "sparkles")
+                                    }
+                                    Text(generatedImage == nil ? L10n.t("生成头像", "Generate") : L10n.t("重新生成", "Regenerate"))
+                                        .font(.system(size: 15, weight: .semibold))
+                                }
+                                .foregroundStyle(p.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(p.bgCard)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(trimmedPrompt.isEmpty || isGenerating || isApplying)
+
+                            Button {
+                                Task { await applyGenerated() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if isApplying {
+                                        ProgressView().scaleEffect(0.8).tint(p.accentText)
+                                    } else {
+                                        Image(systemName: "checkmark")
+                                    }
+                                    Text(L10n.t("设为头像", "Set as Avatar"))
+                                        .font(.system(size: 15, weight: .bold))
+                                }
+                                .foregroundStyle(p.accentText)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(generatedBase64 != nil ? p.accent : p.textMuted.opacity(0.35))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(generatedBase64 == nil || isGenerating || isApplying)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("AI 生成头像", "AI Generate Avatar"))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if prompt.isEmpty && !initialPrompt.isEmpty {
+                    prompt = initialPrompt
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func runGenerate() async {
+        guard !trimmedPrompt.isEmpty else { return }
+        isGenerating = true
+        errorMessage = nil
+        defer { isGenerating = false }
+        do {
+            let b64 = try await vm.generateAvatarPreview(prompt: trimmedPrompt)
+            guard let data = Data(base64Encoded: b64), let img = UIImage(data: data) else {
+                errorMessage = L10n.t("生成的图像数据无法解析", "Generated image could not be decoded")
+                return
+            }
+            generatedBase64 = b64
+            generatedImage = img
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private func applyGenerated() async {
+        guard let b64 = generatedBase64 else { return }
+        isApplying = true
+        errorMessage = nil
+        defer { isApplying = false }
+        do {
+            await AvatarImageCache.shared.clear(for: agent.id)
+            try await vm.uploadAvatar(pngBase64: b64)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onApplied()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

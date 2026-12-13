@@ -9,6 +9,11 @@ struct HomeView: View {
     @State private var showNewSheet: Bool = false
     @State private var showNewBotForm: Bool = false
     @State private var showNewGroupForm: Bool = false
+    @State private var showNewSectionForm: Bool = false
+    @State private var newSectionPreselectedIds: [String] = []
+    @State private var renamingSection: SidebarSection?
+    @State private var renameSectionText: String = ""
+    @State private var deletingSection: SidebarSection?
     @State private var showSearchSheet: Bool = false
     @State private var showNotificationsSheet: Bool = false
     @State private var showRePairSheet: Bool = false
@@ -47,7 +52,7 @@ struct HomeView: View {
                             session.showToast(
                                 next == HomeListArrangement.lastMessage.rawValue
                                     ? L10n.t("会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序", "Session list: Needs attention → In progress → Unread → Read, sorted by last message")
-                                    : L10n.t("会话列表：默认排序", "Session list: Default order")
+                                    : L10n.t("会话列表：默认 BOT 分组", "Session list: Default BOT grouping")
                             )
                         },
                         onLongPress: {
@@ -87,8 +92,23 @@ struct HomeView: View {
                                     }
                                 }
                             } else {
-                                ForEach(home.flatAgents) { agent in
-                                    agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), home: home, palette: p)
+                                ForEach(home.officialSections) { section in
+                                    let collapsed = home.collapseState.isCustomCollapsed(section.id)
+                                    officialSectionHeader(section: section, collapsed: collapsed, palette: p)
+
+                                    if !collapsed {
+                                        if section.agents.isEmpty {
+                                            Text(L10n.t("暂无 Bot，长按 Bot 可移入此分组", "No Bots yet — long-press a Bot to move here"))
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(p.textMuted)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 10)
+                                        } else {
+                                            ForEach(section.agents) { agent in
+                                                agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), home: home, palette: p)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Spacer().frame(height: 84)
@@ -178,9 +198,14 @@ struct HomeView: View {
                 onNewGroup: {
                     showNewSheet = false
                     showNewGroupForm = true
+                },
+                onNewSection: {
+                    showNewSheet = false
+                    newSectionPreselectedIds = []
+                    showNewSectionForm = true
                 }
             )
-            .presentationDetents([.height(250)])
+            .presentationDetents([.height(330)])
             .presentationCornerRadius(RokBotRadius.sheet)
         }
         .sheet(isPresented: $showNewBotForm) {
@@ -190,10 +215,58 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showNewGroupForm) {
-            CreateGroupSheet(home: home) { created in
+            CreateGroupSheet(home: home, session: session) { created in
                 showNewGroupForm = false
                 onOpenAgent(created.id)
             }
+        }
+        .sheet(isPresented: $showNewSectionForm) {
+            CreateSectionSheet(
+                home: home,
+                session: session,
+                preselectedIds: newSectionPreselectedIds
+            ) { sectionName in
+                showNewSectionForm = false
+                newSectionPreselectedIds = []
+                session.showToast(L10n.t("已创建分组「\(sectionName)」", "Created section \"\(sectionName)\""))
+            }
+        }
+        .alert(
+            L10n.t("重命名分组", "Rename Section"),
+            isPresented: Binding(get: { renamingSection != nil }, set: { if !$0 { renamingSection = nil } })
+        ) {
+            TextField(L10n.t("分组名称", "Section name"), text: $renameSectionText)
+            Button(L10n.t("保存", "Save")) {
+                if let sec = renamingSection {
+                    let nextName = renameSectionText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    renamingSection = nil
+                    if !nextName.isEmpty {
+                        Task {
+                            try? await home.renameSidebarSection(id: sec.id, name: nextName)
+                            session.showToast(L10n.t("分组已重命名", "Section renamed"))
+                        }
+                    }
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { renamingSection = nil }
+        }
+        .confirmationDialog(
+            L10n.t("删除分组？", "Delete Section?"),
+            isPresented: Binding(get: { deletingSection != nil }, set: { if !$0 { deletingSection = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(L10n.t("删除分组", "Delete Section"), role: .destructive) {
+                if let sec = deletingSection {
+                    deletingSection = nil
+                    Task {
+                        try? await home.deleteSidebarSection(id: sec.id)
+                        session.showToast(L10n.t("已删除分组，Bot 已移回其他 Bot", "Section deleted; Bots moved to Other Bots"))
+                    }
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { deletingSection = nil }
+        } message: {
+            Text(L10n.t("仅删除分组，其中的 Bot 不会被删除。", "Only removes the section. Bots inside will stay in Other Bots."))
         }
         .sheet(isPresented: $showSearchSheet) {
             HomeSearchSheet(session: session) { agentId in
@@ -361,6 +434,66 @@ struct HomeView: View {
         .accessibilityValue(collapsed ? L10n.t("已折叠", "Collapsed") : L10n.t("已展开", "Expanded"))
     }
 
+    @ViewBuilder
+    private func officialSectionHeader(section: HomeOfficialSection, collapsed: Bool, palette p: RokBotPalette) -> some View {
+        let headerButton = Button {
+            withAnimation(.easeInOut(duration: RokBotMotion.durBase)) {
+                session.home.toggleOfficialSection(section.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if case .pinned = section.kind {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                } else if case .custom = section.kind {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                }
+                Text(section.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(p.textSecondary)
+                Text("\(section.agents.count)")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(p.textMuted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(p.bgSurface2)
+                    .clipShape(Capsule())
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.textMuted)
+                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, RokBotPad.sectionLabelTop)
+            .padding(.bottom, RokBotPad.sectionLabelBottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(collapsed ? L10n.t("已折叠", "Collapsed") : L10n.t("已展开", "Expanded"))
+
+        if case .custom(let customSec) = section.kind {
+            headerButton.contextMenu {
+                Button {
+                    renameSectionText = customSec.name
+                    renamingSection = customSec
+                } label: {
+                    Label(L10n.t("重命名分组", "Rename Section"), systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    deletingSection = customSec
+                } label: {
+                    Label(L10n.t("删除分组", "Delete Section"), systemImage: "trash")
+                }
+            }
+        } else {
+            headerButton
+        }
+    }
+
     private func emptyStateView(palette p: RokBotPalette) -> some View {
         VStack(spacing: 16) {
             Spacer()
@@ -388,11 +521,52 @@ struct HomeView: View {
 
     @ViewBuilder
     private func rowMenu(agent: AgentSummary, isPinned: Bool) -> some View {
+        let currentSection = session.home.sectionForAgent(agent.id)
+        let customSections = session.home.settings.sidebarSections
+
         Button {
             Task { try? await session.home.togglePin(agent.id) }
         } label: {
             Label(isPinned ? L10n.t("取消置顶", "Unpin") : L10n.t("置顶", "Pin"), systemImage: isPinned ? "pin.slash" : "pin")
         }
+
+        Menu {
+            ForEach(customSections) { sec in
+                Button {
+                    Task {
+                        try? await session.home.moveAgent(agent.id, toSectionId: sec.id)
+                        session.showToast(L10n.t("已移入「\(sec.name)」", "Moved to \"\(sec.name)\""))
+                    }
+                } label: {
+                    if currentSection?.id == sec.id {
+                        Label(sec.name, systemImage: "checkmark")
+                    } else {
+                        Text(sec.name)
+                    }
+                }
+            }
+            if currentSection != nil {
+                Divider()
+                Button {
+                    Task {
+                        try? await session.home.moveAgent(agent.id, toSectionId: nil)
+                        session.showToast(L10n.t("已移至其他 Bot", "Moved to Other Bots"))
+                    }
+                } label: {
+                    Label(L10n.t("移出分组（其他 Bot）", "Remove from Group"), systemImage: "folder.badge.minus")
+                }
+            }
+            Divider()
+            Button {
+                newSectionPreselectedIds = [agent.id]
+                showNewSectionForm = true
+            } label: {
+                Label(L10n.t("新建分组…", "New Section…"), systemImage: "folder.badge.plus")
+            }
+        } label: {
+            Label(L10n.t("移入分组", "Move to Group"), systemImage: "folder")
+        }
+
         Button {
             Task { try? await session.home.toggleReadState(agent) }
         } label: {
@@ -532,6 +706,7 @@ private struct AgentListRow: View {
 private struct NewActionSheet: View {
     let onNewBot: () -> Void
     let onNewGroup: () -> Void
+    let onNewSection: () -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -557,6 +732,14 @@ private struct NewActionSheet: View {
                     subtitle: L10n.t("拉多个 Bot 在同一群聊中协作", "Bring several Bots into one group chat"),
                     palette: p,
                     action: onNewGroup
+                )
+                RokBotDivider()
+                newRow(
+                    icon: "folder.badge.plus",
+                    title: L10n.t("新建分组", "New Section"),
+                    subtitle: L10n.t("自定义 Bot 分组，按场景整理列表", "Organize Bots into custom groups"),
+                    palette: p,
+                    action: onNewSection
                 )
             }
             Spacer()
@@ -642,7 +825,7 @@ private struct NotificationBellButton: View {
         .accessibilityElement()
         .accessibilityLabel(isGrouped
                             ? L10n.t("会话列表：状态分组已开启", "Session list: Grouped by status")
-                            : L10n.t("会话列表：默认排序", "Session list: Default order"))
+                            : L10n.t("会话列表：默认 BOT 分组", "Session list: Default BOT grouping"))
         .accessibilityHint(L10n.t("轻点切换会话分组，长按打开通知中心", "Tap to toggle session grouping, long press for Notification Center"))
         .accessibilityAddTraits(.isButton)
     }
@@ -997,6 +1180,7 @@ private extension BotAvatarStyle {
 
 private struct CreateGroupSheet: View {
     let home: HomeViewModel
+    let session: AppSessionViewModel
     let onCreated: (AgentSummary) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -1024,7 +1208,13 @@ private struct CreateGroupSheet: View {
                                 selectedIds.append(bot.id)
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
+                                AgentAvatarView(
+                                    agent: bot,
+                                    size: 28,
+                                    globalStyle: session.globalAvatarStyle,
+                                    http: session.http
+                                )
                                 Text(bot.name).foregroundStyle(p.textPrimary)
                                 Spacer()
                                 if selected {
@@ -1061,6 +1251,104 @@ private struct CreateGroupSheet: View {
         do {
             let group = try await home.createGroup(name: name.isEmpty ? nil : name, memberIds: selectedIds)
             onCreated(group)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct CreateSectionSheet: View {
+    let home: HomeViewModel
+    let session: AppSessionViewModel
+    let preselectedIds: [String]
+    let onCreated: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var name = ""
+    @State private var selectedIds: [String] = []
+    @State private var error: String?
+    @State private var isSaving = false
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let visibleBots = home.agents.filter { !$0.isHiddenFromSidebar }
+        NavigationStack {
+            List {
+                Section(L10n.t("分组名称", "Section name")) {
+                    TextField(L10n.t("例如：工作、研发、日常助手", "e.g. Work, Dev, Daily"), text: $name)
+                }
+                Section(L10n.t("选择要加入此分组的 Bot（可选）", "Select Bots for this section (optional)")) {
+                    ForEach(visibleBots) { bot in
+                        let selected = selectedIds.contains(bot.id)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if selected {
+                                selectedIds.removeAll { $0 == bot.id }
+                            } else {
+                                selectedIds.append(bot.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                AgentAvatarView(
+                                    agent: bot,
+                                    members: home.memberAvatars(for: bot),
+                                    size: 28,
+                                    globalStyle: session.globalAvatarStyle,
+                                    http: session.http
+                                )
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(bot.name)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(p.textPrimary)
+                                    if let existing = home.sectionForAgent(bot.id) {
+                                        Text(L10n.t("当前在「\(existing.name)」", "Currently in \"\(existing.name)\""))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? p.blueAccent : p.textMuted.opacity(0.45))
+                            }
+                        }
+                    }
+                }
+                if let error {
+                    Text(error).foregroundStyle(p.danger)
+                }
+            }
+            .navigationTitle(L10n.t("新建分组", "New Section"))
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if selectedIds.isEmpty && !preselectedIds.isEmpty {
+                    selectedIds = preselectedIds
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.t("创建", "Create")) {
+                        Task { await create() }
+                    }
+                    .disabled(trimmedName.isEmpty || isSaving)
+                }
+            }
+        }
+    }
+
+    private func create() async {
+        isSaving = true
+        error = nil
+        defer { isSaving = false }
+        do {
+            try await home.createSidebarSection(name: trimmedName, agentIds: selectedIds)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onCreated(trimmedName)
         } catch {
             self.error = error.localizedDescription
         }

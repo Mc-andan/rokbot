@@ -138,6 +138,10 @@ actor AvatarImageCache {
 
     func image(for key: String) -> UIImage? { cache[key] }
     func store(_ img: UIImage, for key: String) { cache[key] = img }
+    func clear(for agentId: String) {
+        let keys = cache.keys.filter { $0.contains(agentId) }
+        for k in keys { cache.removeValue(forKey: k) }
+    }
 }
 
 struct AgentAvatarView: View {
@@ -157,8 +161,27 @@ struct AgentAvatarView: View {
         styleOverride ?? agent.explicitAvatarStyle ?? globalStyle
     }
 
+    private var dataUrlImage: UIImage? {
+        guard !agent.isGroup, let dataUrl = agent.avatarDataUrl, !dataUrl.isEmpty else { return nil }
+        return DataURLImageDecoder.decode(dataUrl)
+    }
+
+    private var hasCustomAvatarSource: Bool {
+        guard !agent.isGroup else { return false }
+        let hasDataUrl = (agent.avatarDataUrl?.isEmpty == false)
+        let hasUrl = (agent.avatarUrl?.isEmpty == false)
+        return hasDataUrl || hasUrl
+    }
+
+    private var avatarTaskId: String {
+        "\(agent.id)-\(agent.avatarVersion ?? 0)-\(agent.avatarUrl ?? "")-\(agent.avatarDataUrl?.count ?? 0)"
+    }
+
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
+        let clipShape = BotAvatarClipShape(kind: BotAvatarShapeKind.from(agent.avatarShape))
+        let customImage = hasCustomAvatarSource ? (dataUrlImage ?? loadedImage) : nil
+
         ZStack(alignment: .bottomTrailing) {
             Group {
                 if agent.isGroup && !members.isEmpty {
@@ -167,12 +190,12 @@ struct AgentAvatarView: View {
                         globalStyle: globalStyle,
                         size: size
                     )
-                } else if let img = loadedImage {
+                } else if let img = customImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
                         .frame(width: size, height: size)
-                        .clipShape(Circle())
+                        .clipShape(clipShape)
                 } else {
                     RokBotLivingAvatar(
                         style: effectiveStyle,
@@ -195,17 +218,38 @@ struct AgentAvatarView: View {
                     .offset(x: 1, y: 1)
             }
         }
-        .task(id: "\(agent.id)-\(agent.avatarVersion ?? 0)-\(agent.avatarUrl ?? "")") {
-            guard !agent.isGroup, let urlPath = agent.avatarUrl, let http else { return }
-            let key = "\(urlPath)#\(agent.avatarVersion ?? 0)"
+        .task(id: avatarTaskId) {
+            guard !agent.isGroup else {
+                loadedImage = nil
+                return
+            }
+            if agent.avatarDataUrl?.isEmpty == false {
+                loadedImage = nil
+                return
+            }
+            guard let rawUrl = agent.avatarUrl, !rawUrl.isEmpty, let http else {
+                loadedImage = nil
+                return
+            }
+            let version = agent.avatarVersion ?? 0
+            let fetchPath: String
+            if version > 0 && !rawUrl.contains("v=") {
+                let sep = rawUrl.contains("?") ? "&" : "?"
+                fetchPath = "\(rawUrl)\(sep)v=\(Int(version))"
+            } else {
+                fetchPath = rawUrl
+            }
+            let key = "\(agent.id)|\(fetchPath)#\(version)"
             if let cached = await AvatarImageCache.shared.image(for: key) {
                 loadedImage = cached
                 return
             }
-            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: urlPath),
+            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath),
                let img = UIImage(data: data) {
                 await AvatarImageCache.shared.store(img, for: key)
                 loadedImage = img
+            } else {
+                loadedImage = nil
             }
         }
     }

@@ -64,6 +64,34 @@ public struct SectionCollapseState: Sendable, Codable, Equatable {
         case .read: read = value
         }
     }
+
+    public func isCustomCollapsed(_ sectionId: String) -> Bool {
+        custom[sectionId] ?? false
+    }
+
+    public mutating func setCustomCollapsed(_ sectionId: String, value: Bool) {
+        custom[sectionId] = value
+    }
+}
+
+public enum HomeOfficialSectionKind: Sendable, Equatable {
+    case pinned
+    case custom(SidebarSection)
+    case other
+}
+
+public struct HomeOfficialSection: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var title: String
+    public var kind: HomeOfficialSectionKind
+    public var agents: [AgentSummary]
+
+    public init(id: String, title: String, kind: HomeOfficialSectionKind, agents: [AgentSummary]) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.agents = agents
+    }
 }
 
 public enum HomeListArrangement: String, Sendable, CaseIterable, Codable, Equatable {
@@ -71,7 +99,7 @@ public enum HomeListArrangement: String, Sendable, CaseIterable, Codable, Equata
     case official = "official"
 
     public static func normalized(_ raw: String?) -> HomeListArrangement {
-        raw == HomeListArrangement.official.rawValue ? .official : .lastMessage
+        raw == HomeListArrangement.lastMessage.rawValue ? .lastMessage : .official
     }
 }
 
@@ -112,12 +140,70 @@ public enum HomeArrangement {
         }
     }
 
-    /// Flat default order ("official"): no status headers; pinned first (in pin order), then newest activity descending.
+    /// Flat default order: no status headers; pinned first (in pin order), then newest activity descending.
     public static func arrangeFlat(agents: [AgentSummary], pinnedIds: [String]) -> [AgentSummary] {
         let pinOrder = Dictionary(pinnedIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         var visible = agents.filter { !$0.isHiddenFromSidebar }
         sortAgents(&visible, pinOrder: pinOrder)
         return visible
+    }
+
+    /// Official BOT Grouping ("official"):
+    /// - Collapsible `置顶` section (when any visible agent is pinned)
+    /// - Each user custom section from `sidebarSections` (preserving section order)
+    /// - `其他 Bot` section for all remaining ungrouped visible agents
+    public static func arrangeOfficial(
+        agents: [AgentSummary],
+        pinnedIds: [String],
+        sidebarSections: [SidebarSection]
+    ) -> [HomeOfficialSection] {
+        let pinOrder = Dictionary(pinnedIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let visible = agents.filter { !$0.isHiddenFromSidebar }
+        let visibleById = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+
+        var sections: [HomeOfficialSection] = []
+        var placedIds = Set<String>()
+
+        var pinnedAgents = visible.filter { pinOrder[$0.id] != nil }
+        if !pinnedAgents.isEmpty {
+            sortAgents(&pinnedAgents, pinOrder: pinOrder)
+            for a in pinnedAgents { placedIds.insert(a.id) }
+            sections.append(HomeOfficialSection(
+                id: "pinned",
+                title: L10n.t("置顶", "Pinned"),
+                kind: .pinned,
+                agents: pinnedAgents
+            ))
+        }
+
+        for sec in sidebarSections {
+            var secAgents: [AgentSummary] = []
+            for aid in sec.agentIds {
+                guard !placedIds.contains(aid), let agent = visibleById[aid] else { continue }
+                secAgents.append(agent)
+                placedIds.insert(aid)
+            }
+            sortAgents(&secAgents, pinOrder: [:])
+            sections.append(HomeOfficialSection(
+                id: "section:\(sec.id)",
+                title: sec.name,
+                kind: .custom(sec),
+                agents: secAgents
+            ))
+        }
+
+        var otherAgents = visible.filter { !placedIds.contains($0.id) }
+        if !otherAgents.isEmpty {
+            sortAgents(&otherAgents, pinOrder: [:])
+            sections.append(HomeOfficialSection(
+                id: "other",
+                title: L10n.t("其他 Bot", "Other Bots"),
+                kind: .other,
+                agents: otherAgents
+            ))
+        }
+
+        return sections
     }
 
     /// Groups and sorts agents per `UX_SPEC` §3.2 ("lastMessage"):

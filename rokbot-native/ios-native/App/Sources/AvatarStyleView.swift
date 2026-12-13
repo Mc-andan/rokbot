@@ -28,6 +28,7 @@ struct AvatarStyleView: View {
         ("Orange", "#FF6700"),
         ("Magenta", "#FF309B"),
         ("Emerald", "#00C972"),
+        ("Red", "#FF263C"),
     ]
 
     private var targetAgent: AgentSummary? {
@@ -286,15 +287,25 @@ struct AvatarStyleView: View {
         defer { isSaving = false }
         if let agentId = targetAgentId {
             try? await session.setAgentAvatarStyle(agentId: agentId, style: selectedStyle)
-            _ = try? await session.http.rpc("updateAgent", args: .object([
+            if let res = try? await session.http.rpc("updateAgent", args: .object([
                 "id": .string(agentId),
                 "avatarStyle": .string(selectedStyle.rawValue),
+                "avatarShape": .string(selectedShape.rawValue),
+                "avatarColor": selectedAccentHex.map(JSONValue.string) ?? .null,
                 "profile": .object([
                     "avatarStyle": .string(selectedStyle.rawValue),
                     "avatarShape": .string(selectedShape.rawValue),
                     "avatarColor": selectedAccentHex.map(JSONValue.string) ?? .null,
                 ]),
-            ]))
+            ])), let updated = AgentSummary(json: res["agent"] ?? res) {
+                session.home.upsertAgent(updated)
+            } else if var existing = session.home.agent(for: agentId) {
+                existing.avatarStyle = selectedStyle
+                existing.explicitAvatarStyle = selectedStyle
+                existing.avatarShape = selectedShape.rawValue
+                existing.avatarColor = selectedAccentHex
+                session.home.upsertAgent(existing)
+            }
             session.showToast(L10n.t("已更新 Bot 样式", "Bot style updated"))
         } else {
             session.setGlobalAvatarStyle(selectedStyle)

@@ -85,6 +85,22 @@ struct ChatView: View {
                 chatHeader(palette: p)
             }
 
+            // Floating Voice Call Dock pinned at top above live conversation (messages & composer stay 100% visible!)
+            if showVoiceCall && !vm.isMultiSelectMode {
+                VoiceCallView(
+                    agent: agent,
+                    agentId: agentId,
+                    session: session,
+                    engine: vm.voiceCall,
+                    onEndCall: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            showVoiceCall = false
+                        }
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             // Transcript
             ZStack(alignment: .bottomTrailing) {
                 ScrollViewReader { proxy in
@@ -132,6 +148,8 @@ struct ChatView: View {
                                 TranscriptRowView(
                                     entry: entry,
                                     agent: agent,
+                                    authorAgent: entry.author.flatMap { session.home.agent(for: $0.id) },
+                                    globalStyle: session.globalAvatarStyle,
                                     isGroup: agent?.isGroup ?? false,
                                     showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
                                     toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
@@ -256,7 +274,7 @@ struct ChatView: View {
 
             // Group @Bot mention chips (when chatting in a Group)
             if let agent, agent.isGroup, !vm.isMultiSelectMode {
-                let members = session.home.memberAvatars(for: agent)
+                let members = session.home.groupMembers(for: agent)
                 if !members.isEmpty {
                     groupMentionStrip(members: members, palette: p)
                 }
@@ -289,7 +307,13 @@ struct ChatView: View {
                 Task { await vm.onAppear() }
             }
         }
-        .onDisappear { vm.onDisappear() }
+        .onDisappear {
+            if vm.voiceCall.isCallActive {
+                vm.voiceCall.stopCall()
+            }
+            showVoiceCall = false
+            vm.onDisappear()
+        }
         .sheet(isPresented: $showAttachSheet) {
             attachSheet(palette: p)
                 .presentationDetents([.height(260)])
@@ -317,9 +341,6 @@ struct ChatView: View {
                     }
                 }
             }
-        }
-        .fullScreenCover(isPresented: $showVoiceCall) {
-            VoiceCallView(agent: agent, agentId: agentId, session: session, engine: vm.voiceCall)
         }
         .sheet(isPresented: $showSearchInChat) {
             ChatSearchSheet(vm: vm) { hit in
@@ -813,12 +834,11 @@ struct ChatView: View {
                         composerFocused = true
                     } label: {
                         HStack(spacing: 5) {
-                            RokBotLivingAvatar(
-                                style: session.resolvedAvatarStyle(for: member),
-                                seed: member.id,
-                                name: member.name,
+                            AgentAvatarView(
+                                agent: member,
                                 size: 18,
-                                isActive: member.isRunning
+                                globalStyle: session.globalAvatarStyle,
+                                http: session.http
                             )
                             Text("@\(member.name)")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1020,7 +1040,13 @@ struct ChatView: View {
         let hasContent = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.attachments.isEmpty
         if hasContent {
             Button {
-                Task { await vm.sendMessage() }
+                let text = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
+                    vm.voiceCall.sendVoiceTextTurn(text)
+                    vm.composerText = ""
+                } else {
+                    Task { await vm.sendMessage() }
+                }
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 16, weight: .bold))
@@ -1075,16 +1101,23 @@ struct ChatView: View {
     private func voiceCallWaveformButton(palette p: RokBotPalette) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showVoiceCall = true
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                if showVoiceCall {
+                    vm.voiceCall.stopCall()
+                    showVoiceCall = false
+                } else {
+                    showVoiceCall = true
+                }
+            }
         } label: {
-            Image(systemName: "waveform")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(p.accentText)
+            Image(systemName: showVoiceCall ? "phone.down.fill" : "waveform")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(showVoiceCall ? .white : p.accentText)
                 .frame(width: 36, height: 36)
-                .background(p.accent)
+                .background(showVoiceCall ? p.danger : p.accent)
                 .clipShape(Circle())
         }
-        .accessibilityLabel(L10n.t("语音通话", "Voice call"))
+        .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
     }
 
     private func attachSheet(palette p: RokBotPalette) -> some View {
@@ -1168,6 +1201,8 @@ struct ChatView: View {
 private struct TranscriptRowView: View {
     let entry: TranscriptEntry
     let agent: AgentSummary?
+    let authorAgent: AgentSummary?
+    let globalStyle: BotAvatarStyle
     let isGroup: Bool
     let showGroupAuthor: Bool
     let toolResult: TranscriptEntry?
@@ -1397,23 +1432,61 @@ private struct TranscriptRowView: View {
                     }
                 }
             }
+        } else if isGroup {
+            HStack(alignment: .top, spacing: 8) {
+                if showGroupAuthor {
+                    if let authorAgent {
+                        AgentAvatarView(
+                            agent: authorAgent,
+                            size: 24,
+                            globalStyle: globalStyle,
+                            http: http
+                        )
+                        .padding(.top, 2)
+                    } else if let author = entry.author {
+                        RokBotLivingAvatar(
+                            style: globalStyle,
+                            seed: author.id,
+                            name: author.name,
+                            size: 24
+                        )
+                        .padding(.top, 2)
+                    } else {
+                        Color.clear.frame(width: 24, height: 1)
+                    }
+                } else {
+                    Color.clear.frame(width: 24, height: 1)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if showGroupAuthor, let speakerName = authorAgent?.name ?? entry.author?.name, !speakerName.isEmpty {
+                        Text(speakerName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.leading, 2)
+                    }
+                    if !entry.attachments.isEmpty {
+                        AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
+                    }
+                    if !text.isEmpty || entry.isStreaming {
+                        MarkdownRenderer(
+                            text: entry.isStreaming ? "\(text) ▍" : text,
+                            textColor: p.assistantBubbleText,
+                            accentColor: p.blueAccent,
+                            surfaceColor: p.bgSurface2,
+                            borderColor: p.border
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(p.assistantBubble)
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
+                    }
+                }
+                Spacer(minLength: 28)
+            }
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
-                    if isGroup && showGroupAuthor, let author = entry.author {
-                        HStack(spacing: 5) {
-                            RokBotLivingAvatar(
-                                style: .orb,
-                                seed: author.id,
-                                name: author.name,
-                                size: 18
-                            )
-                            Text(author.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        .padding(.leading, 4)
-                    }
                     if !entry.attachments.isEmpty {
                         AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                     }

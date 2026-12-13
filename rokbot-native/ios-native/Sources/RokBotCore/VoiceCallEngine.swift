@@ -42,6 +42,14 @@ public final class VoiceCallEngine {
     public private(set) var errorMessage: String?
     public private(set) var durationSeconds: Int = 0
 
+    public var isCallActive: Bool {
+        state != .idle && state != .ended
+    }
+
+    public var isReadyForTurns: Bool {
+        state == .listening || state == .userSpeaking || state == .botSpeaking
+    }
+
     private let http: RokBotHTTPClient
     private var webSocket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
@@ -159,6 +167,30 @@ public final class VoiceCallEngine {
         playerNode?.stop()
         playerNode?.play()
         state = .listening
+    }
+
+    /// Sends a live text turn over the active Realtime Voice WebSocket (`conversation.item.create` + `response.create`)
+    /// so messages typed/spoken during the call stream directly into the visible chat conversation.
+    public func sendVoiceTextTurn(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        userTranscript = trimmed
+        botTranscript = ""
+        let itemPayload: [String: Any] = [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "user",
+                "content": [
+                    [
+                        "type": "input_text",
+                        "text": trimmed,
+                    ]
+                ],
+            ],
+        ]
+        sendJSONPayload(itemPayload)
+        sendJSONPayload(["type": "response.create"])
     }
 
     // MARK: - Private Audio + WebSocket
@@ -300,9 +332,15 @@ public final class VoiceCallEngine {
             if let t = json["transcript"]?.text {
                 userTranscript = t
             }
-        case "response.audio_transcript.delta":
+        case "response.created":
+            botTranscript = ""
+        case "response.audio_transcript.delta", "response.text.delta":
             if let delta = json["delta"]?.string {
                 botTranscript += delta
+            }
+        case "response.audio_transcript.done":
+            if let t = json["transcript"]?.text, !t.isEmpty {
+                botTranscript = t
             }
         case "response.audio.delta":
             if let b64 = json["delta"]?.string, let pcm = Data(base64Encoded: b64) {
@@ -354,7 +392,12 @@ public final class VoiceCallEngine {
     }
 
     private func sendEvent(_ dict: [String: String]) {
-        guard let ws = webSocket, let data = try? JSONSerialization.data(withJSONObject: dict),
+        sendJSONPayload(dict)
+    }
+
+    private func sendJSONPayload(_ dict: [String: Any]) {
+        guard let ws = webSocket,
+              let data = try? JSONSerialization.data(withJSONObject: dict),
               let text = String(data: data, encoding: .utf8) else { return }
         Task {
             try? await ws.send(.string(text))

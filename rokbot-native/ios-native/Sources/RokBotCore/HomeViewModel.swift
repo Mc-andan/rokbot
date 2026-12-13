@@ -10,9 +10,10 @@ public final class HomeViewModel {
     public private(set) var agents: [AgentSummary] = []
     public private(set) var settings: HostSettings = HostSettings()
     public private(set) var groups: [HomeSectionGroup] = []
+    public private(set) var officialSections: [HomeOfficialSection] = []
     public private(set) var flatAgents: [AgentSummary] = []
-    /// Persisted session list arrangement: `"lastMessage"` (4 collapsible status sections) or `"official"` (flat default order).
-    public private(set) var listArrangement: String = HomeListArrangement.lastMessage.rawValue
+    /// Persisted session list arrangement: `"official"` (Default BOT grouping: 置顶 + custom sections + 其他 Bot) or `"lastMessage"` (4-status grouping).
+    public private(set) var listArrangement: String = HomeListArrangement.official.rawValue
     public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
     public private(set) var collapseState: SectionCollapseState = SectionCollapseState()
     public private(set) var searchResults: [SearchHit] = []
@@ -46,6 +47,7 @@ public final class HomeViewModel {
         agents = []
         settings = HostSettings()
         groups = []
+        officialSections = []
         flatAgents = []
         draftsByAgentId = [:]
         collapseState = SectionCollapseState()
@@ -70,8 +72,16 @@ public final class HomeViewModel {
 
     public func applyCachedSnapshot(_ snap: HomeSnapshot) async {
         agents = snap.agents
+        let encodedSections: [JSONValue] = snap.sidebarSections.map { sec in
+            .object([
+                "id": .string(sec.id),
+                "name": .string(sec.name),
+                "agentIds": .array(sec.agentIds.map(JSONValue.string)),
+            ])
+        }
         settings = HostSettings(raw: .object([
             "pinnedAgentIds": .array(snap.pinnedAgentIds.map(JSONValue.string)),
+            "sidebarSections": .array(encodedSections),
         ]))
         rebuildGroups()
     }
@@ -125,6 +135,80 @@ public final class HomeViewModel {
         guard !hostId.isEmpty else { return }
         let snapshot = collapseState
         Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
+    }
+
+    public func toggleOfficialSection(_ sectionId: String) {
+        let next = !collapseState.isCustomCollapsed(sectionId)
+        collapseState.setCustomCollapsed(sectionId, value: next)
+        guard !hostId.isEmpty else { return }
+        let snapshot = collapseState
+        Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
+    }
+
+    public func sectionForAgent(_ agentId: String) -> SidebarSection? {
+        settings.sidebarSections.first(where: { $0.agentIds.contains(agentId) })
+    }
+
+    public func createSidebarSection(name: String, agentIds: [String]) async throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw RokBotError.validation(L10n.t("请输入分组名称", "Please enter a section name"))
+        }
+        let selectedSet = Set(agentIds)
+        var sections = settings.sidebarSections.map { sec in
+            SidebarSection(
+                id: sec.id,
+                name: sec.name,
+                agentIds: sec.agentIds.filter { !selectedSet.contains($0) }
+            )
+        }
+        let newSection = SidebarSection(
+            id: "sec-\(UUID().uuidString.prefix(8).lowercased())",
+            name: trimmed,
+            agentIds: agentIds
+        )
+        sections.append(newSection)
+        try await saveSidebarSections(sections)
+    }
+
+    public func renameSidebarSection(id: String, name: String) async throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var sections = settings.sidebarSections
+        guard let idx = sections.firstIndex(where: { $0.id == id }) else { return }
+        sections[idx].name = trimmed
+        try await saveSidebarSections(sections)
+    }
+
+    public func deleteSidebarSection(id: String) async throws {
+        let sections = settings.sidebarSections.filter { $0.id != id }
+        try await saveSidebarSections(sections)
+    }
+
+    public func moveAgent(_ agentId: String, toSectionId sectionId: String?) async throws {
+        var sections = settings.sidebarSections.map { sec in
+            SidebarSection(
+                id: sec.id,
+                name: sec.name,
+                agentIds: sec.agentIds.filter { $0 != agentId }
+            )
+        }
+        if let sectionId, let idx = sections.firstIndex(where: { $0.id == sectionId }) {
+            sections[idx].agentIds.append(agentId)
+        }
+        try await saveSidebarSections(sections)
+    }
+
+    private func saveSidebarSections(_ sections: [SidebarSection]) async throws {
+        let encoded: [JSONValue] = sections.map { sec in
+            .object([
+                "id": .string(sec.id),
+                "name": .string(sec.name),
+                "agentIds": .array(sec.agentIds.map(JSONValue.string)),
+            ])
+        }
+        let updated = try await http.setHostSettings(["sidebarSections": .array(encoded)])
+        updateSettings(updated)
     }
 
     public func isPinned(_ agentId: String) -> Bool {
@@ -225,8 +309,17 @@ public final class HomeViewModel {
         group.memberIds.prefix(4).compactMap { agent(for: $0) }
     }
 
+    public func groupMembers(for group: AgentSummary) -> [AgentSummary] {
+        group.memberIds.compactMap { agent(for: $0) }
+    }
+
     private func rebuildGroups() {
         groups = HomeArrangement.arrange(agents: agents, pinnedIds: settings.pinnedAgentIds)
+        officialSections = HomeArrangement.arrangeOfficial(
+            agents: agents,
+            pinnedIds: settings.pinnedAgentIds,
+            sidebarSections: settings.sidebarSections
+        )
         flatAgents = HomeArrangement.arrangeFlat(agents: agents, pinnedIds: settings.pinnedAgentIds)
     }
 }

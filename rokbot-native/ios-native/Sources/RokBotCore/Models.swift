@@ -138,6 +138,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var title: String
     public var description: String
     public var avatarUrl: String?
+    public var avatarDataUrl: String?
     public var avatarVersion: Double?
     public var avatarColor: String?
     public var avatarShape: String?
@@ -176,6 +177,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         self.title = title
         self.description = description
         self.avatarUrl = nil
+        self.avatarDataUrl = nil
         self.avatarVersion = nil
         self.avatarColor = nil
         self.avatarShape = nil
@@ -212,6 +214,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         title = json["title"]?.string ?? ""
         description = json["description"]?.string ?? ""
         avatarUrl = json["avatarUrl"]?.text
+        avatarDataUrl = json["avatarDataUrl"]?.text
         avatarVersion = json["avatarVersion"]?.double
         avatarColor = json["avatarColor"]?.string
         avatarShape = json["avatarShape"]?.string
@@ -294,6 +297,12 @@ public struct SidebarSection: Sendable, Hashable, Codable, Identifiable {
     public var id: String
     public var name: String
     public var agentIds: [String]
+
+    public init(id: String, name: String, agentIds: [String]) {
+        self.id = id
+        self.name = name
+        self.agentIds = agentIds
+    }
 }
 
 public struct HostSettings: Sendable, Hashable {

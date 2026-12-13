@@ -173,7 +173,7 @@ struct HomeArrangementTests {
         #expect(flat.map(\.id) == ["a5", "a2", "a3", "a1"])
     }
 
-    @Test("HomeViewModel persists listArrangement in UserDefaults and toggles lastMessage <-> official")
+    @Test("HomeViewModel defaults to official BOT grouping, persists in UserDefaults, and toggles official <-> lastMessage")
     @MainActor
     func persistsListArrangement() throws {
         let suiteName = "rokbot.test.arrangement.\(UUID().uuidString)"
@@ -183,21 +183,109 @@ struct HomeArrangementTests {
         let store = try PersistenceStore(databaseURL: nil)
         let http = RokBotHTTPClient()
         let vm1 = HomeViewModel(http: http, store: store, userDefaults: defaults)
-        #expect(vm1.listArrangement == "lastMessage")
-        #expect(vm1.isGroupedArrangement == true)
-
-        let toggled = vm1.toggleListArrangement()
-        #expect(toggled == "official")
         #expect(vm1.listArrangement == "official")
         #expect(vm1.isGroupedArrangement == false)
 
+        let toggled = vm1.toggleListArrangement()
+        #expect(toggled == "lastMessage")
+        #expect(vm1.listArrangement == "lastMessage")
+        #expect(vm1.isGroupedArrangement == true)
+
         let vm2 = HomeViewModel(http: http, store: store, userDefaults: defaults)
-        #expect(vm2.listArrangement == "official")
-        #expect(vm2.isGroupedArrangement == false)
+        #expect(vm2.listArrangement == "lastMessage")
+        #expect(vm2.isGroupedArrangement == true)
 
         let toggledBack = vm2.toggleListArrangement()
-        #expect(toggledBack == "lastMessage")
-        #expect(vm2.isGroupedArrangement == true)
+        #expect(toggledBack == "official")
+        #expect(vm2.isGroupedArrangement == false)
+    }
+
+    @Test("Official BOT grouping arranges Pinned, custom sidebarSections, and Other Bots cleanly")
+    func arrangesOfficialSidebarSections() {
+        let b1 = AgentSummary(id: "b1", name: "PinnedBot", lastMessageAt: 100)
+        let b2 = AgentSummary(id: "b2", name: "WorkBot", lastMessageAt: 300)
+        let b3 = AgentSummary(id: "b3", name: "OtherBot", lastMessageAt: 200)
+        var hidden = AgentSummary(id: "b4", name: "HiddenBot", lastMessageAt: 999)
+        hidden.isHiddenFromSidebar = true
+
+        let sections = HomeArrangement.arrangeOfficial(
+            agents: [b1, b2, b3, hidden],
+            pinnedIds: ["b1"],
+            sidebarSections: [
+                SidebarSection(id: "work", name: "工作", agentIds: ["b2", "b1"]),
+                SidebarSection(id: "empty", name: "空分组", agentIds: []),
+            ]
+        )
+
+        #expect(sections.count == 4)
+        #expect(sections[0].id == "pinned")
+        #expect(sections[0].agents.map(\.id) == ["b1"])
+        #expect(sections[1].id == "section:work")
+        #expect(sections[1].title == "工作")
+        #expect(sections[1].agents.map(\.id) == ["b2"]) // b1 already in pinned
+        #expect(sections[2].id == "section:empty")
+        #expect(sections[2].agents.isEmpty)
+        #expect(sections[3].id == "other")
+        #expect(sections[3].agents.map(\.id) == ["b3"])
+    }
+
+    @Test("HomeViewModel manages sidebarSections CRUD and moveAgent via setHostSettings")
+    @MainActor
+    func sidebarSectionsCRUD() async throws {
+        let transport = MockTransport { req in
+            if req.url?.path == "/api/setHostSettings", let body = req.httpBody {
+                return (200, [:], body)
+            }
+            return (200, [:], Data("{}".utf8))
+        }
+        let client = RokBotHTTPClient(baseURL: URL(string: "http://127.0.0.1:18990"), token: String(repeating: "a", count: 32), transport: transport)
+        let store = try PersistenceStore(databaseURL: nil)
+        let suiteName = "rokbot.test.sections.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vm = HomeViewModel(http: client, store: store, userDefaults: defaults)
+        vm.replaceRoster([
+            AgentSummary(id: "b1", name: "Alpha"),
+            AgentSummary(id: "b2", name: "Beta"),
+        ])
+
+        try await vm.createSidebarSection(name: "研发", agentIds: ["b1"])
+        #expect(vm.settings.sidebarSections.count == 1)
+        let secId = try #require(vm.settings.sidebarSections.first?.id)
+        #expect(vm.sectionForAgent("b1")?.id == secId)
+
+        try await vm.moveAgent("b2", toSectionId: secId)
+        #expect(vm.sectionForAgent("b2")?.id == secId)
+
+        try await vm.renameSidebarSection(id: secId, name: "工程研发")
+        #expect(vm.settings.sidebarSections.first?.name == "工程研发")
+
+        try await vm.moveAgent("b1", toSectionId: nil)
+        #expect(vm.sectionForAgent("b1") == nil)
+
+        try await vm.deleteSidebarSection(id: secId)
+        #expect(vm.settings.sidebarSections.isEmpty)
+    }
+
+    @Test("AgentSummary decodes avatarDataUrl and VoiceCallEngine sendVoiceTextTurn sets userTranscript")
+    @MainActor
+    func avatarDataUrlAndVoiceTextTurn() {
+        let agent = AgentSummary(json: [
+            "id": "bot-av",
+            "name": "AvatarBot",
+            "avatarDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+            "avatarUrl": "/avatars/bot-av",
+            "avatarVersion": 3,
+        ])
+        #expect(agent?.avatarDataUrl == "data:image/png;base64,iVBORw0KGgo=")
+        #expect(agent?.avatarUrl == "/avatars/bot-av")
+        #expect(agent?.avatarVersion == 3)
+
+        let engine = VoiceCallEngine(http: RokBotHTTPClient())
+        #expect(engine.isCallActive == false)
+        engine.sendVoiceTextTurn("  你好 RokBot  ")
+        #expect(engine.userTranscript == "你好 RokBot")
     }
 
     @Test("AgentSummary decodes structured activeProgress steps and fraction")

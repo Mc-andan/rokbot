@@ -135,24 +135,25 @@ public final class BotDetailViewModel {
         }
     }
 
+    public func generateAvatarPreview(prompt: String) async throws -> String {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw RokBotError.validation(L10n.t("请输入头像描述", "Please enter an avatar prompt"))
+        }
+        guard let raw = try await http.generateAvatar(prompt: trimmed, agentId: agentId), !raw.isEmpty else {
+            throw RokBotError.invalidResponse(L10n.t("头像生成失败", "Avatar generation failed"))
+        }
+        if let comma = raw.firstIndex(of: ",") {
+            return String(raw[raw.index(after: comma)...])
+        }
+        return raw
+    }
+
     public func generateAvatar(prompt: String) async throws {
         session.showToast(L10n.t("正在生成头像…", "Generating avatar…"))
         do {
-            guard let raw = try await http.generateAvatar(prompt: prompt, agentId: agentId) else {
-                session.showToast(L10n.t("头像生成失败", "Avatar generation failed"))
-                return
-            }
-            let b64: String
-            if let comma = raw.firstIndex(of: ",") {
-                b64 = String(raw[raw.index(after: comma)...])
-            } else {
-                b64 = raw
-            }
-            if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: b64) {
-                agent = updated
-                session.home.upsertAgent(updated)
-            }
-            session.showToast(L10n.t("头像已更新", "Avatar updated"))
+            let b64 = try await generateAvatarPreview(prompt: prompt)
+            try await uploadAvatar(pngBase64: b64)
         } catch {
             session.showToast(error.localizedDescription)
             throw error
@@ -164,8 +165,32 @@ public final class BotDetailViewModel {
             if let updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: pngBase64) {
                 agent = updated
                 session.home.upsertAgent(updated)
+            } else if let fresh = try? await http.getAgent(id: agentId) {
+                agent = fresh
+                session.home.upsertAgent(fresh)
             }
             session.showToast(L10n.t("头像已更新", "Avatar updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
+        }
+    }
+
+    public func clearAvatar() async throws {
+        do {
+            if var updated = try await http.setAgentAvatarBytes(id: agentId, pngBase64: "") {
+                if updated.avatarUrl?.isEmpty == true { updated.avatarUrl = nil }
+                if updated.avatarDataUrl?.isEmpty == true { updated.avatarDataUrl = nil }
+                agent = updated
+                session.home.upsertAgent(updated)
+            } else if var current = agent ?? session.home.agent(for: agentId) {
+                current.avatarUrl = nil
+                current.avatarDataUrl = nil
+                current.avatarVersion = (current.avatarVersion ?? 0) + 1
+                agent = current
+                session.home.upsertAgent(current)
+            }
+            session.showToast(L10n.t("已恢复默认灵动头像", "Restored default living avatar"))
         } catch {
             session.showToast(error.localizedDescription)
             throw error

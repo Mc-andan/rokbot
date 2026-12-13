@@ -191,7 +191,7 @@ public actor RokBotHTTPClient {
         var args: [String: JSONValue] = ["id": .string(id), "profile": .object(profile)]
         if let avatarStyle { args["avatarStyle"] = .string(avatarStyle.rawValue) }
         let json = try await rpc("updateAgent", args: .object(args))
-        return AgentSummary(json: json)
+        return AgentSummary(json: json["agent"] ?? json)
     }
 
     public func patchAgentAvatarStyle(id: String, style: BotAvatarStyle) async throws -> AgentSummary? {
@@ -216,7 +216,7 @@ public actor RokBotHTTPClient {
 
     public func setAgentAvatarBytes(id: String, pngBase64: String) async throws -> AgentSummary? {
         let json = try await rpc("setAgentAvatarBytes", args: .object(["id": .string(id), "pngBase64": .string(pngBase64)]))
-        return AgentSummary(json: json)
+        return AgentSummary(json: json["agent"] ?? json)
     }
 
     public func markAgentRead(id: String) async throws {

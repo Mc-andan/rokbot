@@ -49,7 +49,9 @@ private struct RootContentView: View {
                 NavigationStack(path: $path) {
                     HomeView(session: session) { agentId in
                         session.activeChatAgentId = agentId
-                        path.append(.chat(agentId))
+                        if path.last != .chat(agentId) {
+                            path.append(.chat(agentId))
+                        }
                     }
                     .navigationDestination(for: AppRoute.self) { route in
                         switch route {

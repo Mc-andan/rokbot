@@ -10,8 +10,36 @@ struct ChatView: View {
     let onBack: () -> Void
     let onOpenDetail: (String) -> Void
 
+    private var agent: AgentSummary? { session.home.agent(for: agentId) }
+
+    var body: some View {
+        ChatContentView(
+            agentId: agentId,
+            session: session,
+            onBack: onBack,
+            onOpenDetail: onOpenDetail
+        )
+        .botTintScope(agent: agent, enabled: session.botColorInChat)
+    }
+}
+
+// MARK: - Inline Chat Find Match Model
+
+private struct ChatFindMatch: Equatable {
+    let entryId: String
+    let occurrenceInEntry: Int
+    let isRemoteOlder: Bool
+}
+
+private struct ChatContentView: View {
+    let agentId: String
+    @Bindable var session: AppSessionViewModel
+    let onBack: () -> Void
+    let onOpenDetail: (String) -> Void
+
     @State private var vm: ChatViewModel
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.botTint) private var botTint
 
     @State private var showAttachSheet = false
     @State private var showPhotosPicker = false
@@ -19,20 +47,36 @@ struct ChatView: View {
     @State private var showFileImporter = false
     @State private var showVoiceCall = false
     @State private var showTaskProgressCard = false
-    @State private var showSearchInChat = false
     @State private var showStartFreshConfirm = false
     @State private var showDeleteConfirm = false
+    @State private var singleDeleteCandidate: TranscriptEntry?
+    @State private var selectTextContent: String?
+    @State private var editingEntry: TranscriptEntry?
+    @State private var activeVoiceReceipt: VoiceCallReceipt?
+    @State private var memberQuickMenuAgent: AgentSummary?
     @State private var showVNC = false
     @State private var vncURL: URL?
     @State private var vncToken: String?
     @State private var showContextSheet = false
-    @State private var contextJSON: JSONValue?
     @State private var lightboxImage: UIImage?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var isNearBottom: Bool = true
     @State private var overlayEntryId: String?
     @State private var jumpTargetId: String?
     @State private var highlightedEntryId: String?
+
+    // Inline docked ChatFindBar state
+    @State private var showFindBar = false
+    @State private var findQuery = ""
+    @State private var findMatchIndex = 0
+    @State private var isFindingRemote = false
+
+    // Focus-gated Suggestions & Inline Ghost Completion (>= 2 chars)
+    @State private var suggestionSettings = SuggestionSettings()
+    @State private var inlineGhostText = ""
+    @State private var localGhostTask: Task<Void, Never>?
+    @State private var suppressSuggestionsUntilRefocus = false
+
     @FocusState private var composerFocused: Bool
 
     init(agentId: String, session: AppSessionViewModel, onBack: @escaping () -> Void, onOpenDetail: @escaping (String) -> Void) {
@@ -44,6 +88,12 @@ struct ChatView: View {
     }
 
     private var agent: AgentSummary? { session.home.agent(for: agentId) }
+
+    private var otherUnreadCount: Int {
+        session.home.agents.filter {
+            !$0.isHiddenFromSidebar && $0.id != agentId && HomeArrangement.matchesUnreadFilter($0, filter: .unread)
+        }.count
+    }
 
     private var resolvedActiveProgress: AgentActiveProgress? {
         vm.activeProgress ?? agent?.activeProgress
@@ -75,14 +125,91 @@ struct ChatView: View {
         return L10n.t("任务进度", "Task progress")
     }
 
+    private var effectiveGhostCompletion: String {
+        if !inlineGhostText.isEmpty { return inlineGhostText }
+        return sanitizeGhostCompletion(draft: vm.composerText, raw: vm.ghostCompletion ?? "")
+    }
+
+    // MARK: Inline Find Matches
+
+    private var findMatches: [ChatFindMatch] {
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard showFindBar, !q.isEmpty else { return [] }
+        var localMatches: [ChatFindMatch] = []
+        var localIds = Set<String>()
+        for entry in vm.visibleEntries {
+            localIds.insert(entry.id)
+            let searchable = searchableText(for: entry)
+            guard !searchable.isEmpty else { continue }
+            var searchStart = searchable.startIndex
+            var occ = 0
+            while searchStart < searchable.endIndex,
+                  let range = searchable.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<searchable.endIndex) {
+                localMatches.append(ChatFindMatch(entryId: entry.id, occurrenceInEntry: occ, isRemoteOlder: false))
+                occ += 1
+                searchStart = range.upperBound
+            }
+        }
+        var out = Array(localMatches.reversed())
+        var seenRemote = Set<String>()
+        for hit in vm.searchHits {
+            guard let eid = hit.entryId, !eid.isEmpty, !localIds.contains(eid), seenRemote.insert(eid).inserted else { continue }
+            out.append(ChatFindMatch(entryId: eid, occurrenceInEntry: 0, isRemoteOlder: true))
+        }
+        return out
+    }
+
+    private var activeFindMatch: ChatFindMatch? {
+        guard !findMatches.isEmpty else { return nil }
+        let idx = min(max(0, findMatchIndex), findMatches.count - 1)
+        return findMatches[idx]
+    }
+
+    private func searchableText(for entry: TranscriptEntry) -> String {
+        if let receipt = entry.voiceCallReceipt {
+            return ([receipt.summary ?? ""] + receipt.turns.map(\.text)).joined(separator: "\n")
+        }
+        if let apr = entry.approval {
+            return [apr.title, apr.subtitle ?? "", apr.detail ?? ""].joined(separator: "\n")
+        }
+        if let form = entry.form {
+            return form.prompt
+        }
+        if !entry.attachments.isEmpty && (entry.content ?? "").isEmpty {
+            return entry.attachments.map(\.name).joined(separator: " ")
+        }
+        return entry.content ?? ""
+    }
+
+    // MARK: Body
+
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         VStack(spacing: 0) {
-            // Top bar or Multi-select bar
             if vm.isMultiSelectMode {
                 multiSelectHeader(palette: p)
             } else {
                 chatHeader(palette: p)
+            }
+
+            // Inline docked ChatFindBar (keeps transcript 100% visible!)
+            if showFindBar && !vm.isMultiSelectMode {
+                ChatFindBar(
+                    query: $findQuery,
+                    currentIndex: findMatchIndex,
+                    totalMatches: findMatches.count,
+                    isSearchingOlder: isFindingRemote,
+                    onStepPrevious: { stepFind(delta: 1) },  // ↑ older match
+                    onStepNext: { stepFind(delta: -1) },     // ↓ newer match
+                    onClose: {
+                        withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
+                            showFindBar = false
+                            findQuery = ""
+                            findMatchIndex = 0
+                        }
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             // Floating Voice Call Dock pinned at top above live conversation (messages & composer stay 100% visible!)
@@ -134,6 +261,7 @@ struct ChatView: View {
                             let items = vm.visibleEntries
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
                                 let prev = index > 0 ? items[index - 1] : nil
+                                let next = index + 1 < items.count ? items[index + 1] : nil
                                 if shouldShowTimestamp(entry: entry, previous: prev) {
                                     Text(RokBotDateFormatter.chatSeparator(entry.timestampMs))
                                         .font(.system(size: RokBotType.timestampSize))
@@ -145,46 +273,67 @@ struct ChatView: View {
                                     newDivider(palette: p)
                                 }
 
+                                let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+                                let isGroup = agent?.isGroup ?? false
+                                let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
+                                let activeMatch = activeFindMatch
+
                                 TranscriptRowView(
                                     entry: entry,
                                     agent: agent,
-                                    authorAgent: entry.author.flatMap { session.home.agent(for: $0.id) },
+                                    authorAgent: speakerAgent,
+                                    quotedEntry: quotedEntry,
                                     globalStyle: session.globalAvatarStyle,
-                                    isGroup: agent?.isGroup ?? false,
+                                    isGroup: isGroup,
                                     showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
+                                    showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
                                     toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
                                     isMultiSelect: vm.isMultiSelectMode,
                                     isSelected: vm.selectedIds.contains(entry.id),
                                     timestampPeekOffset: timestampPeekOffset,
+                                    findQuery: showFindBar ? findQuery : "",
+                                    isActiveFindEntry: activeMatch?.entryId == entry.id,
+                                    activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
+                                    vm: vm,
                                     http: session.http,
                                     onToggleSelect: { vm.toggleSelect(entry) },
                                     onQuote: {
                                         vm.quoteEntry(entry)
                                         composerFocused = true
                                     },
-                                    onEnterMultiSelect: { vm.enterMultiSelect(initialId: entry.id) },
-                                    onDeleteSingle: {
-                                        vm.enterMultiSelect(initialId: entry.id)
-                                        showDeleteConfirm = true
+                                    onTapReplyQuote: { targetId in
+                                        Task { await jumpToEntryId(targetId) }
                                     },
-                                    onReadAloud: { text in Task { await vm.readAloud(text) } },
+                                    onDoubleTapHeart: {
+                                        guard entry.localSendStatus == nil else { return }
+                                        RokBotHaptics.emojiPop()
+                                        Task { await vm.toggleReaction(entryId: entry.id, emoji: "❤️") }
+                                    },
+                                    onTapMemberAvatar: { member in
+                                        RokBotHaptics.lightClick()
+                                        memberQuickMenuAgent = member
+                                    },
+                                    onOpenVoiceReceipt: { receipt in
+                                        activeVoiceReceipt = receipt
+                                    },
                                     myReactorId: vm.myReactorId,
                                     isHighlighted: highlightedEntryId == entry.id,
                                     onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
                                     onLongPress: {
-                                        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                                             overlayEntryId = entry.id
                                         }
                                     },
                                     onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
-                                    onDiscardFailed: { Task { await vm.discardFailedEntry(entry) } },
                                     onResolveApproval: { decision in Task { await vm.resolveApproval(entry, decision: decision) } },
                                     onRespondWidget: { val in Task { await vm.respondWidget(entry, value: val) } },
                                     onDismissWidget: { Task { await vm.dismissWidget(entry) } },
                                     onSubmitForm: { vals in Task { await vm.submitForm(entry, values: vals) } },
                                     onTakeOverComputer: { Task { await openComputerVNC() } },
-                                    onOpenImage: { img in lightboxImage = img }
+                                    onOpenImage: { img in lightboxImage = img },
+                                    onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
                                 )
+                                .authorTintScope(speaker: speakerAgent, enabled: isGroup)
                                 .id(entry.id)
                             }
 
@@ -213,20 +362,20 @@ struct ChatView: View {
                     )
                     .onChange(of: jumpTargetId) { _, target in
                         guard let target else { return }
-                        withAnimation(.easeInOut(duration: 0.45)) {
+                        withAnimation(.easeInOut(duration: 0.42)) {
                             proxy.scrollTo(target, anchor: .center)
                         }
                         withAnimation(.easeIn(duration: 0.2)) { highlightedEntryId = target }
                         jumpTargetId = nil
                         Task {
-                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            try? await Task.sleep(nanoseconds: 1_800_000_000)
                             withAnimation(.easeOut(duration: 0.4)) {
                                 if highlightedEntryId == target { highlightedEntryId = nil }
                             }
                         }
                     }
                     .onChange(of: vm.visibleEntries.count) { _, _ in
-                        if isNearBottom {
+                        if isNearBottom && !showFindBar && highlightedEntryId == nil {
                             withAnimation(.easeOut(duration: 0.18)) {
                                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
                             }
@@ -272,20 +421,49 @@ struct ChatView: View {
                 }
             }
 
-            // Group @Bot mention chips (when chatting in a Group)
-            if let agent, agent.isGroup, !vm.isMultiSelectMode {
+            // Sticky Failed-Sends Banner above composer
+            if !vm.isMultiSelectMode && vm.failedOutboxCount > 0 {
+                FailedSendsBanner(
+                    count: vm.failedOutboxCount,
+                    firstError: vm.failedOutboxItems.first?.lastError,
+                    onJump: {
+                        if let firstFailed = vm.visibleEntries.first(where: { $0.localSendStatus == .failed }) {
+                            jumpTargetId = firstFailed.id
+                        }
+                    },
+                    onRetryAll: {
+                        RokBotHaptics.tick()
+                        Task { await vm.retryAllFailedEntries() }
+                    },
+                    onDiscardAll: {
+                        RokBotHaptics.tick()
+                        Task {
+                            let failed = vm.entries.filter { $0.localSendStatus == .failed }
+                            for f in failed { await vm.discardFailedEntry(f) }
+                        }
+                    }
+                )
+            }
+
+            // Group @ mention popup (1:1 r7-android-group-chat.png)
+            if !vm.isMultiSelectMode, let trigger = activeMentionTrigger {
+                mentionPopup(prefix: trigger.prefix, query: trigger.query, palette: p)
+            }
+
+            // Focus-gated Suggestions Strip (Quick Phrases + AI Suggestions OR typing Local-Match chips)
+            if !vm.isMultiSelectMode && editingEntry == nil {
+                focusGatedSuggestionsStrip(palette: p)
+            }
+
+            // Group @Bot quick-mention strip (when composer not showing suggestions or @ popup)
+            if let agent, agent.isGroup, !vm.isMultiSelectMode, activeMentionTrigger == nil, !shouldShowSuggestionsStrip {
                 let members = session.home.groupMembers(for: agent)
                 if !members.isEmpty {
                     groupMentionStrip(members: members, palette: p)
                 }
             }
 
-            // Suggestions bar (UX_SPEC §4.3)
-            if !vm.isSuggestionsDismissed && vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !vm.suggestions.isEmpty {
-                suggestionsBar(palette: p)
-            }
-
-            // Composer (UX_SPEC §4.4)
+            // Composer (UX_SPEC §4.4 + R7 Edit Mode + Ghost Completion)
             if !vm.isMultiSelectMode {
                 composerBar(palette: p)
             }
@@ -299,17 +477,59 @@ struct ChatView: View {
                 vm = ChatViewModel(agentId: agentId, session: session)
             }
             await vm.onAppear()
+            if let fetched = try? await session.http.fetchSuggestionSettings() {
+                suggestionSettings = fetched
+            }
+            if let pending = vm.consumePendingJumpEntryId() {
+                await jumpToEntryId(pending)
+            }
         }
         .onChange(of: agentId) { _, nextId in
             if vm.agentId != nextId {
                 vm.onDisappear()
                 vm = ChatViewModel(agentId: nextId, session: session)
-                Task { await vm.onAppear() }
+                Task {
+                    await vm.onAppear()
+                    if let pending = vm.consumePendingJumpEntryId() {
+                        await jumpToEntryId(pending)
+                    }
+                }
+            }
+        }
+        .onChange(of: composerFocused) { _, focused in
+            if focused {
+                suppressSuggestionsUntilRefocus = false
+                if vm.suggestions.isEmpty && !vm.isSuggestionsDismissed {
+                    Task { await vm.loadSuggestionsIfNeeded() }
+                }
+            }
+        }
+        .onChange(of: vm.composerText) { _, next in
+            scheduleLocalGhostCompletion(for: next)
+        }
+        .task(id: "\(showFindBar)|\(findQuery)") {
+            guard showFindBar else { return }
+            let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            findMatchIndex = 0
+            if trimmed.isEmpty {
+                vm.searchQuery = ""
+                await vm.searchInChat()
+                return
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            isFindingRemote = true
+            vm.searchQuery = trimmed
+            await vm.searchInChat()
+            isFindingRemote = false
+            if let first = findMatches.first {
+                await jumpToFindMatch(first)
             }
         }
         .onDisappear {
+            localGhostTask?.cancel()
             if vm.voiceCall.isCallActive {
-                vm.voiceCall.stopCall()
+                vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
             }
             showVoiceCall = false
             vm.onDisappear()
@@ -342,29 +562,6 @@ struct ChatView: View {
                 }
             }
         }
-        .sheet(isPresented: $showSearchInChat) {
-            ChatSearchSheet(vm: vm) { hit in
-                showSearchInChat = false
-                guard let eid = hit.entryId else { return }
-                Task {
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    if !vm.visibleEntries.contains(where: { $0.id == eid }) {
-                        // Older than the loaded window: page backwards until it appears.
-                        var pages = 0
-                        while !vm.visibleEntries.contains(where: { $0.id == eid }), vm.nextBeforeSeq != nil, pages < 12 {
-                            await vm.loadOlderPage()
-                            pages += 1
-                        }
-                        try? await Task.sleep(nanoseconds: 120_000_000)
-                    }
-                    if vm.visibleEntries.contains(where: { $0.id == eid }) {
-                        jumpTargetId = eid
-                    } else {
-                        session.showToast(L10n.t("未找到该消息", "Message not found"))
-                    }
-                }
-            }
-        }
         .sheet(isPresented: $showVNC) {
             if let vncURL {
                 VNCWebViewSheet(
@@ -379,6 +576,52 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showContextSheet) {
             ContextInspectorSheet(agentId: agentId, session: session)
+        }
+        .sheet(item: $activeVoiceReceipt) { receipt in
+            VoiceCallTranscriptSheet(
+                agentId: agentId,
+                agentName: agent?.name ?? agentId,
+                receipt: receipt,
+                session: session,
+                voiceId: vm.voiceCall.selectedVoiceId,
+                speed: vm.voiceCall.selectedSpeed
+            )
+            .presentationDetents([.medium, .large])
+            .presentationCornerRadius(RokBotRadius.sheet)
+        }
+        .sheet(isPresented: Binding(get: { selectTextContent != nil }, set: { if !$0 { selectTextContent = nil } })) {
+            if let txt = selectTextContent {
+                SelectMessageTextSheet(text: txt)
+            }
+        }
+        .confirmationDialog(
+            memberQuickMenuAgent?.name ?? "Bot",
+            isPresented: Binding(get: { memberQuickMenuAgent != nil }, set: { if !$0 { memberQuickMenuAgent = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let member = memberQuickMenuAgent {
+                Button(L10n.t("@提及 \(member.name)", "@Mention \(member.name)")) {
+                    let token = "@\(member.name) "
+                    if !vm.composerText.contains(token) {
+                        vm.composerText = vm.composerText.isEmpty ? token : "\(vm.composerText) \(token)"
+                    }
+                    memberQuickMenuAgent = nil
+                    composerFocused = true
+                }
+                Button(L10n.t("打开单聊", "Open 1:1 Chat")) {
+                    let id = member.id
+                    memberQuickMenuAgent = nil
+                    session.openAgent(id)
+                }
+                Button(L10n.t("查看 Bot 详情", "Bot Details")) {
+                    let id = member.id
+                    memberQuickMenuAgent = nil
+                    onOpenDetail(id)
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                    memberQuickMenuAgent = nil
+                }
+            }
         }
         .fullScreenCover(isPresented: Binding(get: { lightboxImage != nil }, set: { if !$0 { lightboxImage = nil } })) {
             if let img = lightboxImage {
@@ -423,44 +666,144 @@ struct ChatView: View {
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         }
+        // Single-message delete confirmation WITHOUT multi-select mode!
+        .confirmationDialog(
+            L10n.t("删除此消息？", "Delete this message?"),
+            isPresented: Binding(get: { singleDeleteCandidate != nil }, set: { if !$0 { singleDeleteCandidate = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                if let target = singleDeleteCandidate {
+                    singleDeleteCandidate = nil
+                    Task { await deleteSingleMessageWithoutMultiSelect(target) }
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                singleDeleteCandidate = nil
+            }
+        } message: {
+            if let target = singleDeleteCandidate {
+                let preview = TranscriptNormaliser.stripMarkdownForPreview(target.content ?? target.attachments.first?.name ?? "")
+                Text(preview.isEmpty
+                     ? L10n.t("仅从本会话记录中移除，Bot 的记忆不受影响。", "Removed from this conversation history only.")
+                     : "「\(String(preview.prefix(80)))」")
+            }
+        }
     }
 
-    // MARK: - Long-press message overlay
+    // MARK: - Single Delete & Jump Helpers
+
+    private func deleteSingleMessageWithoutMultiSelect(_ entry: TranscriptEntry) async {
+        if entry.localSendStatus != nil {
+            await vm.discardFailedEntry(entry)
+            return
+        }
+        do {
+            _ = try await session.http.deleteMessages(agentId: agentId, ids: [entry.id])
+            await vm.loadInitialWindow()
+            session.showToast(L10n.t("已删除消息", "Message deleted"))
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func jumpToEntryId(_ eid: String) async {
+        if !vm.visibleEntries.contains(where: { $0.id == eid }) {
+            var pages = 0
+            while !vm.visibleEntries.contains(where: { $0.id == eid }), vm.nextBeforeSeq != nil, pages < 12 {
+                await vm.loadOlderPage()
+                pages += 1
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+        }
+        if vm.visibleEntries.contains(where: { $0.id == eid }) {
+            jumpTargetId = eid
+        } else {
+            session.showToast(L10n.t("未找到该消息", "Message not found"))
+        }
+    }
+
+    private func stepFind(delta: Int) {
+        let matches = findMatches
+        guard !matches.isEmpty else { return }
+        let next = (findMatchIndex + delta + matches.count) % matches.count
+        findMatchIndex = next
+        let target = matches[next]
+        Task { await jumpToFindMatch(target) }
+    }
+
+    private func jumpToFindMatch(_ match: ChatFindMatch) async {
+        await jumpToEntryId(match.entryId)
+    }
+
+    // MARK: - Long-press message overlay (`MessageLiftMenu`)
 
     @ViewBuilder
     private var messageOverlay: some View {
         if let id = overlayEntryId, let entry = vm.entry(withId: id) {
             let text = entry.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let deletable = TranscriptNormaliser.isDeletable(entry)
+            let isUser = entry.role == "user" || entry.kind == "user-attachment"
             let failed = entry.localSendStatus == .failed
+            let pending = entry.localSendStatus == .sending
+
             MessageActionOverlay(
                 entry: entry,
                 myReactorId: vm.myReactorId,
                 actions: MessageOverlayActions(
+                    canReply: deletable && !failed && !pending,
+                    canMarkUnread: entry.localSendStatus == nil,
+                    canBranchThread: entry.localSendStatus == nil && deletable && agent?.isGroup != true,
                     canCopy: !text.isEmpty,
-                    canQuote: deletable && !failed,
-                    canReadAloud: entry.role != "user" && !text.isEmpty,
-                    canSelect: deletable && !failed,
-                    canDelete: deletable && !failed,
-                    canRetryDiscard: failed,
+                    canSelectText: !text.isEmpty,
+                    canReadAloud: !isUser && !text.isEmpty,
+                    canEdit: isUser && !text.isEmpty && entry.localSendStatus == nil,
+                    canRegenerate: !isUser && entry.localSendStatus == nil && deletable,
+                    canResend: failed,
+                    canCancelSend: failed || pending,
+                    canSelect: deletable && !failed && !pending,
+                    canDelete: deletable && !failed && !pending,
                     canReact: entry.localSendStatus == nil,
                     onReact: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
+                    onReply: {
+                        vm.quoteEntry(entry)
+                        composerFocused = true
+                    },
+                    onMarkUnread: {
+                        Task {
+                            try? await session.http.setAgentUnread(id: agentId, unread: true)
+                            session.showToast(L10n.t("已标为未读", "Marked as unread"))
+                        }
+                    },
+                    onBranchThread: {
+                        Task {
+                            if let branched = await vm.branchConversation(toEntryId: entry.id) {
+                                session.openAgent(branched.id)
+                            }
+                        }
+                    },
                     onCopy: {
                         UIPasteboard.general.string = entry.content ?? ""
                         session.showToast(L10n.t("已复制", "Copied"))
                     },
-                    onQuote: {
-                        vm.quoteEntry(entry)
-                        composerFocused = true
+                    onSelectText: {
+                        selectTextContent = entry.content ?? ""
                     },
                     onReadAloud: { Task { await vm.readAloud(entry.content ?? "") } },
+                    onEdit: {
+                        editingEntry = entry
+                        vm.composerText = entry.content ?? ""
+                        composerFocused = true
+                    },
+                    onRegenerate: {
+                        Task { _ = await vm.regenerateMessage(entryId: entry.id) }
+                    },
+                    onResend: { Task { await vm.retryFailedEntry(entry) } },
+                    onCancelSend: { Task { await vm.cancelFailedEntry(entry) } },
                     onSelect: { vm.enterMultiSelect(initialId: entry.id) },
                     onDelete: {
-                        vm.enterMultiSelect(initialId: entry.id)
-                        showDeleteConfirm = true
-                    },
-                    onRetry: { Task { await vm.retryFailedEntry(entry) } },
-                    onDiscard: { Task { await vm.discardFailedEntry(entry) } }
+                        singleDeleteCandidate = entry
+                    }
                 ),
                 onDismiss: {
                     withAnimation(.easeOut(duration: 0.18)) { overlayEntryId = nil }
@@ -475,7 +818,34 @@ struct ChatView: View {
 
     private func chatHeader(palette p: RokBotPalette) -> some View {
         HStack(spacing: 8) {
-            CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back"), action: onBack)
+            // Back pill with unread badge count (1:1 r7-android-group-chat.png & r7-android-voice-call.png)
+            Button {
+                RokBotHaptics.lightClick()
+                onBack()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                    if otherUnreadCount > 0 {
+                        Text("\(otherUnreadCount)")
+                            .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                            .foregroundStyle(p.accentText)
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(p.accent)
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, otherUnreadCount > 0 ? 10 : 0)
+                .frame(minWidth: RokBotSize.circleButton, minHeight: RokBotSize.circleButton)
+                .background(p.bgCard)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("返回", "Back"))
 
             Button {
                 onOpenDetail(agentId)
@@ -491,10 +861,19 @@ struct ChatView: View {
                             http: session.http
                         )
                     }
-                    Text(agent?.name ?? agentId)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(agent?.name ?? agentId)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .lineLimit(1)
+                        if let agent, agent.isGroup {
+                            let count = max(agent.memberIds.count, session.home.groupMembers(for: agent).count)
+                            Text(L10n.t("\(count) 位成员", "\(count) members"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 14)
@@ -513,11 +892,30 @@ struct ChatView: View {
 
             Spacer(minLength: 2)
 
+            if agent?.isGroup != true {
+                CircleIconButton(
+                    systemName: showVoiceCall ? "phone.down.fill" : "phone.fill",
+                    accessibilityLabel: showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"),
+                    tint: showVoiceCall ? p.danger : nil
+                ) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        if showVoiceCall {
+                            vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
+                            showVoiceCall = false
+                        } else {
+                            showVoiceCall = true
+                        }
+                    }
+                }
+            }
+
             Menu {
                 Button {
-                    showSearchInChat = true
+                    withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
+                        showFindBar = true
+                    }
                 } label: {
-                    Label(L10n.t("搜索", "Search in chat"), systemImage: "magnifyingglass")
+                    Label(L10n.t("查找聊天记录", "Find in chat"), systemImage: "magnifyingglass")
                 }
                 if agent?.isGroup != true {
                     Button {
@@ -534,7 +932,7 @@ struct ChatView: View {
                 Button {
                     vm.enterMultiSelect()
                 } label: {
-                    Label(L10n.t("删除消息", "Delete messages"), systemImage: "trash")
+                    Label(L10n.t("多选删除", "Select messages"), systemImage: "checkmark.circle")
                 }
                 Button {
                     if let agent {
@@ -569,7 +967,7 @@ struct ChatView: View {
 
     private func taskProgressCapsuleButton(palette p: RokBotPalette) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            RokBotHaptics.tick()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                 showTaskProgressCard.toggle()
             }
@@ -602,7 +1000,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: RokBotSize.circleButton)
-            .frame(maxWidth: 168)
+            .frame(maxWidth: 148)
             .background(p.bgCard)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
@@ -654,7 +1052,7 @@ struct ChatView: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(p.bgSurface2)
                         Capsule()
-                            .fill(p.accent)
+                            .fill(botTint.enabled ? botTint.strong : p.accent)
                             .frame(width: max(6, geo.size.width * fraction))
                     }
                 }
@@ -726,7 +1124,7 @@ struct ChatView: View {
             HStack(spacing: 10) {
                 if let agent {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        RokBotHaptics.tick()
                         Task { try? await session.home.toggleNotifications(agent) }
                     } label: {
                         Image(systemName: agent.notifyOnUpdatesEnabled ? "bell.fill" : "bell")
@@ -737,20 +1135,17 @@ struct ChatView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(agent.notifyOnUpdatesEnabled ? L10n.t("关闭任务提醒", "Mute updates") : L10n.t("开启任务提醒", "Notify on updates"))
                 }
 
                 if isAgentActiveRunning {
                     Button {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        RokBotHaptics.heavyClick()
                         showTaskProgressCard = false
                         Task { await vm.stopRun() }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 10))
-                            Text(L10n.t("停止", "Stop"))
-                                .font(.system(size: 12, weight: .semibold))
+                            Image(systemName: "stop.fill").font(.system(size: 10))
+                            Text(L10n.t("停止", "Stop")).font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(p.danger)
                         .padding(.horizontal, 10)
@@ -807,26 +1202,316 @@ struct ChatView: View {
     }
 
     private func newDivider(palette p: RokBotPalette) -> some View {
-        HStack(spacing: 10) {
-            Rectangle().fill(p.blueAccent.opacity(0.6)).frame(height: 1)
+        let color = botTint.enabled ? botTint.strong : p.blueAccent
+        return HStack(spacing: 10) {
+            Rectangle().fill(color.opacity(0.6)).frame(height: 1)
             Text(L10n.t("新消息", "NEW"))
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(p.blueAccent)
-            Rectangle().fill(p.blueAccent.opacity(0.6)).frame(height: 1)
+                .foregroundStyle(color)
+            Rectangle().fill(color.opacity(0.6)).frame(height: 1)
         }
         .padding(.vertical, 6)
     }
 
-    // MARK: - Suggestions & Composer
+    // MARK: - Group @ Mention Popup (1:1 r7-android-group-chat.png)
 
-    // MARK: - Group @Bot Mention Strip & Suggestions
+    private var activeMentionTrigger: (prefix: String, query: String)? {
+        let text = vm.composerText
+        let lastToken = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == " " || $0 == "\n" }).last.map(String.init) ?? ""
+        if lastToken.hasPrefix("@") {
+            return ("@", String(lastToken.dropFirst()))
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func mentionPopup(prefix: String, query: String, palette p: RokBotPalette) -> some View {
+        let isGroup = agent?.isGroup == true
+        let memberIdSet = Set(agent?.memberIds ?? [])
+        let nonGroups = session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
+        let ordered: [AgentSummary] = {
+            if isGroup, !memberIdSet.isEmpty {
+                let membersFirst = (agent?.memberIds ?? []).compactMap { id in nonGroups.first(where: { $0.id == id }) }
+                let others = nonGroups.filter { !memberIdSet.contains($0.id) }
+                return membersFirst + others
+            }
+            return nonGroups
+        }()
+        let filtered = ordered.filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
+        }
+        let showEveryone = isGroup && (query.isEmpty || "everyone".localizedCaseInsensitiveContains(query) || "所有人".contains(query))
+
+        if showEveryone || !filtered.isEmpty {
+            VStack(spacing: 0) {
+                if showEveryone {
+                    Button {
+                        insertMention("@everyone")
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.3.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .background(p.bgSurface2)
+                                .clipShape(Circle())
+                            Text("everyone")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(filtered.prefix(6)) { candidate in
+                    Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.6).padding(.leading, 52)
+                    Button {
+                        insertMention("@\(candidate.name)")
+                    } label: {
+                        HStack(spacing: 10) {
+                            AgentAvatarView(
+                                agent: candidate,
+                                size: 28,
+                                globalStyle: session.globalAvatarStyle,
+                                http: session.http
+                            )
+                            Text(candidate.name)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                                .lineLimit(1)
+                            if memberIdSet.contains(candidate.id) {
+                                Text(L10n.t("成员", "Member"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.blueAccent)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(p.blueAccent.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            if !candidate.title.isEmpty {
+                                Text(candidate.title)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(p.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 10, y: 4)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func insertMention(_ replacement: String) {
+        RokBotHaptics.tick()
+        let text = vm.composerText
+        if let idx = text.lastIndex(where: { $0 == " " || $0 == "\n" }) {
+            let head = String(text[...idx])
+            vm.composerText = "\(head)\(replacement) "
+        } else {
+            vm.composerText = "\(replacement) "
+        }
+        composerFocused = true
+    }
+
+    // MARK: - Focus-Gated Suggestions Strip (Quick Phrases + AI + Local-Match)
+
+    private struct ComposerSuggestionChip: Identifiable {
+        enum Kind { case phrase, ai, frequent, localMatch }
+        let id: String
+        let text: String
+        let kind: Kind
+    }
+
+    private var emptyModeChips: [ComposerSuggestionChip] {
+        guard suggestionSettings.enabled else { return [] }
+        var out: [ComposerSuggestionChip] = []
+        var seen = Set<String>()
+
+        // 1. Pale-blue ⚡ Quick Phrases (always first, tap sends immediately, long-press fills)
+        let phrasesFromVM = vm.suggestions.filter { $0.kind == "phrase" || $0.kind == "quick_phrase" }.map(\.text)
+        let phrasesFromSettings = suggestionSettings.quickPhrases.map(\.text)
+        for raw in (phrasesFromVM.isEmpty ? phrasesFromSettings : phrasesFromVM) {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty && seen.insert(clean).inserted {
+                out.append(.init(id: "p-\(clean)", text: clean, kind: .phrase))
+            }
+        }
+
+        // 2. White ✨ AI suggestions & frequent chips (hidden while running)
+        if !isAgentActiveRunning && suggestionSettings.aiEnabled {
+            var count = 0
+            for chip in vm.suggestions where chip.kind != "phrase" && chip.kind != "quick_phrase" {
+                let clean = chip.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.isEmpty || isAssistantOfferPhrase(clean) { continue }
+                if seen.insert(clean).inserted {
+                    out.append(.init(id: "ai-\(clean)", text: clean, kind: chip.kind == "frequent" ? .frequent : .ai))
+                    count += 1
+                    if count >= 3 { break }
+                }
+            }
+        }
+        return out
+    }
+
+    private var localMatchChips: [ComposerSuggestionChip] {
+        guard suggestionSettings.enabled, suggestionSettings.localCompletionEnabled else { return [] }
+        let q = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, effectiveGhostCompletion.isEmpty else { return [] }
+        var pool: [String] = []
+        var seen = Set<String>()
+        for s in suggestionSettings.quickPhrases.map(\.text) + vm.suggestions.map(\.text) {
+            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty && seen.insert(clean).inserted { pool.append(clean) }
+        }
+        let lowerQ = q.lowercased()
+        var prefix: [String] = []
+        var substr: [String] = []
+        var fuzzy: [String] = []
+        for cand in pool {
+            let lowerC = cand.lowercased()
+            if lowerC == lowerQ { continue }
+            if lowerC.hasPrefix(lowerQ) { prefix.append(cand) }
+            else if lowerC.contains(lowerQ) { substr.append(cand) }
+            else if isOrderedFuzzyMatch(query: lowerQ, target: lowerC) { fuzzy.append(cand) }
+        }
+        return (prefix + substr + fuzzy).prefix(3).map {
+            ComposerSuggestionChip(id: "lm-\($0)", text: $0, kind: .localMatch)
+        }
+    }
+
+    private var shouldShowSuggestionsStrip: Bool {
+        guard composerFocused, !suppressSuggestionsUntilRefocus, activeMentionTrigger == nil else { return false }
+        if vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return !vm.isSuggestionsDismissed && !emptyModeChips.isEmpty
+        }
+        return !localMatchChips.isEmpty
+    }
+
+    @ViewBuilder
+    private func focusGatedSuggestionsStrip(palette p: RokBotPalette) -> some View {
+        if shouldShowSuggestionsStrip {
+            let isTypingMode = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let chips = isTypingMode ? localMatchChips : emptyModeChips
+
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(chips) { chip in
+                            suggestionPillView(chip: chip, palette: p)
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 4)
+                }
+
+                if !isTypingMode {
+                    Button {
+                        RokBotHaptics.tick()
+                        suppressSuggestionsUntilRefocus = true
+                        vm.dismissSuggestions()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.textMuted)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 12)
+                }
+            }
+            .frame(height: 36)
+            .padding(.bottom, 4)
+        }
+    }
+
+    private func suggestionPillView(chip: ComposerSuggestionChip, palette p: RokBotPalette) -> some View {
+        let isPhrase = chip.kind == .phrase
+        let isLocal = chip.kind == .localMatch
+        let bgColor: Color = {
+            if isPhrase {
+                return scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF")
+            }
+            if isLocal {
+                return p.bgSurface2
+            }
+            return p.bgCard
+        }()
+        let borderColor: Color = isPhrase ? p.blueAccent.opacity(0.35) : p.border
+        let iconText: String? = switch chip.kind {
+        case .phrase: "⚡"
+        case .ai: "✨"
+        case .frequent: "↺"
+        case .localMatch: nil
+        }
+
+        return HStack(spacing: 4) {
+            if let iconText {
+                Text(iconText)
+                    .font(.system(size: 11))
+            }
+            Text(chip.text)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isPhrase ? (scheme == .dark ? Color(rokHex: "#93C5FD") : Color(rokHex: "#1D4ED8")) : p.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 29)
+        .frame(maxWidth: 210)
+        .background(bgColor)
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+        .contentShape(Capsule())
+        .onTapGesture {
+            RokBotHaptics.tick()
+            if isLocal {
+                vm.composerText = chip.text
+            } else if isPhrase {
+                // Quick Phrase: tap sends immediately!
+                suppressSuggestionsUntilRefocus = true
+                vm.composerText = chip.text
+                Task { await vm.sendMessage() }
+            } else {
+                suppressSuggestionsUntilRefocus = true
+                if let matched = vm.suggestions.first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == chip.text }) {
+                    vm.tapSuggestion(matched)
+                } else {
+                    vm.composerText = chip.text
+                }
+                Task { await vm.sendMessage() }
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            // Long-press fills composer without sending!
+            RokBotHaptics.lightClick()
+            suppressSuggestionsUntilRefocus = true
+            vm.composerText = chip.text
+            composerFocused = true
+        }
+    }
+
+    // MARK: - Group @Bot Quick-Mention Strip
 
     private func groupMentionStrip(members: [AgentSummary], palette p: RokBotPalette) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(members) { member in
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        RokBotHaptics.tick()
                         let token = "@\(member.name) "
                         if !vm.composerText.contains(token) {
                             vm.composerText = vm.composerText.isEmpty ? token : "\(vm.composerText) \(token)"
@@ -858,52 +1543,49 @@ struct ChatView: View {
         .padding(.bottom, 4)
     }
 
-    private func suggestionsBar(palette p: RokBotPalette) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 13))
-                .foregroundStyle(p.blueAccent)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(vm.suggestions) { chip in
-                        Button {
-                            vm.tapSuggestion(chip)
-                        } label: {
-                            Text(chip.text)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(p.textPrimary)
-                                .lineLimit(1)
-                                .frame(maxWidth: 200)
-                                .padding(.horizontal, 10)
-                                .frame(height: 26)
-                                .background(p.bgCard)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(p.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            Button {
-                vm.dismissSuggestions()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(p.textMuted)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
-    }
+    // MARK: - Composer Bar (Edit Mode + Quote + Inline Gray Ghost Completion >= 2 chars)
 
     private func composerBar(palette p: RokBotPalette) -> some View {
-        VStack(spacing: 6) {
-            if let q = vm.quote {
+        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+
+        return VStack(spacing: 6) {
+            // Edit Mode banner
+            if let editing = editingEntry {
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(p.blueAccent)
+                        .fill(accent)
+                        .frame(width: 3, height: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("正在编辑消息", "Editing message"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(accent)
+                        Text(TranscriptNormaliser.stripMarkdownForPreview(editing.content ?? ""))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        editingEntry = nil
+                        vm.composerText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(p.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(p.bgSurface2)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 12)
+            }
+
+            // Quote preview strip
+            if let q = vm.quote, editingEntry == nil {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(accent)
                         .frame(width: 3, height: 24)
                     Text(q.excerpt)
                         .font(.system(size: 13))
@@ -916,15 +1598,17 @@ struct ChatView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(p.textMuted)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
             }
 
-            if !vm.attachments.isEmpty {
+            // Attachments tray
+            if !vm.attachments.isEmpty && editingEntry == nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(vm.attachments) { att in
@@ -967,60 +1651,106 @@ struct ChatView: View {
                 }
             }
 
-            if let ghost = vm.ghostCompletion, !ghost.isEmpty {
-                HStack {
+            // Tap-to-accept Ghost Completion chip (`⇥ Accept` + dismiss)
+            let ghost = effectiveGhostCompletion
+            if !ghost.isEmpty && editingEntry == nil {
+                HStack(spacing: 6) {
                     Button {
-                        vm.acceptGhostCompletion()
+                        RokBotHaptics.tick()
+                        acceptEffectiveGhostCompletion()
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(ghost)
-                                .font(.system(size: 13))
-                                .foregroundStyle(p.textMuted)
-                                .lineLimit(1)
-                            Image(systemName: "arrow.right.to.line")
-                                .font(.system(size: 11))
+                        HStack(spacing: 6) {
+                            Text(L10n.t("⇥ 补全", "⇥ Accept"))
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.blueAccent)
+                            Text(ghost.trimmingCharacters(in: .whitespacesAndNewlines))
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.textSecondary)
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(p.bgSurface2)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF"))
                         .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.blueAccent.opacity(0.4), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    Spacer()
+
+                    Button {
+                        inlineGhostText = ""
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.textMuted)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                Button {
-                    showAttachSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .frame(width: 36, height: 36)
-                        .background(p.bgSurface2)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel(L10n.t("添加附件或通话", "Attach or voice call"))
-
-                TextField(
-                    L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")"),
-                    text: $vm.composerText,
-                    axis: .vertical
-                )
-                .lineLimit(1...6)
-                .font(.system(size: RokBotType.inputSize))
-                .focused($composerFocused)
-                .padding(.vertical, 8)
-                .gesture(
-                    DragGesture(minimumDistance: 20).onEnded { val in
-                        if val.translation.width > 40, vm.ghostCompletion != nil {
-                            vm.acceptGhostCompletion()
-                        }
+                if editingEntry == nil {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        showAttachSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(p.bgSurface2)
+                            .clipShape(Circle())
                     }
-                )
+                    .accessibilityLabel(L10n.t("添加附件或通话", "Attach or voice call"))
+                }
+
+                // TextField with inline gray ghost completion suffix overlay
+                ZStack(alignment: .leading) {
+                    if !ghost.isEmpty && !vm.composerText.contains("\n") {
+                        HStack(spacing: 0) {
+                            Text(vm.composerText)
+                                .font(.system(size: RokBotType.inputSize))
+                                .foregroundStyle(.clear)
+                            Text(ghost)
+                                .font(.system(size: RokBotType.inputSize))
+                                .foregroundStyle(p.textMuted.opacity(0.6))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 8)
+                        .allowsHitTesting(false)
+                    }
+
+                    TextField(
+                        editingEntry != nil
+                            ? L10n.t("编辑消息…", "Edit message…")
+                            : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")"),
+                        text: $vm.composerText,
+                        axis: .vertical
+                    )
+                    .lineLimit(1...6)
+                    .font(.system(size: RokBotType.inputSize))
+                    .focused($composerFocused)
+                    .padding(.vertical, 8)
+                    .onKeyPress(.tab) {
+                        if !effectiveGhostCompletion.isEmpty {
+                            acceptEffectiveGhostCompletion()
+                            return .handled
+                        }
+                        return .ignored
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 20).onEnded { val in
+                            if val.translation.width > 36, !effectiveGhostCompletion.isEmpty {
+                                RokBotHaptics.tick()
+                                acceptEffectiveGhostCompletion()
+                            }
+                        }
+                    )
+                }
 
                 trailingComposerButton(palette: p)
             }
@@ -1035,11 +1765,98 @@ struct ChatView: View {
         }
     }
 
+    private func acceptEffectiveGhostCompletion() {
+        let g = effectiveGhostCompletion
+        guard !g.isEmpty else { return }
+        vm.composerText += g
+        inlineGhostText = ""
+    }
+
+    private func scheduleLocalGhostCompletion(for text: String) {
+        localGhostTask?.cancel()
+        inlineGhostText = ""
+        guard suggestionSettings.enabled, suggestionSettings.completionEnabled, editingEntry == nil else { return }
+        guard !text.contains("\n") else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, !trimmed.hasPrefix("/"), !text.contains("```") else { return }
+        localGhostTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            if let raw = try? await session.http.fetchCompletion(agentId: agentId, text: text),
+               !Task.isCancelled,
+               vm.composerText == text {
+                let cleaned = sanitizeGhostCompletion(draft: text, raw: raw)
+                if !cleaned.isEmpty {
+                    inlineGhostText = cleaned
+                }
+            }
+        }
+    }
+
+    private func isAssistantOfferPhrase(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let patterns = [
+            "要不要我", "需要我帮", "我可以帮你", "我来帮你", "是否需要我", "要我帮你", "请问需要",
+            "would you like me", "shall i ", "do you want me to", "can i help", "let me know if you"
+        ]
+        return patterns.contains { lower.contains($0) }
+    }
+
+    private func sanitizeGhostCompletion(draft: String, raw: String) -> String {
+        let clean = raw.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
+        let trimmedEnd = clean.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        guard !trimmedEnd.trimmingCharacters(in: .whitespaces).isEmpty else { return "" }
+        if !isAssistantOfferPhrase(draft) && isAssistantOfferPhrase(draft + trimmedEnd) { return "" }
+        let normDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normComp = trimmedEnd.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normDraft.count >= 4 {
+            let prefixLen = max(1, (normDraft.count * 3) / 4)
+            if normComp.hasPrefix(String(normDraft.prefix(prefixLen))) { return "" }
+        }
+        return trimmedEnd
+    }
+
+    private func isOrderedFuzzyMatch(query: String, target: String) -> Bool {
+        guard query.count >= 2, query.count < target.count else { return false }
+        var qi = query.startIndex
+        for ch in target {
+            if ch == query[qi] {
+                qi = query.index(after: qi)
+                if qi == query.endIndex { return true }
+            }
+        }
+        return false
+    }
+
     @ViewBuilder
     private func trailingComposerButton(palette p: RokBotPalette) -> some View {
+        let sendBg = botTint.enabled ? botTint.strong : p.accent
+        let sendInk = botTint.enabled ? botTint.onSolid : p.accentText
         let hasContent = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.attachments.isEmpty
-        if hasContent {
+
+        if let editing = editingEntry {
+            let trimmed = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
             Button {
+                RokBotHaptics.confirm()
+                let entryId = editing.id
+                let updatedText = trimmed
+                editingEntry = nil
+                vm.composerText = ""
+                Task { _ = await vm.editMessage(entryId: entryId, content: updatedText, rerun: true) }
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(sendInk)
+                    .frame(width: 36, height: 36)
+                    .background(trimmed.isEmpty ? p.textMuted.opacity(0.4) : sendBg)
+                    .clipShape(Circle())
+            }
+            .disabled(trimmed.isEmpty)
+            .accessibilityLabel(L10n.t("保存编辑", "Save edit"))
+        } else if hasContent {
+            Button {
+                RokBotHaptics.lightClick()
+                inlineGhostText = ""
                 let text = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
                     vm.voiceCall.sendVoiceTextTurn(text)
@@ -1050,9 +1867,9 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(p.accentText)
+                    .foregroundStyle(sendInk)
                     .frame(width: 36, height: 36)
-                    .background(vm.canSend ? p.accent : p.textMuted.opacity(0.4))
+                    .background(vm.canSend ? sendBg : p.textMuted.opacity(0.4))
                     .clipShape(Circle())
             }
             .disabled(!vm.canSend)
@@ -1060,7 +1877,7 @@ struct ChatView: View {
         } else if vm.isRunning {
             HStack(spacing: 8) {
                 Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    RokBotHaptics.heavyClick()
                     Task { await vm.stopRun() }
                 } label: {
                     Image(systemName: "stop.fill")
@@ -1077,7 +1894,7 @@ struct ChatView: View {
         } else {
             HStack(spacing: 8) {
                 Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    RokBotHaptics.lightClick()
                     if vm.audioHelper.isRecording {
                         Task { await vm.stopDictationAndTranscribe() }
                     } else {
@@ -1099,11 +1916,13 @@ struct ChatView: View {
     }
 
     private func voiceCallWaveformButton(palette p: RokBotPalette) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let idleBg = botTint.enabled ? botTint.strong : p.accent
+        let idleInk = botTint.enabled ? botTint.onSolid : p.accentText
+        return Button {
+            RokBotHaptics.lightClick()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                 if showVoiceCall {
-                    vm.voiceCall.stopCall()
+                    vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: true)
                     showVoiceCall = false
                 } else {
                     showVoiceCall = true
@@ -1112,9 +1931,9 @@ struct ChatView: View {
         } label: {
             Image(systemName: showVoiceCall ? "phone.down.fill" : "waveform")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(showVoiceCall ? .white : p.accentText)
+                .foregroundStyle(showVoiceCall ? .white : idleInk)
                 .frame(width: 36, height: 36)
-                .background(showVoiceCall ? p.danger : p.accent)
+                .background(showVoiceCall ? p.danger : idleBg)
                 .clipShape(Circle())
         }
         .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
@@ -1183,6 +2002,11 @@ struct ChatView: View {
         return previous?.author?.id != authorId
     }
 
+    private func shouldShowGroupBottomAvatar(entry: TranscriptEntry, next: TranscriptEntry?) -> Bool {
+        guard let authorId = entry.author?.id else { return false }
+        return next?.author?.id != authorId
+    }
+
     private func openComputerVNC() async {
         guard let status = try? await session.http.ensureForeverBox(id: agentId),
               let path = status.vncUrl,
@@ -1196,46 +2020,527 @@ struct ChatView: View {
     }
 }
 
+// MARK: - Inline Docked ChatFindBar (1:1 Android ChatFindBar)
+
+private struct ChatFindBar: View {
+    @Binding var query: String
+    let currentIndex: Int
+    let totalMatches: Int
+    let isSearchingOlder: Bool
+    let onStepPrevious: () -> Void
+    let onStepNext: () -> Void
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.botTint) private var botTint
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let canStep = totalMatches > 0
+
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(p.textMuted)
+                TextField(L10n.t("查找聊天记录…", "Find in chat…"), text: $query)
+                    .font(.system(size: 14))
+                    .foregroundStyle(p.textPrimary)
+                    .focused($isFocused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit {
+                        if canStep { onStepPrevious() }
+                    }
+
+                if isSearchingOlder {
+                    ProgressView().scaleEffect(0.65).tint(p.textMuted)
+                }
+
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let ordinal = totalMatches > 0 ? currentIndex + 1 : 0
+                    Text("\(ordinal)/\(totalMatches)")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(totalMatches == 0 && !isSearchingOlder ? p.danger : p.textMuted)
+
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 18, height: 18)
+                            .background(p.bgSurface2)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(p.bgCard)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+
+            Button {
+                RokBotHaptics.tick()
+                onStepPrevious()
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(canStep ? p.textPrimary : p.textMuted.opacity(0.4))
+                    .frame(width: 32, height: 32)
+                    .background(p.bgCard)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canStep)
+            .accessibilityLabel(L10n.t("上一条匹配", "Previous match"))
+
+            Button {
+                RokBotHaptics.tick()
+                onStepNext()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(canStep ? p.textPrimary : p.textMuted.opacity(0.4))
+                    .frame(width: 32, height: 32)
+                    .background(p.bgCard)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canStep)
+            .accessibilityLabel(L10n.t("下一条匹配", "Next match"))
+
+            Button {
+                RokBotHaptics.tick()
+                isFocused = false
+                onClose()
+            } label: {
+                Text(L10n.t("完成", "Done"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(p.bgHeader)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(p.border).frame(height: RokBotSize.divider)
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                isFocused = true
+            }
+        }
+    }
+}
+
+// MARK: - Sticky Failed-Sends Banner above Composer
+
+private struct FailedSendsBanner: View {
+    let count: Int
+    let firstError: String?
+    let onJump: () -> Void
+    let onRetryAll: () -> Void
+    let onDiscardAll: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        HStack(spacing: 8) {
+            Button(action: onJump) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("\(count) 条消息发送失败", "\(count) failed to send"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if let firstError, !firstError.isEmpty {
+                            Text(firstError)
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                                .opacity(0.85)
+                        }
+                    }
+                }
+                .foregroundStyle(p.danger)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            Button(L10n.t("全部重试", "Retry all"), action: onRetryAll)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(p.blueAccent)
+                .buttonStyle(.plain)
+
+            Button(L10n.t("丢弃", "Discard"), action: onDiscardAll)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.danger)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(p.danger.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.danger.opacity(0.3), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+}
+
+// MARK: - Link Preview LRU Cache & CardView (`Rich` / `Compact` / `LoadPrompt`)
+
+@MainActor
+private final class LinkPreviewMemoryCache {
+    static let shared = LinkPreviewMemoryCache()
+    private struct CacheEntry {
+        let data: LinkPreviewData?
+        let savedAt: Date
+        let failed: Bool
+    }
+    private var entries: [String: CacheEntry] = [:]
+    private var order: [String] = []
+    private let maxEntries = 64
+    private let ttl: TimeInterval = 24 * 60 * 60
+
+    func get(_ url: String) -> (found: Bool, failed: Bool, data: LinkPreviewData?) {
+        guard let entry = entries[url] else { return (false, false, nil) }
+        if Date().timeIntervalSince(entry.savedAt) > ttl {
+            entries.removeValue(forKey: url)
+            order.removeAll { $0 == url }
+            return (false, false, nil)
+        }
+        return (true, entry.failed, entry.data)
+    }
+
+    func putSuccess(_ url: String, data: LinkPreviewData) {
+        insert(url, entry: CacheEntry(data: data, savedAt: Date(), failed: false))
+    }
+
+    func putFailure(_ url: String) {
+        insert(url, entry: CacheEntry(data: nil, savedAt: Date(), failed: true))
+    }
+
+    func invalidate(_ url: String) {
+        entries.removeValue(forKey: url)
+        order.removeAll { $0 == url }
+    }
+
+    private func insert(_ url: String, entry: CacheEntry) {
+        entries[url] = entry
+        order.removeAll { $0 == url }
+        order.append(url)
+        while order.count > maxEntries {
+            let oldest = order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+    }
+}
+
+private enum LinkPreviewExtractor {
+    static func extractUrls(from raw: String, maxCount: Int = 3) -> [String] {
+        guard raw.contains("http://") || raw.contains("https://") else { return [] }
+        var stripped = raw
+        if let fenced = try? NSRegularExpression(pattern: #"(?s)(```.*?```|~~~.*?~~~)"#) {
+            stripped = fenced.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
+        }
+        if let inline = try? NSRegularExpression(pattern: #"`[^`\n]+`"#) {
+            stripped = inline.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
+        }
+        guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>()\[\]"'`,;]+"#) else { return [] }
+        let ns = stripped as NSString
+        let matches = regex.matches(in: stripped, range: NSRange(location: 0, length: ns.length))
+        var out: [String] = []
+        var seen = Set<String>()
+        let trimChars = CharacterSet(charactersIn: ".,;:!?)]}。，！？")
+        for m in matches {
+            let cleaned = ns.substring(with: m.range).trimmingCharacters(in: trimChars)
+            guard cleaned.count >= 10, let url = URL(string: cleaned), let host = url.host?.lowercased(), !host.isEmpty else { continue }
+            if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+                continue
+            }
+            if seen.insert(cleaned).inserted {
+                out.append(cleaned)
+                if out.count >= maxCount { break }
+            }
+        }
+        return out
+    }
+}
+
+private struct LinkPreviewCardView: View {
+    let url: String
+    let vm: ChatViewModel
+    let onCopyUrl: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
+
+    private enum LoadState { case idle, loading, loaded(LinkPreviewData), failed }
+    @State private var loadState: LoadState = .idle
+
+    private var hostname: String {
+        if let host = URL(string: url)?.host {
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        return url
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        Group {
+            switch loadState {
+            case .loaded(let data):
+                let targetUrl = !data.canonicalUrl.isEmpty ? data.canonicalUrl : (!data.url.isEmpty ? data.url : url)
+                if let imgUrl = data.imageDataUrl, !imgUrl.isEmpty, let hero = DataURLImageDecoder.decode(imgUrl) {
+                    richFace(data: data, hero: hero, targetUrl: targetUrl, palette: p)
+                } else {
+                    compactFace(data: data, targetUrl: targetUrl, palette: p)
+                }
+            case .loading:
+                loadPromptFace(loading: true, palette: p)
+            case .idle, .failed:
+                loadPromptFace(loading: false, palette: p)
+            }
+        }
+        .task(id: url) {
+            let cached = LinkPreviewMemoryCache.shared.get(url)
+            if cached.found {
+                if !cached.failed, let data = cached.data {
+                    loadState = .loaded(data)
+                } else {
+                    loadState = .failed
+                }
+                return
+            }
+            await fetch(force: false)
+        }
+    }
+
+    private func fetch(force: Bool) async {
+        if force { LinkPreviewMemoryCache.shared.invalidate(url) }
+        loadState = .loading
+        if let data = await vm.fetchLinkPreview(url: url, cacheOnly: false),
+           !data.title.isEmpty || !data.description.isEmpty || !(data.imageDataUrl?.isEmpty ?? true) {
+            LinkPreviewMemoryCache.shared.putSuccess(url, data: data)
+            loadState = .loaded(data)
+        } else {
+            LinkPreviewMemoryCache.shared.putFailure(url)
+            loadState = .failed
+        }
+    }
+
+    private func openTarget(_ raw: String) {
+        if let parsed = URL(string: raw) {
+            openURL(parsed)
+        }
+    }
+
+    private func richFace(data: LinkPreviewData, hero: UIImage, targetUrl: String, palette p: RokBotPalette) -> some View {
+        let site = !data.siteName.isEmpty ? data.siteName : (!data.hostname.isEmpty ? data.hostname : hostname)
+        return VStack(alignment: .leading, spacing: 0) {
+            Image(uiImage: hero)
+                .resizable()
+                .scaledToFill()
+                .frame(maxWidth: .infinity)
+                .frame(height: 132)
+                .clipped()
+                .background(p.bgSurface2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
+                        Image(uiImage: favImg)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 15, height: 15)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else {
+                        Image(systemName: "link")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    Text(site)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.textMuted)
+                }
+                if !data.title.isEmpty {
+                    Text(data.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(2)
+                }
+                if !data.description.isEmpty {
+                    Text(data.description)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture { openTarget(targetUrl) }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            RokBotHaptics.lightClick()
+            UIPasteboard.general.string = targetUrl
+            onCopyUrl()
+        }
+    }
+
+    private func compactFace(data: LinkPreviewData, targetUrl: String, palette p: RokBotPalette) -> some View {
+        let site = !data.siteName.isEmpty ? data.siteName : (!data.hostname.isEmpty ? data.hostname : hostname)
+        return HStack(spacing: 10) {
+            if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
+                Image(uiImage: favImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 24, height: 24)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                Image(systemName: "link")
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.textSecondary)
+                    .frame(width: 26, height: 26)
+                    .background(p.bgSurface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(data.title.isEmpty ? site : data.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(2)
+                Text(site)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "arrow.up.right.square")
+                .font(.system(size: 13))
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture { openTarget(targetUrl) }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            RokBotHaptics.lightClick()
+            UIPasteboard.general.string = targetUrl
+            onCopyUrl()
+        }
+    }
+
+    private func loadPromptFace(loading: Bool, palette p: RokBotPalette) -> some View {
+        HStack(spacing: 8) {
+            if loading {
+                ProgressView().scaleEffect(0.68).tint(p.textMuted)
+            } else {
+                Image(systemName: "link")
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.textSecondary)
+            }
+            Text(hostname)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(loading ? L10n.t("加载预览…", "Loading…") : L10n.t("加载预览", "Load preview"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture {
+            if case .failed = loadState {
+                Task { await fetch(force: true) }
+            } else {
+                openTarget(url)
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            RokBotHaptics.lightClick()
+            UIPasteboard.general.string = url
+            onCopyUrl()
+        }
+    }
+}
+
 // MARK: - Transcript Row & Special Cards
 
 private struct TranscriptRowView: View {
     let entry: TranscriptEntry
     let agent: AgentSummary?
     let authorAgent: AgentSummary?
+    let quotedEntry: TranscriptEntry?
     let globalStyle: BotAvatarStyle
     let isGroup: Bool
     let showGroupAuthor: Bool
+    let showGroupBottomAvatar: Bool
     let toolResult: TranscriptEntry?
     let isMultiSelect: Bool
     let isSelected: Bool
     let timestampPeekOffset: CGFloat
+    let findQuery: String
+    let isActiveFindEntry: Bool
+    let activeFindOccurrence: Int
+    let vm: ChatViewModel
     let http: RokBotHTTPClient
 
     let onToggleSelect: () -> Void
     let onQuote: () -> Void
-    let onEnterMultiSelect: () -> Void
-    let onDeleteSingle: () -> Void
-    let onReadAloud: (String) -> Void
+    let onTapReplyQuote: (String) -> Void
+    let onDoubleTapHeart: () -> Void
+    let onTapMemberAvatar: (AgentSummary) -> Void
+    let onOpenVoiceReceipt: (VoiceCallReceipt) -> Void
     let myReactorId: String
     let isHighlighted: Bool
     let onToggleReaction: (String) -> Void
     let onLongPress: () -> Void
     let onRetryFailed: () -> Void
-    let onDiscardFailed: () -> Void
     let onResolveApproval: (String) -> Void
     let onRespondWidget: (String) -> Void
     let onDismissWidget: () -> Void
     let onSubmitForm: ([String: String]) -> Void
     let onTakeOverComputer: () -> Void
     let onOpenImage: (UIImage) -> Void
+    let onCopyUrlToast: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.botTint) private var botTint
+    @Environment(\.authorTint) private var authorTint
     @State private var dragX: CGFloat = 0
     @State private var hapticFired = false
     @State private var pressed = false
 
     private var isMessageLike: Bool {
-        guard entry.localSendStatus == nil || entry.localSendStatus == .failed else { return false }
+        guard entry.localSendStatus == nil || entry.localSendStatus == .failed || entry.localSendStatus == .sending else { return false }
         switch entry.kind {
         case "message", "send-message", "agent-message":
             return !(entry.content ?? "").isEmpty || !entry.attachments.isEmpty
@@ -1272,7 +2577,7 @@ private struct TranscriptRowView: View {
                     if dragX > 10 {
                         Image(systemName: dragX >= 64 ? "arrowshape.turn.up.left.fill" : "arrowshape.turn.up.left")
                             .font(.system(size: 16))
-                            .foregroundStyle(dragX >= 64 ? p.blueAccent : p.textMuted)
+                            .foregroundStyle(dragX >= 64 ? (botTint.enabled ? botTint.strong : p.blueAccent) : p.textMuted)
                             .opacity(min(1, dragX / 64))
                             .padding(.leading, 4)
                     }
@@ -1286,13 +2591,13 @@ private struct TranscriptRowView: View {
                                 alignTrailing: isUserSide,
                                 onToggle: onToggleReaction
                             )
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, isGroup && !isUserSide ? 30 : 4)
                         }
                     }
                     .scaleEffect(pressed ? 0.97 : 1.0)
                     .background(
                         RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous)
-                            .fill(p.blueAccent.opacity(isHighlighted ? 0.18 : 0))
+                            .fill((botTint.enabled ? botTint.strong : p.blueAccent).opacity(isHighlighted ? 0.18 : 0))
                             .padding(-4)
                     )
                     .offset(x: dragX)
@@ -1300,7 +2605,12 @@ private struct TranscriptRowView: View {
             }
             .offset(x: timestampPeekOffset)
             .contentShape(Rectangle())
-            .onTapGesture {
+            .onTapGesture(count: 2) {
+                if !isMultiSelect && isMessageLike {
+                    onDoubleTapHeart()
+                }
+            }
+            .onTapGesture(count: 1) {
                 if isMultiSelect {
                     onToggleSelect()
                 }
@@ -1314,7 +2624,7 @@ private struct TranscriptRowView: View {
                             dragX = clamped
                             if clamped >= 64 && !hapticFired {
                                 hapticFired = true
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                RokBotHaptics.swipeThreshold()
                             } else if clamped < 64 {
                                 hapticFired = false
                             }
@@ -1322,7 +2632,7 @@ private struct TranscriptRowView: View {
                     }
                     .onEnded { _ in
                         if dragX >= 64 {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            RokBotHaptics.confirm()
                             onQuote()
                         }
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
@@ -1333,7 +2643,7 @@ private struct TranscriptRowView: View {
             )
             .onLongPressGesture(minimumDuration: 0.38, maximumDistance: 14, perform: {
                 guard isMessageLike, !isMultiSelect else { return }
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                RokBotHaptics.longPressTrigger()
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pressed = false }
                 onLongPress()
             }, onPressingChanged: { isPressing in
@@ -1345,52 +2655,107 @@ private struct TranscriptRowView: View {
 
     @ViewBuilder
     private func contentBody(palette p: RokBotPalette) -> some View {
-        switch entry.kind {
-        case "reasoning":
-            ReasoningCard(entry: entry, palette: p)
-        case "tool-call":
-            ToolCallCard(entry: entry, result: toolResult, palette: p)
-        case "approval":
-            if let apr = entry.approval {
-                ApprovalCard(approval: apr, palette: p, onResolve: onResolveApproval)
+        if let receipt = entry.voiceCallReceipt {
+            VoiceCallReceiptCard(receipt: receipt) {
+                onOpenVoiceReceipt(receipt)
             }
-        case "form":
-            if let form = entry.form {
-                FormCard(form: form, palette: p, onRespondWidget: onRespondWidget, onDismiss: onDismissWidget, onSubmitForm: onSubmitForm)
-            }
-        case "handoff":
-            HandoffBannerCard(reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"), palette: p, onTap: onTakeOverComputer)
-        case "subagent":
-            SubagentRowCard(entry: entry, palette: p)
-        case "context-compaction":
-            HStack(spacing: 10) {
-                Rectangle().fill(p.border).frame(height: 1)
-                Text(L10n.t("上下文已压缩", "Context compacted"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.textMuted)
-                Rectangle().fill(p.border).frame(height: 1)
-            }
-            .padding(.vertical, 6)
-        case "turn-ended":
-            if entry.turnStatus == "error" {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                    Text(entry.turnError ?? L10n.t("生成出错", "Run error"))
+        } else {
+            switch entry.kind {
+            case "reasoning":
+                ReasoningCard(entry: entry, palette: p)
+            case "tool-call":
+                ToolCallCard(entry: entry, result: toolResult, palette: p)
+            case "approval":
+                if let apr = entry.approval {
+                    ApprovalCard(approval: apr, palette: p, onResolve: onResolveApproval)
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(p.danger)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(p.danger.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            case "form":
+                if let form = entry.form {
+                    FormCard(form: form, palette: p, onRespondWidget: onRespondWidget, onDismiss: onDismissWidget, onSubmitForm: onSubmitForm)
+                }
+            case "handoff":
+                HandoffBannerCard(reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"), palette: p, onTap: onTakeOverComputer)
+            case "subagent":
+                SubagentRowCard(entry: entry, palette: p)
+            case "context-compaction":
+                HStack(spacing: 10) {
+                    Rectangle().fill(p.border).frame(height: 1)
+                    Text(L10n.t("上下文已压缩", "Context compacted"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textMuted)
+                    Rectangle().fill(p.border).frame(height: 1)
+                }
+                .padding(.vertical, 6)
+            case "turn-ended":
+                if entry.turnStatus == "error" {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(entry.turnError ?? L10n.t("生成出错", "Run error"))
+                    }
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.danger)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(p.danger.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            case "user-attachment":
+                HStack {
+                    Spacer()
+                    AttachmentBubbleList(attachments: entry.attachments, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+                }
+            default:
+                messageBubble(palette: p)
             }
-        case "user-attachment":
-            HStack {
-                Spacer()
-                AttachmentBubbleList(attachments: entry.attachments, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+        }
+    }
+
+    @ViewBuilder
+    private func replyToQuotePill(replyId: String, isUser: Bool, palette p: RokBotPalette) -> some View {
+        let excerpt: String = {
+            if let q = quotedEntry {
+                let cleaned = TranscriptNormaliser.stripMarkdownForPreview(q.content ?? "")
+                if !cleaned.isEmpty { return cleaned }
+                if let att = q.attachments.first { return "📎 \(att.name)" }
             }
-        default:
-            messageBubble(palette: p)
+            return L10n.t("引用消息", "Quoted message")
+        }()
+        let barColor = isUser
+            ? (botTint.enabled ? botTint.onSolid.opacity(0.75) : p.userBubbleText.opacity(0.65))
+            : (botTint.enabled ? botTint.strong : p.blueAccent)
+
+        Button {
+            RokBotHaptics.tick()
+            onTapReplyQuote(replyId)
+        } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(barColor)
+                    .frame(width: 2.5, height: 18)
+                Text(excerpt)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isUser ? (botTint.enabled ? botTint.onSolid.opacity(0.85) : p.userBubbleText.opacity(0.8)) : p.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(isUser ? Color.white.opacity(0.14) : p.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func linkPreviewsSection(for text: String) -> some View {
+        if !entry.isStreaming {
+            let urls = LinkPreviewExtractor.extractUrls(from: text, maxCount: 3)
+            if !urls.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(urls, id: \.self) { url in
+                        LinkPreviewCardView(url: url, vm: vm, onCopyUrl: onCopyUrlToast)
+                    }
+                }
+            }
         }
     }
 
@@ -1398,24 +2763,43 @@ private struct TranscriptRowView: View {
     private func messageBubble(palette p: RokBotPalette) -> some View {
         let isUser = entry.role == "user"
         let text = entry.content ?? ""
+        let userBg = botTint.enabled ? botTint.strong : p.userBubble
+        let userInk = botTint.enabled ? botTint.onSolid : p.userBubbleText
+        let mdAccent = botTint.enabled ? botTint.strong : p.blueAccent
 
         if isUser {
             HStack {
                 Spacer(minLength: 48)
-                VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 5) {
                     if !entry.attachments.isEmpty {
                         AttachmentBubbleList(attachments: entry.attachments, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty {
-                        Text(text)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let rid = entry.replyTo, !rid.isEmpty {
+                                replyToQuotePill(replyId: rid, isUser: true, palette: p)
+                            }
+                            RokBotFindHighlightHelper.highlightedText(
+                                text,
+                                query: findQuery,
+                                isActiveEntry: isActiveFindEntry,
+                                activeOccurrence: activeFindOccurrence
+                            )
                             .font(.system(size: 16))
-                            .foregroundStyle(p.userBubbleText)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(p.userBubble)
-                            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
-                            .opacity(entry.localSendStatus == .sending ? 0.6 : 1.0)
+                            .foregroundStyle(userInk)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(userBg)
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
+                        .opacity(entry.localSendStatus == .sending ? 0.6 : 1.0)
                     }
+                    if entry.editedAtMs != nil {
+                        Text(L10n.t("已编辑", "Edited"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    linkPreviewsSection(for: text)
                     if entry.localSendStatus == .sending {
                         Image(systemName: "clock")
                             .font(.system(size: 11))
@@ -1433,54 +2817,69 @@ private struct TranscriptRowView: View {
                 }
             }
         } else if isGroup {
-            HStack(alignment: .top, spacing: 8) {
-                if showGroupAuthor {
+            // Group chat 22pt bottom-left mini avatar + AuthorTint speaker label (1:1 r7-android-group-chat.png)
+            HStack(alignment: .bottom, spacing: 8) {
+                if showGroupBottomAvatar {
                     if let authorAgent {
-                        AgentAvatarView(
-                            agent: authorAgent,
-                            size: 24,
-                            globalStyle: globalStyle,
-                            http: http
-                        )
-                        .padding(.top, 2)
+                        Button {
+                            onTapMemberAvatar(authorAgent)
+                        } label: {
+                            AgentAvatarView(
+                                agent: authorAgent,
+                                size: 22,
+                                globalStyle: globalStyle,
+                                http: http
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 2)
                     } else if let author = entry.author {
                         RokBotLivingAvatar(
                             style: globalStyle,
                             seed: author.id,
                             name: author.name,
-                            size: 24
+                            size: 22
                         )
-                        .padding(.top, 2)
+                        .padding(.bottom, 2)
                     } else {
-                        Color.clear.frame(width: 24, height: 1)
+                        Color.clear.frame(width: 22, height: 1)
                     }
                 } else {
-                    Color.clear.frame(width: 24, height: 1)
+                    Color.clear.frame(width: 22, height: 1)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     if showGroupAuthor, let speakerName = authorAgent?.name ?? entry.author?.name, !speakerName.isEmpty {
                         Text(speakerName)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.textSecondary)
+                            .foregroundStyle(authorTint?.strong ?? p.textSecondary)
                             .padding(.leading, 2)
                     }
                     if !entry.attachments.isEmpty {
                         AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty || entry.isStreaming {
-                        MarkdownRenderer(
-                            text: entry.isStreaming ? "\(text) ▍" : text,
-                            textColor: p.assistantBubbleText,
-                            accentColor: p.blueAccent,
-                            surfaceColor: p.bgSurface2,
-                            borderColor: p.border
-                        )
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let rid = entry.replyTo, !rid.isEmpty {
+                                replyToQuotePill(replyId: rid, isUser: false, palette: p)
+                            }
+                            MarkdownRenderer(
+                                text: entry.isStreaming ? "\(text) ▍" : text,
+                                textColor: p.assistantBubbleText,
+                                accentColor: authorTint?.strong ?? p.blueAccent,
+                                surfaceColor: p.bgSurface2,
+                                borderColor: p.border,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence
+                            )
+                        }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(p.assistantBubble)
                         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
                     }
+                    linkPreviewsSection(for: text)
                 }
                 Spacer(minLength: 28)
             }
@@ -1491,18 +2890,27 @@ private struct TranscriptRowView: View {
                         AttachmentBubbleList(attachments: entry.attachments, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                     }
                     if !text.isEmpty || entry.isStreaming {
-                        MarkdownRenderer(
-                            text: entry.isStreaming ? "\(text) ▍" : text,
-                            textColor: p.assistantBubbleText,
-                            accentColor: p.blueAccent,
-                            surfaceColor: p.bgSurface2,
-                            borderColor: p.border
-                        )
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let rid = entry.replyTo, !rid.isEmpty {
+                                replyToQuotePill(replyId: rid, isUser: false, palette: p)
+                            }
+                            MarkdownRenderer(
+                                text: entry.isStreaming ? "\(text) ▍" : text,
+                                textColor: p.assistantBubbleText,
+                                accentColor: mdAccent,
+                                surfaceColor: p.bgSurface2,
+                                borderColor: p.border,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence
+                            )
+                        }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(p.assistantBubble)
                         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
                     }
+                    linkPreviewsSection(for: text)
                 }
                 Spacer(minLength: 36)
             }
@@ -1967,54 +3375,6 @@ private struct RemoteAttachmentImage: View {
             if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path),
                let img = DataURLImageDecoder.decode(dataUrl) {
                 image = img
-            }
-        }
-    }
-}
-
-private struct ChatSearchSheet: View {
-    @Bindable var vm: ChatViewModel
-    let onSelect: (SearchHit) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List(vm.searchHits) { hit in
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onSelect(hit)
-                } label: {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hit.snippet)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                                .lineLimit(3)
-                            Text(RokBotDateFormatter.listTime(hit.timestampMs))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "arrow.up.forward")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(hit.entryId == nil)
-            }
-            .searchable(text: $vm.searchQuery, prompt: L10n.t("搜索当前会话", "Search in chat"))
-            .onChange(of: vm.searchQuery) { _, _ in
-                Task { await vm.searchInChat() }
-            }
-            .navigationTitle(L10n.t("搜索消息", "Search in chat"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("关闭", "Close")) { dismiss() }
-                }
             }
         }
     }

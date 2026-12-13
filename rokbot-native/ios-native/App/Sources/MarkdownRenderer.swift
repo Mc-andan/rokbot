@@ -6,12 +6,16 @@ import UIKit
 /// - Full-width wrapped prose (`frame(maxWidth: .infinity, alignment: .leading)`) with zero right clipping
 /// - Standalone elevated horizontally scrollable GFM table cards
 /// - Headered syntax-highlighted copyable code blocks with animated checkmark & streaming unclosed-fence handling
+/// - Optional inline find highlights (`findQuery`, `isActiveFindEntry`, `activeFindOccurrence`) for `ChatFindBar`
 struct MarkdownRenderer: View {
     let text: String
     var textColor: Color
     var accentColor: Color
     var surfaceColor: Color
     var borderColor: Color
+    var findQuery: String = ""
+    var isActiveFindEntry: Bool = false
+    var activeFindOccurrence: Int = 0
 
     @Environment(\.colorScheme) private var scheme
 
@@ -103,7 +107,15 @@ struct MarkdownRenderer: View {
                         .padding(.vertical, 4)
 
                 case .code(_, let lang, let code, let isUnclosed):
-                    CodeBlockCard(lang: lang, code: code, isStreaming: isUnclosed, palette: p)
+                    CodeBlockCard(
+                        lang: lang,
+                        code: code,
+                        isStreaming: isUnclosed,
+                        palette: p,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence
+                    )
 
                 case .table(_, let headers, let alignments, let rows):
                     ElevatedMarkdownTableCard(
@@ -112,7 +124,10 @@ struct MarkdownRenderer: View {
                         rows: rows,
                         textColor: textColor,
                         accentColor: accentColor,
-                        palette: p
+                        palette: p,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence
                     )
                 }
             }
@@ -131,13 +146,81 @@ struct MarkdownRenderer: View {
     }
 
     private func inlineText(_ markdown: String) -> Text {
-        if let attr = try? AttributedString(
+        var attr: AttributedString
+        if let parsed = try? AttributedString(
             markdown: markdown,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attr)
+            attr = parsed
+        } else {
+            attr = AttributedString(markdown)
         }
-        return Text(markdown)
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            attr = RokBotFindHighlightHelper.apply(
+                to: attr,
+                query: q,
+                isActiveEntry: isActiveFindEntry,
+                activeOccurrence: activeFindOccurrence
+            )
+        }
+        return Text(attr)
+    }
+}
+
+// MARK: - Inline Find Highlight Helper (shared with ChatView bubbles)
+
+enum RokBotFindHighlightHelper {
+    static let softYellow = Color(rokHex: "#FACC15").opacity(0.35)
+    static let strongYellow = Color(rokHex: "#FACC15")
+    static let strongInk = Color(rokHex: "#111111")
+
+    static func apply(
+        to base: AttributedString,
+        query: String,
+        isActiveEntry: Bool,
+        activeOccurrence: Int
+    ) -> AttributedString {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return base }
+        let plain = String(base.characters)
+        guard !plain.isEmpty else { return base }
+
+        var result = base
+        var searchStart = plain.startIndex
+        var occurrence = 0
+        while searchStart < plain.endIndex,
+              let range = plain.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<plain.endIndex) {
+            if let lower = AttributedString.Index(range.lowerBound, within: result),
+               let upper = AttributedString.Index(range.upperBound, within: result),
+               lower < upper {
+                let isCurrent = isActiveEntry && occurrence == activeOccurrence
+                result[lower..<upper].backgroundColor = isCurrent ? strongYellow : softYellow
+                if isCurrent {
+                    result[lower..<upper].foregroundColor = strongInk
+                }
+            }
+            occurrence += 1
+            searchStart = range.upperBound
+        }
+        return result
+    }
+
+    static func highlightedText(
+        _ raw: String,
+        query: String,
+        isActiveEntry: Bool,
+        activeOccurrence: Int
+    ) -> Text {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return Text(raw) }
+        let attr = apply(
+            to: AttributedString(raw),
+            query: q,
+            isActiveEntry: isActiveEntry,
+            activeOccurrence: activeOccurrence
+        )
+        return Text(attr)
     }
 }
 
@@ -150,6 +233,9 @@ private struct ElevatedMarkdownTableCard: View {
     let textColor: Color
     let accentColor: Color
     let palette: RokBotPalette
+    var findQuery: String = ""
+    var isActiveFindEntry: Bool = false
+    var activeFindOccurrence: Int = 0
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: true) {
@@ -222,13 +308,25 @@ private struct ElevatedMarkdownTableCard: View {
     }
 
     private func inlineCell(_ raw: String) -> Text {
-        if let attr = try? AttributedString(
+        var attr: AttributedString
+        if let parsed = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attr)
+            attr = parsed
+        } else {
+            attr = AttributedString(raw)
         }
-        return Text(raw)
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            attr = RokBotFindHighlightHelper.apply(
+                to: attr,
+                query: q,
+                isActiveEntry: isActiveFindEntry,
+                activeOccurrence: activeFindOccurrence
+            )
+        }
+        return Text(attr)
     }
 }
 
@@ -239,6 +337,9 @@ private struct CodeBlockCard: View {
     let code: String
     let isStreaming: Bool
     let palette: RokBotPalette
+    var findQuery: String = ""
+    var isActiveFindEntry: Bool = false
+    var activeFindOccurrence: Int = 0
 
     @State private var copied = false
 
@@ -295,7 +396,16 @@ private struct CodeBlockCard: View {
             .background(palette.bgCodeHeader)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(CleanroomSyntaxHighlighter.highlight(code: code, lang: lang, palette: palette))
+                let highlighted = CleanroomSyntaxHighlighter.highlight(code: code, lang: lang, palette: palette)
+                let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? highlighted
+                    : RokBotFindHighlightHelper.apply(
+                        to: highlighted,
+                        query: findQuery,
+                        isActiveEntry: isActiveFindEntry,
+                        activeOccurrence: activeFindOccurrence
+                    )
+                Text(finalAttr)
                     .font(.system(size: 13, design: .monospaced))
                     .lineSpacing(3)
                     .padding(12)

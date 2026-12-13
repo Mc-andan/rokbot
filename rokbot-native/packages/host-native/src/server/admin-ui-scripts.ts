@@ -79,11 +79,15 @@ export const ADMIN_SCRIPTS = `
     authenticated: false,
     initialized: true,
     user: null,
+    sessionMeta: { publicUrl: '', webLoginUrl: '/web/login', webClientAvailable: true },
     status: { hostVersion: '0.1.0-native', demoLlm: true },
     showLoginPw: false,
     overviewRange: 'today',
     chartGranularity: 'hour',
     overview: null,
+    bots: [],
+    selectedBotId: null,
+    botPermissionsById: {},
     modelResp: null,
     routingLog: [],
     routingLogOpen: false,
@@ -98,6 +102,7 @@ export const ADMIN_SCRIPTS = `
     autoApprove: { enabled: false, rules: [], audit: [] },
     users: [],
     diagnostics: null,
+    tenantSettings: null,
     boxes: [],
     webhooks: [],
     sidebarOpen: false
@@ -274,6 +279,11 @@ export const ADMIN_SCRIPTS = `
       state.initialized = sess.initialized !== false;
       state.authenticated = Boolean(sess.authenticated);
       state.user = sess.user || null;
+      state.sessionMeta = {
+        publicUrl: sess.publicUrl || window.location.origin,
+        webLoginUrl: sess.webLoginUrl || '/web/login',
+        webClientAvailable: sess.webClientAvailable !== false
+      };
       state.status = results[1] || state.status;
     } catch (e) {
       state.authenticated = false;
@@ -288,6 +298,8 @@ export const ADMIN_SCRIPTS = `
     try {
       if (page === 'overview') {
         await loadOverview();
+      } else if (page === 'bots') {
+        await loadBots();
       } else if (page === 'models') {
         await loadModels();
       } else if (page === 'media') {
@@ -383,13 +395,39 @@ export const ADMIN_SCRIPTS = `
     state.computers = res[2].computers || res[2].boxes || [];
   }
 
+  async function loadBots() {
+    var res = await Promise.all([
+      api('/agents').catch(function () { return { agents: [] }; }),
+      api('/model').catch(function () { return null; }),
+      api('/connectors').catch(function () { return { connectors: [] }; })
+    ]);
+    state.bots = res[0].agents || [];
+    if (res[1]) state.modelResp = res[1];
+    state.connectors = res[2].connectors || res[2].items || [];
+    if (!state.selectedBotId && state.bots.length > 0) {
+      state.selectedBotId = state.bots[0].id;
+    }
+    var permsEntries = await Promise.all(
+      state.bots.map(function (b) {
+        return api('/agents/' + encodeURIComponent(b.id) + '/tool-permissions')
+          .then(function (p) { return [b.id, p]; })
+          .catch(function () { return [b.id, { agentId: b.id, defaultLevel: 'ask', tools: {}, connectors: {} }]; });
+      })
+    );
+    var map = {};
+    permsEntries.forEach(function (pair) { map[pair[0]] = pair[1]; });
+    state.botPermissionsById = map;
+  }
+
   async function loadDevices() {
     var res = await Promise.all([
       api('/devices'),
-      api('/users').catch(function () { return { users: [] }; })
+      api('/users').catch(function () { return { users: [] }; }),
+      api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); })
     ]);
     state.devices = res[0].devices || [];
     state.users = res[1].users || [];
+    state.computers = res[2].computers || [];
   }
 
   async function loadAudit() {
@@ -424,12 +462,14 @@ export const ADMIN_SCRIPTS = `
       api('/diagnostics'),
       api('/boxes').catch(function () { return { boxes: [] }; }),
       api('/webhooks').catch(function () { return { webhooks: [] }; }),
-      localApi('/computers').catch(function () { return { computers: [] }; })
+      api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); }),
+      api('/tenant-settings').catch(function () { return {}; })
     ]);
     state.diagnostics = res[0];
     state.boxes = res[1].boxes || [];
     state.webhooks = res[2].webhooks || [];
     state.computers = res[3].computers || [];
+    state.tenantSettings = res[4] || {};
   }
 
   function render() {
@@ -532,7 +572,8 @@ export const ADMIN_SCRIPTS = `
       {
         label: t('概览', 'Overview'),
         items: [
-          { id: 'overview', icon: 'overview', label: t('总览', 'Overview') }
+          { id: 'overview', icon: 'overview', label: t('总览', 'Overview') },
+          { id: 'bots', icon: 'bots', label: t('Bot 与权限', 'Bots & Permissions') }
         ]
       },
       {
@@ -658,6 +699,7 @@ export const ADMIN_SCRIPTS = `
 
   function renderActivePage() {
     if (state.page === 'overview') return renderOverviewPage();
+    if (state.page === 'bots') return renderBotsPage();
     if (state.page === 'models') return renderModelsPage();
     if (state.page === 'media') return renderMediaPage();
     if (state.page === 'connectors') return renderConnectorsPage();
@@ -666,6 +708,133 @@ export const ADMIN_SCRIPTS = `
     if (state.page === 'users') return renderUsersPage();
     if (state.page === 'diagnostics') return renderDiagnosticsPage();
     return renderOverviewPage();
+  }
+
+  /* ========================== 1B. BOTS & PERMISSIONS PAGE ========================== */
+  var CUA_PERM_TOOLS = [
+    'cua_screenshot',
+    'cua_ui_tree',
+    'cua_click',
+    'cua_type_text',
+    'cua_hotkey',
+    'cua_launch_app',
+    'cua_clipboard_write'
+  ];
+
+  function renderBotsPage() {
+    var bots = state.bots || [];
+    var modelCfg = (state.modelResp && state.modelResp.config) || {};
+    var profiles = modelCfg.profiles || [];
+    var botRoutes = modelCfg.botRoutes || {};
+    var defRoute = modelCfg.defaultRoute || {};
+    var profileName = function (pid) {
+      var p = profiles.find(function (x) { return x.id === pid; });
+      return p ? (p.name || p.model || pid) : (pid || t('默认路由', 'Default route'));
+    };
+
+    var selected = bots.find(function (b) { return b.id === state.selectedBotId; }) || bots[0] || null;
+    var selectedPerms = selected
+      ? (state.botPermissionsById[selected.id] || { agentId: selected.id, defaultLevel: 'ask', tools: {}, connectors: {} })
+      : null;
+
+    var botRows = bots.map(function (b) {
+      var perms = state.botPermissionsById[b.id] || { defaultLevel: 'ask', tools: {}, connectors: {} };
+      var route = botRoutes[b.id] || defRoute;
+      var isSel = selected && selected.id === b.id;
+      var lvlBadge = perms.defaultLevel === 'allow'
+        ? '<span class="badge badge-success">allow</span>'
+        : (perms.defaultLevel === 'deny' ? '<span class="badge badge-danger">deny</span>' : '<span class="badge badge-info">ask</span>');
+      return (
+        '<tr style="' + (isSel ? 'background:var(--bg-hover)' : '') + '">' +
+        '<td><div class="row" style="gap:10px;flex-wrap:nowrap">' +
+        RokBotSvg.botAvatar(b.avatarStyle || 'orb', b.avatarColor || 'blue', 34) +
+        '<div><strong>' + esc(b.name || b.id) + '</strong><div style="font-size:11.5px;color:var(--text-muted)" class="mono">' + esc(b.id) + '</div></div>' +
+        '</div></td>' +
+        '<td>' + (b.isGroup ? '<span class="badge badge-info">' + t('群聊', 'Group') + '</span>' : '<span class="badge">Bot</span>') + '</td>' +
+        '<td style="font-size:12.5px">' + esc(profileName(route && route.profileId)) + '</td>' +
+        '<td>' + lvlBadge + '</td>' +
+        '<td><button type="button" class="btn btn-secondary btn-sm" data-select-bot="' + esc(b.id) + '">' + t('管理权限', 'Permissions') + '</button></td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    var permEditorHtml = '';
+    if (selected && selectedPerms) {
+      var connList = [{ id: 'cua-driver', name: 'CUA GUI Driver (cua-driver)' }].concat(
+        (state.connectors || []).filter(function (c) { return c.id !== 'cua-driver'; }).map(function (c) { return { id: c.id, name: c.name || c.id }; })
+      );
+      var connRows = connList.map(function (c) {
+        var cur = (selectedPerms.connectors && selectedPerms.connectors[c.id]) || '';
+        return (
+          '<div class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border-subtle)">' +
+          '<span style="font-size:13px">' + esc(c.name) + ' <span class="mono" style="font-size:11px;color:var(--text-muted)">(' + esc(c.id) + ')</span></span>' +
+          '<select class="select" style="width:140px" data-bot-conn-perm="' + esc(c.id) + '">' +
+          '<option value=""' + (!cur ? ' selected' : '') + '>' + t('继承默认', 'Inherit') + '</option>' +
+          '<option value="allow"' + (cur === 'allow' ? ' selected' : '') + '>allow</option>' +
+          '<option value="ask"' + (cur === 'ask' ? ' selected' : '') + '>ask</option>' +
+          '<option value="deny"' + (cur === 'deny' ? ' selected' : '') + '>deny</option>' +
+          '</select>' +
+          '</div>'
+        );
+      }).join('');
+
+      var toolNames = CUA_PERM_TOOLS.slice();
+      Object.keys(selectedPerms.tools || {}).forEach(function (tk) {
+        if (toolNames.indexOf(tk) < 0) toolNames.push(tk);
+      });
+      var toolRows = toolNames.map(function (tn) {
+        var cur = (selectedPerms.tools && selectedPerms.tools[tn]) || '';
+        return (
+          '<div class="row" style="justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border-subtle)">' +
+          '<span class="mono" style="font-size:12.5px">' + esc(tn) + '</span>' +
+          '<select class="select" style="width:140px" data-bot-tool-perm="' + esc(tn) + '">' +
+          '<option value=""' + (!cur ? ' selected' : '') + '>' + t('继承默认', 'Inherit') + '</option>' +
+          '<option value="allow"' + (cur === 'allow' ? ' selected' : '') + '>allow</option>' +
+          '<option value="ask"' + (cur === 'ask' ? ' selected' : '') + '>ask</option>' +
+          '<option value="deny"' + (cur === 'deny' ? ' selected' : '') + '>deny</option>' +
+          '</select>' +
+          '</div>'
+        );
+      }).join('');
+
+      permEditorHtml = (
+        '<div class="card" style="margin-top:16px" id="botPermissionsCard">' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
+        '<div class="row" style="gap:10px">' +
+        RokBotSvg.botAvatar(selected.avatarStyle || 'orb', selected.avatarColor || 'blue', 38) +
+        '<div><strong style="font-size:15px">' + esc(selected.name || selected.id) + ' · ' + t('工具权限策略', 'Tool Permission Policy') + '</strong>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + esc(selected.title || selected.description || selected.id) + '</div></div>' +
+        '</div>' +
+        '<button type="button" class="btn" id="saveBotPermsBtn" data-save-bot-perms="' + esc(selected.id) + '">' + t('保存权限策略', 'Save Permissions') + '</button>' +
+        '</div>' +
+        '<div class="field-group">' +
+        '<label class="field-label">' + t('默认工具审批策略', 'Default Tool Permission Level') + '</label>' +
+        '<select class="select" id="botDefaultPermLevel" style="max-width:220px">' +
+        '<option value="allow"' + (selectedPerms.defaultLevel === 'allow' ? ' selected' : '') + '>' + t('允许 (allow)', 'Allow (allow)') + '</option>' +
+        '<option value="ask"' + (selectedPerms.defaultLevel === 'ask' ? ' selected' : '') + '>' + t('每次询问 (ask)', 'Ask (ask)') + '</option>' +
+        '<option value="deny"' + (selectedPerms.defaultLevel === 'deny' ? ' selected' : '') + '>' + t('禁止 (deny)', 'Deny (deny)') + '</option>' +
+        '</select>' +
+        '</div>' +
+        '<div class="grid-2">' +
+        '<div><div style="font-weight:600;font-size:13px;margin-bottom:6px">' + t('连接器级权限覆盖', 'Connector Overrides') + '</div>' + connRows + '</div>' +
+        '<div><div style="font-weight:600;font-size:13px;margin-bottom:6px">' + t('工具级权限覆盖 (CUA / 工具)', 'Per-Tool Overrides (CUA / Tools)') + '</div>' + toolRows + '</div>' +
+        '</div>' +
+        '</div>'
+      );
+    }
+
+    return (
+      '<section data-page="bots">' +
+      '<div class="page-header">' +
+      '<div><h1 class="page-title">' + t('Bot 与权限管理', 'Bots & Permissions') + '</h1><p class="page-sub">' + t('查看主机全部 Bot、模型路由与逐 Bot 工具/连接器权限策略', 'Inspect all Bots, model routes & configure per-Bot connector and tool permissions') + '</p></div>' +
+      '<button type="button" class="btn btn-secondary" id="refreshBotsBtn">' + t('刷新列表', 'Refresh') + '</button>' +
+      '</div>' +
+      '<div class="card-flush table-wrap"><table><thead><tr><th>Bot</th><th>' + t('类型', 'Type') + '</th><th>' + t('模型路由', 'Model Route') + '</th><th>' + t('默认权限', 'Default Policy') + '</th><th></th></tr></thead><tbody>' +
+      (botRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('暂无 Bot', 'No bots found') + '</td></tr>') +
+      '</tbody></table></div>' +
+      permEditorHtml +
+      '</section>'
+    );
   }
 
   /* ========================== 1. OVERVIEW PAGE ========================== */
@@ -1228,18 +1397,50 @@ export const ADMIN_SCRIPTS = `
 
   /* ========================== 5. DEVICES & SESSIONS PAGE ========================== */
   function renderDevicesPage() {
-    var hostOrigin = window.location.origin;
+    var hostOrigin = (state.sessionMeta && state.sessionMeta.publicUrl) || window.location.origin;
     var deepLink = 'rokbot-local://connect?url=' + encodeURIComponent(hostOrigin);
+    var userById = {};
+    (state.users || []).forEach(function (u) { userById[u.id] = u; });
 
     var devRows = (state.devices || []).map(function (d) {
       var active = !d.revokedAtMs;
-      return '<tr><td><strong>' + esc(d.deviceName) + '</strong></td><td><span class="badge">' + esc(d.platform) + '</span></td><td>' + esc(d.clientKind) + '</td><td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td><td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td><td>' + (active ? '<button type="button" class="btn btn-danger btn-sm" data-revoke-dev="' + esc(d.id) + '">' + t('撤销会话', 'Revoke Session') + '</button>' : '') + '</td></tr>';
+      var owner = userById[d.userId];
+      var ownerLabel = d.ownerUsername || d.username || (owner && owner.username) || d.userId || '-';
+      var ownerDisplay = d.ownerDisplayName || d.displayName || (owner && owner.displayName) || '';
+      return (
+        '<tr>' +
+        '<td><strong>' + esc(d.deviceName) + '</strong></td>' +
+        '<td><span class="mono">@' + esc(ownerLabel) + '</span>' + (ownerDisplay && ownerDisplay !== ownerLabel ? ' <span style="font-size:11.5px;color:var(--text-muted)">(' + esc(ownerDisplay) + ')</span>' : '') + '</td>' +
+        '<td><span class="badge">' + esc(d.platform) + '</span></td>' +
+        '<td>' + esc(d.clientKind) + '</td>' +
+        '<td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td>' +
+        '<td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td>' +
+        '<td>' + (active ? '<button type="button" class="btn btn-danger btn-sm" data-revoke-dev="' + esc(d.id) + '">' + t('撤销会话', 'Revoke Session') + '</button>' : '') + '</td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    var cuaRows = (state.computers || []).map(function (c) {
+      var dispCount = Array.isArray(c.displays) ? c.displays.length : 0;
+      return (
+        '<tr>' +
+        '<td><strong>' + esc(c.label || c.id) + '</strong><div class="mono" style="font-size:11px;color:var(--text-muted)">' + esc(c.id) + '</div></td>' +
+        '<td><span class="badge">' + esc(c.platform || '-') + '</span></td>' +
+        '<td>' + (c.connected ? '<span class="badge badge-success">' + t('在线', 'Online') + '</span>' : '<span class="badge">' + t('离线', 'Offline') + '</span>') + '</td>' +
+        '<td>' + switchHtml('', Boolean(c.cuaEnabled), 'data-toggle-comp-cua="' + esc(c.id) + '"') + '</td>' +
+        '<td>' + dispCount + ' ' + t('块屏幕', 'display(s)') + '</td>' +
+        '<td class="row" style="gap:6px">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-rename-comp="' + esc(c.id) + '">' + t('重命名', 'Rename') + '</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-del-comp="' + esc(c.id) + '">' + t('移除', 'Remove') + '</button>' +
+        '</td>' +
+        '</tr>'
+      );
     }).join('');
 
     return (
       '<section data-page="devices">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('设备与会话', 'Devices & Sessions') + '</h1><p class="page-sub">' + t('查看客户端连接地址，并管理所有已登录设备与活跃会话', 'Share client host address and manage logged-in devices & active sessions') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('设备与会话', 'Devices & Sessions') + '</h1><p class="page-sub">' + t('查看客户端连接地址，并管理所有已登录设备、会话与桌面 CUA 节点', 'Share client host address and manage logged-in devices, sessions & Desktop CUA nodes') + '</p></div>' +
       '</div>' +
 
       '<div class="card" style="margin-bottom:16px">' +
@@ -1265,7 +1466,10 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
 
       '<div class="section-head"><span class="section-title">' + t('已登录设备与会话', 'Logged-in Devices & Sessions') + '</span></div>' +
-      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无已登录设备', 'No logged-in devices') + '</td></tr>') + '</tbody></table></div>' +
+      '<div class="card-flush table-wrap" style="margin-bottom:18px"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('所属用户', 'Owner') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || '<tr><td colspan="7" style="color:var(--text-muted)">' + t('暂无已登录设备', 'No logged-in devices') + '</td></tr>') + '</tbody></table></div>' +
+
+      '<div class="section-head"><span class="section-title">' + t('桌面 CUA 节点', 'Desktop CUA Nodes') + '</span></div>' +
+      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('节点名称', 'Machine') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('连接状态', 'Status') + '</th><th>CUA</th><th>' + t('显示器', 'Displays') + '</th><th></th></tr></thead><tbody>' + (cuaRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无已注册桌面 CUA 节点', 'No Desktop CUA nodes registered') + '</td></tr>') + '</tbody></table></div>' +
       '</section>'
     );
   }
@@ -1348,6 +1552,7 @@ export const ADMIN_SCRIPTS = `
         '<td>' + esc(fmtTime(u.createdAtMs)) + '</td>' +
         '<td class="row" style="gap:6px">' +
         '<button type="button" class="btn btn-secondary btn-sm" data-edit-user="' + esc(u.id) + '">' + t('编辑角色', 'Edit') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-reset-pw="' + esc(u.id) + '">' + t('重置密码', 'Reset Password') + '</button>' +
         (u.id !== meId ? '<button type="button" class="btn btn-danger btn-sm" data-del-user="' + esc(u.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
         '</td>' +
         '</tr>'
@@ -1379,6 +1584,9 @@ export const ADMIN_SCRIPTS = `
   /* ========================== 8. BACKUP & DIAGNOSTICS PAGE ========================== */
   function renderDiagnosticsPage() {
     var d = state.diagnostics || {};
+    var ts = state.tenantSettings || {};
+    var tsNotif = ts.notifications || {};
+    var tsSugg = ts.suggestions || {};
     var boxCount = (state.boxes || []).length;
     var compCount = (state.computers || []).length;
     var whRows = (state.webhooks || []).map(function (w) {
@@ -1386,11 +1594,12 @@ export const ADMIN_SCRIPTS = `
         '<tr>' +
         '<td><strong>' + esc(w.name) + '</strong></td>' +
         '<td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">' + esc(w.target_url || w.targetUrl || '') + '</td>' +
-        '<td>' + (w.enabled ? '<span class="badge badge-success">ON</span>' : '<span class="badge">OFF</span>') + '</td>' +
+        '<td>' + switchHtml('', Boolean(w.enabled), 'data-toggle-wh="' + esc(w.id) + '"') + '</td>' +
         '<td>' + esc(w.last_status || '-') + '</td>' +
         '<td class="row" style="gap:6px">' +
         '<button type="button" class="btn btn-secondary btn-sm" data-test-wh="' + esc(w.id) + '">' + t('测试投递', 'Test') + '</button>' +
         '<button type="button" class="btn btn-secondary btn-sm" data-logs-wh="' + esc(w.id) + '">' + t('日志', 'Logs') + '</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-del-wh="' + esc(w.id) + '">' + t('删除', 'Delete') + '</button>' +
         '</td>' +
         '</tr>'
       );
@@ -1399,7 +1608,7 @@ export const ADMIN_SCRIPTS = `
     return (
       '<section data-page="diagnostics">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('备份与诊断', 'Backup & Diagnostics') + '</h1><p class="page-sub">' + t('系统运行状态监控、配置 JSON 备份恢复与 Webhook 集成管理', 'Host diagnostics, JSON backup/restore & Webhook management') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('备份与诊断', 'Backup & Diagnostics') + '</h1><p class="page-sub">' + t('系统运行状态监控、租户默认设置、配置 JSON 备份恢复与 Webhook 集成管理', 'Host diagnostics, tenant settings, JSON backup/restore & Webhook management') + '</p></div>' +
       '</div>' +
 
       '<div class="grid-3" style="margin-bottom:16px">' +
@@ -1408,19 +1617,42 @@ export const ADMIN_SCRIPTS = `
       '<div class="kpi-card"><div class="kpi-label">' + t('SQLite / Box / 桌面', 'SQLite / Boxes / CUA') + '</div><div class="kpi-value" style="font-size:17px">' + (d.users || 0) + ' ' + t('用户', 'users') + ' · ' + (d.activeDevices || 0) + ' ' + t('设备', 'dev') + '</div><div class="kpi-sub">Box: ' + boxCount + ' · Desktop: ' + compCount + '</div></div>' +
       '</div>' +
 
+      '<div class="card" style="margin-bottom:18px" id="tenantSettingsCard">' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
+      '<div><div style="font-weight:600">' + t('租户与主机默认设置', 'Tenant Settings') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('配置默认时区、本地工具权限上限、通知与输入建议策略', 'Configure host timezone, local tool permission ceiling, notifications & suggestions defaults') + '</div></div>' +
+      '<button type="button" class="btn" id="saveTenantSettingsBtn">' + t('保存租户设置', 'Save Tenant Settings') + '</button>' +
+      '</div>' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('默认时区 (IANA)', 'Default Timezone') + '</label><input class="input" id="tsTimeZone" value="' + esc(ts.timeZone || 'UTC') + '" placeholder="Asia/Shanghai / UTC" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('本地工具权限策略', 'Local Tool Permission') + '</label><select class="select" id="tsLocalToolPerm">' +
+      '<option value="ask"' + ((ts.localToolPermission || 'ask') === 'ask' ? ' selected' : '') + '>' + t('每次询问 (ask)', 'Ask (ask)') + '</option>' +
+      '<option value="always"' + (ts.localToolPermission === 'always' ? ' selected' : '') + '>' + t('始终允许 (always)', 'Always (always)') + '</option>' +
+      '<option value="never"' + (ts.localToolPermission === 'never' ? ' selected' : '') + '>' + t('禁止执行 (never)', 'Never (never)') + '</option>' +
+      '</select></div>' +
+      '<div class="field-group"><label class="field-label">' + t('通知默认频率', 'Notification Frequency') + '</label><select class="select" id="tsNotifFreq">' +
+      '<option value="every-reply"' + ((tsNotif.frequency || 'every-reply') === 'every-reply' ? ' selected' : '') + '>' + t('每条回复', 'Every reply') + '</option>' +
+      '<option value="task-complete"' + (tsNotif.frequency === 'task-complete' ? ' selected' : '') + '>' + t('仅任务完成', 'Task complete only') + '</option>' +
+      '</select></div>' +
+      '<div class="field-group" style="display:flex;flex-direction:column;justify-content:center;gap:8px">' +
+      '<div class="row">' + switchHtml('tsNotifEnabled', tsNotif.isEnabled !== false) + '<span style="font-size:13px">' + t('默认开启桌面/主机通知', 'Enable notifications by default') + '</span></div>' +
+      '<div class="row">' + switchHtml('tsSuggEnabled', tsSugg.enabled !== false) + '<span style="font-size:13px">' + t('默认开启输入建议与补全', 'Enable input suggestions & completion') + '</span></div>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
       '<div class="grid-2" style="margin-bottom:18px">' +
       '<div class="card">' +
       '<div style="font-weight:600;margin-bottom:8px">' + t('导出配置备份', 'Export Configuration Backup') + '</div>' +
-      '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('将模型路由、连接器、自动审批规则与系统设置导出为 JSON 快照。', 'Download model routing, connectors, rules & host settings as JSON.') + '</p>' +
+      '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('将 Bot、模型路由、连接器、技能、定时任务、自动审批规则、Webhook 与系统设置导出为完整 JSON 快照。默认脱敏凭据，仅勾选下方开关时包含 API Key / Webhook Secret。', 'Download Bots, model routing, connectors, skills, automations, auto-approve rules, webhooks & settings. Credentials are redacted unless explicitly included below.') + '</p>' +
       '<div class="row" style="justify-content:space-between">' +
-      '<div class="row">' + switchHtml('exportIncludeCreds', false) + '<span style="font-size:12.5px">' + t('包含加密凭据', 'Include credentials') + '</span></div>' +
+      '<div class="row">' + switchHtml('exportIncludeCreds', false) + '<span style="font-size:12.5px">' + t('显式包含 API Key 与 Webhook Secret', 'Explicitly include API keys & secrets') + '</span></div>' +
       '<button type="button" class="btn" id="exportBackupBtn">' + t('导出配置备份', 'Export JSON') + '</button>' +
       '</div>' +
       '</div>' +
 
       '<div class="card">' +
       '<div style="font-weight:600;margin-bottom:8px">' + t('恢复配置', 'Restore Configuration') + '</div>' +
-      '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('选择之前导出的 RokBot Host JSON 备份文件并立即恢复。', 'Upload a previously exported RokBot Host JSON backup file.') + '</p>' +
+      '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('选择之前导出的 RokBot Host JSON 备份文件并立即恢复全部配置项。', 'Upload a previously exported RokBot Host JSON backup file to restore settings, models, bots, rules & webhooks.') + '</p>' +
       '<div class="row">' +
       '<input type="file" id="restoreFileInput" accept=".json,application/json" style="flex:1;font-size:12.5px" />' +
       '<button type="button" class="btn btn-secondary" id="restoreBackupBtn">' + t('恢复配置', 'Restore JSON') + '</button>' +
@@ -1436,7 +1668,7 @@ export const ADMIN_SCRIPTS = `
       '<button type="submit" class="btn">' + t('创建 Webhook', 'Create Webhook') + '</button>' +
       '</form>' +
       '</div>' +
-      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('名称', 'Name') + '</th><th>Target URL</th><th>' + t('状态', 'Enabled') + '</th><th>' + t('最近状态', 'Last Status') + '</th><th></th></tr></thead><tbody>' + (whRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('暂无 Webhook', 'No webhooks configured') + '</td></tr>') + '</tbody></table></div>' +
+      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('名称', 'Name') + '</th><th>Target URL</th><th>' + t('启用', 'Enabled') + '</th><th>' + t('最近状态', 'Last Status') + '</th><th></th></tr></thead><tbody>' + (whRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('暂无 Webhook', 'No webhooks configured') + '</td></tr>') + '</tbody></table></div>' +
       '</section>'
     );
   }
@@ -1472,6 +1704,10 @@ export const ADMIN_SCRIPTS = `
         render();
         loadPageData('devices');
       };
+    }
+
+    if (state.page === 'bots') {
+      bindBotsEvents();
     }
 
     if (state.page === 'models') {
@@ -2030,6 +2266,46 @@ export const ADMIN_SCRIPTS = `
     });
   }
 
+  function bindBotsEvents() {
+    var refBtn = document.getElementById('refreshBotsBtn');
+    if (refBtn) refBtn.onclick = function () { loadPageData('bots'); };
+
+    var selBtns = document.querySelectorAll('[data-select-bot]');
+    for (var i = 0; i < selBtns.length; i++) {
+      selBtns[i].onclick = function () {
+        state.selectedBotId = this.getAttribute('data-select-bot');
+        render();
+      };
+    }
+
+    var saveBtn = document.getElementById('saveBotPermsBtn');
+    if (saveBtn) saveBtn.onclick = async function () {
+      var botId = this.getAttribute('data-save-bot-perms');
+      var defaultLevel = document.getElementById('botDefaultPermLevel').value;
+      var connectors = {};
+      var connEls = document.querySelectorAll('[data-bot-conn-perm]');
+      for (var c = 0; c < connEls.length; c++) {
+        var cid = connEls[c].getAttribute('data-bot-conn-perm');
+        if (connEls[c].value) connectors[cid] = connEls[c].value;
+      }
+      var tools = {};
+      var toolEls = document.querySelectorAll('[data-bot-tool-perm]');
+      for (var k = 0; k < toolEls.length; k++) {
+        var tid = toolEls[k].getAttribute('data-bot-tool-perm');
+        if (toolEls[k].value) tools[tid] = toolEls[k].value;
+      }
+      try {
+        var updated = await api('/agents/' + encodeURIComponent(botId) + '/tool-permissions', {
+          method: 'PUT',
+          body: JSON.stringify({ defaultLevel: defaultLevel, connectors: connectors, tools: tools })
+        });
+        state.botPermissionsById[botId] = updated;
+        toast(t('Bot 工具权限已保存', 'Bot tool permissions saved'), 'success');
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+  }
+
   function bindDevicesEvents() {
     var cpHost = document.getElementById('copyHostUrlBtn');
     if (cpHost) cpHost.onclick = function () {
@@ -2058,6 +2334,57 @@ export const ADMIN_SCRIPTS = `
         toast(t('会话已撤销', 'Session revoked'), 'success');
         await loadDevices();
         render();
+      };
+    }
+
+    var compToggles = document.querySelectorAll('[data-toggle-comp-cua]');
+    for (var ct = 0; ct < compToggles.length; ct++) {
+      compToggles[ct].onchange = async function () {
+        var cid = this.getAttribute('data-toggle-comp-cua');
+        try {
+          await api('/computers/' + encodeURIComponent(cid), { method: 'PATCH', body: JSON.stringify({ cuaEnabled: this.checked }) });
+          toast(this.checked ? t('节点 CUA 已开启', 'Node CUA enabled') : t('节点 CUA 已暂停', 'Node CUA disabled'), 'success');
+          await loadDevices();
+          render();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var renBtns = document.querySelectorAll('[data-rename-comp]');
+    for (var rn = 0; rn < renBtns.length; rn++) {
+      renBtns[rn].onclick = function () {
+        var cid = this.getAttribute('data-rename-comp');
+        var comp = (state.computers || []).find(function (x) { return x.id === cid; });
+        var body =
+          '<form id="renameCompForm">' +
+          '<div class="field-group"><label class="field-label">' + t('节点名称', 'Machine Label') + '</label><input class="input" id="rcLabel" value="' + esc((comp && comp.label) || cid) + '" required /></div>' +
+          '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn">' + t('保存', 'Save') + '</button></div>' +
+          '</form>';
+        openModal(t('重命名桌面节点', 'Rename Desktop Node'), body, function (close) {
+          document.getElementById('renameCompForm').onsubmit = async function (ev) {
+            ev.preventDefault();
+            try {
+              await api('/computers/' + encodeURIComponent(cid), { method: 'PATCH', body: JSON.stringify({ label: document.getElementById('rcLabel').value.trim() }) });
+              close();
+              toast(t('节点已重命名', 'Machine renamed'), 'success');
+              await loadDevices();
+              render();
+            } catch (e) { toast(e.message, 'danger'); }
+          };
+        });
+      };
+    }
+
+    var delComps = document.querySelectorAll('[data-del-comp]');
+    for (var dc = 0; dc < delComps.length; dc++) {
+      delComps[dc].onclick = async function () {
+        var cid = this.getAttribute('data-del-comp');
+        try {
+          await api('/computers/' + encodeURIComponent(cid), { method: 'DELETE' });
+          toast(t('桌面节点已移除', 'Desktop node removed'), 'success');
+          await loadDevices();
+          render();
+        } catch (e) { toast(e.message, 'danger'); }
       };
     }
   }
@@ -2166,6 +2493,36 @@ export const ADMIN_SCRIPTS = `
       };
     }
 
+    var resetBtns = document.querySelectorAll('[data-reset-pw]');
+    for (var rp = 0; rp < resetBtns.length; rp++) {
+      resetBtns[rp].onclick = function () {
+        var uid = this.getAttribute('data-reset-pw');
+        var u = state.users.find(function (x) { return x.id === uid; });
+        if (!u) return;
+        var body =
+          '<form id="resetPwForm">' +
+          '<div class="field-group"><label class="field-label">' + t('新密码 (4..128 字符)', 'New Password (4..128 chars)') + '</label><input class="input" id="rpNewPw" type="password" minlength="4" maxlength="128" required /></div>' +
+          '<div class="field-group"><label class="row" style="gap:8px;font-size:13px">' + switchHtml('rpRevokeDevices', false) + '<span>' + t('同时撤销该用户所有活跃设备会话', 'Also revoke all active device sessions') + '</span></label></div>' +
+          '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn">' + t('确认重置密码', 'Reset Password') + '</button></div>' +
+          '</form>';
+        openModal(t('重置密码: ', 'Reset Password: ') + u.username, body, function (close) {
+          document.getElementById('resetPwForm').onsubmit = async function (ev) {
+            ev.preventDefault();
+            var password = document.getElementById('rpNewPw').value;
+            var revokeDevices = Boolean(document.getElementById('rpRevokeDevices') && document.getElementById('rpRevokeDevices').checked);
+            try {
+              await api('/users/' + encodeURIComponent(uid) + '/password', {
+                method: 'POST',
+                body: JSON.stringify({ password: password, revokeDevices: revokeDevices })
+              });
+              close();
+              toast(t('密码已重置', 'Password reset'), 'success');
+            } catch (err) { toast(err.message, 'danger'); }
+          };
+        });
+      };
+    }
+
     var delBtns = document.querySelectorAll('[data-del-user]');
     for (var j = 0; j < delBtns.length; j++) {
       delBtns[j].onclick = async function () {
@@ -2181,6 +2538,27 @@ export const ADMIN_SCRIPTS = `
   }
 
   function bindDiagnosticsEvents() {
+    var saveTsBtn = document.getElementById('saveTenantSettingsBtn');
+    if (saveTsBtn) saveTsBtn.onclick = async function () {
+      var patch = {
+        timeZone: (document.getElementById('tsTimeZone').value || 'UTC').trim(),
+        localToolPermission: document.getElementById('tsLocalToolPerm').value,
+        notifications: {
+          isEnabled: Boolean(document.getElementById('tsNotifEnabled').checked),
+          frequency: document.getElementById('tsNotifFreq').value
+        },
+        suggestions: {
+          enabled: Boolean(document.getElementById('tsSuggEnabled').checked),
+          aiEnabled: Boolean(document.getElementById('tsSuggEnabled').checked)
+        }
+      };
+      try {
+        state.tenantSettings = await api('/tenant-settings', { method: 'PUT', body: JSON.stringify(patch) });
+        toast(t('租户设置已保存', 'Tenant settings saved'), 'success');
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+
     var expBtn = document.getElementById('exportBackupBtn');
     if (expBtn) expBtn.onclick = async function () {
       var inc = document.getElementById('exportIncludeCreds') && document.getElementById('exportIncludeCreds').checked;
@@ -2205,8 +2583,13 @@ export const ADMIN_SCRIPTS = `
       try {
         var text = await file.text();
         var parsed = JSON.parse(text);
-        await api('/backup/import', { method: 'POST', body: JSON.stringify(parsed) });
-        toast(t('配置已恢复', 'Configuration restored'), 'success');
+        var res = await api('/backup/import', { method: 'POST', body: JSON.stringify(parsed) });
+        var r = (res && res.restored) || {};
+        toast(
+          t('配置已恢复: ', 'Restored: ') +
+          'bots=' + (r.agents || 0) + ', models=' + (r.modelRouting || 0) + ', rules=' + (r.autoApproveRules || 0) + ', webhooks=' + (r.webhooks || 0),
+          'success'
+        );
         await loadDiagnostics();
         render();
       } catch (e) { toast(e.message, 'danger'); }
@@ -2225,6 +2608,30 @@ export const ADMIN_SCRIPTS = `
         render();
       } catch (err) { toast(err.message, 'danger'); }
     };
+
+    var togWh = document.querySelectorAll('[data-toggle-wh]');
+    for (var tw = 0; tw < togWh.length; tw++) {
+      togWh[tw].onchange = async function () {
+        var wid = this.getAttribute('data-toggle-wh');
+        try {
+          await api('/webhooks/' + encodeURIComponent(wid), { method: 'PATCH', body: JSON.stringify({ enabled: this.checked }) });
+          toast(this.checked ? t('Webhook 已启用', 'Webhook enabled') : t('Webhook 已停用', 'Webhook disabled'), 'success');
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var delWh = document.querySelectorAll('[data-del-wh]');
+    for (var dw = 0; dw < delWh.length; dw++) {
+      delWh[dw].onclick = async function () {
+        var wid = this.getAttribute('data-del-wh');
+        try {
+          await api('/webhooks/' + encodeURIComponent(wid), { method: 'DELETE' });
+          toast(t('Webhook 已删除', 'Webhook deleted'), 'success');
+          await loadDiagnostics();
+          render();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
 
     var testWh = document.querySelectorAll('[data-test-wh]');
     for (var i = 0; i < testWh.length; i++) {

@@ -6,6 +6,15 @@ export const IPC = {
   APP_INFO: 'rokbot:app:info',
   APP_CHECK_UPDATES: 'rokbot:app:check-updates',
   APP_INSTALL_UPDATE: 'rokbot:app:install-update',
+  APP_GET_UPDATE_PREFS: 'rokbot:app:get-update-prefs',
+  APP_SET_UPDATE_PREFS: 'rokbot:app:set-update-prefs',
+  APP_DISMISS_UPDATE_RESTART: 'rokbot:app:dismiss-update-restart',
+  APP_QUIT_AND_INSTALL_UPDATE: 'rokbot:app:quit-and-install-update',
+  APP_GET_RUNTIME_PREFS: 'rokbot:app:get-runtime-prefs',
+  APP_SET_SPELLCHECK: 'rokbot:app:set-spellcheck',
+  APP_SET_HW_ACCEL: 'rokbot:app:set-hw-accel',
+  APP_RELAUNCH: 'rokbot:app:relaunch',
+  APP_OPEN_HOST_ADMIN: 'rokbot:app:open-host-admin',
   APP_OPEN_EXTERNAL: 'rokbot:app:open-external',
 
   ACCOUNTS_LIST: 'rokbot:accounts:list',
@@ -17,7 +26,9 @@ export const IPC = {
   ACCOUNTS_CHANGED: 'rokbot:accounts:changed',
 
   HOST_REQUEST: 'rokbot:host:request',
+  HOST_ABORT: 'rokbot:host:abort',
   HOST_RPC: 'rokbot:host:rpc',
+  HOST_NETWORK_DIAGNOSTICS: 'rokbot:host:network-diagnostics',
   HOST_STREAM_SUBSCRIBE: 'rokbot:host:stream-subscribe',
   HOST_STREAM_UNSUBSCRIBE: 'rokbot:host:stream-unsubscribe',
   HOST_STREAM_EVENT: 'rokbot:host:stream-event',
@@ -26,12 +37,19 @@ export const IPC = {
   NOTIFY_SHOW: 'rokbot:notify:show',
   NOTIFY_PLAY_SOUND: 'rokbot:notify:play-sound',
   NOTIFY_SET_BADGE: 'rokbot:notify:set-badge',
+  NOTIFY_GET_PREFS: 'rokbot:notify:get-prefs',
+  NOTIFY_SET_PREFS: 'rokbot:notify:set-prefs',
+  NOTIFY_GET_PERMISSION: 'rokbot:notify:get-permission',
+  NOTIFY_REQUEST_PERMISSION: 'rokbot:notify:request-permission',
+  NOTIFY_OPEN_SETTINGS: 'rokbot:notify:open-settings',
   NOTIFY_SOUND_RENDERER_PLAY: 'rokbot:notify:renderer-play-sound',
 
   WINDOW_MINIMIZE: 'rokbot:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'rokbot:window:toggle-maximize',
   WINDOW_CLOSE: 'rokbot:window:close',
   WINDOW_SET_THEME_SOURCE: 'rokbot:window:set-theme-source',
+  WINDOW_SET_TITLEBAR_OVERLAY_TONE: 'rokbot:window:set-titlebar-overlay-tone',
+  WINDOW_SET_VIEWING_AGENT: 'rokbot:window:set-viewing-agent',
   WINDOW_FOCUS_CHANGED: 'rokbot:window:focus-changed',
 
   NAV_DEEP_LINK: 'rokbot:nav:deep-link',
@@ -40,6 +58,12 @@ export const IPC = {
 
   FILES_SAVE: 'rokbot:files:save',
   EXEC_RUN: 'rokbot:exec:run',
+
+  LOCAL_TOOL_GET_PERMISSION: 'rokbot:local-tool:get-permission',
+  LOCAL_TOOL_SET_PERMISSION: 'rokbot:local-tool:set-permission',
+  LOCAL_TOOL_RECORD_APPROVAL: 'rokbot:local-tool:record-approval',
+  LOCAL_TOOL_CLEAR_APPROVALS: 'rokbot:local-tool:clear-approvals',
+  LOCAL_TOOL_LIST_STANDING_GRANTS: 'rokbot:local-tool:list-standing-grants',
 
   PLUGINS_LIST: 'rokbot:plugins:list',
   PLUGINS_CALL_TOOL: 'rokbot:plugins:call-tool',

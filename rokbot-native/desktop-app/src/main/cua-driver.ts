@@ -12,6 +12,7 @@ import type {
 } from '../shared/desktop-bridge.js';
 import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
+import { MUTATING_CUA_ACTIONS, type LocalPermissionStore } from './local-permissions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -108,6 +109,7 @@ export interface CuaDriverOptions {
   maxActionLog?: number;
   maxTextLength?: number;
   adapter?: CuaPlatformAdapter;
+  permissionStore?: LocalPermissionStore;
   onStatusChange?: (snapshot: CuaDriverSnapshot) => void;
 }
 
@@ -205,6 +207,7 @@ export class CuaDriver {
   private readonly maxActionLog: number;
   private readonly maxTextLength: number;
   private readonly adapter: CuaPlatformAdapter;
+  private readonly permissionStore?: LocalPermissionStore;
   private readonly onStatusChange?: (snapshot: CuaDriverSnapshot) => void;
 
   private enabled: boolean;
@@ -224,6 +227,7 @@ export class CuaDriver {
     this.maxActionLog = Math.max(10, options.maxActionLog ?? 200);
     this.maxTextLength = Math.max(64, options.maxTextLength ?? 10_000);
     this.onStatusChange = options.onStatusChange;
+    this.permissionStore = options.permissionStore;
     this.adapter = options.adapter ?? createNullSafeAdapter(this.platform);
   }
 
@@ -349,6 +353,22 @@ export class CuaDriver {
     }
     if (this.emergencyStopped && !isReadOnlyMeta) {
       throw new Error('CUA driver halted by emergency stop');
+    }
+
+    if (this.permissionStore) {
+      const appName = typeof rawArgs.appName === 'string' ? rawArgs.appName.trim() : undefined;
+      const target =
+        appName ||
+        (typeof rawArgs.path === 'string' ? rawArgs.path.trim() : undefined) ||
+        (typeof rawArgs.title === 'string' ? rawArgs.title.trim() : undefined);
+      await this.permissionStore.checkAndConsume({
+        tool: action,
+        target,
+        appName,
+        approvalId: typeof rawArgs.approvalId === 'string' ? rawArgs.approvalId : undefined,
+        isReadOnlyMeta,
+        isMutating: MUTATING_CUA_ACTIONS.has(action),
+      });
     }
 
     const controller = new AbortController();
@@ -1099,6 +1119,7 @@ export interface CuaHostRelayOptions {
   machineId: string;
   label?: string;
   pollIntervalMs?: number;
+  permissionStore?: LocalPermissionStore;
 }
 
 export class CuaHostRelay {
@@ -1108,6 +1129,7 @@ export class CuaHostRelay {
   private readonly machineId: string;
   private readonly label: string;
   private readonly basePollMs: number;
+  private readonly permissionStore?: LocalPermissionStore;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private registeredAccountId: string | null = null;
@@ -1120,6 +1142,7 @@ export class CuaHostRelay {
     this.machineId = options.machineId;
     this.label = options.label ?? os.hostname() ?? 'RokBot Desktop';
     this.basePollMs = Math.max(400, options.pollIntervalMs ?? 1200);
+    this.permissionStore = options.permissionStore;
   }
 
   start(): void {
@@ -1175,6 +1198,9 @@ export class CuaHostRelay {
       await this.registerNow();
     }
     if (!this.driver.isEnabled() || this.driver.isEmergencyStopped()) {
+      return 0;
+    }
+    if (this.permissionStore && (await this.permissionStore.getPermission()) === 'never') {
       return 0;
     }
 

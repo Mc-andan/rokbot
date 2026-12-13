@@ -6,6 +6,7 @@ export interface TrayAndMenuDeps {
   iconPath: string;
   onShowWindow: () => void;
   onMenuCommand: (cmd: DesktopMenuCommand) => void;
+  onOpenHostAdmin?: () => void;
   onCuaEmergencyStop?: () => void;
   onQuit: () => void;
 }
@@ -28,6 +29,13 @@ export function createTrayController(deps: TrayAndMenuDeps): Tray | null {
     { label: 'New Bot', click: () => { deps.onShowWindow(); deps.onMenuCommand('new-bot'); } },
     { label: 'New Group', click: () => { deps.onShowWindow(); deps.onMenuCommand('new-group'); } },
     { label: 'Settings…', click: () => { deps.onShowWindow(); deps.onMenuCommand('settings'); } },
+    {
+      label: 'Open Host Admin Console',
+      click: () => {
+        deps.onOpenHostAdmin?.();
+        deps.onMenuCommand('open-host-admin');
+      },
+    },
     { type: 'separator' },
     {
       label: 'CUA Emergency Stop (⌘⇧.)',
@@ -50,6 +58,7 @@ export function installApplicationMenu(
   onMenuCommand: (cmd: DesktopMenuCommand) => void,
   onQuit: () => void,
   onCuaEmergencyStop?: () => void,
+  onOpenHostAdmin?: () => void,
 ): void {
   const isMac = process.platform === 'darwin';
   const send = (cmd: DesktopMenuCommand) => () => {
@@ -70,6 +79,13 @@ export function installApplicationMenu(
               { role: 'about' as const },
               { type: 'separator' as const },
               { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+              {
+                label: 'Open Host Admin Console',
+                click: () => {
+                  onOpenHostAdmin?.();
+                  onMenuCommand('open-host-admin');
+                },
+              },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
@@ -89,6 +105,13 @@ export function installApplicationMenu(
           ? [
               { type: 'separator' as const },
               { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+              {
+                label: 'Open Host Admin Console',
+                click: () => {
+                  onOpenHostAdmin?.();
+                  onMenuCommand('open-host-admin');
+                },
+              },
               { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: onQuit },
             ]
           : []),

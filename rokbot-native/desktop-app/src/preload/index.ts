@@ -111,6 +111,15 @@ const bridge: RokBotDesktopBridge = {
     info: () => ipcRenderer.invoke(IPC.APP_INFO),
     checkForUpdates: () => ipcRenderer.invoke(IPC.APP_CHECK_UPDATES),
     installUpdate: () => ipcRenderer.invoke(IPC.APP_INSTALL_UPDATE),
+    getUpdatePreferences: () => ipcRenderer.invoke(IPC.APP_GET_UPDATE_PREFS),
+    setUpdatePreferences: (patch) => ipcRenderer.invoke(IPC.APP_SET_UPDATE_PREFS, patch),
+    dismissUpdateRestart: () => ipcRenderer.invoke(IPC.APP_DISMISS_UPDATE_RESTART),
+    quitAndInstallUpdate: () => ipcRenderer.invoke(IPC.APP_QUIT_AND_INSTALL_UPDATE),
+    getRuntimePreferences: () => ipcRenderer.invoke(IPC.APP_GET_RUNTIME_PREFS),
+    setSpellCheckEnabled: (enabled) => ipcRenderer.invoke(IPC.APP_SET_SPELLCHECK, enabled),
+    setHardwareAccelerationEnabled: (enabled) => ipcRenderer.invoke(IPC.APP_SET_HW_ACCEL, enabled),
+    relaunchDesktop: () => ipcRenderer.invoke(IPC.APP_RELAUNCH),
+    openHostAdmin: () => ipcRenderer.invoke(IPC.APP_OPEN_HOST_ADMIN),
     openExternal: (url) => ipcRenderer.invoke(IPC.APP_OPEN_EXTERNAL, url),
   },
 
@@ -133,6 +142,8 @@ const bridge: RokBotDesktopBridge = {
 
   host: {
     request: (req) => ipcRenderer.invoke(IPC.HOST_REQUEST, req),
+    abort: (requestId) => ipcRenderer.invoke(IPC.HOST_ABORT, requestId),
+    runNetworkDiagnostics: () => ipcRenderer.invoke(IPC.HOST_NETWORK_DIAGNOSTICS),
     rpc: (method, args) => ipcRenderer.invoke(IPC.HOST_RPC, method, args),
     events: (stream, cb, opts) => {
       const set = streamListeners[stream];
@@ -162,6 +173,11 @@ const bridge: RokBotDesktopBridge = {
       }
     },
     setBadge: (count) => ipcRenderer.invoke(IPC.NOTIFY_SET_BADGE, count),
+    getPreferences: () => ipcRenderer.invoke(IPC.NOTIFY_GET_PREFS),
+    setPreferences: (patch) => ipcRenderer.invoke(IPC.NOTIFY_SET_PREFS, patch),
+    getPermission: () => ipcRenderer.invoke(IPC.NOTIFY_GET_PERMISSION),
+    requestPermission: () => ipcRenderer.invoke(IPC.NOTIFY_REQUEST_PERMISSION),
+    openSettings: () => ipcRenderer.invoke(IPC.NOTIFY_OPEN_SETTINGS),
   },
 
   window: {
@@ -170,6 +186,8 @@ const bridge: RokBotDesktopBridge = {
     close: () => ipcRenderer.send(IPC.WINDOW_CLOSE),
     onFocus: (cb) => addListener(focusListeners, cb),
     setThemeSource: (source) => ipcRenderer.send(IPC.WINDOW_SET_THEME_SOURCE, source),
+    setTitleBarOverlayTone: (tone) => ipcRenderer.send(IPC.WINDOW_SET_TITLEBAR_OVERLAY_TONE, tone),
+    setViewingAgent: (agentId) => ipcRenderer.send(IPC.WINDOW_SET_VIEWING_AGENT, agentId),
   },
 
   navigation: {
@@ -184,7 +202,18 @@ const bridge: RokBotDesktopBridge = {
 
   exec: {
     run: (r) => ipcRenderer.invoke(IPC.EXEC_RUN, r),
+    getLocalToolPermission: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_GET_PERMISSION),
+    setLocalToolPermission: (mode) => ipcRenderer.invoke(IPC.LOCAL_TOOL_SET_PERMISSION, mode),
+    recordLocalToolApproval: (input) => ipcRenderer.invoke(IPC.LOCAL_TOOL_RECORD_APPROVAL, input),
+    clearLocalToolApprovals: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_CLEAR_APPROVALS),
+    listStandingGrants: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_LIST_STANDING_GRANTS),
   },
+
+  getLocalToolPermission: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_GET_PERMISSION),
+  setLocalToolPermission: (mode) => ipcRenderer.invoke(IPC.LOCAL_TOOL_SET_PERMISSION, mode),
+  recordLocalToolApproval: (input) => ipcRenderer.invoke(IPC.LOCAL_TOOL_RECORD_APPROVAL, input),
+  clearLocalToolApprovals: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_CLEAR_APPROVALS),
+  listStandingGrants: () => ipcRenderer.invoke(IPC.LOCAL_TOOL_LIST_STANDING_GRANTS),
 
   plugins: {
     list: () => ipcRenderer.invoke(IPC.PLUGINS_LIST),

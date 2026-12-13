@@ -8,8 +8,13 @@ import type {
   HostRequest,
   HostResponse,
   HostRpcError,
+  NetworkDiagnosticsReport,
 } from '../shared/desktop-bridge.js';
-import type { CredentialStore } from './credential-store.js';
+import {
+  canonicalizeGatewayUrl,
+  generateAccountClientDeviceId,
+  type CredentialStore,
+} from './credential-store.js';
 
 export interface HostSseFrame {
   id?: string;
@@ -101,6 +106,7 @@ class ManagedSseStream {
   private readonly onUnauthorized: (accountId: string) => void;
   private readonly extraHeaders: Record<string, string>;
   private lastEventId: string | undefined;
+  private lastAccountId: string | undefined;
   private baseRetryMs = 1000;
   private readonly maxRetryMs = 30_000;
   private readonly silenceTimeoutMs = 45_000;
@@ -159,6 +165,10 @@ class ManagedSseStream {
         await this.sleepFn(1500, outerSignal);
         continue;
       }
+      if (this.lastAccountId && this.lastAccountId !== target.accountId) {
+        this.lastEventId = undefined;
+      }
+      this.lastAccountId = target.accountId;
 
       this.attemptController = new AbortController();
       const attemptSignal = this.attemptController.signal;
@@ -318,6 +328,8 @@ export class HostBridge {
   private readonly onEvent?: (stream: 'events' | 'notifications', event: HostEvent) => void;
   private readonly onAuthInvalid?: (accountId: string) => void;
   private readonly streams = new Map<'events' | 'notifications', ManagedSseStream>();
+  private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
+  private readonly inflightRequests = new Map<string, AbortController>();
   private subscribedChannels = new Set<string>();
   private foreground = true;
 
@@ -345,11 +357,31 @@ export class HostBridge {
       throw buildRpcError(400, { error: 'Provide username and password' }, 'Provide username and password');
     }
 
+    const existingAccounts = await this.store.listAccounts();
+    const canonicalTarget = canonicalizeGatewayUrl(gatewayUrl);
+    const normalizedUsername = req.username?.trim().toLowerCase() || '';
+
+    let resolvedClientDeviceId: string;
+    if (req.keepPrevious) {
+      resolvedClientDeviceId = generateAccountClientDeviceId();
+    } else if (existingAccounts.length > 0) {
+      const sameAccount = normalizedUsername
+        ? existingAccounts.find(
+            (a) =>
+              canonicalizeGatewayUrl(a.gatewayUrl) === canonicalTarget &&
+              (a.user?.username?.toLowerCase() ?? '') === normalizedUsername,
+          )
+        : undefined;
+      resolvedClientDeviceId = sameAccount?.clientDeviceId || generateAccountClientDeviceId();
+    } else {
+      resolvedClientDeviceId = this.clientDeviceId;
+    }
+
     const body: Record<string, unknown> = {
       deviceName: req.deviceName?.trim() || `RokBot Desktop (${this.platform})`,
       platform: 'desktop',
       clientKind: defaultClientKind(this.platform),
-      clientDeviceId: this.clientDeviceId,
+      clientDeviceId: resolvedClientDeviceId,
       bundleId: this.bundleId,
       password: req.password,
       ...(req.username?.trim() ? { username: req.username.trim() } : {}),
@@ -382,16 +414,28 @@ export class HostBridge {
     const account = await this.store.upsertAccount({
       gatewayUrl: canonicalGateway,
       deviceId: reply.deviceId,
-      clientDeviceId: this.clientDeviceId,
+      clientDeviceId: resolvedClientDeviceId,
       token: reply.token,
       label,
       user: reply.user ?? null,
       adminTrusted: !reply.user || reply.user.role === 'admin',
+      tailcatLink: req.tailcatLink,
+      publicServer: req.publicServer,
+      preferTailcat: req.preferTailcat,
       makeActive: true,
     });
 
     this.restartStreams();
     return account;
+  }
+
+  abortRequest(requestId: string): boolean {
+    if (!requestId) return false;
+    const ctrl = this.inflightRequests.get(requestId);
+    if (!ctrl) return false;
+    ctrl.abort();
+    this.inflightRequests.delete(requestId);
+    return true;
   }
 
   async request(req: HostRequest): Promise<HostResponse> {
@@ -422,6 +466,12 @@ export class HostBridge {
     }
 
     const controller = new AbortController();
+    const reqId = typeof req.requestId === 'string' && req.requestId.trim() ? req.requestId.trim() : undefined;
+    if (reqId) {
+      // Abort any prior in-flight request with the same id.
+      this.inflightRequests.get(reqId)?.abort();
+      this.inflightRequests.set(reqId, controller);
+    }
     const timeoutMs = req.timeoutMs ?? 30_000;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -480,7 +530,197 @@ export class HostBridge {
       };
     } finally {
       clearTimeout(timer);
+      if (reqId && this.inflightRequests.get(reqId) === controller) {
+        this.inflightRequests.delete(reqId);
+      }
     }
+  }
+
+  /**
+   * 4-category Network Diagnostics: API, SSE, Voice WS, and Latency.
+   */
+  async runNetworkDiagnostics(): Promise<NetworkDiagnosticsReport> {
+    const creds = await this.store.getCredentials();
+    const now = Date.now();
+    if (!creds) {
+      return {
+        ok: false,
+        timestampMs: now,
+        gatewayUrl: null,
+        categories: {
+          api: { ok: false, latencyMs: 0, detail: 'No active Host account paired' },
+          sse: { ok: false, latencyMs: 0, detail: 'No active Host account paired' },
+          voiceWs: { ok: false, latencyMs: 0, detail: 'No active Host account paired' },
+          latency: {
+            ok: false,
+            latencyMs: 0,
+            detail: 'No active Host account paired',
+            samplesMs: [],
+            minMs: 0,
+            avgMs: 0,
+            maxMs: 0,
+            jitterMs: 0,
+            route: 'direct',
+          },
+        },
+      };
+    }
+
+    const gatewayUrl = creds.account.gatewayUrl;
+    const authHeaders = {
+      Authorization: `Bearer ${creds.token}`,
+      'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
+    };
+
+    // 1. API probe
+    const apiStart = Date.now();
+    let apiRes: NetworkDiagnosticsReport['categories']['api'];
+    try {
+      const r = await this.request({ method: 'GET', path: '/local/speedtest/ping', timeoutMs: 5000 });
+      const latencyMs = Math.max(1, Date.now() - apiStart);
+      if (r.status >= 200 && r.status < 300) {
+        apiRes = { ok: true, status: r.status, latencyMs, detail: `HTTP ${r.status} (/local/speedtest/ping)` };
+      } else {
+        const h = await this.request({ method: 'GET', path: '/health', timeoutMs: 5000 });
+        const hLatency = Math.max(1, Date.now() - apiStart);
+        apiRes = {
+          ok: h.status >= 200 && h.status < 300,
+          status: h.status,
+          latencyMs: hLatency,
+          detail: `HTTP ${h.status} (/health)`,
+        };
+      }
+    } catch (err) {
+      apiRes = {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - apiStart),
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    // 2. SSE probe
+    const sseStart = Date.now();
+    let sseRes: NetworkDiagnosticsReport['categories']['sse'];
+    const currentStreamState = this.streamStates.get('events')?.state;
+    const sseCtrl = new AbortController();
+    const sseTimer = setTimeout(() => sseCtrl.abort(), 5000);
+    try {
+      const r = await this.fetchImpl(`${gatewayUrl}/events`, {
+        method: 'GET',
+        headers: { ...authHeaders, Accept: 'text/event-stream' },
+        signal: sseCtrl.signal,
+      });
+      const latencyMs = Math.max(1, Date.now() - sseStart);
+      const ct = r.headers.get('content-type') ?? '';
+      const ok = r.ok && (ct.includes('text/event-stream') || r.status === 200);
+      sseCtrl.abort();
+      sseRes = {
+        ok,
+        status: r.status,
+        latencyMs,
+        detail: ok
+          ? `SSE stream reachable (HTTP ${r.status}${currentStreamState ? `, live=${currentStreamState}` : ''})`
+          : `SSE HTTP ${r.status}`,
+      };
+    } catch (err) {
+      sseRes = {
+        ok: currentStreamState === 'open',
+        latencyMs: Math.max(1, Date.now() - sseStart),
+        detail:
+          currentStreamState === 'open'
+            ? 'Active SSE stream open'
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      };
+    } finally {
+      clearTimeout(sseTimer);
+    }
+
+    // 3. Voice WS readiness probe
+    const voiceStart = Date.now();
+    let voiceRes: NetworkDiagnosticsReport['categories']['voiceWs'];
+    try {
+      const r = await this.request({
+        method: 'POST',
+        path: '/local/voice/session',
+        body: { agentId: 'main' },
+        timeoutMs: 5000,
+        responseType: 'json',
+      });
+      const latencyMs = Math.max(1, Date.now() - voiceStart);
+      const bodyObj = r.body && typeof r.body === 'object' ? (r.body as Record<string, unknown>) : null;
+      const wsUrl = typeof bodyObj?.websocketUrl === 'string' ? bodyObj.websocketUrl : '';
+      if (r.status >= 200 && r.status < 300) {
+        voiceRes = {
+          ok: true,
+          status: r.status,
+          latencyMs,
+          detail: wsUrl ? `Voice WS ready (${wsUrl})` : `Voice session ready (HTTP ${r.status})`,
+        };
+      } else {
+        voiceRes = {
+          ok: false,
+          status: r.status,
+          latencyMs,
+          detail: `Voice endpoint HTTP ${r.status}`,
+        };
+      }
+    } catch (err) {
+      voiceRes = {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - voiceStart),
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    // 4. Latency multi-sample probe (3 pings)
+    const samplesMs: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const s = Date.now();
+      try {
+        const r = await this.request({ method: 'GET', path: '/local/speedtest/ping', timeoutMs: 4000 });
+        if (r.status >= 200 && r.status < 500) {
+          samplesMs.push(Math.max(1, Date.now() - s));
+        }
+      } catch {
+        // omit failed sample
+      }
+    }
+    const minMs = samplesMs.length > 0 ? Math.min(...samplesMs) : 0;
+    const maxMs = samplesMs.length > 0 ? Math.max(...samplesMs) : 0;
+    const avgMs =
+      samplesMs.length > 0
+        ? Math.round(samplesMs.reduce((acc, v) => acc + v, 0) / samplesMs.length)
+        : 0;
+    const jitterMs = samplesMs.length > 1 ? maxMs - minMs : 0;
+    const route: 'direct' | 'tailcat' = creds.account.preferTailcat && creds.account.tailcatLink ? 'tailcat' : 'direct';
+    const latencyRes: NetworkDiagnosticsReport['categories']['latency'] = {
+      ok: samplesMs.length > 0,
+      latencyMs: avgMs,
+      detail:
+        samplesMs.length > 0
+          ? `${route} avg ${avgMs}ms (min ${minMs}ms, max ${maxMs}ms, jitter ${jitterMs}ms)`
+          : 'All latency ping probes failed',
+      samplesMs,
+      minMs,
+      avgMs,
+      maxMs,
+      jitterMs,
+      route,
+    };
+
+    return {
+      ok: apiRes.ok && sseRes.ok && latencyRes.ok,
+      timestampMs: Date.now(),
+      gatewayUrl,
+      categories: {
+        api: apiRes,
+        sse: sseRes,
+        voiceWs: voiceRes,
+        latency: latencyRes,
+      },
+    };
   }
 
   async rpc<T = unknown>(method: string, args: unknown = {}): Promise<T> {
@@ -526,7 +766,10 @@ export class HostBridge {
         fetchImpl: this.fetchImpl,
         sleepFn: this.sleepFn,
         onEvent: (ev) => this.onEvent?.(stream, ev),
-        onState: (st) => this.onConnectionChange?.(st),
+        onState: (st) => {
+          this.streamStates.set(stream, st);
+          this.onConnectionChange?.(st);
+        },
         onUnauthorized: (accountId) => this.onAuthInvalid?.(accountId),
       });
       this.streams.set(stream, existing);

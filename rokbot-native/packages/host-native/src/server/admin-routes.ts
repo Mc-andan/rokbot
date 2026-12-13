@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { hashPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
@@ -176,6 +177,30 @@ export async function handleAdminApi(
     return true;
   }
 
+  const userPwMatch = /^\/users\/([^/]+)\/password$/.exec(sub);
+  if (userPwMatch && method === 'POST') {
+    const targetId = decodeURIComponent(userPwMatch[1]!);
+    const existing = deps.db.getUserById(targetId);
+    if (!existing) throw notFound(`user not found: ${targetId}`);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (password.length < 4 || password.length > 128) {
+      throw badRequest('password must be 4..128 characters');
+    }
+    deps.db.updateUserPassword(targetId, hashPassword(password));
+    let revokedDevices = 0;
+    if (body.revokeDevices === true) {
+      for (const dev of deps.db.listDevices()) {
+        if (dev.userId === targetId && !dev.revokedAtMs) {
+          deps.db.revokeDevice(dev.id);
+          revokedDevices += 1;
+        }
+      }
+    }
+    sendJson(res, 200, { ok: true, id: targetId, revokedDevices });
+    return true;
+  }
+
   const userItemMatch = /^\/users\/([^/]+)$/.exec(sub);
   if (userItemMatch) {
     const targetId = decodeURIComponent(userItemMatch[1]!);
@@ -188,6 +213,12 @@ export async function handleAdminApi(
       if (existing.role === 'admin' && nextRole === 'member') {
         const admins = deps.db.listUsers().filter((u) => u.role === 'admin');
         if (admins.length <= 1) throw badRequest('cannot demote the last admin user');
+      }
+      if (typeof body.password === 'string' && body.password.length > 0) {
+        if (body.password.length < 4 || body.password.length > 128) {
+          throw badRequest('password must be 4..128 characters');
+        }
+        deps.db.updateUserPassword(targetId, hashPassword(body.password));
       }
       const updated = deps.db.updateUserAdmin(targetId, {
         displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
@@ -213,15 +244,23 @@ export async function handleAdminApi(
   }
 
   if (sub === '/devices' && method === 'GET') {
-    const devices = deps.db.listDevices().map((d) => ({
-      id: d.id,
-      userId: d.userId,
-      deviceName: d.deviceName,
-      platform: d.platform,
-      clientKind: d.clientKind,
-      revokedAtMs: d.revokedAtMs,
-      lastSeenAtMs: d.lastSeenAtMs,
-    }));
+    const userById = new Map(deps.db.listUsers().map((u) => [u.id, u]));
+    const devices = deps.db.listDevices().map((d) => {
+      const owner = userById.get(d.userId);
+      return {
+        id: d.id,
+        userId: d.userId,
+        username: owner?.username ?? null,
+        displayName: owner?.displayName ?? null,
+        ownerUsername: owner?.username ?? null,
+        ownerDisplayName: owner?.displayName ?? null,
+        deviceName: d.deviceName,
+        platform: d.platform,
+        clientKind: d.clientKind,
+        revokedAtMs: d.revokedAtMs,
+        lastSeenAtMs: d.lastSeenAtMs,
+      };
+    });
     sendJson(res, 200, { ok: true, devices });
     return true;
   }
@@ -463,18 +502,36 @@ export async function handleAdminApi(
   }
 
   if (sub === '/backup/export' && (method === 'GET' || method === 'POST')) {
-    const agents = deps.db.listAgentRecordsForUser(auth.user.id, 'admin').map((a) => ({
+    let includeCreds =
+      url.searchParams.get('includeCredentials') === '1' ||
+      url.searchParams.get('includeCredentials') === 'true';
+    if (method === 'POST') {
+      const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+      if (typeof body.includeCredentials === 'boolean') {
+        includeCreds = body.includeCredentials;
+      }
+    }
+
+    const agentRecords = deps.db.listAgentRecordsForUser(auth.user.id, 'admin');
+    const agents = agentRecords.map((a) => ({
       id: a.id,
       name: a.name,
       title: a.title,
       description: a.description,
+      role: a.role,
       avatarShape: a.avatarShape,
       avatarColor: a.avatarColor,
       avatarStyle: a.avatarStyle ?? 'orb',
       isGroup: a.isGroup,
+      notificationsEnabled: a.notificationsEnabled,
+      notifyOnUpdatesEnabled: a.notifyOnUpdatesEnabled,
+      isHiddenFromSidebar: a.isHiddenFromSidebar,
+      voice: a.voice ?? {},
     }));
     const settings = deps.db.getHostSettings(auth.user.id) as Record<string, unknown>;
-    const modelRouting = deps.router.getPublicResponse(true).config;
+    const modelRouting = includeCreds
+      ? deps.db.getModelConfigRow().config
+      : deps.router.getPublicResponse(true).config;
     const connectors = deps.connectors.listInstalled().map((c) => ({
       id: c.id,
       catalogId: c.catalogId,
@@ -483,18 +540,55 @@ export async function handleAdminApi(
       category: c.category,
       url: c.url,
       enabled: c.enabled,
-      config: c.config,
+      disabledTools: c.disabledTools,
+      config: includeCreds
+        ? c.config
+        : Object.fromEntries(
+            Object.entries(c.config ?? {}).filter(([k]) => !/token|secret|key|password/i.test(k)),
+          ),
     }));
-    const skills = deps.db.db.prepare('SELECT id, agent_id, name, description, content, published FROM skills').all() as Record<string, unknown>[];
+    const skills = deps.db.db
+      .prepare('SELECT id, agent_id, name, description, content, published FROM skills')
+      .all() as Record<string, unknown>[];
     const automations = deps.scheduler.listAll() as Record<string, unknown>[];
-    const sections = { agents, settings, modelRouting, connectors, skills, automations };
+    const autoApproveRules = deps.connectors.listAutoApproveRules();
+    const webhookRows = deps.db.db
+      .prepare('SELECT id, agent_id, automation_id, name, target_url, secret, enabled, created_at_ms FROM webhooks ORDER BY created_at_ms DESC')
+      .all() as Record<string, unknown>[];
+    const webhooks = webhookRows.map((w) => ({
+      id: String(w.id),
+      agentId: w.agent_id ? String(w.agent_id) : null,
+      automationId: w.automation_id ? String(w.automation_id) : null,
+      name: String(w.name),
+      targetUrl: String(w.target_url ?? ''),
+      enabled: Boolean(w.enabled),
+      createdAtMs: Number(w.created_at_ms),
+      ...(includeCreds && typeof w.secret === 'string' ? { secret: w.secret } : {}),
+    }));
+    const botToolPermissions: Record<string, unknown> = {};
+    for (const a of agentRecords) {
+      botToolPermissions[a.id] = deps.connectors.getBotToolPermissions(a.id);
+    }
+
+    const sections = {
+      agents,
+      settings,
+      modelRouting,
+      connectors,
+      skills,
+      automations,
+      autoApproveRules,
+      webhooks,
+      botToolPermissions,
+    };
     const checksumSha256 = createHash('sha256').update(JSON.stringify(sections)).digest('hex');
     sendJson(res, 200, {
       version: 1,
       exportedAt: new Date().toISOString(),
       hostVersion: HOST_VERSION,
       agentsCount: agents.length,
-      includesCredentials: false,
+      includesCredentials: includeCreds,
+      credentialsPolicy: includeCreds ? 'included-explicit' : 'redacted',
       sections,
       checksumSha256,
     });
@@ -504,12 +598,100 @@ export async function handleAdminApi(
   if (sub === '/backup/import' && method === 'POST') {
     const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
     const sections = (body.sections && typeof body.sections === 'object' ? body.sections : body) as Record<string, unknown>;
-    const restored = { settings: 0, connectors: 0, skills: 0, automations: 0 };
+    const restored = {
+      settings: 0,
+      modelRouting: 0,
+      agents: 0,
+      connectors: 0,
+      skills: 0,
+      automations: 0,
+      autoApproveRules: 0,
+      webhooks: 0,
+      botToolPermissions: 0,
+    };
+    const now = Date.now();
 
     if (sections.settings && typeof sections.settings === 'object') {
       deps.db.setHostSettings(auth.user.id, 'admin', sections.settings as Record<string, unknown>);
       restored.settings = 1;
     }
+
+    if (sections.modelRouting && typeof sections.modelRouting === 'object' && !Array.isArray(sections.modelRouting)) {
+      const mr = sections.modelRouting as Record<string, unknown>;
+      if (mr.version === 1 && Array.isArray(mr.providers) && mr.providers.length > 0 && Array.isArray(mr.profiles) && mr.profiles.length > 0) {
+        deps.router.updateConfig(mr, false);
+        restored.modelRouting = 1;
+      }
+    }
+
+    if (Array.isArray(sections.agents)) {
+      const parseAvatarStyle = (v: unknown): 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel' | undefined => {
+        if (v === 'orb' || v === 'chassis' || v === 'antenna' || v === 'visor' || v === 'pixel') return v;
+        if (v === 'official') return 'orb';
+        return undefined;
+      };
+      for (const item of sections.agents as Record<string, unknown>[]) {
+        if (!item || typeof item.id !== 'string' || !item.id.trim() || typeof item.name !== 'string') continue;
+        const agId = item.id.trim();
+        const existing = deps.db.getAgentRecord(agId);
+        const parsedStyle = parseAvatarStyle(item.avatarStyle);
+        if (existing) {
+          deps.db.updateAgentFields(agId, {
+            name: item.name,
+            title: typeof item.title === 'string' ? item.title : existing.title,
+            description: typeof item.description === 'string' ? item.description : existing.description,
+            avatarShape: typeof item.avatarShape === 'string' ? item.avatarShape : existing.avatarShape,
+            avatarColor: typeof item.avatarColor === 'string' ? item.avatarColor : existing.avatarColor,
+            avatarStyle: parsedStyle ?? existing.avatarStyle,
+            notificationsEnabled:
+              typeof item.notificationsEnabled === 'boolean'
+                ? item.notificationsEnabled
+                : existing.notificationsEnabled,
+            notifyOnUpdatesEnabled:
+              typeof item.notifyOnUpdatesEnabled === 'boolean'
+                ? item.notifyOnUpdatesEnabled
+                : existing.notifyOnUpdatesEnabled,
+            isHiddenFromSidebar:
+              typeof item.isHiddenFromSidebar === 'boolean'
+                ? item.isHiddenFromSidebar
+                : existing.isHiddenFromSidebar,
+          });
+        } else {
+          deps.db.insertAgent({
+            id: agId,
+            ownerUserId: auth.user.id,
+            name: item.name,
+            title: typeof item.title === 'string' ? item.title : '',
+            description: typeof item.description === 'string' ? item.description : '',
+            role: typeof item.role === 'string' ? item.role : 'assistant',
+            avatarPath: null,
+            avatarVersion: 1,
+            avatarShape: typeof item.avatarShape === 'string' ? item.avatarShape : 'circle',
+            avatarColor: typeof item.avatarColor === 'string' ? item.avatarColor : 'blue',
+            avatarStyle: parsedStyle ?? 'orb',
+            isActive: false,
+            isRunning: false,
+            isComposingMessage: false,
+            hasUnread: false,
+            unreadCount: 0,
+            lastViewedAtMs: now,
+            lastActivityAtMs: now,
+            awaitingUserResponse: null,
+            activeProgress: null,
+            notificationsEnabled: item.notificationsEnabled !== false,
+            notifyOnUpdatesEnabled: item.notifyOnUpdatesEnabled !== false,
+            isHiddenFromSidebar: Boolean(item.isHiddenFromSidebar),
+            origin: 'backup',
+            isGroup: Boolean(item.isGroup),
+            voice: item.voice && typeof item.voice === 'object' ? (item.voice as Record<string, unknown>) : {},
+            createdAtMs: now,
+            updatedAtMs: now,
+          });
+        }
+        restored.agents++;
+      }
+    }
+
     if (Array.isArray(sections.connectors)) {
       for (const c of sections.connectors) {
         if (c && typeof c === 'object') {
@@ -519,7 +701,6 @@ export async function handleAdminApi(
       }
     }
     if (Array.isArray(sections.skills)) {
-      const now = Date.now();
       for (const s of sections.skills as Record<string, unknown>[]) {
         if (!s || typeof s.name !== 'string') continue;
         const sid = typeof s.id === 'string' && s.id ? s.id : uuid();
@@ -536,14 +717,82 @@ export async function handleAdminApi(
       }
     }
     if (Array.isArray(sections.automations)) {
+      const existingAutos = deps.scheduler.listAll() as Array<{ agentId?: string; name?: string; cron?: string }>;
       for (const a of sections.automations as Record<string, unknown>[]) {
         if (!a || typeof a.name !== 'string' || typeof a.cron !== 'string' || typeof a.prompt !== 'string') continue;
         const agId = typeof a.agentId === 'string' ? a.agentId : 'main';
         if (!deps.db.getAgentRecord(agId) || !isValidCron(a.cron)) continue;
-        deps.scheduler.createAutomation(agId, { name: a.name, cron: a.cron, prompt: a.prompt, enabled: Boolean(a.enabled) });
-        restored.automations++;
+        const duplicate = existingAutos.some((e) => e.agentId === agId && e.name === a.name && e.cron === a.cron);
+        if (!duplicate) {
+          deps.scheduler.createAutomation(agId, { name: a.name, cron: a.cron, prompt: a.prompt, enabled: Boolean(a.enabled) });
+          restored.automations++;
+        }
       }
     }
+    if (Array.isArray(sections.autoApproveRules)) {
+      const existingRules = new Map(deps.connectors.listAutoApproveRules().map((r) => [r.id, r]));
+      for (const r of sections.autoApproveRules as Record<string, unknown>[]) {
+        if (!r || typeof r.instruction !== 'string' || !r.instruction.trim()) continue;
+        const action = r.action === 'block' || r.action === 'ask' ? r.action : 'allow';
+        const rid = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : undefined;
+        if (rid && existingRules.has(rid)) {
+          deps.connectors.updateAutoApproveRule(rid, {
+            name: typeof r.name === 'string' ? r.name : undefined,
+            enabled: typeof r.enabled === 'boolean' ? r.enabled : undefined,
+            action,
+            instruction: r.instruction.trim(),
+            agentIds: Array.isArray(r.agentIds) ? r.agentIds.map(String) : undefined,
+            toolNames: Array.isArray(r.toolNames) ? r.toolNames.map(String) : undefined,
+            priority: typeof r.priority === 'number' ? r.priority : undefined,
+          });
+        } else {
+          deps.connectors.createAutoApproveRule({
+            name: typeof r.name === 'string' && r.name.trim() ? r.name : `${action} rule`,
+            enabled: r.enabled !== false,
+            action,
+            instruction: r.instruction.trim(),
+            agentIds: Array.isArray(r.agentIds) ? r.agentIds.map(String) : undefined,
+            toolNames: Array.isArray(r.toolNames) ? r.toolNames.map(String) : undefined,
+            priority: typeof r.priority === 'number' ? r.priority : 0,
+          });
+        }
+        restored.autoApproveRules++;
+      }
+    }
+    if (Array.isArray(sections.webhooks)) {
+      for (const w of sections.webhooks as Record<string, unknown>[]) {
+        if (!w || typeof w.name !== 'string') continue;
+        const wid = typeof w.id === 'string' && w.id.trim() ? w.id.trim() : uuid();
+        const agentId = typeof w.agentId === 'string' ? w.agentId : typeof w.agent_id === 'string' ? w.agent_id : null;
+        const safeAgentId = agentId && deps.db.getAgentRecord(agentId) ? agentId : null;
+        const targetUrl = typeof w.targetUrl === 'string' ? w.targetUrl : typeof w.target_url === 'string' ? w.target_url : '';
+        const secret = typeof w.secret === 'string' && w.secret ? w.secret : newToken();
+        const enabled = w.enabled !== false ? 1 : 0;
+        deps.db.db
+          .prepare(
+            `INSERT INTO webhooks (id, agent_id, name, target_url, secret, enabled, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               agent_id = excluded.agent_id,
+               name = excluded.name,
+               target_url = excluded.target_url,
+               enabled = excluded.enabled`,
+          )
+          .run(wid, safeAgentId, w.name, targetUrl, secret, enabled, now);
+        restored.webhooks++;
+      }
+    }
+    if (sections.botToolPermissions && typeof sections.botToolPermissions === 'object' && !Array.isArray(sections.botToolPermissions)) {
+      for (const [agId, permVal] of Object.entries(sections.botToolPermissions as Record<string, unknown>)) {
+        if (!permVal || typeof permVal !== 'object' || !deps.db.getAgentRecord(agId)) continue;
+        deps.connectors.setBotToolPermissions(
+          agId,
+          permVal as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
+        );
+        restored.botToolPermissions++;
+      }
+    }
+
     sendJson(res, 200, { ok: true, restored });
     return true;
   }
@@ -551,6 +800,30 @@ export async function handleAdminApi(
   if (sub === '/computers' && method === 'GET') {
     sendJson(res, 200, { ok: true, computers: deps.cuaRelay.listComputers() });
     return true;
+  }
+
+  const computerItemMatch = /^\/computers\/([^/]+)$/.exec(sub);
+  if (computerItemMatch) {
+    const compId = decodeURIComponent(computerItemMatch[1]!);
+    if (method === 'PATCH' || method === 'PUT') {
+      const existing = deps.cuaRelay.getComputer(compId);
+      if (!existing) throw notFound(`computer not found: ${compId}`);
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const nextLabel = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : existing.label;
+      const nextCuaEnabled = typeof body.cuaEnabled === 'boolean' ? (body.cuaEnabled ? 1 : 0) : existing.cuaEnabled ? 1 : 0;
+      const nextCuaReady = nextCuaEnabled ? (existing.connected ? 1 : 0) : 0;
+      deps.db.db
+        .prepare('UPDATE registered_computers SET label = ?, cua_enabled = ?, cua_ready = ? WHERE id = ?')
+        .run(nextLabel, nextCuaEnabled, nextCuaReady, compId);
+      sendJson(res, 200, { ok: true, computer: deps.cuaRelay.getComputer(compId) });
+      return true;
+    }
+    if (method === 'DELETE') {
+      const resDel = deps.db.db.prepare('DELETE FROM registered_computers WHERE id = ?').run(compId);
+      if (resDel.changes === 0) throw notFound(`computer not found: ${compId}`);
+      sendJson(res, 200, { ok: true, id: compId });
+      return true;
+    }
   }
 
   const adminCuaMatch = /^\/computers\/([^/]+)\/cua$/.exec(sub);

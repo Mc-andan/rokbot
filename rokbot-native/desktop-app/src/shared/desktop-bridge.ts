@@ -34,15 +34,21 @@ export type SoundName =
   | 'ping-5-chime-b';
 
 export interface DesktopAccount {
-  /** Stable local id, e.g. sha256(gatewayUrl + deviceId)[:16]. */
+  /** Stable local id, e.g. sha256(canonicalGatewayUrl + (userId || username || deviceId))[:16]. */
   id: string;
   gatewayUrl: string;
   deviceId: string;
+  /** Per-account clientDeviceId (e.g. `desktop-acct-<24hex>`). */
+  clientDeviceId?: string;
   /** Account switcher label (defaults to Host hostname or user displayName). */
   label: string;
   user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
   /** Paired with the admin password (may edit model config without step-up). */
   adminTrusted?: boolean;
+  /** Optional Tailcat / public server metadata for direct-first or Tailcat-first failover. */
+  tailcatLink?: string;
+  publicServer?: string;
+  preferTailcat?: boolean;
   active: boolean;
   pairedAt: number;
 }
@@ -53,9 +59,16 @@ export interface DesktopPairRequest {
   username?: string;
   password: string;
   deviceName?: string;
+  /** When true (adding an additional account), always generates a unique per-account clientDeviceId. */
+  keepPrevious?: boolean;
+  tailcatLink?: string;
+  publicServer?: string;
+  preferTailcat?: boolean;
 }
 
 export interface HostRequest {
+  /** Optional client-supplied requestId enabling mid-flight cancellation via `host.abort(requestId)`. */
+  requestId?: string;
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /** Host-relative path incl. query, e.g. `/local/usage?period=7d`. */
   path: string;
@@ -120,8 +133,17 @@ export type DesktopMenuCommand =
   | 'next-chat'
   | 'stop-run'
   | 'cua-emergency-stop'
+  | 'open-host-admin'
   | 'settings'
   | 'toggle-right-panel';
+
+export type DesktopUpdateTrack = 'stable' | 'beta';
+export type DesktopUpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
+
+export interface DesktopUpdatePreferences {
+  track: DesktopUpdateTrack;
+  autoUpdateWhenIdle: boolean;
+}
 
 export interface DesktopUpdateInfo {
   available: boolean;
@@ -129,6 +151,69 @@ export interface DesktopUpdateInfo {
   latestVersion?: string;
   notes?: string;
   downloadUrl?: string;
+  track?: DesktopUpdateTrack;
+  status?: DesktopUpdateStatus;
+  error?: string;
+}
+
+export interface DesktopNotificationPreferences {
+  enabled: boolean;
+  playSound: boolean;
+  sound: SoundName;
+  frequency: 'every-reply' | 'task-complete';
+}
+
+export type LocalToolPermissionMode = 'ask' | 'always' | 'never';
+
+export interface LocalToolApprovalRecord {
+  id: string;
+  tool: string;
+  target?: string;
+  appName?: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  used: boolean;
+}
+
+export interface LocalToolStandingGrant {
+  id: string;
+  tool: string;
+  scope?: string;
+  appName?: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface DesktopRuntimePreferences {
+  spellCheckEnabled: boolean;
+  hardwareAccelerationEnabled: boolean;
+  restartRequired?: boolean;
+}
+
+export interface NetworkDiagnosticCategoryResult {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  detail: string;
+}
+
+export interface NetworkDiagnosticsReport {
+  ok: boolean;
+  timestampMs: number;
+  gatewayUrl: string | null;
+  categories: {
+    api: NetworkDiagnosticCategoryResult;
+    sse: NetworkDiagnosticCategoryResult;
+    voiceWs: NetworkDiagnosticCategoryResult;
+    latency: NetworkDiagnosticCategoryResult & {
+      samplesMs: number[];
+      minMs: number;
+      avgMs: number;
+      maxMs: number;
+      jitterMs: number;
+      route: 'direct' | 'tailcat';
+    };
+  };
 }
 
 export interface CuaDisplayDescriptor {
@@ -202,6 +287,15 @@ export interface RokBotDesktopBridge {
     checkForUpdates(): Promise<DesktopUpdateInfo>;
     /** Optional: download + restart into the new version. */
     installUpdate?(): Promise<void>;
+    getUpdatePreferences?(): Promise<DesktopUpdatePreferences>;
+    setUpdatePreferences?(patch: Partial<DesktopUpdatePreferences>): Promise<DesktopUpdatePreferences>;
+    dismissUpdateRestart?(): Promise<void>;
+    quitAndInstallUpdate?(): Promise<void>;
+    getRuntimePreferences?(): Promise<DesktopRuntimePreferences>;
+    setSpellCheckEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
+    setHardwareAccelerationEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
+    relaunchDesktop?(): Promise<void>;
+    openHostAdmin?(): Promise<boolean>;
     openExternal(url: string): Promise<void>;
   };
 
@@ -218,6 +312,10 @@ export interface RokBotDesktopBridge {
 
   host: {
     request(req: HostRequest): Promise<HostResponse>;
+    /** Abort an in-flight `host.request` by its client-provided `requestId`. */
+    abort?(requestId: string): Promise<boolean>;
+    /** Run 4-category network diagnostics (API, SSE, Voice WS, Latency). */
+    runNetworkDiagnostics?(): Promise<NetworkDiagnosticsReport>;
     /** POST /api/<method> with args (default {}); resolves the raw JSON result; throws HostRpcError on non-2xx. */
     rpc<T = unknown>(method: string, args?: unknown): Promise<T>;
     /** Subscribe to a main-owned SSE stream. `channels` narrows `/events?channels=`; omit for all. */
@@ -235,6 +333,11 @@ export interface RokBotDesktopBridge {
     show(n: { title: string; body?: string; agentId?: string; sound?: SoundName | null; silent?: boolean }): Promise<void>;
     playSound(name: SoundName): Promise<void>;
     setBadge(count: number): Promise<void>;
+    getPreferences?(): Promise<DesktopNotificationPreferences>;
+    setPreferences?(patch: Partial<DesktopNotificationPreferences>): Promise<DesktopNotificationPreferences>;
+    getPermission?(): Promise<'granted' | 'denied' | 'default'>;
+    requestPermission?(): Promise<'granted' | 'denied' | 'default'>;
+    openSettings?(): Promise<boolean>;
   };
 
   window: {
@@ -244,6 +347,10 @@ export interface RokBotDesktopBridge {
     onFocus(cb: (focused: boolean) => void): Unsub;
     /** Sync the native title bar / vibrancy with the in-app appearance. */
     setThemeSource?(source: 'light' | 'dark' | 'system'): void;
+    /** Sync Windows/Linux titlebar overlay tone with light/dark theme. */
+    setTitleBarOverlayTone?(tone: 'light' | 'dark'): void;
+    /** Notify main process which agent is actively viewed in the focused window (for NotificationDecider). */
+    setViewingAgent?(agentId: string | null): void;
   };
 
   navigation: {
@@ -258,14 +365,42 @@ export interface RokBotDesktopBridge {
   };
 
   exec: {
-    run(r: { command: string; args?: string[]; cwd?: string; timeoutMs?: number }): Promise<{
+    run(r: { command: string; args?: string[]; cwd?: string; timeoutMs?: number; approvalId?: string }): Promise<{
       exitCode: number | null;
       stdout: string;
       stderr: string;
       timedOut: boolean;
       truncated: boolean;
     }>;
+    getLocalToolPermission?(): Promise<LocalToolPermissionMode>;
+    setLocalToolPermission?(mode: LocalToolPermissionMode): Promise<LocalToolPermissionMode>;
+    recordLocalToolApproval?(input: {
+      id?: string;
+      tool: string;
+      target?: string;
+      appName?: string;
+      ttlMs?: number;
+      standing?: boolean;
+      scope?: string;
+    }): Promise<LocalToolApprovalRecord | LocalToolStandingGrant>;
+    clearLocalToolApprovals?(): Promise<{ clearedApprovals: number; clearedGrants: number }>;
+    listStandingGrants?(): Promise<LocalToolStandingGrant[]>;
   };
+
+  /** Optional top-level local tool permission helpers on `window.rokbot`. */
+  getLocalToolPermission?(): Promise<LocalToolPermissionMode>;
+  setLocalToolPermission?(mode: LocalToolPermissionMode): Promise<LocalToolPermissionMode>;
+  recordLocalToolApproval?(input: {
+    id?: string;
+    tool: string;
+    target?: string;
+    appName?: string;
+    ttlMs?: number;
+    standing?: boolean;
+    scope?: string;
+  }): Promise<LocalToolApprovalRecord | LocalToolStandingGrant>;
+  clearLocalToolApprovals?(): Promise<{ clearedApprovals: number; clearedGrants: number }>;
+  listStandingGrants?(): Promise<LocalToolStandingGrant[]>;
 
   plugins: {
     list(): Promise<unknown[]>;

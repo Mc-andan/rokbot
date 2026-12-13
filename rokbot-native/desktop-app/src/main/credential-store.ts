@@ -17,6 +17,9 @@ export interface StoredSecretRecord {
   label: string;
   user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
   adminTrusted?: boolean;
+  tailcatLink?: string;
+  publicServer?: string;
+  preferTailcat?: boolean;
   active: boolean;
   pairedAt: number;
   /** Base64 ciphertext when safeStorage was available; plaintext fallback only when explicitly permitted. */
@@ -37,8 +40,24 @@ export interface CredentialStoreOptions {
   allowUnencryptedFallback?: boolean;
 }
 
-export function deriveAccountId(gatewayUrl: string, deviceId: string): string {
-  return crypto.createHash('sha256').update(`${gatewayUrl}|${deviceId}`).digest('hex').slice(0, 16);
+export function canonicalizeGatewayUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  try {
+    const u = new URL(trimmed);
+    return u.origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+export function deriveAccountId(gatewayUrl: string, discriminator: string): string {
+  const canonical = canonicalizeGatewayUrl(gatewayUrl);
+  return crypto.createHash('sha256').update(`${canonical}|${discriminator}`).digest('hex').slice(0, 16);
+}
+
+/** Generates an isolated per-account clientDeviceId (`desktop-acct-<24hex>`). */
+export function generateAccountClientDeviceId(): string {
+  return `desktop-acct-${crypto.randomBytes(12).toString('hex')}`;
 }
 
 /**
@@ -126,9 +145,13 @@ export class CredentialStore {
       id: record.id,
       gatewayUrl: record.gatewayUrl,
       deviceId: record.deviceId,
+      clientDeviceId: record.clientDeviceId,
       label: record.label,
       user: record.user ?? null,
       adminTrusted: record.adminTrusted,
+      ...(record.tailcatLink ? { tailcatLink: record.tailcatLink } : {}),
+      ...(record.publicServer ? { publicServer: record.publicServer } : {}),
+      ...(record.preferTailcat !== undefined ? { preferTailcat: record.preferTailcat } : {}),
       active: record.id === this.activeId,
       pairedAt: record.pairedAt,
     };
@@ -169,22 +192,33 @@ export class CredentialStore {
     label: string;
     user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
     adminTrusted?: boolean;
+    tailcatLink?: string;
+    publicServer?: string;
+    preferTailcat?: boolean;
     makeActive?: boolean;
   }): Promise<DesktopAccount> {
     await this.load();
-    const id = deriveAccountId(input.gatewayUrl, input.deviceId);
+    const canonicalGateway = canonicalizeGatewayUrl(input.gatewayUrl);
+    const discriminator =
+      (input.user?.id && input.user.id.trim()) ||
+      (input.user?.username && input.user.username.trim().toLowerCase()) ||
+      input.deviceId;
+    const id = deriveAccountId(canonicalGateway, discriminator);
     const { tokenEncB64, encrypted } = this.encryptToken(input.token);
     const now = Date.now();
     const existingIdx = this.records.findIndex((r) => r.id === id);
 
     const record: StoredSecretRecord = {
       id,
-      gatewayUrl: input.gatewayUrl,
+      gatewayUrl: canonicalGateway,
       deviceId: input.deviceId,
       clientDeviceId: input.clientDeviceId,
       label: input.label,
       user: input.user ?? null,
       adminTrusted: input.adminTrusted,
+      ...(input.tailcatLink ? { tailcatLink: input.tailcatLink } : {}),
+      ...(input.publicServer ? { publicServer: input.publicServer } : {}),
+      ...(input.preferTailcat !== undefined ? { preferTailcat: input.preferTailcat } : {}),
       active: false,
       pairedAt: now,
       tokenEncB64,

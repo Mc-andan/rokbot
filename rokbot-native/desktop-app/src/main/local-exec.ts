@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { LocalPermissionStore } from './local-permissions.js';
 
 export interface LocalExecRequest {
   command: string;
@@ -10,6 +11,7 @@ export interface LocalExecRequest {
   timeoutMs?: number;
   maxOutputBytes?: number;
   env?: Record<string, string>;
+  approvalId?: string;
 }
 
 export interface LocalExecResult {
@@ -138,7 +140,7 @@ function extractPathLikeTokens(command: string, args: readonly string[]): string
  */
 export async function executeLocalCommand(
   req: LocalExecRequest,
-  options?: { homeDir?: string; userDataDir?: string },
+  options?: { homeDir?: string; userDataDir?: string; permissionStore?: LocalPermissionStore },
 ): Promise<LocalExecResult> {
   const cmd = req.command?.trim();
   if (!cmd) {
@@ -165,6 +167,15 @@ export async function executeLocalCommand(
     if (isSensitivePath(tok, options)) {
       throw new SensitivePathError(`Access to sensitive path is blocked: ${tok}`);
     }
+  }
+
+  if (options?.permissionStore) {
+    await options.permissionStore.checkAndConsume({
+      tool: 'exec.run',
+      target: cmd,
+      approvalId: req.approvalId,
+      isMutating: true,
+    });
   }
 
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 30_000, 100), 300_000);

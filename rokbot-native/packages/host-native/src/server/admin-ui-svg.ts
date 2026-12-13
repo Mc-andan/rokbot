@@ -275,6 +275,7 @@ export const ADMIN_SVG_JS = `
 
   var ICONS = {
     overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    bots: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 3v5"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1.2"/><circle cx="15" cy="14" r="1.2"/>',
     models: '<path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z"/>',
     media: '<path d="M12 3v18M7 8v8M17 6v12M3 11v2M21 10v4"/>',
     connectors: '<path d="M12 2v5M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v6"/>',

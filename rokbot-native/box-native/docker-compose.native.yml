@@ -1,45 +1,62 @@
+name: rokbot-native
+
 services:
   box-native:
+    image: rokbot/box-native:local
     build:
       context: .
       dockerfile: docker/Dockerfile
     container_name: rokbot-box-native
     environment:
-      BOXD_TOKEN: ${BOXD_TOKEN:-rokbot-native-dev-box-token-0123456789abcdef}
+      BOXD_TOKEN: ${BOXD_TOKEN:-rokbot-native-mbp-box-token-2026-0123456789abcdef}
       BOXD_SCREEN_GEOMETRY: ${BOXD_SCREEN_GEOMETRY:-1280x800}
       BOXD_FS_ROOTS: /home/box:/workspace:/tmp
       BOXD_FORK_MAX: ${BOXD_FORK_MAX:-8}
+      TZ: ${TZ:-Asia/Shanghai}
     ports:
-      - "${BOXD_EXEC_PORT:-13370}:1337"
-      - "${BOXD_WINDOW_PORT:-13390}:1339"
-      - "${BOXD_NOVNC_PORT:-16080}:6080"
-      - "${BOXD_NOVNC_FORK_PORT:-16081}:6081"
-      - "${BOXD_FORK_PORTS:-14001-14008}:14001-14008"
+      - "127.0.0.1:${BOXD_EXEC_PORT:-13370}:1337"
+      - "127.0.0.1:${BOXD_WINDOW_PORT:-13390}:1339"
+      - "127.0.0.1:${BOXD_NOVNC_PORT:-16080}:6080"
+      - "127.0.0.1:${BOXD_NOVNC_FORK_PORT:-16081}:6081"
+      - "127.0.0.1:${BOXD_FORK_PORTS:-14001-14008}:14001-14008"
     volumes:
       - box-workspace:/workspace
       - box-home:/home/box
     shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:1337/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
     restart: unless-stopped
 
   host-native:
+    image: rokbot/host-native:local
     build:
-      context: ../packages/host-native
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: packages/host-native/Dockerfile
     container_name: rokbot-host-native
     depends_on:
       box-native:
         condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${ROKBOT_BIND_IP:-0.0.0.0}:${PORT:-18990}:18990"
     environment:
+      HOST: "0.0.0.0"
       PORT: "18990"
+      TZ: ${TZ:-Asia/Shanghai}
       ROKBOT_DATA_DIR: /data
-      ROKBOT_DEMO_LLM: ${ROKBOT_DEMO_LLM:-1}
+      ROKBOT_WEB_DIST: /app/web-dist
+      ROKBOT_DEMO_LLM: ${ROKBOT_DEMO_LLM:-0}
+      ROKBOT_ADMIN_PASSWORD: ${ROKBOT_ADMIN_PASSWORD:-rokbot-mbp-2026}
       ROKBOT_BOX_EXEC_URL: http://box-native:1337
       ROKBOT_BOX_WINDOW_URL: http://box-native:1339
       ROKBOT_BOX_DESKTOP_VNC_URL: http://box-native:6080
       ROKBOT_BOX_VNC_URL: http://box-native:6081
-      ROKBOT_BOX_TOKEN: ${BOXD_TOKEN:-rokbot-native-dev-box-token-0123456789abcdef}
-    ports:
-      - "${PORT:-18998}:18990"
+      ROKBOT_BOX_TOKEN: ${BOXD_TOKEN:-rokbot-native-mbp-box-token-2026-0123456789abcdef}
     volumes:
       - host-data:/data
     restart: unless-stopped

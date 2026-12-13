@@ -13,13 +13,19 @@ import android.media.MediaRecorder
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import dev.rokbot.app.data.model.VoiceOption
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -54,6 +60,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import kotlin.math.abs
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceCallOverlay(
     agent: AgentSummary,
@@ -65,6 +72,7 @@ fun VoiceCallOverlay(
     val context = LocalContext.current
     val colors = RokBotPalette
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
 
     var hasPermission by remember {
         mutableStateOf(
@@ -88,8 +96,15 @@ fun VoiceCallOverlay(
     var audioLevel by remember { mutableFloatStateOf(0f) }
     var showVoiceGear by remember { mutableStateOf(false) }
     var voiceOptions by remember { mutableStateOf<VoiceOptionsResponse?>(null) }
-    var selectedVoiceId by remember { mutableStateOf<String?>(null) }
-    var selectedSpeed by remember { mutableStateOf(1.0f) }
+    var loadingVoiceOptions by remember { mutableStateOf(false) }
+    var selectedVoiceId by remember { mutableStateOf<String?>(null) } // null = Auto (match Bot)
+    var selectedSpeed by remember { mutableFloatStateOf(1.0f) }
+
+    fun persistVoicePref(voiceId: String?, speed: Float) {
+        scope.launch {
+            runCatching { repository.api.setVoicePreference(agent.id, voiceId, speed) }
+        }
+    }
 
     val wsRef = remember { mutableStateOf<WebSocket?>(null) }
     val audioTrackRef = remember { mutableStateOf<AudioTrack?>(null) }
@@ -258,13 +273,171 @@ fun VoiceCallOverlay(
                         color = colors.textSecondary,
                         fontSize = 15.sp
                     )
-                    IconButton(onClick = {
-                        showVoiceGear = true
-                        scope.launch {
-                            voiceOptions = runCatching { repository.api.getVoiceOptions() }.getOrNull()
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            val next = !showVoiceGear
+                            showVoiceGear = next
+                            if (next && voiceOptions == null && !loadingVoiceOptions) {
+                                loadingVoiceOptions = true
+                                scope.launch {
+                                    voiceOptions = runCatching { repository.api.getVoiceOptions() }.getOrNull()
+                                    loadingVoiceOptions = false
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (showVoiceGear) colors.accent else colors.bgCard,
+                        border = BorderStroke(RokBotSize.border, if (showVoiceGear) colors.accent else colors.border),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = tr("通话设置", "Call settings"),
+                                tint = if (showVoiceGear) colors.accentText else colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                    }) {
-                        Icon(Icons.Rounded.Tune, contentDescription = tr("音色与语速", "Voice & Speed"), tint = colors.textPrimary)
+                    }
+                }
+
+                // Inline Call Settings card (Voice pills + 0.75x–1.5x Speed slider matching web-voice-call-settings.webp)
+                AnimatedVisibility(visible = showVoiceGear) {
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.card),
+                        color = colors.bgCard,
+                        border = BorderStroke(RokBotSize.border, colors.border),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = tr("通话设置", "Call settings"),
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = tr("音色", "Voice"),
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            if (loadingVoiceOptions && voiceOptions == null) {
+                                LinearProgressIndicator(
+                                    color = colors.accent,
+                                    trackColor = colors.bgSurface2,
+                                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                                )
+                            }
+                            val fallbackVoices = remember {
+                                listOf(
+                                    VoiceOption(id = "warm_female", name = "温柔女声"),
+                                    VoiceOption(id = "calm_narrator", name = "沉稳解说"),
+                                    VoiceOption(id = "crisp_studio", name = "Crisp Studio")
+                                )
+                            }
+                            val displayVoices = voiceOptions?.voices?.takeIf { it.isNotEmpty() } ?: fallbackVoices
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                VoicePillChip(
+                                    label = tr("自动（按 Bot 匹配）", "Auto (match Bot)"),
+                                    selected = selectedVoiceId == null,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedVoiceId = null
+                                        persistVoicePref(null, selectedSpeed)
+                                    }
+                                )
+                                displayVoices.forEach { v ->
+                                    VoicePillChip(
+                                        label = v.name.ifBlank { v.id },
+                                        selected = selectedVoiceId == v.id,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedVoiceId = v.id
+                                            persistVoicePref(v.id, selectedSpeed)
+                                        }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tr("语速", "Speed"),
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Slider(
+                                    value = selectedSpeed,
+                                    onValueChange = { raw ->
+                                        val snapped = (raw * 20f).roundToInt() / 20f
+                                        selectedSpeed = snapped.coerceIn(0.75f, 1.5f)
+                                    },
+                                    onValueChangeFinished = {
+                                        haptics.tick()
+                                        persistVoicePref(selectedVoiceId, selectedSpeed)
+                                    },
+                                    valueRange = 0.75f..1.5f,
+                                    steps = 14,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = colors.textPrimary,
+                                        activeTrackColor = colors.textPrimary,
+                                        inactiveTrackColor = colors.bgSurface2
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = formatSpeedLabel(selectedSpeed),
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedSpeed = 1.0f
+                                        persistVoicePref(selectedVoiceId, 1.0f)
+                                    },
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = colors.bgSurface2,
+                                    border = BorderStroke(RokBotSize.border, colors.border)
+                                ) {
+                                    Text(
+                                        text = tr("默认", "Reset"),
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = tr(
+                                    "设置按 Bot 保存，通话中更改从下一句回复开始生效。",
+                                    "Saved per Bot. Changes apply starting from the next reply."
+                                ),
+                                color = colors.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
 
@@ -334,57 +507,37 @@ fun VoiceCallOverlay(
             }
         }
     }
+}
 
-    if (showVoiceGear) {
-        ModalBottomSheet(
-            onDismissRequest = { showVoiceGear = false },
-            containerColor = colors.bgHeader,
-            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(tr("语音设置", "Voice settings"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                val opts = voiceOptions
-                if (opts == null) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                } else {
-                    opts.voices.forEach { v ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedVoiceId = v.id
-                                    scope.launch {
-                                        runCatching { repository.api.setVoicePreference(agent.id, v.id, selectedSpeed) }
-                                    }
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(v.name, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                            if (selectedVoiceId == v.id) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.blueAccent)
-                            }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        opts.speeds.forEach { spd ->
-                            FilterChip(
-                                selected = selectedSpeed == spd,
-                                onClick = {
-                                    selectedSpeed = spd
-                                    scope.launch {
-                                        runCatching { repository.api.setVoicePreference(agent.id, selectedVoiceId, spd) }
-                                    }
-                                },
-                                label = { Text("${spd}x") }
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+@Composable
+private fun VoicePillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = if (selected) colors.bgSurface2 else colors.bgCard,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else RokBotSize.border,
+            color = if (selected) colors.textPrimary else colors.border
+        )
+    ) {
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
     }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    val rounded = (speed * 100f).roundToInt()
+    return if (rounded % 10 == 0) "%.1fx".format(speed) else "%.2fx".format(speed)
 }
 
 @Composable

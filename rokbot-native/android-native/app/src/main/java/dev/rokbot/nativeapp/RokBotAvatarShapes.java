@@ -14,9 +14,9 @@ import java.util.Map;
  * a 0..100 box over the picker cell. React Native screens always use the live SVG path instead, so
  * any newer shape works there too.
  */
-final class RokBotAvatarShapes {
-    static final String DEFAULT_SHAPE = "blob";
-    static final String DEFAULT_COLOR = "blue";
+public final class RokBotAvatarShapes {
+    public static final String DEFAULT_SHAPE = "blob";
+    public static final String DEFAULT_COLOR = "blue";
 
     // BEGIN HARVESTED SHAPES (0..100 design box, official 1.26.0 picker geometry)
     private static final String[][] SHAPES = {
@@ -186,11 +186,11 @@ final class RokBotAvatarShapes {
 
     private RokBotAvatarShapes() {}
 
-    static boolean hasShape(String shape) {
+    public static boolean hasShape(String shape) {
         return find(shape) != null;
     }
 
-    static String[] names() {
+    public static String[] names() {
         String[] out = new String[SHAPES.length];
         for (int i = 0; i < SHAPES.length; i++) out[i] = SHAPES[i][0];
         return out;
@@ -208,7 +208,7 @@ final class RokBotAvatarShapes {
      * The official silhouette as a cached vector path in the 0..100 design box; unknown shapes fall
      * back to the blob. Callers must not modify it (copy with {@code new Path(p)} first).
      */
-    static synchronized Path path(String shape) {
+    public static synchronized Path path(String shape) {
         String key = shape == null ? DEFAULT_SHAPE : shape.trim().toLowerCase(Locale.ROOT);
         if ("tile".equals(key)) key = "square";
         if (find(key) == null) key = DEFAULT_SHAPE;

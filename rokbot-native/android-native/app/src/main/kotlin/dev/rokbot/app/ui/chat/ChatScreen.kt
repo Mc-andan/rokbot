@@ -73,7 +73,11 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.AppContextHolder
+import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Localize
+import dev.rokbot.nativeapp.TaskProgressModel
+import org.json.JSONObject
+import androidx.compose.ui.draw.rotate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -147,6 +151,23 @@ fun ChatScreen(
     var fullscreenImageSource by remember { mutableStateOf<String?>(null) }
     var showVoiceCall by remember { mutableStateOf(false) }
     var ttsPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var showTaskProgressPopover by remember { mutableStateOf(false) }
+    var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
+    var loadingTaskProgress by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showTaskProgressPopover, agentId, isRunning, agent.activeProgress) {
+        if (showTaskProgressPopover) {
+            loadingTaskProgress = true
+            val snap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = HostApiClient.getAgentTaskProgress(context, agentId)
+                    TaskProgressModel.parseSnapshot(json)
+                }.getOrNull()
+            }
+            if (snap != null) taskProgressSnapshot = snap
+            loadingTaskProgress = false
+        }
+    }
 
     // Swipe-left whole-transcript timestamp peek
     val transcriptPeekOffset = remember { Animatable(0f) }
@@ -363,7 +384,10 @@ fun ChatScreen(
         quoteState = null
         triggerDraftSave()
     }
-    BackHandler(enabled = actionMenuItem == null && !isMultiSelect && quoteState == null && (showDeleteConfirmSheet || showSearchInChat || showStartFreshConfirm)) {
+    BackHandler(enabled = actionMenuItem == null && !isMultiSelect && quoteState == null && showTaskProgressPopover) {
+        showTaskProgressPopover = false
+    }
+    BackHandler(enabled = actionMenuItem == null && !isMultiSelect && quoteState == null && !showTaskProgressPopover && (showDeleteConfirmSheet || showSearchInChat || showStartFreshConfirm)) {
         showDeleteConfirmSheet = false
         showSearchInChat = false
         showStartFreshConfirm = false
@@ -500,10 +524,21 @@ fun ChatScreen(
                     agent = agent,
                     allAgents = homeState.agents,
                     gatewayUrl = gatewayUrl,
+                    isRunning = isRunning,
+                    showTaskPopover = showTaskProgressPopover,
+                    onToggleTaskPopover = {
+                        RokBotHaptics.tick(hostView)
+                        showTaskProgressPopover = !showTaskProgressPopover
+                    },
                     onBack = onBack,
                     onOpenDetail = { onOpenBotDetail(agentId) },
                     showMoreMenu = showMoreMenu,
                     onToggleMoreMenu = { showMoreMenu = it },
+                    onOpenVoiceCall = {
+                        showMoreMenu = false
+                        RokBotHaptics.tick(hostView)
+                        showVoiceCall = true
+                    },
                     onSearchInChat = {
                         showMoreMenu = false
                         showSearchInChat = true
@@ -739,6 +774,56 @@ fun ChatScreen(
                         onClick = {
                             scope.launch { listState.animateScrollToItem(0) }
                         }
+                    )
+                }
+
+                // Floating Task Progress Popover anchored beneath ChatTopBar
+                if (showTaskProgressPopover) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null
+                            ) { showTaskProgressPopover = false }
+                    )
+                    FloatingTaskProgressPopover(
+                        agent = agent,
+                        isRunning = isRunning,
+                        snapshot = taskProgressSnapshot,
+                        loading = loadingTaskProgress,
+                        onClose = { showTaskProgressPopover = false },
+                        onNudge = { kind ->
+                            RokBotHaptics.tick(hostView)
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        HostApiClient.nudgeAgentTask(
+                                            context,
+                                            agentId,
+                                            JSONObject().put("action", kind)
+                                        )
+                                    }
+                                }
+                                res.onSuccess {
+                                    Toast.makeText(
+                                        context,
+                                        if (kind == "resume") trZh(isZh, "已请求继续推进", "Requested resume")
+                                        else trZh(isZh, "已催看进度", "Asked for status update"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onOpenFullTaskProgress = {
+                            showTaskProgressPopover = false
+                            NativeActivityLauncher.launchTaskProgress(context, agentId, agent.name)
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, start = 36.dp, end = 14.dp)
                     )
                 }
             }
@@ -1016,10 +1101,14 @@ private fun ChatTopBar(
     agent: AgentSummary,
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
+    isRunning: Boolean,
+    showTaskPopover: Boolean,
+    onToggleTaskPopover: () -> Unit,
     onBack: () -> Unit,
     onOpenDetail: () -> Unit,
     showMoreMenu: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
+    onOpenVoiceCall: () -> Unit,
     onSearchInChat: () -> Unit,
     onOpenComputer: () -> Unit,
     onOpenContext: () -> Unit,
@@ -1029,10 +1118,15 @@ private fun ChatTopBar(
     onToggleNotify: () -> Unit
 ) {
     val colors = RokBotPalette
+    val showTaskCapsule = isRunning || agent.activeProgress != null
+    val chevronRot by animateFloatAsState(
+        targetValue = if (showTaskPopover) 180f else 0f,
+        label = "task_capsule_chevron"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CircleIconButton(
@@ -1041,21 +1135,23 @@ private fun ChatTopBar(
             onClick = onBack
         )
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
 
-        Box(
+        Row(
             modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 onClick = onOpenDetail,
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 color = colors.bgCard,
                 border = BorderStroke(RokBotSize.border, colors.border),
-                shadowElevation = 2.dp
+                shadowElevation = 2.dp,
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 5.dp, bottom = 5.dp),
+                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AgentAvatar(
@@ -1064,7 +1160,7 @@ private fun ChatTopBar(
                         gatewayUrl = gatewayUrl,
                         size = 28.dp
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = agent.name.ifBlank { agent.id },
                         color = colors.textPrimary,
@@ -1075,9 +1171,93 @@ private fun ChatTopBar(
                     )
                 }
             }
+
+            if (showTaskCapsule) {
+                val prog = agent.activeProgress
+                val stepLabel = prog?.currentStep?.takeIf { it.isNotBlank() }
+                    ?: prog?.title?.takeIf { it.isNotBlank() }
+                    ?: prog?.summary?.takeIf { it.isNotBlank() }
+                    ?: tr("正在推进…", "Working…")
+                val subLabel = when {
+                    prog?.done != null && prog.total != null && prog.total > 0 ->
+                        "• ${prog.done}/${prog.total}"
+                    isRunning -> tr("• 后台运行中", "• Running")
+                    else -> prog?.status?.takeIf { it.isNotBlank() }?.let { "• $it" }
+                }
+                val determinate = when {
+                    prog?.percent != null -> (prog.percent / 100f).coerceIn(0f, 1f)
+                    prog?.done != null && prog.total != null && prog.total > 0 ->
+                        (prog.done.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f)
+                    else -> null
+                }
+                Surface(
+                    onClick = onToggleTaskPopover,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgCard,
+                    border = BorderStroke(
+                        if (showTaskPopover) 1.dp else RokBotSize.border,
+                        if (showTaskPopover) colors.accent else colors.border
+                    ),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 9.dp, end = 7.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (determinate != null) {
+                            CircularProgressIndicator(
+                                progress = { determinate },
+                                strokeWidth = 2.dp,
+                                color = colors.textPrimary,
+                                trackColor = colors.bgSurface2,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = colors.textPrimary,
+                                trackColor = colors.bgSurface2,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Column(modifier = Modifier.widthIn(max = 112.dp)) {
+                            Text(
+                                text = stepLabel,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 14.sp
+                            )
+                            if (!subLabel.isNullOrBlank()) {
+                                Text(
+                                    text = subLabel,
+                                    color = colors.textMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 12.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = tr("任务进度详情", "Task progress details"),
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(chevronRot)
+                        )
+                    }
+                }
+            }
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
 
         Box {
             CircleIconButton(
@@ -1090,6 +1270,11 @@ private fun ChatTopBar(
                 onDismissRequest = { onToggleMoreMenu(false) },
                 containerColor = colors.bgCard
             ) {
+                DropdownMenuItem(
+                    text = { Text(tr("语音通话", "Voice call")) },
+                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
+                    onClick = onOpenVoiceCall
+                )
                 DropdownMenuItem(
                     text = { Text(tr("搜索", "Search in chat")) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -1131,6 +1316,334 @@ private fun ChatTopBar(
                     text = { Text(tr("新对话", "Start fresh"), color = colors.danger) },
                     leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger) },
                     onClick = onStartFresh
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingTaskProgressPopover(
+    agent: AgentSummary,
+    isRunning: Boolean,
+    snapshot: TaskProgressModel.AgentProgressSnapshot?,
+    loading: Boolean,
+    onClose: () -> Unit,
+    onNudge: (String) -> Unit,
+    onOpenFullTaskProgress: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val snapProg = snapshot?.activeProgress
+    val agentProg = agent.activeProgress
+    val tasks = snapshot?.tasks.orEmpty()
+    val workers = snapshot?.workers.orEmpty()
+
+    val doneCount = snapProg?.done ?: agentProg?.done ?: tasks.count { it.status == "done" || it.status == "completed" }
+    val totalCount = snapProg?.total ?: agentProg?.total ?: tasks.size
+    val progressRatio: Float? = when {
+        agentProg?.percent != null -> (agentProg.percent / 100f).coerceIn(0f, 1f)
+        totalCount > 0 -> (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+        else -> null
+    }
+    val headline = snapProg?.summary?.takeIf { it.isNotBlank() }
+        ?: agentProg?.title?.takeIf { it.isNotBlank() }
+        ?: agentProg?.currentStep?.takeIf { it.isNotBlank() }
+        ?: agentProg?.summary?.takeIf { it.isNotBlank() }
+        ?: tr("正在推进任务", "Working on task")
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = 10.dp,
+        modifier = modifier.widthIn(min = 260.dp, max = 330.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            // Header
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (progressRatio != null) {
+                    CircularProgressIndicator(
+                        progress = { progressRatio },
+                        strokeWidth = 2.2.dp,
+                        color = colors.textPrimary,
+                        trackColor = colors.bgSurface2,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.2.dp,
+                        color = colors.textPrimary,
+                        trackColor = colors.bgSurface2,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = headline,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    onClick = onClose,
+                    shape = CircleShape,
+                    color = colors.bgSurface2,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = tr("关闭", "Close"),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Progress bar
+            if (progressRatio != null) {
+                LinearProgressIndicator(
+                    progress = { progressRatio },
+                    color = colors.textPrimary,
+                    trackColor = colors.bgSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            } else if (isRunning || loading) {
+                LinearProgressIndicator(
+                    color = colors.textPrimary,
+                    trackColor = colors.bgSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Steps list
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (tasks.isNotEmpty()) {
+                    tasks.take(5).forEach { step ->
+                        val isDone = step.status.equals("done", ignoreCase = true) ||
+                            step.status.equals("completed", ignoreCase = true)
+                        val isInProgress = step.status.equals("in_progress", ignoreCase = true) ||
+                            step.status.equals("running", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bgSurface2,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                when {
+                                    isDone -> Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    isInProgress -> CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = colors.textPrimary,
+                                        trackColor = colors.border,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = step.title,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isInProgress) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!step.notes.isNullOrBlank()) {
+                                        Text(
+                                            text = step.notes,
+                                            color = colors.textSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurface2,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isRunning) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = colors.textPrimary,
+                                    trackColor = colors.border,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.TaskAlt,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = agentProg?.currentStep?.takeIf { it.isNotBlank() }
+                                    ?: if (isRunning) tr("正在处理当前步骤…", "Processing current step…")
+                                    else tr("点击下方按钮查看完整任务板", "Open full task board below"),
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Active subagent / worker line if present
+                workers.take(2).forEach { w ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bgSurface2,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (w.stalled) colors.warning else colors.textPrimary)
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "[${w.kind.ifBlank { "subagent" }}] ${w.title}",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sec = (w.elapsedMs / 1000L).coerceAtLeast(0L)
+                                Text(
+                                    text = tr("${sec}秒 · ${w.toolCallCount} 次调用", "${sec}s · ${w.toolCallCount} calls"),
+                                    color = colors.textMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
+            Spacer(Modifier.height(10.dp))
+
+            // Footer action buttons + progress percent (matching android-task-capsule.webp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = { onNudge("status") },
+                    shape = CircleShape,
+                    color = colors.accent,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = tr("催看进度", "Ask update"),
+                            tint = colors.accentText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = { onNudge("resume") },
+                    shape = CircleShape,
+                    color = colors.bgSurface2,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = tr("继续推进", "Resume"),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = onOpenFullTaskProgress,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgSurface2,
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChecklistRtl,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = tr("任务详情", "Full view"),
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (progressRatio != null) "${(progressRatio * 100).roundToInt()}%"
+                    else if (isRunning) tr("进行中", "Live")
+                    else "",
+                    color = colors.textMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

@@ -26,6 +26,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import android.graphics.Matrix
+import androidx.compose.ui.graphics.asComposePath
+import dev.rokbot.nativeapp.RokBotAvatarShapes
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -204,80 +207,39 @@ private fun buildAvatarPalette(base: Color, isDark: Boolean): AvatarShaderPalett
     return AvatarShaderPalette(top = top, mid = base, bot = bot, accent = accent)
 }
 
-private fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowercase()) {
+internal fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowercase()) {
     "cloud" -> "cloud"
     "hex", "hexagon", "octagon" -> "hex"
     "heart" -> "heart"
     "star" -> "star"
     "square", "rounded", "tile" -> "square"
+    "pebble" -> "pebble"
+    "squircle" -> "squircle"
+    "tablet" -> "tablet"
+    "wedge" -> "wedge"
+    "house" -> "house"
+    "sparkle" -> "sparkle"
+    "flower" -> "flower"
+    "clover" -> "clover"
+    "teardrop" -> "teardrop"
     else -> "blob"
 }
 
-private fun buildShapePath(shapeKey: String, sizePx: Float): Path {
-    val u = sizePx / 100f
-    return Path().apply {
-        when (shapeKey) {
-            "cloud" -> {
-                // Organic multi-lobe cloud silhouette
-                addOval(androidx.compose.ui.geometry.Rect(16f * u, 28f * u, 54f * u, 68f * u))
-                addOval(androidx.compose.ui.geometry.Rect(30f * u, 14f * u, 70f * u, 56f * u))
-                addOval(androidx.compose.ui.geometry.Rect(46f * u, 28f * u, 86f * u, 70f * u))
-                addOval(androidx.compose.ui.geometry.Rect(24f * u, 44f * u, 76f * u, 86f * u))
-            }
-            "hex" -> {
-                val cx = 50f * u
-                val cy = 50f * u
-                val r = 42f * u
-                for (i in 0 until 6) {
-                    val a = Math.toRadians((i * 60 - 90).toDouble())
-                    val px = cx + (cos(a) * r).toFloat()
-                    val py = cy + (sin(a) * r).toFloat()
-                    if (i == 0) moveTo(px, py) else lineTo(px, py)
-                }
-                close()
-            }
-            "heart" -> {
-                moveTo(50f * u, 85f * u)
-                cubicTo(18f * u, 66f * u, 8f * u, 42f * u, 16f * u, 25f * u)
-                cubicTo(24f * u, 12f * u, 42f * u, 14f * u, 50f * u, 28f * u)
-                cubicTo(58f * u, 14f * u, 76f * u, 12f * u, 84f * u, 25f * u)
-                cubicTo(92f * u, 42f * u, 82f * u, 66f * u, 50f * u, 85f * u)
-                close()
-            }
-            "star" -> {
-                val cx = 50f * u
-                val cy = 50f * u
-                val outer = 43f * u
-                val inner = 26f * u
-                for (i in 0 until 10) {
-                    val a = Math.toRadians((i * 36 - 90).toDouble())
-                    val r = if (i % 2 == 0) outer else inner
-                    val px = cx + (cos(a) * r).toFloat()
-                    val py = cy + (sin(a) * r).toFloat()
-                    if (i == 0) moveTo(px, py) else lineTo(px, py)
-                }
-                close()
-            }
-            "square" -> {
-                addRoundRect(
-                    androidx.compose.ui.geometry.RoundRect(
-                        12f * u, 12f * u, 88f * u, 88f * u,
-                        24f * u, 24f * u
-                    )
-                )
-            }
-            else -> {
-                // Fluid blob silhouette (drop-like organic orb)
-                moveTo(52f * u, 10f * u)
-                cubicTo(78f * u, 12f * u, 90f * u, 34f * u, 88f * u, 56f * u)
-                cubicTo(86f * u, 79f * u, 68f * u, 90f * u, 48f * u, 89f * u)
-                cubicTo(24f * u, 88f * u, 11f * u, 70f * u, 12f * u, 48f * u)
-                cubicTo(13f * u, 26f * u, 28f * u, 8f * u, 52f * u, 10f * u)
-                close()
-            }
-        }
-    }
+/**
+ * Scales the canonical 0..100 single-outline organic silhouette from [RokBotAvatarShapes] to
+ * [sizePx] so every avatar, shape chip, and detail hero shares identical geometry with Web & iOS.
+ */
+internal fun buildCanonicalShapePath(shapeKey: String, sizePx: Float): Path {
+    val canonical = RokBotAvatarShapes.path(normalizeShapeKey(shapeKey))
+    val scaled = android.graphics.Path(canonical)
+    val scale = sizePx / 100f
+    val matrix = Matrix().apply { setScale(scale, scale) }
+    scaled.transform(matrix)
+    return scaled.asComposePath()
 }
+
+private fun buildShapePath(shapeKey: String, sizePx: Float): Path =
+    buildCanonicalShapePath(shapeKey, sizePx)
 
 private fun DrawScope.drawShapeBody(path: Path, s: Float, pal: AvatarShaderPalette, isDark: Boolean) {
     val brush = Brush.verticalGradient(
@@ -339,87 +301,71 @@ private fun DrawScope.drawOrbStyle(
         rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Vibrant saturated Bot sphere matching r2-desktop-electron: rich Bot hue + glossy fluid core + specular sheen
-        val richTop = lerp(pal.top, Color(0xFF38BDF8), 0.16f)
-        val richMid = pal.mid
-        val richBot = lerp(pal.mid, pal.bot, 0.58f)
-        val fluidCore = lerp(pal.top, Color.White, 0.34f)
-        val driftX = (cos(t * 1.1) * 4.0f * u).toFloat()
-        val driftY = (sin(t * 0.9) * 4.0f * u).toFloat()
+        // Clean glossy 3D orb silhouette matching android-avatar-style.webp & android-bot-detail.webp:
+        // rich vertical 3D gradient + soft top-left glass specular + luminous inner sheen (no concentric rings or harsh dark rim).
+        val fluidCore = lerp(pal.top, Color.White, 0.36f)
+        val driftX = (cos(t * 1.1) * 3.5f * u).toFloat()
+        val driftY = (sin(t * 0.9) * 3.5f * u).toFloat()
 
         clipPath(path) {
             drawRect(
                 brush = Brush.linearGradient(
-                    colors = listOf(richTop, richMid, richBot),
-                    start = Offset(14f * u, 10f * u),
-                    end = Offset(86f * u, 92f * u)
+                    colors = listOf(pal.top, pal.mid, pal.bot),
+                    start = Offset(18f * u, 6f * u),
+                    end = Offset(82f * u, 94f * u)
                 )
             )
-            // Drifting translucent radial fluid highlight inside the vibrant Bot hue
+            // Soft drifting translucent fluid highlight inside the organic silhouette
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to fluidCore.copy(alpha = 0.62f),
-                    0.52f to pal.top.copy(alpha = 0.32f),
+                    0.0f to fluidCore.copy(alpha = 0.46f),
+                    0.54f to pal.top.copy(alpha = 0.18f),
                     1.0f to Color.Transparent,
-                    center = Offset(44f * u + driftX, 42f * u + driftY),
+                    center = Offset(44f * u + driftX, 38f * u + driftY),
                     radius = 40f * u
                 ),
                 radius = 42f * u,
-                center = Offset(44f * u + driftX, 42f * u + driftY)
+                center = Offset(44f * u + driftX, 38f * u + driftY)
             )
-            // Top-left glossy glass specular highlight
+            // Top-left glossy glass specular highlight clipped inside the silhouette
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to Color(0x66FFFFFF),
-                    0.68f to Color.Transparent,
-                    center = Offset(33f * u, 27f * u),
-                    radius = 22f * u
+                    0.0f to Color(0x62FFFFFF),
+                    0.72f to Color.Transparent,
+                    center = Offset(34f * u, 22f * u),
+                    radius = 26f * u
                 ),
-                radius = 22f * u,
-                center = Offset(33f * u, 27f * u)
+                radius = 26f * u,
+                center = Offset(34f * u, 22f * u)
             )
-            // Subtle inner orbital ring
-            drawCircle(
-                color = Color(0x4CE0F2FE),
-                radius = 33f * u,
-                center = Offset(50f * u, 50f * u),
-                style = Stroke(width = (1.6f * u).coerceAtLeast(1f))
-            )
-            // Soft luminous inner rim
+            // Subtle luminous inner edge sheen
             drawPath(
                 path = path,
-                color = Color(0x48FFFFFF),
-                style = Stroke(width = 3.0f * u)
+                color = Color(0x36FFFFFF),
+                style = Stroke(width = 2.4f * u)
             )
         }
 
-        // Crisp outer atmospheric rim stroke
-        drawPath(
-            path = path,
-            color = if (isDark) Color(0x38FFFFFF) else Color(0x280F172A),
-            style = Stroke(width = (1.5f * u).coerceAtLeast(1f))
-        )
-
-        // Crisp -24 deg tilted white pill eyes + natural blink
+        // Crisp -24 deg tilted white pill eyes (left taller, right slightly shorter) + natural blink
         val eyeSy = (1f - blink).coerceAtLeast(0.1f)
-        val gx = if (isActive) (sin(t * 4.0) * 2.8 * u).toFloat() else 0f
-        val gy = if (isActive) -2.0f * u else 0f
-        drawTiltedEye(40.5f * u + gx, 52f * u + gy, 9.0f * u, 21f * u, -24f, eyeSy, Color.White)
-        drawTiltedEye(59.5f * u + gx, 48f * u + gy, 9.0f * u, 17.5f * u, -24f, eyeSy, Color.White)
+        val gx = if (isActive) (sin(t * 4.0) * 2.6 * u).toFloat() else 0f
+        val gy = if (isActive) -1.8f * u else 0f
+        drawTiltedEye(40.5f * u + gx, 52.5f * u + gy, 9.6f * u, 22.0f * u, -24f, eyeSy, Color.White)
+        drawTiltedEye(59.5f * u + gx, 48.2f * u + gy, 9.6f * u, 18.2f * u, -24f, eyeSy, Color.White)
 
-        // Orbiting satellite sphere with luminous halo
-        val satA = t * (if (isActive) 2.6 else 1.1) - 1.75
-        val satDist = 33f * u
+        // Smooth orbiting luminous highlight dot (no concentric track ring)
+        val satA = t * (if (isActive) 2.4 else 1.0) - 0.85
+        val satDist = 31f * u
         val sxPos = 50f * u + (cos(satA) * satDist).toFloat()
         val syPos = 50f * u + (sin(satA) * satDist).toFloat()
         drawCircle(
-            color = Color.White.copy(alpha = 0.34f),
-            radius = 6.8f * u,
+            color = Color.White.copy(alpha = 0.28f),
+            radius = 5.4f * u,
             center = Offset(sxPos, syPos)
         )
         drawCircle(
-            color = Color.White,
-            radius = 3.6f * u,
+            color = Color.White.copy(alpha = 0.90f),
+            radius = 3.0f * u,
             center = Offset(sxPos, syPos)
         )
     }

@@ -49,7 +49,8 @@ data class HomeUiState(
     val language: String = "auto",
     val selectedSoundResName: String = "ping_1_open_blip",
     val hapticsEnabled: Boolean = true,
-    val avatarStyle: String = BotAvatarStyle.defaultStyle.id
+    val avatarStyle: String = BotAvatarStyle.defaultStyle.id,
+    val listArrangement: String = "lastMessage"
 )
 
 data class ChatSessionState(
@@ -113,13 +114,15 @@ class ChatRepository(
         val sound = Storage.getStringPref(context, "notification_sound_key", "ping_1_open_blip")
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
+        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "lastMessage"))
         return HomeUiState(
             isPaired = Storage.isPaired(context),
             appearance = appearance,
             language = language,
             selectedSoundResName = sound,
             hapticsEnabled = haptics,
-            avatarStyle = avatarStyle
+            avatarStyle = avatarStyle,
+            listArrangement = listArrangement
         )
     }
 
@@ -127,13 +130,31 @@ class ChatRepository(
         val appearance = Storage.getThemePreference(context) ?: "auto"
         val language = Localize.getPreferredLanguage(context) ?: "auto"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
+        val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "lastMessage"))
         _homeState.update {
             it.copy(
                 appearance = appearance,
                 language = language,
-                avatarStyle = avatarStyle
+                avatarStyle = avatarStyle,
+                listArrangement = listArrangement
             )
         }
+    }
+
+    private fun normalizeListArrangement(raw: String?): String =
+        if (raw?.trim().equals("official", ignoreCase = true)) "official" else "lastMessage"
+
+    fun setListArrangement(mode: String) {
+        val normalized = normalizeListArrangement(mode)
+        Storage.setStringPref(context, "listArrangement", normalized)
+        _homeState.update { it.copy(listArrangement = normalized) }
+    }
+
+    fun toggleListArrangement(): String {
+        val current = _homeState.value.listArrangement
+        val next = if (current == "official") "lastMessage" else "official"
+        setListArrangement(next)
+        return next
     }
 
     fun refreshHostId(): String {

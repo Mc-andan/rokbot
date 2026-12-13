@@ -491,32 +491,31 @@ private fun parseNotificationTime(raw: String): Long? {
 }
 
 /**
- * Top-bar bell. Icon mirrors the global master switch: muted -> NotificationsOff, enabled with
- * unread -> NotificationsActive + badge, enabled without unread -> NotificationsNone.
- * Tap opens the notification center, long-press toggles global notifications.
+ * Top-bar bell: single-tap toggles session list grouping (`"lastMessage"` grouped sections = warm
+ * amber `colors.warning`, matching `android-chat-list.webp` vs `"official"` flat order = default
+ * monochrome `colors.textPrimary`). Long-press opens the Notification Center sheet.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NotificationBellButton(
-    enabled: Boolean,
+    groupedMode: Boolean,
     unreadCount: Int,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val colors = RokBotPalette
-    val icon = when {
-        !enabled -> Icons.Rounded.NotificationsOff
-        unreadCount > 0 -> Icons.Rounded.NotificationsActive
-        else -> Icons.Rounded.NotificationsNone
-    }
-    val tint = when {
-        !enabled -> colors.textMuted
-        unreadCount > 0 -> colors.warning
-        else -> colors.textPrimary
-    }
-    val description = when {
-        !enabled -> tr("通知已静音，长按开启", "Notifications muted, long-press to enable")
-        else -> tr("通知，长按静音", "Notifications, long-press to mute")
+    val icon = Icons.Rounded.NotificationsNone
+    val tint = if (groupedMode) colors.warning else colors.textPrimary
+    val description = if (groupedMode) {
+        tr(
+            "会话排序：按最后消息分组（点按恢复默认，长按打开通知中心）",
+            "Chat order: grouped by last message (tap for default, long-press for notifications)"
+        )
+    } else {
+        tr(
+            "会话排序：默认（点按改为按最后消息分组，长按打开通知中心）",
+            "Chat order: default (tap to group by last message, long-press for notifications)"
+        )
     }
     Box(
         modifier = Modifier
@@ -538,7 +537,7 @@ fun NotificationBellButton(
                 Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
-        if (enabled && unreadCount > 0) {
+        if (unreadCount > 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)

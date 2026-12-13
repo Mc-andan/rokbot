@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.SectionLabel
+import dev.rokbot.app.ui.components.buildCanonicalShapePath
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -456,13 +457,13 @@ private fun ShapeChip(
             modifier = Modifier.size(46.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Canvas(modifier = Modifier.size(26.dp)) {
-                    val path = organicShapePath(shapeKey, size)
+                Canvas(modifier = Modifier.size(28.dp)) {
+                    val path = buildCanonicalShapePath(shapeKey, size.minDimension)
                     if (selected) {
                         drawPath(path, color = tint)
                     } else {
                         drawPath(path, color = colors.textSecondary.copy(alpha = 0.16f))
-                        drawPath(path, color = colors.textSecondary, style = Stroke(width = 1.6.dp.toPx()))
+                        drawPath(path, color = colors.textSecondary, style = Stroke(width = 1.5.dp.toPx()))
                     }
                 }
             }
@@ -474,75 +475,5 @@ private fun ShapeChip(
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
         )
-    }
-}
-
-/** Clean single-contour silhouettes for chips (no overlapping sub-paths, so strokes look tidy). */
-private fun DrawScope.organicShapePath(shapeKey: String, sz: Size): Path {
-    val w = sz.width
-    val h = sz.height
-    val cx = w / 2f
-    val cy = h / 2f
-    val r = min(w, h) / 2f
-    return Path().apply {
-        when (shapeKey) {
-            "cloud" -> {
-                // Bumpy cloud traced as one contour of arcs.
-                val base = cy + r * 0.45f
-                moveTo(cx - r * 0.56f, base)
-                arcTo(Rect(Offset(cx - r * 0.56f, cy + r * 0.07f), r * 0.38f), 90f, 180f, false)
-                arcTo(Rect(Offset(cx - r * 0.02f, cy - r * 0.18f), r * 0.50f), 190f, 160f, false)
-                arcTo(Rect(Offset(cx + r * 0.54f, cy + r * 0.09f), r * 0.36f), 260f, 190f, false)
-                lineTo(cx - r * 0.56f, base)
-                close()
-            }
-            "hex" -> {
-                for (i in 0 until 6) {
-                    val a = (PI / 3.0 * i - PI / 2.0)
-                    val x = cx + r * 0.95f * cos(a).toFloat()
-                    val y = cy + r * 0.95f * sin(a).toFloat()
-                    if (i == 0) moveTo(x, y) else lineTo(x, y)
-                }
-                close()
-            }
-            "heart" -> {
-                moveTo(cx, h * 0.92f)
-                cubicTo(w * 0.10f, h * 0.62f, w * -0.02f, h * 0.30f, w * 0.26f, h * 0.14f)
-                cubicTo(w * 0.40f, h * 0.06f, w * 0.48f, h * 0.18f, cx, h * 0.28f)
-                cubicTo(w * 0.52f, h * 0.18f, w * 0.60f, h * 0.06f, w * 0.74f, h * 0.14f)
-                cubicTo(w * 1.02f, h * 0.30f, w * 0.90f, h * 0.62f, cx, h * 0.92f)
-                close()
-            }
-            "star" -> {
-                for (i in 0 until 10) {
-                    val a = (PI / 5.0 * i - PI / 2.0)
-                    val rr = if (i % 2 == 0) r * 0.98f else r * 0.46f
-                    val x = cx + rr * cos(a).toFloat()
-                    val y = cy + rr * 0.98f * sin(a).toFloat() + r * 0.06f
-                    if (i == 0) moveTo(x, y) else lineTo(x, y)
-                }
-                close()
-            }
-            "tile", "square" -> {
-                addRoundRect(
-                    androidx.compose.ui.geometry.RoundRect(
-                        left = w * 0.08f, top = h * 0.08f, right = w * 0.92f, bottom = h * 0.92f,
-                        cornerRadius = CornerRadius(w * 0.26f, h * 0.26f)
-                    )
-                )
-            }
-            else -> {
-                // Blob: wobbly superellipse
-                val steps = 48
-                for (i in 0..steps) {
-                    val a = 2.0 * PI * i / steps
-                    val wobble = 1f + 0.06f * sin(3 * a + 0.6).toFloat() + 0.03f * cos(5 * a).toFloat()
-                    val x = cx + r * 0.88f * wobble * cos(a).toFloat()
-                    val y = cy + r * 0.88f * wobble * sin(a).toFloat()
-                    if (i == 0) moveTo(x, y) else lineTo(x, y)
-                }
-                close()
-            }
-        }
     }
 }

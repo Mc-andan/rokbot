@@ -244,8 +244,7 @@ fun BotDetailScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(RokBotSize.detailAvatar + 8.dp)
-                        .clip(CircleShape)
+                        .size(RokBotSize.detailAvatar + 12.dp)
                         .clickable(enabled = !avatarBusy) {
                             haptics.tick()
                             showAvatarSheet = true
@@ -272,14 +271,15 @@ fun BotDetailScreen(
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                         }
                     }
-                    // Subtle camera / edit badge
+                    // Unclipped bottom-right camera / edit badge
                     Surface(
                         shape = CircleShape,
                         color = colors.bgCard,
                         border = BorderStroke(1.dp, colors.border),
-                        shadowElevation = 2.dp,
+                        shadowElevation = 3.dp,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            .padding(2.dp)
                             .size(30.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {

@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.home
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -92,16 +93,20 @@ fun HomeScreen(
     var showNewSheet by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
-    var togglingGlobalNotif by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
     var contextMenuAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
+    var activeToast by remember { mutableStateOf<Toast?>(null) }
 
+    val isGroupedMode = state.listArrangement != "official"
     val grouped = remember(state.agents, state.hostSettings.pinnedAgentIds) {
         TranscriptNormalizer.groupAgents(state.agents, state.hostSettings.pinnedAgentIds)
+    }
+    val flatAgents = remember(state.agents, state.hostSettings.pinnedAgentIds) {
+        TranscriptNormalizer.flatSortAgents(state.agents, state.hostSettings.pinnedAgentIds)
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -130,23 +135,22 @@ fun HomeScreen(
                     onAvatarLongClick = { showAccountSwitcherSheet = true },
                     onBellClick = {
                         rbHaptics.tick()
-                        showNotificationsSheet = true
+                        val nextMode = repository.toggleListArrangement()
+                        val msg = if (nextMode == "lastMessage") {
+                            zhEn(
+                                isZh,
+                                "会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序",
+                                "Chats: needs attention → in progress → unread → read, by last message"
+                            )
+                        } else {
+                            zhEn(isZh, "会话列表：默认排序", "Chats: default order")
+                        }
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
                     },
                     onBellLongClick = {
-                        if (!togglingGlobalNotif) {
-                            val next = !state.hostSettings.notifications.isEnabled
-                            togglingGlobalNotif = true
-                            rbHaptics.tick()
-                            snackbarMessage = if (next) zhEn(isZh, "通知已开启", "Notifications on") else zhEn(isZh, "通知已静音", "Notifications muted")
-                            scope.launch {
-                                runCatching { repository.setGlobalNotificationsEnabled(next) }
-                                    .onFailure { err ->
-                                        rbHaptics.reject()
-                                        snackbarMessage = zhEn(isZh, "通知设置失败：", "Failed to update notifications: ") + (err.message ?: "")
-                                    }
-                                togglingGlobalNotif = false
-                            }
-                        }
+                        rbHaptics.tick()
+                        showNotificationsSheet = true
                     },
                     onPlusClick = { showNewSheet = true }
                 )
@@ -176,62 +180,101 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = bottomInset)
                         ) {
-                            val sections = listOf(
-                                Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
-                                Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
-                                Triple(HomeGroupKey.UNREAD, grouped.unread, Pair("未读", "Unread")),
-                                Triple(HomeGroupKey.READ, grouped.read, Pair("已读", "Read"))
-                            )
+                            if (isGroupedMode) {
+                                val sections = listOf(
+                                    Triple(HomeGroupKey.PENDING, grouped.pending, Pair("待处理", "Needs attention")),
+                                    Triple(HomeGroupKey.RUNNING, grouped.running, Pair("进行中", "In progress")),
+                                    Triple(HomeGroupKey.UNREAD, grouped.unread, Pair("未读", "Unread")),
+                                    Triple(HomeGroupKey.READ, grouped.read, Pair("已读", "Read"))
+                                )
 
-                            for ((groupKey, itemsList, labels) in sections) {
-                                if (itemsList.isEmpty()) continue
-                                val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+                                for ((groupKey, itemsList, labels) in sections) {
+                                    if (itemsList.isEmpty()) continue
+                                    val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
 
-                                stickyHeader(key = "hdr_${groupKey.name}") {
-                                    SectionGroupHeader(
-                                        title = if (isZh) labels.first else labels.second,
-                                        count = itemsList.size,
-                                        collapsed = collapsed,
-                                        onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
-                                    )
-                                }
-
-                                if (!collapsed) {
-                                    items(
-                                        items = itemsList,
-                                        key = { "${groupKey.name}:${it.id}" }
-                                    ) { agent ->
-                                        val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                        val draft = state.draftsByAgent[agent.id]
-                                        val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
-                                        HomeAgentRow(
-                                            agent = agent,
-                                            groupKey = groupKey,
-                                            allAgents = state.agents,
-                                            gatewayUrl = gatewayUrl,
-                                            isPinned = isPinned,
-                                            draft = draft,
-                                            outboxCount = outboxCount,
-                                            isOffline = state.isOffline,
-                                            timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                            onClick = { onOpenChat(agent.id) },
-                                            onLongPress = {
-                                                if (state.hapticsEnabled) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                }
-                                                contextMenuAgent = agent
-                                            },
-                                            onToggleRead = {
-                                                scope.launch {
-                                                    val makeUnread = groupKey != HomeGroupKey.UNREAD
-                                                    runCatching { repository.setAgentUnread(agent.id, makeUnread) }
-                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
-                                                }
-                                            },
-                                            onDelete = { deleteConfirmAgent = agent },
-                                            modifier = Modifier.animateItem()
+                                    stickyHeader(key = "hdr_${groupKey.name}") {
+                                        SectionGroupHeader(
+                                            title = if (isZh) labels.first else labels.second,
+                                            count = itemsList.size,
+                                            collapsed = collapsed,
+                                            onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
                                         )
                                     }
+
+                                    if (!collapsed) {
+                                        items(
+                                            items = itemsList,
+                                            key = { "${groupKey.name}:${it.id}" }
+                                        ) { agent ->
+                                            val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                            val draft = state.draftsByAgent[agent.id]
+                                            val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                            HomeAgentRow(
+                                                agent = agent,
+                                                groupKey = groupKey,
+                                                allAgents = state.agents,
+                                                gatewayUrl = gatewayUrl,
+                                                isPinned = isPinned,
+                                                draft = draft,
+                                                outboxCount = outboxCount,
+                                                isOffline = state.isOffline,
+                                                timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                                onClick = { onOpenChat(agent.id) },
+                                                onLongPress = {
+                                                    if (state.hapticsEnabled) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                                    contextMenuAgent = agent
+                                                },
+                                                onToggleRead = {
+                                                    scope.launch {
+                                                        val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                        runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                            .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                    }
+                                                },
+                                                onDelete = { deleteConfirmAgent = agent },
+                                                modifier = Modifier.animateItem()
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = flatAgents,
+                                    key = { "flat:${it.id}" }
+                                ) { agent ->
+                                    val groupKey = TranscriptNormalizer.classifyGroup(agent)
+                                    val isPinned = agent.id in state.hostSettings.pinnedAgentIds
+                                    val draft = state.draftsByAgent[agent.id]
+                                    val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
+                                    HomeAgentRow(
+                                        agent = agent,
+                                        groupKey = groupKey,
+                                        allAgents = state.agents,
+                                        gatewayUrl = gatewayUrl,
+                                        isPinned = isPinned,
+                                        draft = draft,
+                                        outboxCount = outboxCount,
+                                        isOffline = state.isOffline,
+                                        timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                        onClick = { onOpenChat(agent.id) },
+                                        onLongPress = {
+                                            if (state.hapticsEnabled) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                            contextMenuAgent = agent
+                                        },
+                                        onToggleRead = {
+                                            scope.launch {
+                                                val makeUnread = groupKey != HomeGroupKey.UNREAD
+                                                runCatching { repository.setAgentUnread(agent.id, makeUnread) }
+                                                    .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                            }
+                                        },
+                                        onDelete = { deleteConfirmAgent = agent },
+                                        modifier = Modifier.animateItem()
+                                    )
                                 }
                             }
                         }
@@ -497,7 +540,7 @@ private fun HomeTopBar(
         Spacer(Modifier.weight(1f))
 
         NotificationBellButton(
-            enabled = state.hostSettings.notifications.isEnabled,
+            groupedMode = state.listArrangement != "official",
             unreadCount = state.unreadNotificationCount,
             onClick = onBellClick,
             onLongClick = onBellLongClick

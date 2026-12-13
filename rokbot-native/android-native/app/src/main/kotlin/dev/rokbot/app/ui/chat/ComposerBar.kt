@@ -61,6 +61,7 @@ import dev.rokbot.app.ui.components.InsetDivider
 import dev.rokbot.app.ui.components.InsetGroup
 import dev.rokbot.app.ui.components.InsetNavRow
 import dev.rokbot.app.ui.components.ShimmerBox
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
@@ -122,6 +123,7 @@ fun ComposerBar(
     val colors = RokBotPalette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
 
     var showAttachSheet by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
@@ -398,7 +400,7 @@ fun ComposerBar(
 
                 Spacer(Modifier.width(8.dp))
 
-                // Trailing control: Stop / Send / Mic
+                // Trailing controls: Send / (Stop + Voice Call) / (Mic + Voice Call)
                 when {
                     textValue.text.isNotBlank() || attachments.isNotEmpty() -> {
                         Surface(
@@ -418,44 +420,94 @@ fun ComposerBar(
                         }
                     }
                     isRunning -> {
-                        Surface(
-                            onClick = onStopRun,
-                            shape = CircleShape,
-                            color = colors.accent,
-                            modifier = Modifier.size(36.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = tr("停止", "Stop"),
-                                    tint = colors.accentText,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    onStopRun()
+                                },
+                                shape = CircleShape,
+                                color = colors.accent,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = tr("停止", "Stop"),
+                                        tint = colors.accentText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenVoiceCall()
+                                },
+                                shape = CircleShape,
+                                color = colors.bgSurface2,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = tr("语音通话", "Voice call"),
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
                     else -> {
-                        Surface(
-                            onClick = {
-                                if (isDictating) {
-                                    isDictating = false
-                                } else {
-                                    val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                    if (ok) isDictating = true else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            shape = CircleShape,
-                            color = if (isDictating) colors.danger else colors.bgSurface2,
-                            modifier = Modifier.size(36.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isTranscribing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    if (isDictating) {
+                                        isDictating = false
+                                    } else {
+                                        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                        if (ok) isDictating = true else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = if (isDictating) colors.danger else colors.bgSurface2,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isTranscribing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isDictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                            contentDescription = tr("语音输入", "Dictate"),
+                                            tint = if (isDictating) Color.White else colors.textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenVoiceCall()
+                                },
+                                shape = CircleShape,
+                                color = colors.accent,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = if (isDictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                        contentDescription = tr("语音输入", "Dictate"),
-                                        tint = if (isDictating) Color.White else colors.textPrimary,
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = tr("语音通话", "Voice call"),
+                                        tint = colors.accentText,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }

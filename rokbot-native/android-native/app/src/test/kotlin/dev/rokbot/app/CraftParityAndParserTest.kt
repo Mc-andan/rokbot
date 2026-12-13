@@ -1,10 +1,13 @@
 package dev.rokbot.app
 
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.chat.MarkdownBlock
 import dev.rokbot.app.ui.chat.RokBotMarkdownParser
 import dev.rokbot.app.ui.chat.TableAlign
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.design.tokens.BotAvatarStyle
+import dev.rokbot.nativeapp.RokBotAvatarShapes
 import dev.rokbot.nativeapp.RokBotAvatarStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,5 +105,27 @@ class CraftParityAndParserTest {
 
         assertNull(ConnectDeepLink.parse("grokbot://connect?url=http://localhost"))
         assertNull(ConnectDeepLink.parse("rokbot-local://agent/main"))
+    }
+
+    @Test
+    fun `flatSortAgents orders pinned first then newest activity and excludes hidden bots`() {
+        val a1 = AgentSummary(id = "a1", name = "Old", lastMessageAt = 100L)
+        val a2 = AgentSummary(id = "a2", name = "Newest", lastMessageAt = 500L)
+        val a3 = AgentSummary(id = "a3", name = "PinnedOlder", lastMessageAt = 50L)
+        val a4 = AgentSummary(id = "a4", name = "PinnedFirst", lastMessageAt = 20L)
+        val hidden = AgentSummary(id = "h1", name = "Hidden", lastMessageAt = 999L, isHiddenFromSidebar = true)
+
+        val flat = TranscriptNormalizer.flatSortAgents(
+            agents = listOf(a1, a2, a3, a4, hidden),
+            pinnedIds = listOf("a4", "a3")
+        )
+        assertEquals(listOf("a4", "a3", "a2", "a1"), flat.map { it.id })
+    }
+
+    @Test
+    fun `canonical organic avatar shapes include all 6 picker silhouettes`() {
+        for (shape in listOf("blob", "cloud", "hex", "heart", "star", "tile", "square")) {
+            assertTrue("Expected canonical shape $shape", RokBotAvatarShapes.hasShape(shape))
+        }
     }
 }

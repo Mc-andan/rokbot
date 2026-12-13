@@ -497,56 +497,53 @@ final class RokBotAvatarRenderer {
         canvas.translate(-s / 2f, -s / 2f);
         canvas.scale(sc, sc);
 
-        int richTop = mixColor(pal.top, 0xFF38BDF8, 0.16f);
+        int richTop = pal.top;
         int richMid = pal.mid;
-        int richBot = mixColor(pal.mid, pal.bot, 0.58f);
-        int fluidCore = mixColor(pal.top, Color.WHITE, 0.34f);
-        float driftX = (float) (Math.cos(t * 1.1) * 4.0);
-        float driftY = (float) (Math.sin(t * 0.9) * 4.0);
+        int richBot = pal.bot;
+        int fluidCore = mixColor(pal.top, Color.WHITE, 0.36f);
+        float driftX = (float) (Math.cos(t * 1.1) * 3.5);
+        float driftY = (float) (Math.sin(t * 0.9) * 3.5);
 
         int save = canvas.save();
         canvas.clipPath(shape);
 
         Paint basePaint = fill(richMid);
-        basePaint.setShader(new LinearGradient(14f, 10f, 86f, 92f,
+        basePaint.setShader(new LinearGradient(18f, 6f, 82f, 94f,
                 new int[] { richTop, richMid, richBot },
-                new float[] { 0f, 0.5f, 1f },
+                new float[] { 0f, 0.52f, 1f },
                 Shader.TileMode.CLAMP));
         canvas.drawRect(0f, 0f, 100f, 100f, basePaint);
 
         Paint corePaint = fill(fluidCore);
-        corePaint.setShader(new RadialGradient(44f + driftX, 42f + driftY, 40f,
-                new int[] { withAlpha(fluidCore, 158), withAlpha(pal.top, 82), 0x00FFFFFF },
-                new float[] { 0f, 0.52f, 1f },
+        corePaint.setShader(new RadialGradient(44f + driftX, 38f + driftY, 40f,
+                new int[] { withAlpha(fluidCore, 118), withAlpha(pal.top, 46), 0x00FFFFFF },
+                new float[] { 0f, 0.54f, 1f },
                 Shader.TileMode.CLAMP));
-        canvas.drawCircle(44f + driftX, 42f + driftY, 42f, corePaint);
+        canvas.drawCircle(44f + driftX, 38f + driftY, 42f, corePaint);
 
         Paint specPaint = fill(Color.WHITE);
-        specPaint.setShader(new RadialGradient(33f, 27f, 22f,
-                new int[] { 0x66FFFFFF, 0x00FFFFFF },
+        specPaint.setShader(new RadialGradient(34f, 22f, 26f,
+                new int[] { 0x62FFFFFF, 0x00FFFFFF },
                 new float[] { 0f, 1f },
                 Shader.TileMode.CLAMP));
-        canvas.drawCircle(33f, 27f, 22f, specPaint);
+        canvas.drawCircle(34f, 22f, 26f, specPaint);
 
-        canvas.drawCircle(50f, 50f, 33f, stroke(0x4CE0F2FE, 1.6f));
-        canvas.drawPath(shape, stroke(0x48FFFFFF, 3.0f));
+        canvas.drawPath(shape, stroke(0x36FFFFFF, 2.4f));
         canvas.restoreToCount(save);
-
-        canvas.drawPath(shape, stroke(isDark ? 0x38FFFFFF : 0x280F172A, 1.5f));
 
         Paint eye = fill(Color.WHITE);
         float eyeSy = Math.max(0.1f, 1f - blink);
-        float gx = isActive ? (float) (Math.sin(t * 4.0) * 2.8) : 0f;
-        float gy = isActive ? -2.0f : 0f;
-        drawTiltedCapsule(canvas, eye, 40.5f + gx, 52f + gy, 9.0f, 21f, -24f, eyeSy);
-        drawTiltedCapsule(canvas, eye, 59.5f + gx, 48f + gy, 9.0f, 17.5f, -24f, eyeSy);
+        float gx = isActive ? (float) (Math.sin(t * 4.0) * 2.6) : 0f;
+        float gy = isActive ? -1.8f : 0f;
+        drawTiltedCapsule(canvas, eye, 40.5f + gx, 52.5f + gy, 9.6f, 22f, -24f, eyeSy);
+        drawTiltedCapsule(canvas, eye, 59.5f + gx, 48.2f + gy, 9.6f, 18.2f, -24f, eyeSy);
 
-        double satA = t * (isActive ? 2.6 : 1.1) - 1.75;
-        float satDist = 33f;
+        double satA = t * (isActive ? 2.4 : 1.0) - 0.85;
+        float satDist = 31f;
         float satX = 50f + (float) (Math.cos(satA) * satDist);
         float satY = 50f + (float) (Math.sin(satA) * satDist);
-        canvas.drawCircle(satX, satY, 6.8f, fill(0x57FFFFFF));
-        canvas.drawCircle(satX, satY, 3.6f, fill(Color.WHITE));
+        canvas.drawCircle(satX, satY, 5.4f, fill(0x46FFFFFF));
+        canvas.drawCircle(satX, satY, 3.0f, fill(0xE6FFFFFF));
         canvas.restore();
     }
 

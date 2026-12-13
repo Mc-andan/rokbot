@@ -55,7 +55,11 @@ data class ActiveProgress(
     val title: String? = null,
     val summary: String? = null,
     val status: String? = null,
+    val phase: String? = null,
     val percent: Int? = null,
+    val done: Int? = null,
+    val total: Int? = null,
+    val runningWorkers: Int? = null,
     val currentStep: String? = null
 )
 

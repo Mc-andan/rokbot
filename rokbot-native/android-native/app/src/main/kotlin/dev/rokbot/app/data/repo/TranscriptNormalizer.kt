@@ -288,6 +288,22 @@ object TranscriptNormalizer {
         return GroupedAgents(pending = pending, running = running, unread = unread, read = read)
     }
 
+    /** Flat default ("official") arrangement: pinned Bots first (in pin order), then newest activity. */
+    fun flatSortAgents(agents: List<AgentSummary>, pinnedIds: List<String>): List<AgentSummary> {
+        val visible = agents.filter { !it.isHiddenFromSidebar }
+        val pinOrder = pinnedIds.withIndex().associate { it.value to it.index }
+        return visible.sortedWith(Comparator { a, b ->
+            val pa = pinOrder[a.id]
+            val pb = pinOrder[b.id]
+            when {
+                pa != null && pb != null -> pa.compareTo(pb)
+                pa != null -> -1
+                pb != null -> 1
+                else -> b.sortTimestamp.compareTo(a.sortTimestamp)
+            }
+        })
+    }
+
     fun classifyGroup(agent: AgentSummary): HomeGroupKey {
         if (agent.pendingAction != null || agent.awaitingUserResponse != null) {
             return HomeGroupKey.PENDING

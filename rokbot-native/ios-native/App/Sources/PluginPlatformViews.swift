@@ -93,8 +93,18 @@ struct PluginSlotRenderer: View {
                                 bannerItemView(item, palette: p, accent: accent)
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(p.border, lineWidth: RokBotSize.border)
+                    )
+                    .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                    .padding(.horizontal, 14)
 
                 default:
                     VStack(alignment: .leading, spacing: 10) {
@@ -262,11 +272,10 @@ struct PluginSlotRenderer: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(p.bgCard)
+                .padding(.vertical, 6)
+                .background(p.bgSurface2)
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 1))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
             }
             .buttonStyle(.plain)
             .disabled(busy)

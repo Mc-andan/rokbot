@@ -96,22 +96,10 @@ struct AccountSwitcherSheet: View {
 
                     // Saved Accounts List (1-tap switch)
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(L10n.t("已保存账号", "Saved Accounts"))
-                                .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
-                                .foregroundStyle(p.textSecondary)
-                            Spacer()
-                            Button {
-                                RokBotHaptics.lightClick()
-                                openAddAccount()
-                            } label: {
-                                Label(L10n.t("添加账号", "Add Account"), systemImage: "plus")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(p.blueAccent)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 4)
+                        Text(L10n.t("已保存账号", "Saved Accounts"))
+                            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.horizontal, 4)
 
                         if session.savedAccounts.isEmpty {
                             RokBotCardGroup {

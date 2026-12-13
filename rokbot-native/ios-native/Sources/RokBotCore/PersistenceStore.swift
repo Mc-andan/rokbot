@@ -426,20 +426,77 @@ public actor PersistenceStore {
 
     // MARK: Multi-Account & Onboarding (Round 16)
 
+    private static func normalizedHostUrl(_ raw: String) -> String {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasSuffix("/") {
+            clean.removeLast()
+        }
+        if let url = URL(string: clean),
+           let scheme = url.scheme?.lowercased(),
+           let host = url.host?.lowercased() {
+            var base = "\(scheme)://\(host)"
+            if let port = url.port {
+                base += ":\(port)"
+            }
+            let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !path.isEmpty {
+                base += "/\(path)"
+            }
+            return base
+        }
+        return clean.lowercased()
+    }
+
+    private static func deduplicatedSavedAccounts(_ accounts: [SavedAccount]) -> [SavedAccount] {
+        struct AccountDedupKey: Hashable {
+            let host: String
+            let username: String
+        }
+        var bestByKey: [AccountDedupKey: SavedAccount] = [:]
+        for entry in accounts {
+            let key = AccountDedupKey(
+                host: normalizedHostUrl(entry.hostUrl),
+                username: entry.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            )
+            if let existing = bestByKey[key] {
+                if entry.updatedAtMs > existing.updatedAtMs {
+                    var winner = entry
+                    if winner.customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       !existing.customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        winner.customLabel = existing.customLabel
+                    }
+                    if winner.avatarDataUrl == nil {
+                        winner.avatarDataUrl = existing.avatarDataUrl
+                    }
+                    bestByKey[key] = winner
+                }
+            } else {
+                bestByKey[key] = entry
+            }
+        }
+        return bestByKey.values.sorted { $0.updatedAtMs > $1.updatedAtMs }
+    }
+
     public func saveSavedAccounts(_ accounts: [SavedAccount]) throws {
-        try setCodable(accounts, forKey: Self.globalKey("savedAccounts"))
+        let deduped = Self.deduplicatedSavedAccounts(accounts)
+        try setCodable(deduped, forKey: Self.globalKey("savedAccounts"))
     }
 
     public func loadSavedAccounts() -> [SavedAccount] {
         if let list = getCodable([SavedAccount].self, forKey: Self.globalKey("savedAccounts")) {
-            return list.sorted { $0.updatedAtMs > $1.updatedAtMs }
+            let deduped = Self.deduplicatedSavedAccounts(list)
+            if deduped.count != list.count {
+                try? setCodable(deduped, forKey: Self.globalKey("savedAccounts"))
+            }
+            return deduped
         }
         // Migrate any legacy UserDefaults savedAccounts.v1 entries once
         if let legacyData = UserDefaults.standard.data(forKey: "rokbot.savedAccounts.v1"),
            let legacy = try? decoder.decode([SavedAccount].self, from: legacyData),
            !legacy.isEmpty {
-            try? saveSavedAccounts(legacy)
-            return legacy.sorted { $0.updatedAtMs > $1.updatedAtMs }
+            let deduped = Self.deduplicatedSavedAccounts(legacy)
+            try? saveSavedAccounts(deduped)
+            return deduped
         }
         return []
     }

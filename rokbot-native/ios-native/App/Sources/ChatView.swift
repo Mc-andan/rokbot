@@ -184,6 +184,10 @@ private struct ChatContentView: View {
         return entry.content ?? ""
     }
 
+    private var hasChatBanner: Bool {
+        !(session.pluginRuntime?.slots[PluginSlotLocation.chatBanner]?.isEmpty ?? true)
+    }
+
     // MARK: Body
 
     var body: some View {
@@ -200,7 +204,7 @@ private struct ChatContentView: View {
                         ScrollView {
                             LazyVStack(spacing: 10) {
                                 if !vm.isMultiSelectMode {
-                                    Color.clear.frame(height: 54)
+                                    Color.clear.frame(height: hasChatBanner ? 116 : 60)
                                 }
                                 if vm.nextBeforeSeq != nil {
                                 HStack {
@@ -401,24 +405,29 @@ private struct ChatContentView: View {
                     VStack(spacing: 0) {
                         ZStack(alignment: .top) {
                             LinearGradient(
-                                colors: [p.bgPaper, p.bgPaper.opacity(0.86), p.bgPaper.opacity(0)],
+                                colors: [p.bgPaper, p.bgPaper.opacity(0.92), p.bgPaper.opacity(0)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .frame(height: 76)
+                            .frame(height: hasChatBanner ? 92 : 76)
                             .allowsHitTesting(false)
 
-                            chatHeader(palette: p)
-                        }
+                            VStack(spacing: 0) {
+                                chatHeader(palette: p)
 
-                        PluginSlotRenderer(
-                            slot: PluginSlotLocation.chatBanner,
-                            agentId: agentId,
-                            session: session,
-                            compact: true,
-                            onInsertText: { insertPluginText($0) }
-                        )
-                        .padding(.top, 2)
+                                if hasChatBanner {
+                                    PluginSlotRenderer(
+                                        slot: PluginSlotLocation.chatBanner,
+                                        agentId: agentId,
+                                        session: session,
+                                        compact: true,
+                                        onInsertText: { insertPluginText($0) }
+                                    )
+                                    .padding(.top, 4)
+                                    .padding(.bottom, 4)
+                                }
+                            }
+                        }
 
                         if showFindBar {
                             ChatFindBar(

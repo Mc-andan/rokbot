@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
 import dev.rokbot.app.data.remote.*
+import dev.rokbot.app.ui.theme.PluginThemeTokenBridge
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.AppUpdater
@@ -54,7 +55,10 @@ data class HomeUiState(
     val avatarStyle: String = BotAvatarStyle.defaultStyle.id,
     val listArrangement: String = "official",
     val unreadFilter: String = "all", // "all" | "unread" | "attention"
-    val suggestionSettings: SuggestionSettings = SuggestionSettings()
+    val suggestionSettings: SuggestionSettings = SuggestionSettings(),
+    val savedAccounts: List<SavedAccountRecord> = emptyList(),
+    val pluginRuntime: PluginRuntimeResponse? = null,
+    val onboardingCompleted: Boolean = true
 )
 
 data class ChatSessionState(
@@ -126,6 +130,10 @@ class ChatRepository(
         currentHostId = initialHostId
         val initialCollapsed = loadCollapsedMirror(initialHostId)
         val cachedSuggestions = loadSuggestionSettingsCache(initialHostId)
+        val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
+        val onboardingDone = runCatching {
+            Storage.getStringPref(context, "onboarding_completed_v1", "0") == "1"
+        }.getOrDefault(false)
         return HomeUiState(
             isPaired = Storage.isPaired(context),
             appearance = appearance,
@@ -137,7 +145,9 @@ class ChatRepository(
             avatarStyle = avatarStyle,
             listArrangement = listArrangement,
             sectionCollapsed = initialCollapsed,
-            suggestionSettings = cachedSuggestions
+            suggestionSettings = cachedSuggestions,
+            savedAccounts = savedAccounts,
+            onboardingCompleted = onboardingDone
         )
     }
 
@@ -207,7 +217,8 @@ class ChatRepository(
     fun onPairingStateChanged() {
         val paired = Storage.isPaired(context)
         api.invalidateGatewayCache()
-        _homeState.update { it.copy(isPaired = paired) }
+        val accounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
+        _homeState.update { it.copy(isPaired = paired, savedAccounts = accounts) }
         if (paired) {
             refreshHostId()
             eventStream.resetSession()
@@ -216,6 +227,10 @@ class ChatRepository(
                 scheduleOutboxRetrySweep()
             }
         } else {
+            PluginThemeTokenBridge.clear()
+            agentTranscriptCache.clear()
+            synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
+            _chatState.value = ChatSessionState()
             eventStream.resetSession()
             _homeState.update {
                 it.copy(
@@ -223,10 +238,68 @@ class ChatRepository(
                     isOffline = false,
                     needsModel = false,
                     notifications = emptyList(),
-                    unreadNotificationCount = 0
+                    unreadNotificationCount = 0,
+                    pluginRuntime = null
                 )
             }
         }
+    }
+
+    fun completeOnboarding() {
+        Storage.setStringPref(context, "onboarding_completed_v1", "1")
+        _homeState.update { it.copy(onboardingCompleted = true) }
+    }
+
+    fun refreshSavedAccounts() {
+        val accounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
+        _homeState.update { it.copy(savedAccounts = accounts) }
+    }
+
+    suspend fun refreshPluginRuntime(agentId: String = activeAgentId ?: "main"): PluginRuntimeResponse? {
+        if (!Storage.isPaired(context)) return null
+        val runtime = runCatching { api.getPluginRuntime(agentId) }.getOrNull() ?: return null
+        PluginThemeTokenBridge.update(runtime.themeTokens)
+        _homeState.update { it.copy(pluginRuntime = runtime) }
+        return runtime
+    }
+
+    suspend fun switchSavedAccount(accountId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            ConnectionHistory.switchTo(context, accountId)
+            val updatedAccounts = SavedAccountStore.upsertCurrent(context)
+            PluginThemeTokenBridge.clear()
+            agentTranscriptCache.clear()
+            synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
+            activeAgentId = null
+            _chatState.value = ChatSessionState()
+            _homeState.update {
+                it.copy(
+                    agents = emptyList(),
+                    profile = ProfileResponse(),
+                    notifications = emptyList(),
+                    unreadNotificationCount = 0,
+                    pluginRuntime = null,
+                    savedAccounts = updatedAccounts
+                )
+            }
+            withContext(Dispatchers.Main) {
+                onPairingStateChanged()
+            }
+        }
+    }
+
+    suspend fun removeSavedAccount(accountId: String): Boolean = withContext(Dispatchers.IO) {
+        val accounts = SavedAccountStore.load(context)
+        val target = accounts.firstOrNull { it.id == accountId }
+        val isActive = target != null && SavedAccountStore.isCurrent(context, target)
+        if (isActive) {
+            unpairCurrentHost()
+            return@withContext true
+        }
+        runCatching { UiChrome.deleteSavedConnection(context, accountId) }
+        val remaining = SavedAccountStore.remove(context, accountId)
+        _homeState.update { it.copy(savedAccounts = remaining) }
+        true
     }
 
     fun setAppearance(mode: String) {
@@ -401,6 +474,15 @@ class ChatRepository(
                 res.clientDeviceId
             )
             ConnectionHistory.recordCurrent(context)
+            SavedAccountStore.upsertCurrent(
+                context = context,
+                hostUrl = if (res.tailcat) res.canonicalAddress else res.gatewayUrl,
+                username = res.username,
+                displayName = res.userDisplayName,
+                role = res.userRole,
+                deviceId = res.deviceId,
+                clientDeviceId = res.clientDeviceId
+            )
             NotificationService.sync(context, true)
             PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), true)
             HostProfile.clear()
@@ -416,9 +498,15 @@ class ChatRepository(
     }
 
     suspend fun unpairCurrentHost() = withContext(Dispatchers.IO) {
+        val currentAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
+        val activeRec = currentAccounts.firstOrNull { SavedAccountStore.isCurrent(context, it) }
         ConnectionHistory.forgetCurrent(context)
+        if (activeRec != null) {
+            SavedAccountStore.remove(context, activeRec.id)
+        }
         TailcatManager.get().clear()
         Storage.clearCredentials(context)
+        PluginThemeTokenBridge.clear()
         PushManager.getInstance(context).onForegroundChanged(false)
         NotificationService.sync(context)
         withContext(Dispatchers.Main) {
@@ -510,6 +598,9 @@ class ChatRepository(
                 val profileDeferred = async { runCatching { api.getProfile() }.getOrNull() }
                 val notifsDeferred = async { runCatching { api.getNotifications() }.getOrNull() }
                 val healthDeferred = async { runCatching { api.getHealthWithRoute() }.getOrNull() }
+                val pluginRuntimeDeferred = async {
+                    runCatching { api.getPluginRuntime(activeAgentId ?: "main") }.getOrNull()
+                }
 
                 val agents = agentsDeferred.await()
                 val settings = settingsDeferred.await() ?: _homeState.value.hostSettings
@@ -517,6 +608,9 @@ class ChatRepository(
                 val profile = profileDeferred.await() ?: _homeState.value.profile
                 val notifs = notifsDeferred.await() ?: _homeState.value.notifications
                 val route = healthDeferred.await()?.second
+                val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
+                pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
+                val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
 
                 _homeState.update {
                     it.copy(
@@ -528,7 +622,9 @@ class ChatRepository(
                         hostSettings = settings,
                         profile = profile,
                         notifications = notifs,
-                        routeLabel = route ?: it.routeLabel
+                        routeLabel = route ?: it.routeLabel,
+                        pluginRuntime = pluginRuntime,
+                        savedAccounts = savedAccounts
                     )
                 }
                 scheduleHomeSnapshotSave()
@@ -971,9 +1067,12 @@ class ChatRepository(
             suggestionsDismissed = isSuggestionsDismissed(agentId)
         )
 
-        // Prefetch suggestions in parallel
+        // Prefetch suggestions and plugin runtime in parallel
         scope.launch {
             runCatching { api.fetchSuggestions(agentId, prefetch = true) }
+        }
+        scope.launch {
+            refreshPluginRuntime(agentId)
         }
 
         try {

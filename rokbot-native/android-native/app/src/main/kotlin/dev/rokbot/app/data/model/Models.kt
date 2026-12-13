@@ -1149,3 +1149,299 @@ data class LibraryDocResponse(
     val ok: Boolean = true,
     val doc: LibraryDoc? = null
 )
+
+// ---- Multi-Account Persistence ----
+
+@Serializable
+data class SavedAccountRecord(
+    val id: String = "",
+    val hostUrl: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val role: String = "member",
+    val token: String = "",
+    val deviceId: String = "",
+    val clientDeviceId: String = "",
+    val isTailcat: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
+// ---- Unified Plugin Platform & Declarative UI ----
+
+@Serializable
+data class PluginI18nText(
+    val zh: String = "",
+    val en: String = ""
+) {
+    fun resolve(isZh: Boolean): String = if (isZh) zh.ifBlank { en } else en.ifBlank { zh }
+}
+
+@Serializable
+data class PluginConfigField(
+    val key: String = "",
+    val label: PluginI18nText = PluginI18nText(),
+    val type: String = "string",
+    val options: List<String> = emptyList(),
+    val defaultValue: JsonElement? = null
+)
+
+@Serializable
+data class PluginToolDef(
+    val name: String = "",
+    val description: String = "",
+    val parameters: JsonObject? = null
+)
+
+@Serializable
+data class PluginSlashCommandDef(
+    val command: String = "",
+    val title: PluginI18nText = PluginI18nText(),
+    val description: PluginI18nText = PluginI18nText(),
+    val actionId: String? = null,
+    val insertText: String? = null
+)
+
+@Serializable
+data class PluginRuntimeSlashCommand(
+    val command: String = "",
+    val title: PluginI18nText = PluginI18nText(),
+    val description: PluginI18nText = PluginI18nText(),
+    val actionId: String? = null,
+    val insertText: String? = null,
+    val pluginId: String = "",
+    val pluginName: PluginI18nText = PluginI18nText()
+)
+
+@Serializable
+data class PluginRuntimeTool(
+    val name: String = "",
+    val description: String = "",
+    val pluginId: String = ""
+)
+
+@Serializable
+data class PluginSlotDef(
+    val id: String = "",
+    val slot: String = "",
+    val title: PluginI18nText = PluginI18nText(),
+    val kind: String = "widget",
+    val icon: String? = null,
+    val badgeText: PluginI18nText? = null,
+    val actionId: String? = null,
+    val widget: JsonObject? = null
+)
+
+@Serializable
+data class PluginRuntimeSlotItem(
+    val pluginId: String = "",
+    val pluginName: PluginI18nText = PluginI18nText(),
+    val slotDefId: String = "",
+    val slot: String = "",
+    val title: PluginI18nText = PluginI18nText(),
+    val kind: String = "widget",
+    val icon: String? = null,
+    val badgeText: PluginI18nText? = null,
+    val widget: JsonObject? = null,
+    val actionId: String? = null
+)
+
+@Serializable
+data class InstalledPluginRecord(
+    val id: String = "",
+    val name: String = "",
+    val nameI18n: PluginI18nText = PluginI18nText(),
+    val description: String = "",
+    val descriptionI18n: PluginI18nText = PluginI18nText(),
+    val icon: String = "puzzle",
+    val category: String = "productivity",
+    val version: String = "1.0.0",
+    val author: String = "",
+    val experimental: Boolean = false,
+    val thirdParty: Boolean = false,
+    val removable: Boolean = true,
+    val enabled: Boolean = true,
+    val available: Boolean = true,
+    val running: Boolean = false,
+    val hasUi: Boolean = false,
+    val source: String = "marketplace",
+    val capabilities: List<String> = emptyList(),
+    val permissions: List<String> = emptyList(),
+    val config: JsonObject = JsonObject(emptyMap()),
+    val updatedAtMs: Long = 0L,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class PluginRuntimeResponse(
+    val ok: Boolean = true,
+    val themeTokens: Map<String, String> = emptyMap(),
+    val slots: Map<String, List<PluginRuntimeSlotItem>> = emptyMap(),
+    val slashCommands: List<PluginRuntimeSlashCommand> = emptyList(),
+    val tools: List<PluginRuntimeTool> = emptyList(),
+    val plugins: List<InstalledPluginRecord> = emptyList()
+)
+
+@Serializable
+data class MarketplacePluginItem(
+    val id: String = "",
+    val name: PluginI18nText = PluginI18nText(),
+    val description: PluginI18nText = PluginI18nText(),
+    val version: String = "1.0.0",
+    val author: String = "",
+    val icon: String = "puzzle",
+    val category: String = "productivity",
+    val builtin: Boolean = false,
+    val installed: Boolean = false,
+    val enabled: Boolean = false,
+    val experimental: Boolean = false,
+    val permissions: List<String> = emptyList(),
+    val config: JsonObject = JsonObject(emptyMap()),
+    val configSchema: List<PluginConfigField> = emptyList(),
+    val hasUi: Boolean = false,
+    val tools: List<PluginToolDef> = emptyList(),
+    val slashCommands: List<PluginSlashCommandDef> = emptyList(),
+    val slots: List<PluginSlotDef> = emptyList(),
+    val themeTokens: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class PluginRegistryItem(
+    val url: String = "",
+    val name: String = ""
+)
+
+@Serializable
+data class PluginMarketplaceResponse(
+    val ok: Boolean = true,
+    val items: List<MarketplacePluginItem> = emptyList(),
+    val registries: List<PluginRegistryItem> = emptyList(),
+    val categories: List<String> = listOf("all", "ui", "productivity", "development", "automation", "ai")
+)
+
+@Serializable
+data class PluginMutationResponse(
+    val ok: Boolean = true,
+    val id: String = "",
+    val enabled: Boolean? = null,
+    val plugin: InstalledPluginRecord? = null
+)
+
+@Serializable
+data class PluginActionResult(
+    val ok: Boolean = true,
+    val toast: PluginI18nText? = null,
+    val insertText: String? = null,
+    val openPanelUrl: String? = null,
+    val widget: JsonObject? = null,
+    val data: JsonElement? = null
+)
+
+// ---- Free / Local Model Presets & Quick-Connect ----
+
+@Serializable
+data class FreeModelPreset(
+    val id: String = "",
+    val name: String = "",
+    val apiFormat: String = "openai",
+    val baseUrl: String = "",
+    val requiresKey: Boolean = true,
+    val models: List<String> = emptyList(),
+    val badge: String = "",
+    val description: String = "",
+    val descriptionZh: String = "",
+    val docsUrl: String = ""
+)
+
+@Serializable
+data class FreeModelPresetsResponse(
+    val ok: Boolean = true,
+    val presets: List<FreeModelPreset> = emptyList()
+)
+
+@Serializable
+data class QuickConnectResponse(
+    val ok: Boolean = true,
+    val presetId: String = "",
+    val providerId: String = "",
+    val profileId: String = "",
+    val profileIds: List<String> = emptyList(),
+    val defaultRouteChanged: Boolean = false,
+    val config: ModelConfigPublic? = null,
+    val configured: Boolean = false
+)
+
+// ---- Webhooks Manager ----
+
+@Serializable
+data class WebhookRecord(
+    val id: String = "",
+    val agentId: String? = null,
+    val automationId: String? = null,
+    val name: String = "",
+    val direction: String = "both",
+    val targetUrl: String = "",
+    val events: List<String> = emptyList(),
+    val enabled: Boolean = true,
+    val inboundUrl: String = "",
+    val lastDeliveryAtMs: Long? = null,
+    val lastStatus: Int? = null,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class WebhooksListResponse(
+    val ok: Boolean = true,
+    val webhooks: List<WebhookRecord> = emptyList()
+)
+
+@Serializable
+data class WebhookCreateResponse(
+    val ok: Boolean = true,
+    val id: String = "",
+    val secret: String = "",
+    val webhook: WebhookRecord? = null
+)
+
+@Serializable
+data class WebhookUpdateResponse(
+    val ok: Boolean = true,
+    val id: String = "",
+    val webhook: WebhookRecord? = null
+)
+
+@Serializable
+data class WebhookDeliveryResult(
+    val id: String = "",
+    val webhookId: String = "",
+    val statusCode: Int? = null,
+    val ok: Boolean = false,
+    val latencyMs: Long? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class WebhookTestResponse(
+    val ok: Boolean = false,
+    val delivery: WebhookDeliveryResult? = null
+)
+
+@Serializable
+data class WebhookDeliveryLog(
+    val id: String = "",
+    val webhookId: String = "",
+    val automationId: String? = null,
+    val statusCode: Int = 0,
+    val ok: Boolean = false,
+    val sourceIp: String? = null,
+    val signatureValid: Boolean? = null,
+    val latencyMs: Long? = null,
+    val error: String? = null,
+    val payloadJson: String? = null,
+    val receivedAtMs: Long = 0L
+)
+
+@Serializable
+data class WebhookLogsResponse(
+    val ok: Boolean = true,
+    val logs: List<WebhookDeliveryLog> = emptyList()
+)

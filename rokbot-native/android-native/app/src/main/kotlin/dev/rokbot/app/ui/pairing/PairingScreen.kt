@@ -125,10 +125,6 @@ object ConnectDeepLink {
     }
 }
 
-private enum class HealthProbeState {
-    IDLE, PROBING, REACHABLE, UNREACHABLE
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PairingScreen(
@@ -137,6 +133,7 @@ fun PairingScreen(
     initialHost: String? = null,
     initialUsername: String? = null,
     initialPassword: String? = null,
+    forceLoginForm: Boolean = false,
     onPairedSuccess: () -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenAbout: () -> Unit = {}
@@ -155,10 +152,10 @@ fun PairingScreen(
     val usernameBringIntoView = remember { BringIntoViewRequester() }
     val passwordBringIntoView = remember { BringIntoViewRequester() }
 
-    var showPairingForm by remember(state.isPaired, initialHost, initialUsername) {
-        mutableStateOf(!state.isPaired || !initialHost.isNullOrBlank() || !initialUsername.isNullOrBlank())
+    var showPairingForm by remember(state.isPaired, initialHost, initialUsername, forceLoginForm) {
+        mutableStateOf(forceLoginForm || !state.isPaired || !initialHost.isNullOrBlank() || !initialUsername.isNullOrBlank())
     }
-    var keepPreviousAccount by remember { mutableStateOf(false) }
+    var keepPreviousAccount by remember(forceLoginForm) { mutableStateOf(forceLoginForm) }
     var hostInput by remember {
         mutableStateOf(
             initialHost?.takeIf { it.isNotBlank() }
@@ -179,8 +176,6 @@ fun PairingScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var logoState by remember { mutableStateOf(RokBotLogoState.IDLE) }
 
-    var probeState by remember { mutableStateOf(HealthProbeState.IDLE) }
-    var probeDetail by remember { mutableStateOf<String?>(null) }
     var discoveredHosts by remember { mutableStateOf<List<LanHostScanner.DiscoveredHost>>(emptyList()) }
     var isScanningLan by remember { mutableStateOf(false) }
     var showUnpairConfirm by remember { mutableStateOf(false) }
@@ -199,31 +194,6 @@ fun PairingScreen(
     LaunchedEffect(state.isPaired, state.profile.displayName, accountsReloadTick) {
         savedAccounts = withContext(Dispatchers.IO) {
             runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
-        }
-    }
-
-    // Live /health probe as host address settles
-    LaunchedEffect(hostInput, showPairingForm) {
-        if (!showPairingForm) return@LaunchedEffect
-        val trimmed = hostInput.trim()
-        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-            probeState = HealthProbeState.IDLE
-            probeDetail = null
-            return@LaunchedEffect
-        }
-        delay(450L)
-        probeState = HealthProbeState.PROBING
-        val res = repository.api.probeHealth(trimmed)
-        res.onSuccess { health ->
-            probeState = HealthProbeState.REACHABLE
-            probeDetail = if (health.initialized) {
-                if (isZh) "Host 可达 · 已就绪" else "Host reachable · Ready"
-            } else {
-                if (isZh) "Host 可达 · 待初始化" else "Host reachable · Setup needed"
-            }
-        }.onFailure {
-            probeState = HealthProbeState.UNREACHABLE
-            probeDetail = if (isZh) "无法访问 /health" else "Host /health unreachable"
         }
     }
 
@@ -456,38 +426,6 @@ fun PairingScreen(
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center
                             )
-
-                            if (probeState != HealthProbeState.IDLE && probeDetail != null) {
-                                Spacer(Modifier.height(10.dp))
-                                val badgeColor = when (probeState) {
-                                    HealthProbeState.REACHABLE -> colors.success
-                                    HealthProbeState.UNREACHABLE -> colors.danger
-                                    else -> colors.blueAccent
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(RokBotRadius.pill),
-                                    color = badgeColor.copy(alpha = 0.12f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(badgeColor)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = probeDetail.orEmpty(),
-                                            color = badgeColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
 
                             Spacer(Modifier.height(18.dp))
 
@@ -942,29 +880,24 @@ fun PairingScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
                     onClick = {
                         isSwitchingAccount = true
-                        scope.launch(Dispatchers.IO) {
-                            runCatching { ConnectionHistory.switchTo(context, entry.id) }
+                        scope.launch {
+                            repository.switchSavedAccount(entry.id)
                                 .onSuccess {
-                                    withContext(Dispatchers.Main) {
-                                        isSwitchingAccount = false
-                                        pendingSwitchAccount = null
-                                        accountsReloadTick++
-                                        haptics.confirm()
-                                        repository.onPairingStateChanged()
-                                        onPairedSuccess()
-                                    }
+                                    isSwitchingAccount = false
+                                    pendingSwitchAccount = null
+                                    accountsReloadTick++
+                                    haptics.confirm()
+                                    onPairedSuccess()
                                 }
                                 .onFailure { err ->
-                                    withContext(Dispatchers.Main) {
-                                        isSwitchingAccount = false
-                                        pendingSwitchAccount = null
-                                        haptics.reject()
-                                        Toast.makeText(
-                                            context,
-                                            err.message ?: if (isZh) "切换账号失败" else "Switch failed",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
+                                    isSwitchingAccount = false
+                                    pendingSwitchAccount = null
+                                    haptics.reject()
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: if (isZh) "切换账号失败" else "Switch failed",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }
                         }
                     }

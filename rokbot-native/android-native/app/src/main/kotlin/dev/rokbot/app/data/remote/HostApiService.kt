@@ -1634,6 +1634,204 @@ class HostApiService(
         }.isSuccess
     }
 
+    // ---- Unified Plugin Platform ----
+
+    suspend fun getPluginRuntime(agentId: String = "main"): PluginRuntimeResponse {
+        val cleanAgent = agentId.trim().ifBlank { "main" }
+        return getJson("/local/plugins/runtime?agentId=${encodeSegment(cleanAgent)}")
+    }
+
+    suspend fun listPluginMarketplace(
+        query: String = "",
+        category: String = "all"
+    ): PluginMarketplaceResponse {
+        val q = encodeSegment(query.trim())
+        val cat = encodeSegment(category.trim().ifBlank { "all" })
+        return getJson("/local/plugins/marketplace?q=$q&category=$cat")
+    }
+
+    suspend fun installMarketplacePlugin(pluginId: String): PluginMutationResponse {
+        return postJson("/local/plugins/marketplace/install", buildJsonObject {
+            put("pluginId", pluginId)
+        })
+    }
+
+    suspend fun uninstallMarketplacePlugin(pluginId: String): PluginMutationResponse {
+        return postJson("/local/plugins/marketplace/uninstall", buildJsonObject {
+            put("pluginId", pluginId)
+        })
+    }
+
+    suspend fun toggleMarketplacePlugin(pluginId: String, enabled: Boolean): PluginMutationResponse {
+        return postJson("/local/plugins/marketplace/toggle", buildJsonObject {
+            put("pluginId", pluginId)
+            put("enabled", enabled)
+        })
+    }
+
+    suspend fun updatePluginConfig(pluginId: String, config: JsonObject): PluginMutationResponse {
+        val raw = requestRaw(
+            "PATCH",
+            "/local/plugins/${encodeSegment(pluginId)}/config",
+            buildJsonObject { put("config", config) }.toString(),
+            20L
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun createCustomPlugin(manifest: JsonObject, enabled: Boolean = true): PluginMutationResponse {
+        return postJson("/local/plugins/custom", buildJsonObject {
+            put("manifest", manifest)
+            put("enabled", enabled)
+        })
+    }
+
+    suspend fun executePluginAction(
+        pluginId: String,
+        actionId: String? = null,
+        slotId: String? = null,
+        agentId: String? = null,
+        payload: JsonObject? = null
+    ): PluginActionResult {
+        return postJson("/local/plugins/${encodeSegment(pluginId)}/action", buildJsonObject {
+            if (!actionId.isNullOrBlank()) put("actionId", actionId)
+            if (!slotId.isNullOrBlank()) put("slotId", slotId)
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            if (payload != null) put("payload", payload)
+        })
+    }
+
+    suspend fun listPluginRegistries(): List<PluginRegistryItem> {
+        val raw = getRaw("/local/plugins/marketplace/registries")
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val arr = obj["registries"] as? JsonArray ?: JsonArray(emptyList())
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PluginRegistryItem>(it) }.getOrNull() }
+    }
+
+    suspend fun addPluginRegistry(url: String, name: String): List<PluginRegistryItem> {
+        val raw = postJsonRaw("/local/plugins/marketplace/registries", buildJsonObject {
+            put("url", url.trim())
+            put("name", name.trim().ifBlank { "Custom" })
+        })
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val arr = obj["registries"] as? JsonArray ?: JsonArray(emptyList())
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PluginRegistryItem>(it) }.getOrNull() }
+    }
+
+    suspend fun removePluginRegistry(url: String): List<PluginRegistryItem> {
+        val raw = postJsonRaw("/local/plugins/marketplace/registries/remove", buildJsonObject {
+            put("url", url)
+        })
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val arr = obj["registries"] as? JsonArray ?: JsonArray(emptyList())
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PluginRegistryItem>(it) }.getOrNull() }
+    }
+
+    // ---- Free / Local Model Presets & Default Model ----
+
+    suspend fun getModelPresets(): List<FreeModelPreset> {
+        return getJson<FreeModelPresetsResponse>("/local/models/presets").presets
+    }
+
+    suspend fun quickConnectModelPreset(
+        presetId: String,
+        apiKey: String? = null,
+        model: String? = null,
+        baseUrl: String? = null,
+        setAsDefault: Boolean = true
+    ): QuickConnectResponse {
+        return postJson("/local/models/quick-connect", buildJsonObject {
+            put("presetId", presetId)
+            if (!apiKey.isNullOrBlank()) put("apiKey", apiKey.trim())
+            if (!model.isNullOrBlank()) put("model", model.trim())
+            if (!baseUrl.isNullOrBlank()) put("baseUrl", baseUrl.trim())
+            put("setAsDefault", setAsDefault)
+        })
+    }
+
+    suspend fun setDefaultModelRoute(profileId: String, effort: String = "default"): Boolean {
+        val rawResp = getModelConfigRaw() ?: return false
+        val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+        val providers = currentCfg["providers"] as? JsonArray ?: return false
+        val profiles = currentCfg["profiles"] as? JsonArray ?: return false
+        val nextCfg = buildJsonObject {
+            put("version", currentCfg["version"]?.intVal ?: 1)
+            put("providers", providers)
+            put("profiles", profiles)
+            putJsonObject("defaultRoute") {
+                put("profileId", profileId)
+                put("effort", effort)
+            }
+            currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+        }
+        return runCatching {
+            putJson<JsonElement>("/local/model", nextCfg)
+        }.isSuccess
+    }
+
+    // ---- Webhooks Manager ----
+
+    suspend fun listWebhooks(agentId: String? = null): List<WebhookRecord> {
+        val suffix = agentId?.trim()?.takeIf { it.isNotBlank() }?.let { "?agentId=${encodeSegment(it)}" }.orEmpty()
+        return getJson<WebhooksListResponse>("/local/webhooks$suffix").webhooks
+    }
+
+    suspend fun createWebhook(
+        name: String,
+        agentId: String? = null,
+        direction: String = "both",
+        targetUrl: String = "",
+        events: List<String> = emptyList(),
+        enabled: Boolean = true
+    ): WebhookCreateResponse {
+        return postJson("/local/webhooks", buildJsonObject {
+            put("name", name.trim())
+            if (!agentId.isNullOrBlank()) put("agentId", agentId.trim())
+            put("direction", direction)
+            if (targetUrl.isNotBlank()) put("targetUrl", targetUrl.trim())
+            if (events.isNotEmpty()) {
+                putJsonArray("events") { events.forEach { add(it) } }
+            }
+            put("enabled", enabled)
+        })
+    }
+
+    suspend fun updateWebhook(
+        id: String,
+        name: String? = null,
+        direction: String? = null,
+        targetUrl: String? = null,
+        events: List<String>? = null,
+        enabled: Boolean? = null
+    ): WebhookUpdateResponse {
+        val raw = requestRaw(
+            "PATCH",
+            "/local/webhooks/${encodeSegment(id)}",
+            buildJsonObject {
+                if (name != null) put("name", name.trim())
+                if (direction != null) put("direction", direction)
+                if (targetUrl != null) put("targetUrl", targetUrl.trim())
+                if (events != null) putJsonArray("events") { events.forEach { add(it) } }
+                if (enabled != null) put("enabled", enabled)
+            }.toString(),
+            20L
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteWebhook(id: String) {
+        requestRaw("DELETE", "/local/webhooks/${encodeSegment(id)}", null, 20L)
+    }
+
+    suspend fun testWebhook(id: String): WebhookTestResponse {
+        return postJson("/local/webhooks/${encodeSegment(id)}/test", JsonObject(emptyMap()))
+    }
+
+    suspend fun getWebhookLogs(id: String): List<WebhookDeliveryLog> {
+        return getJson<WebhookLogsResponse>("/local/webhooks/${encodeSegment(id)}/logs").logs
+    }
+
     // ---- Core HTTP helpers ----
 
     private suspend inline fun <reified T> rpc(method: String, args: JsonObject, timeoutSeconds: Long = 30L): T {

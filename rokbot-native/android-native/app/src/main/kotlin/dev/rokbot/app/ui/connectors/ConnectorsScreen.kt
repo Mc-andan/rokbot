@@ -1,6 +1,7 @@
 package dev.rokbot.app.ui.connectors
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +37,7 @@ import dev.rokbot.app.data.model.ConnectorToolItem
 import dev.rokbot.app.data.model.CuaDriverStatus
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.plugins.PluginMarketplaceScreen
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -116,6 +118,7 @@ fun ConnectorsScreen(
 
     var activeConnectorDetail by remember { mutableStateOf<ConnectorInfo?>(null) }
     var showCustomMcpSheet by remember { mutableStateOf(false) }
+    var showPluginMarketplace by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
@@ -247,6 +250,50 @@ fun ConnectorsScreen(
                     contentDescription = tr("添加自定义 MCP", "Add Custom MCP"),
                     onClick = { showCustomMcpSheet = true }
                 )
+            }
+
+            // Distinction banner: Connectors (MCP / OAuth / CUA) vs Plugin Marketplace
+            if (initialAgentId == null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.bgSurface2,
+                    border = BorderStroke(RokBotSize.border, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hub,
+                            contentDescription = null,
+                            tint = colors.blueAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = tr(
+                                "管理 MCP、OAuth 应用与桌面 CUA；UI 扩展与命令在插件市场。",
+                                "MCP, OAuth & Desktop CUA; UI & slash extensions are in Plugins."
+                            ),
+                            color = colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { showPluginMarketplace = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = tr("插件市场", "Plugins"),
+                                color = colors.blueAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             }
 
             // Search bar
@@ -445,6 +492,20 @@ fun ConnectorsScreen(
                 }
             }
         )
+    }
+
+    if (showPluginMarketplace) {
+        BackHandler { showPluginMarketplace = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            PluginMarketplaceScreen(
+                repository = repository,
+                onBack = { showPluginMarketplace = false },
+                onOpenConnectors = { showPluginMarketplace = false }
+            )
+        }
     }
 }
 

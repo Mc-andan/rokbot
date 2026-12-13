@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -73,6 +74,9 @@ import dev.rokbot.app.data.repo.HomeGroupKey
 import dev.rokbot.app.data.repo.HomeUiState
 import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.pairing.PairingScreen
+import dev.rokbot.app.ui.plugins.PluginSlotHost
+import dev.rokbot.app.ui.settings.ModelSettingsSubpage
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
@@ -210,6 +214,9 @@ fun HomeScreen(
     val haptics = LocalHapticFeedback.current
     val rbHaptics = rememberRokBotHaptics()
     val listState = rememberLazyListState()
+    val effectiveGatewayUrl = remember(gatewayUrl, state.savedAccounts, state.profile) {
+        Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
+    }
 
     var showNewSheet by remember { mutableStateOf(false) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
@@ -223,6 +230,8 @@ fun HomeScreen(
     var renamingAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+    var showAddAccountLogin by remember { mutableStateOf(false) }
+    var showModelSettingsOverlay by remember { mutableStateOf(false) }
     var showHiddenBotsSheet by remember { mutableStateOf(false) }
     var showFailuresSheet by remember { mutableStateOf(false) }
     var contextMenuAgent by remember { mutableStateOf<AgentSummary?>(null) }
@@ -389,8 +398,12 @@ fun HomeScreen(
                         state = state,
                         hasAppUpdate = hasAppUpdate,
                         failedSendsCount = totalFailedSends,
-                        onAvatarClick = onOpenSettings,
+                        onAvatarClick = {
+                            rbHaptics.tick()
+                            showAccountSwitcherSheet = true
+                        },
                         onAvatarLongClick = { showAccountSwitcherSheet = true },
+                        onSettingsClick = onOpenSettings,
                         onFailuresClick = {
                             rbHaptics.tick()
                             showFailuresSheet = true
@@ -428,8 +441,15 @@ fun HomeScreen(
                             repository.eventStream.triggerReconnect()
                             scope.launch { repository.refreshHomeFromHost() }
                         },
-                        onOpenModels = { NativeActivityLauncher.launchModels(context) },
+                        onOpenModels = { showModelSettingsOverlay = true },
                         onSwitchAccount = { showAccountSwitcherSheet = true }
+                    )
+
+                    // Plugin home.banner declarative widgets
+                    PluginSlotHost(
+                        slotName = "home.banner",
+                        repository = repository,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
 
                     // Unread / Attention filter pills (auto-hidden when activeFilter == "all" and unreadNotificationCount == 0)
@@ -673,7 +693,7 @@ fun HomeScreen(
                                                     agent = agent,
                                                     groupKey = groupKey,
                                                     allAgents = state.agents,
-                                                    gatewayUrl = gatewayUrl,
+                                                    gatewayUrl = effectiveGatewayUrl,
                                                     isPinned = isPinned,
                                                     draft = draft,
                                                     outboxCount = outboxCount,
@@ -1229,16 +1249,59 @@ fun HomeScreen(
 
     if (showAccountSwitcherSheet) {
         AccountSwitcherSheet(
+            repository = repository,
             state = state,
             onDismiss = { showAccountSwitcherSheet = false },
-            onAddNewHost = {
+            onAddNewAccount = {
                 showAccountSwitcherSheet = false
-                onOpenPairing()
+                showAddAccountLogin = true
             },
             onSwitched = {
                 showAccountSwitcherSheet = false
-                repository.onPairingStateChanged()
-            }
+            },
+            onSignedOut = {
+                showAccountSwitcherSheet = false
+            },
+            onOpenSettings = onOpenSettings
+        )
+    }
+
+    if (showAddAccountLogin) {
+        BackHandler { showAddAccountLogin = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            PairingScreen(
+                repository = repository,
+                isModal = true,
+                forceLoginForm = true,
+                onPairedSuccess = {
+                    showAddAccountLogin = false
+                    repository.onPairingStateChanged()
+                },
+                onBack = { showAddAccountLogin = false },
+                onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
+            )
+        }
+    }
+
+    if (showModelSettingsOverlay) {
+        BackHandler { showModelSettingsOverlay = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            ModelSettingsSubpage(
+                repository = repository,
+                onBack = { showModelSettingsOverlay = false }
+            )
+        }
+    }
+
+    if (state.isPaired && !state.onboardingCompleted && !showAddAccountLogin && !showModelSettingsOverlay) {
+        OnboardingOverlay(
+            onDismiss = { repository.completeOnboarding() }
         )
     }
 }
@@ -1256,6 +1319,7 @@ private fun HomeTopBar(
     failedSendsCount: Int,
     onAvatarClick: () -> Unit,
     onAvatarLongClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     onFailuresClick: () -> Unit,
     onBellClick: () -> Unit,
     onBellLongClick: () -> Unit,
@@ -1339,6 +1403,12 @@ private fun HomeTopBar(
             unreadCount = state.unreadNotificationCount,
             onClick = onBellClick,
             onLongClick = onBellLongClick
+        )
+        Spacer(Modifier.width(4.dp))
+        CircleIconButton(
+            icon = Icons.Rounded.Settings,
+            contentDescription = tr("设置", "Settings"),
+            onClick = onSettingsClick
         )
         Spacer(Modifier.width(4.dp))
         CircleIconButton(
@@ -2907,132 +2977,6 @@ private fun FailedSendsSheet(
                         }
                     }
                 }
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AccountSwitcherSheet(
-    state: HomeUiState,
-    onDismiss: () -> Unit,
-    onAddNewHost: () -> Unit,
-    onSwitched: () -> Unit
-) {
-    val colors = RokBotPalette
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var switchingId by remember { mutableStateOf<String?>(null) }
-    var switchError by remember { mutableStateOf<String?>(null) }
-    val accounts = remember {
-        runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(
-                text = tr("账号与 Host", "Accounts & Hosts"),
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-            if (!switchError.isNullOrBlank()) {
-                Text(
-                    text = switchError.orEmpty(),
-                    color = colors.danger,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-            }
-            InsetGroup {
-                accounts.forEachIndexed { idx, entry ->
-                    if (idx > 0) InsetDivider()
-                    val active = ConnectionHistory.isCurrent(context, entry)
-                    val title = entry.displayName()
-                    val meta = entry.accountMetaLine(context).ifBlank { entry.address }
-                    val profileAvatar = if (active) state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } else null
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = switchingId == null) {
-                                if (active) {
-                                    onDismiss()
-                                } else {
-                                    switchingId = entry.id
-                                    switchError = null
-                                    scope.launch(Dispatchers.IO) {
-                                        val res = runCatching { ConnectionHistory.switchTo(context, entry.id) }
-                                        withContext(Dispatchers.Main) {
-                                            switchingId = null
-                                            res.onSuccess { onSwitched() }
-                                                .onFailure { switchError = it.message ?: "Switch failed" }
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, colors.border, CircleShape)
-                        ) {
-                            SingleAvatarCore(
-                                id = entry.deviceId ?: entry.id,
-                                name = title,
-                                avatarUrl = profileAvatar,
-                                size = 38.dp
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = title,
-                                color = colors.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = meta,
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        when {
-                            switchingId == entry.id -> {
-                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                            }
-                            active -> {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = tr("当前账号", "Active account"),
-                                    tint = colors.blueAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (accounts.isNotEmpty()) InsetDivider()
-                InsetNavRow(
-                    title = tr("添加新 Host / 登录其他账号", "Connect New Host"),
-                    subtitle = tr("输入 Host 地址与账号密码，或本地 127.0.0.1:18990", "Host URL & username/password, or http://127.0.0.1:18990"),
-                    leadingIcon = Icons.Rounded.AddLink,
-                    onClick = onAddNewHost
-                )
             }
             Spacer(Modifier.height(24.dp))
         }

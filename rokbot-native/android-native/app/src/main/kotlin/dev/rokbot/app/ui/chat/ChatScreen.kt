@@ -51,6 +51,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -76,6 +77,8 @@ import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.plugins.PluginActionResultSheet
+import dev.rokbot.app.ui.plugins.PluginSlotHost
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
@@ -234,6 +237,8 @@ fun ChatScreen(
     var showTaskProgressPopover by remember { mutableStateOf(false) }
     var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
     var loadingTaskProgress by remember { mutableStateOf(false) }
+    var activePluginSlashSheet by remember { mutableStateOf<Triple<String, String, kotlinx.serialization.json.JsonObject>?>(null) }
+    var chatBannerHeightDp by remember(agentId) { mutableStateOf(0.dp) }
 
     // Latest draft snapshot helper (used in non-cancellable DisposableEffect & ON_STOP flushes)
     fun currentDraftAttachments(): List<DraftAttachment> = composerAttachments.map {
@@ -270,6 +275,14 @@ fun ChatScreen(
                 attachments = currentDraftAttachments()
             )
         }
+    }
+
+    fun insertTextIntoComposer(snippet: String) {
+        val cur = textValue.text
+        val next = if (cur.isBlank()) snippet else "$cur\n$snippet"
+        textValue = TextFieldValue(next, TextRange(next.length))
+        triggerDraftSave()
+        composerImeFocusNonce += 1
     }
 
     // Load task progress snapshot when popover opens
@@ -765,6 +778,53 @@ fun ChatScreen(
                     return
                 }
             }
+            val cmdToken = trimmed.substringBefore(' ').lowercase(Locale.US)
+            val pluginCmd = homeState.pluginRuntime?.slashCommands?.firstOrNull {
+                it.command.equals(cmdToken, ignoreCase = true)
+            }
+            if (pluginCmd != null) {
+                if (!pluginCmd.insertText.isNullOrBlank()) {
+                    insertTextIntoComposer(pluginCmd.insertText)
+                    return
+                }
+                val actionId = pluginCmd.actionId
+                if (!actionId.isNullOrBlank()) {
+                    val argText = trimmed.substringAfter(' ', "").trim()
+                    scope.launch {
+                        val payload = if (argText.isNotEmpty()) {
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("text", kotlinx.serialization.json.JsonPrimitive(argText))
+                            }
+                        } else null
+                        runCatching {
+                            repository.api.executePluginAction(
+                                pluginId = pluginCmd.pluginId,
+                                actionId = actionId,
+                                agentId = agentId,
+                                payload = payload
+                            )
+                        }.onSuccess { res ->
+                            res.toast?.resolve(isZh)?.takeIf { it.isNotBlank() }?.let { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                            if (!res.insertText.isNullOrBlank()) {
+                                insertTextIntoComposer(res.insertText)
+                            }
+                            if (res.widget != null) {
+                                activePluginSlashSheet = Triple(
+                                    pluginCmd.pluginId,
+                                    pluginCmd.title.resolve(isZh).ifBlank { pluginCmd.command },
+                                    res.widget
+                                )
+                            }
+                            repository.refreshPluginRuntime(agentId)
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: trZh(isZh, "插件命令失败", "Plugin command failed"), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return
+                }
+            }
         }
 
         if (trimmed.isNotEmpty()) {
@@ -1067,7 +1127,8 @@ fun ChatScreen(
                         (if (!isMultiSelect && showFindBar) 56.dp else 0.dp) +
                         (if (isRunning) 4.dp else 0.dp) +
                         (if (showVoiceCall) 86.dp else 0.dp) +
-                        (if (ttsState != null) 42.dp else 0.dp)
+                        (if (ttsState != null) 42.dp else 0.dp) +
+                        chatBannerHeightDp
 
                     if (isMultiSelect) {
                         MultiSelectTopBar(
@@ -1512,6 +1573,14 @@ fun ChatScreen(
                                                     Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
                                                 }
                                         }
+                                    },
+                                    pluginHeaderActions = {
+                                        PluginSlotHost(
+                                            slotName = "chat.header.actions",
+                                            repository = repository,
+                                            agentId = agentId,
+                                            onInsertText = ::insertTextIntoComposer
+                                        )
                                     }
                                 )
 
@@ -1563,11 +1632,33 @@ fun ChatScreen(
                                     }
                                 )
                             }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onSizeChanged { sz ->
+                                        chatBannerHeightDp = with(density) { sz.height.toDp() }
+                                    }
+                            ) {
+                                PluginSlotHost(
+                                    slotName = "chat.banner",
+                                    repository = repository,
+                                    agentId = agentId,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    onInsertText = ::insertTextIntoComposer
+                                )
+                            }
                         }
                     }
 
-                    // Composer Bar
+                    // Composer Bar + Plugin Composer Actions
                     if (!isMultiSelect) {
+                        PluginSlotHost(
+                            slotName = "chat.composer.actions",
+                            repository = repository,
+                            agentId = agentId,
+                            onInsertText = ::insertTextIntoComposer
+                        )
                         ComposerBar(
                             agent = agent,
                             allAgents = homeState.agents,
@@ -2261,6 +2352,18 @@ fun ChatScreen(
             }
         }
     }
+
+    activePluginSlashSheet?.let { (pluginId, title, widgetJson) ->
+        PluginActionResultSheet(
+            pluginId = pluginId,
+            title = title,
+            widgetJson = widgetJson,
+            repository = repository,
+            agentId = agentId,
+            onInsertText = ::insertTextIntoComposer,
+            onDismiss = { activePluginSlashSheet = null }
+        )
+    }
 }
 
 @Composable
@@ -2285,7 +2388,8 @@ private fun ChatTopBar(
     onManageGroupMembers: () -> Unit,
     onEnterDeleteMode: () -> Unit,
     onStartFresh: () -> Unit,
-    onToggleNotify: () -> Unit
+    onToggleNotify: () -> Unit,
+    pluginHeaderActions: @Composable () -> Unit = {}
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -2548,11 +2652,12 @@ private fun ChatTopBar(
 
         Spacer(Modifier.width(6.dp))
 
-        // Right controls: frosted 40dp Voice Call handset button in 1:1 chats + frosted 40dp overflow `...`
+        // Right controls: plugin header actions + frosted 40dp Voice Call handset button in 1:1 chats + frosted 40dp overflow `...`
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            pluginHeaderActions()
             if (!agent.isGroup && !showTaskCapsule) {
                 Surface(
                     onClick = onOpenVoiceCall,

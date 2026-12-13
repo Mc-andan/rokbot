@@ -1,6 +1,7 @@
 package dev.rokbot.app.ui.settings
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,9 +27,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.rokbot.app.BuildConfig
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.pairing.PairingScreen
+import dev.rokbot.app.ui.plugins.PluginMarketplaceScreen
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -75,6 +81,14 @@ fun SettingsHomeScreen(
     var savingNotif by remember { mutableStateOf(false) }
     var savingFreq by remember { mutableStateOf(false) }
 
+    var showAccountSwitcher by remember { mutableStateOf(false) }
+    var showAddAccountLogin by remember { mutableStateOf(false) }
+    var showPluginMarketplace by remember { mutableStateOf(false) }
+    var showModelSubpage by remember { mutableStateOf(false) }
+    var showWebhooksSheet by remember { mutableStateOf(false) }
+    var showAboutSheet by remember { mutableStateOf(false) }
+    var showOnboardingReplay by remember { mutableStateOf(false) }
+
     fun toastMutationError(zhPrefix: String, enPrefix: String, err: Throwable) {
         haptics.reject()
         val prefix = if (isZh) zhPrefix else enPrefix
@@ -120,6 +134,9 @@ fun SettingsHomeScreen(
             .onSuccess { notifFreq = it.frequency }
     }
 
+    val activeGatewayUrl = remember(gatewayUrl, state.savedAccounts, state.profile) {
+        Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
+    }
     val accountUsername = remember(state.profile.username, state.isPaired) {
         state.profile.username?.takeIf { it.isNotBlank() } ?: Storage.getAccountUsername(context).orEmpty()
     }
@@ -201,7 +218,7 @@ fun SettingsHomeScreen(
                         val subParts = buildList {
                             if (accountUsername.isNotBlank()) add("@$accountUsername")
                             val hostText = state.profile.hostName?.takeIf { it.isNotBlank() }
-                                ?: gatewayUrl?.takeIf { it.isNotBlank() }
+                                ?: activeGatewayUrl?.takeIf { it.isNotBlank() }
                                 ?: "RokBot Host"
                             add(hostText)
                         }
@@ -222,13 +239,23 @@ fun SettingsHomeScreen(
                 }
                 InsetDivider()
                 InsetNavRow(
+                    title = tr("切换账号", "Switch Account"),
+                    subtitle = tr(
+                        "已保存 ${state.savedAccounts.size.coerceAtLeast(1)} 个账号 · 一键切换或添加账号",
+                        "${state.savedAccounts.size.coerceAtLeast(1)} saved · Switch or add account"
+                    ),
+                    leadingIcon = Icons.Rounded.SwitchAccount,
+                    onClick = { showAccountSwitcher = true }
+                )
+                InsetDivider()
+                InsetNavRow(
                     title = tr("用量", "Usage"),
                     leadingIcon = Icons.Rounded.BarChart,
                     onClick = { NativeActivityLauncher.launchUsage(context) }
                 )
             }
 
-            // 2. Connect apps, Plugins Marketplace & Coding Workbench
+            // 2. Connect apps, Plugins Marketplace, Webhooks & Coding Workbench
             SectionLabel(tr("应用与插件", "Integrations"))
             InsetGroup(highlighted = highlightedSection == "plugins" || highlightedSection == "connectors") {
                 InsetNavRow(
@@ -239,10 +266,17 @@ fun SettingsHomeScreen(
                 )
                 InsetDivider()
                 InsetNavRow(
-                    title = tr("插件市场", "Plugins Marketplace"),
-                    subtitle = tr("浏览、安装与管理本地插件", "Browse and manage plugins"),
+                    title = tr("插件市场与扩展", "Plugin Marketplace"),
+                    subtitle = tr("UI 扩展、主题、斜杠命令与自定义清单", "UI extensions, themes, slash commands & manifests"),
                     leadingIcon = Icons.Rounded.Extension,
-                    onClick = { NativeActivityLauncher.launchPlugins(context) }
+                    onClick = { showPluginMarketplace = true }
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = "Webhooks",
+                    subtitle = tr("双向回调、HMAC 签名测试与投递日志", "Inbound/outbound HMAC webhooks & delivery logs"),
+                    leadingIcon = Icons.Rounded.Webhook,
+                    onClick = { showWebhooksSheet = true }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -306,9 +340,10 @@ fun SettingsHomeScreen(
             InsetGroup(highlighted = highlightedSection == "model") {
                 InsetNavRow(
                     title = tr("模型", "Model"),
+                    subtitle = tr("免费 / 本地模型一键接入与默认路由", "Free & local model quick-connect & routing"),
                     leadingIcon = Icons.Rounded.AutoAwesome,
                     trailingIcon = if (isMember) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    onClick = { NativeActivityLauncher.launchModels(context) }
+                    onClick = { showModelSubpage = true }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -357,7 +392,7 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("自动审查规则与权限", "Auto-review rules & permissions"),
                     trailingText = state.hostSettings.localToolPermission,
-                    leadingIcon = Icons.Rounded.Rule,
+                    leadingIcon = Icons.AutoMirrored.Rounded.Rule,
                     onClick = { onOpenSubpage(SettingsSubpageRoute.AUTO_REVIEW) }
                 )
             }
@@ -460,7 +495,7 @@ fun SettingsHomeScreen(
             InsetGroup(highlighted = highlightedSection == "connection" || highlightedSection == "updates" || highlightedSection == "about") {
                 InsetNavRow(
                     title = tr("连接与登录", "Connect & Sign In"),
-                    subtitle = listOfNotNull(gatewayUrl, state.routeLabel).joinToString(" · "),
+                    subtitle = listOfNotNull(activeGatewayUrl, state.routeLabel).joinToString(" · "),
                     leadingIcon = Icons.Rounded.Link,
                     onClick = onOpenPairing
                 )
@@ -482,13 +517,14 @@ fun SettingsHomeScreen(
                 InsetDivider()
                 InsetNavRow(
                     title = tr("关于", "About"),
+                    subtitle = tr("版本信息、新手引导与许可", "Version info, onboarding replay & licenses"),
                     leadingIcon = Icons.Rounded.Info,
-                    onClick = { NativeActivityLauncher.launchAbout(context) }
+                    onClick = { showAboutSheet = true }
                 )
                 InsetDivider()
                 InsetNavRow(
                     title = tr("退出登录", "Sign out"),
-                    leadingIcon = Icons.Rounded.Logout,
+                    leadingIcon = Icons.AutoMirrored.Rounded.Logout,
                     titleColor = colors.danger,
                     trailingIcon = null,
                     onClick = { showSignOutConfirm = true }
@@ -667,5 +703,143 @@ fun SettingsHomeScreen(
                 TextButton(onClick = { showSignOutConfirm = false }) { Text(tr("取消", "Cancel"), color = colors.textSecondary) }
             }
         )
+    }
+
+    if (showAccountSwitcher) {
+        AccountSwitcherSheet(
+            repository = repository,
+            state = state,
+            onDismiss = { showAccountSwitcher = false },
+            onAddNewAccount = {
+                showAccountSwitcher = false
+                showAddAccountLogin = true
+            },
+            onSwitched = {
+                showAccountSwitcher = false
+            },
+            onSignedOut = {
+                showAccountSwitcher = false
+                onSignedOut()
+            }
+        )
+    }
+
+    if (showWebhooksSheet) {
+        WebhookManagerSheet(
+            repository = repository,
+            gatewayUrl = activeGatewayUrl,
+            agentId = null,
+            onDismiss = { showWebhooksSheet = false }
+        )
+    }
+
+    if (showAboutSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAboutSheet = false },
+            containerColor = colors.bgHeader,
+            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RokBotLivingLogo(state = RokBotLogoState.IDLE, size = 44.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("RokBot Android", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} · ${activeGatewayUrl ?: "RokBot Host"}",
+                            color = colors.textSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                InsetGroup {
+                    InsetNavRow(
+                        title = tr("重播新手引导", "Replay Onboarding Guide"),
+                        subtitle = tr("再次查看 4 步产品功能介绍", "View the 4-step product walkthrough again"),
+                        leadingIcon = Icons.Rounded.AutoStories,
+                        onClick = {
+                            showAboutSheet = false
+                            showOnboardingReplay = true
+                        }
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("版本与开源许可", "Version & Open Source Info"),
+                        leadingIcon = Icons.Rounded.Info,
+                        onClick = {
+                            showAboutSheet = false
+                            NativeActivityLauncher.launchAbout(context)
+                        }
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showOnboardingReplay) {
+        OnboardingOverlay(
+            onDismiss = {
+                showOnboardingReplay = false
+                repository.completeOnboarding()
+            }
+        )
+    }
+
+    if (showPluginMarketplace) {
+        BackHandler { showPluginMarketplace = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            PluginMarketplaceScreen(
+                repository = repository,
+                onBack = { showPluginMarketplace = false },
+                onOpenConnectors = {
+                    showPluginMarketplace = false
+                    onOpenConnectors()
+                }
+            )
+        }
+    }
+
+    if (showModelSubpage) {
+        BackHandler { showModelSubpage = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            ModelSettingsSubpage(
+                repository = repository,
+                onBack = { showModelSubpage = false }
+            )
+        }
+    }
+
+    if (showAddAccountLogin) {
+        BackHandler { showAddAccountLogin = false }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            PairingScreen(
+                repository = repository,
+                isModal = true,
+                forceLoginForm = true,
+                onPairedSuccess = {
+                    showAddAccountLogin = false
+                    repository.onPairingStateChanged()
+                },
+                onBack = { showAddAccountLogin = false },
+                onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
+            )
+        }
     }
 }

@@ -33,6 +33,7 @@ import dev.rokbot.app.data.model.SkillItem
 import dev.rokbot.app.data.model.SkillRevision
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.plugins.PluginSlotHost
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -110,6 +111,9 @@ fun BotDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val effectiveGatewayUrl = remember(gatewayUrl, homeState.savedAccounts, homeState.profile) {
+        dev.rokbot.nativeapp.Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
+    }
 
     val agent = remember(homeState.agents, agentId) {
         homeState.agents.find { it.id == agentId } ?: AgentSummary(id = agentId, name = agentId)
@@ -136,6 +140,7 @@ fun BotDetailScreen(
     var avatarEditorTab by remember { mutableStateOf<AvatarEditorTab?>(null) }
     var showInstructionsDialog by remember { mutableStateOf(false) }
     var showRoutinesSheet by remember { mutableStateOf(false) }
+    var showWebhooksSheet by remember { mutableStateOf(false) }
     var showSkillsSheet by remember { mutableStateOf(false) }
     var showModelRouteSheet by remember { mutableStateOf(false) }
     var showMembersSheet by remember { mutableStateOf(false) }
@@ -165,6 +170,7 @@ fun BotDetailScreen(
         launch { contextInfo = runCatching { repository.api.getContextInspection(agentId) }.getOrNull() }
         launch { automations = runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(emptyList()) }
         launch { skills = runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(emptyList()) }
+        launch { repository.refreshPluginRuntime(agentId) }
     }
 
     val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
@@ -424,6 +430,13 @@ fun BotDetailScreen(
                     leadingIcon = Icons.Rounded.Schedule,
                     onClick = { showRoutinesSheet = true }
                 )
+                InsetDivider()
+                InsetNavRow(
+                    title = "Webhooks",
+                    subtitle = tr("配置入站/出站回调与签名日志", "Configure inbound/outbound HMAC webhooks"),
+                    leadingIcon = Icons.Rounded.Webhook,
+                    onClick = { showWebhooksSheet = true }
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -502,6 +515,14 @@ fun BotDetailScreen(
                     }
                 )
             }
+
+            Spacer(Modifier.height(16.dp))
+
+            PluginSlotHost(
+                slotName = "botDetail.sections",
+                repository = repository,
+                agentId = agentId
+            )
 
             Spacer(Modifier.height(32.dp))
         }
@@ -679,6 +700,16 @@ fun BotDetailScreen(
             repository = repository,
             onAutomationsChanged = { automations = it },
             onDismiss = { showRoutinesSheet = false }
+        )
+    }
+
+    if (showWebhooksSheet) {
+        WebhookManagerSheet(
+            repository = repository,
+            gatewayUrl = effectiveGatewayUrl,
+            agentId = agentId,
+            agentName = agent.name,
+            onDismiss = { showWebhooksSheet = false }
         )
     }
 

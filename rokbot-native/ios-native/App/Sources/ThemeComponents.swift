@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import RokBotCore
 import SwiftUI
@@ -830,5 +831,387 @@ private extension UIImage {
         return renderer.image { _ in
             draw(in: CGRect(origin: .zero, size: size))
         }
+    }
+}
+
+// MARK: - RokBotSwitch (Monochrome Toggle Wrapper)
+
+struct RokBotSwitch: View {
+    let label: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(RokBotMonochromeToggleStyle())
+    }
+}
+
+// MARK: - RokBotSegmentedTabs (Matched-Geometry Spring Pill Indicator)
+
+struct RokBotSegmentedTabOption<Value: Hashable>: Identifiable {
+    let value: Value
+    let label: String
+    var id: Value { value }
+
+    init(value: Value, label: String) {
+        self.value = value
+        self.label = label
+    }
+}
+
+struct RokBotSegmentedTabs<Value: Hashable>: View {
+    let options: [RokBotSegmentedTabOption<Value>]
+    @Binding var selection: Value
+    var accentColor: Color? = nil
+    var isCompact: Bool = false
+
+    @Namespace private var pillNamespace
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.botTint) private var botTint
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let activeFill = accentColor ?? (botTint.enabled ? botTint.strong : p.bgCard)
+        let activeInk: Color = (accentColor != nil || botTint.enabled)
+            ? (botTint.enabled && accentColor == nil ? botTint.onSolid : .white)
+            : p.textPrimary
+
+        HStack(spacing: 3) {
+            ForEach(options) { option in
+                let selected = selection == option.value
+                Button {
+                    guard selection != option.value else { return }
+                    RokBotHaptics.tick()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: isCompact ? 12 : 13.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? activeInk : p.textSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, isCompact ? 10 : 12)
+                        .frame(height: isCompact ? 30 : 34)
+                        .background {
+                            if selected {
+                                Capsule(style: .continuous)
+                                    .fill(activeFill)
+                                    .matchedGeometryEffect(id: "rokbot-segmented-pill", in: pillNamespace)
+                                    .shadow(color: p.shadowAmbient, radius: 3, y: 1)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(p.bgSurface2)
+        .clipShape(Capsule(style: .continuous))
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(p.border.opacity(0.75), lineWidth: 0.8)
+        )
+    }
+}
+
+// MARK: - Shared Attachment Stream Helpers
+
+func resolveAttachmentStreamRequest(
+    att: AttachmentRef,
+    agentId: String,
+    http: RokBotHTTPClient,
+    download: Bool = false
+) async -> (url: URL, headers: [String: String])? {
+    guard let path = att.path, !path.isEmpty else { return nil }
+    let token = await http.currentToken()
+    var headers: [String: String] = [:]
+    if let token, !token.isEmpty {
+        headers["Authorization"] = "Bearer \(token)"
+    }
+    if path.hasPrefix("http://") || path.hasPrefix("https://"), let direct = URL(string: path) {
+        return (direct, headers)
+    }
+    guard let base = await http.currentBaseURL() else { return nil }
+    var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
+    var items = [
+        URLQueryItem(name: "agentId", value: agentId),
+        URLQueryItem(name: "path", value: path),
+    ]
+    if download {
+        items.append(URLQueryItem(name: "download", value: "1"))
+    }
+    comps?.queryItems = items
+    guard let url = comps?.url else { return nil }
+    return (url, headers)
+}
+
+func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPlayer {
+    let options: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+    let asset = AVURLAsset(url: url, options: options)
+    return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+}
+
+// MARK: - Scrubbable AudioWaveformBubble (AVPlayer + Multi-Bar Waveform + 1×/1.5×/2× Speed Pill)
+
+struct AudioWaveformBubble: View {
+    let att: AttachmentRef
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+
+    @Environment(\.botTint) private var botTint
+
+    @State private var player: AVPlayer?
+    @State private var isPlaying = false
+    @State private var isLoading = false
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var speed: Float = 1.0
+    @State private var timeObserver: Any?
+    @State private var isScrubbing = false
+    @State private var scrubFraction: Double = 0
+
+    private var accentColor: Color {
+        botTint.enabled ? botTint.strong : palette.blueAccent
+    }
+
+    private func waveformAmplitude(index: Int, total: Int) -> CGFloat {
+        let seed = att.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let phase = Double(index) * 0.58 + Double(abs(seed % 97)) * 0.13
+        let harmonic = (sin(phase) * 0.5 + 0.5) * 0.55 + (cos(phase * 1.7 + 0.8) * 0.5 + 0.5) * 0.45
+        return CGFloat(min(1.0, max(0.12, harmonic)))
+    }
+
+    private var speedLabel: String {
+        if abs(speed - 1.5) < 0.05 { return "1.5×" }
+        if abs(speed - 2.0) < 0.05 { return "2×" }
+        return "1×"
+    }
+
+    var body: some View {
+        let liveProgress = duration > 0 ? min(1.0, max(0.0, currentTime / duration)) : 0.0
+        let displayProgress = isScrubbing ? scrubFraction : liveProgress
+        let displayTime = isScrubbing && duration > 0 ? scrubFraction * duration : currentTime
+
+        HStack(spacing: 10) {
+            Button {
+                RokBotHaptics.tick()
+                Task { await togglePlayback() }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 36, height: 36)
+                    if isLoading {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: isPlaying ? 0 : 1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? L10n.t("暂停语音", "Pause audio") : L10n.t("播放语音", "Play audio"))
+
+            VStack(alignment: .leading, spacing: 4) {
+                GeometryReader { geo in
+                    let barWidth: CGFloat = 2.5
+                    let barSpacing: CGFloat = 2.0
+                    let step = barWidth + barSpacing
+                    let barCount = max(16, min(40, Int((geo.size.width + barSpacing) / step)))
+
+                    HStack(alignment: .center, spacing: barSpacing) {
+                        ForEach(0..<barCount, id: \.self) { idx in
+                            let amp = waveformAmplitude(index: idx, total: barCount)
+                            let fraction = Double(idx + 1) / Double(barCount)
+                            let lit = fraction <= displayProgress + 0.001
+                            Capsule(style: .continuous)
+                                .fill(lit ? accentColor : palette.textMuted.opacity(0.32))
+                                .frame(width: barWidth, height: 4 + amp * (isScrubbing ? 19 : 17))
+                        }
+                    }
+                    .frame(width: geo.size.width, height: 24, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let width = max(1, geo.size.width)
+                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
+                                if !isScrubbing {
+                                    isScrubbing = true
+                                    RokBotHaptics.tick()
+                                }
+                                scrubFraction = frac
+                            }
+                            .onEnded { value in
+                                let width = max(1, geo.size.width)
+                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
+                                isScrubbing = false
+                                Task { await seek(fraction: frac) }
+                            }
+                    )
+                }
+                .frame(height: 24)
+
+                HStack(spacing: 6) {
+                    Text(duration > 0 ? "\(formatClock(displayTime)) / \(formatClock(duration))" : att.name)
+                        .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(minWidth: 116, maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                RokBotHaptics.tick()
+                let next: Float = abs(speed - 1.0) < 0.05 ? 1.5 : (abs(speed - 1.5) < 0.05 ? 2.0 : 1.0)
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                    speed = next
+                }
+                if isPlaying, let player {
+                    player.rate = next
+                }
+            } label: {
+                Text(speedLabel)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(abs(speed - 1.0) > 0.05 ? accentColor : palette.textPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(abs(speed - 1.0) > 0.05 ? accentColor.opacity(0.14) : palette.bgSurface2)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("播放倍速 \(speedLabel)", "Playback speed \(speedLabel)"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 286)
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+        .shadow(color: palette.isDark ? .clear : palette.shadowAmbient, radius: 4, y: 1)
+        .task(id: att.path ?? att.id) {
+            await preloadDurationIfNeeded()
+        }
+        .onDisappear { cleanupPlayer() }
+    }
+
+    private func preloadDurationIfNeeded() async {
+        guard duration <= 0 else { return }
+        guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else { return }
+        let options: [String: Any] = spec.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": spec.headers]
+        let asset = AVURLAsset(url: spec.url, options: options)
+        if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0 {
+            duration = loaded.seconds
+        }
+    }
+
+    private func ensurePlayerLoaded() async -> AVPlayer? {
+        if let player { return player }
+        isLoading = true
+        defer { isLoading = false }
+        guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else { return nil }
+        let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
+        if let item = p.currentItem {
+            if let loaded = try? await item.asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0 {
+                duration = loaded.seconds
+            }
+        }
+        let obs = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.08, preferredTimescale: 600), queue: .main) { time in
+            Task { @MainActor in
+                if !isScrubbing {
+                    currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
+                }
+                if let itemDur = p.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+                    duration = itemDur
+                    if currentTime >= itemDur - 0.06 {
+                        isPlaying = false
+                        p.seek(to: .zero)
+                        p.pause()
+                        currentTime = 0
+                    }
+                }
+            }
+        }
+        timeObserver = obs
+        player = p
+        return p
+    }
+
+    private func togglePlayback() async {
+        if let player {
+            if isPlaying {
+                player.pause()
+                isPlaying = false
+            } else {
+                player.playImmediately(atRate: speed)
+                isPlaying = true
+            }
+            return
+        }
+        guard let p = await ensurePlayerLoaded() else { return }
+        p.playImmediately(atRate: speed)
+        isPlaying = true
+    }
+
+    private func seek(fraction: Double) async {
+        guard let p = await ensurePlayerLoaded() else { return }
+        let effectiveDuration: Double
+        if duration > 0 {
+            effectiveDuration = duration
+        } else if let itemDur = p.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+            duration = itemDur
+            effectiveDuration = itemDur
+        } else {
+            return
+        }
+        let targetSeconds = max(0, min(effectiveDuration, fraction * effectiveDuration))
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        await p.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = targetSeconds
+    }
+
+    private func cleanupPlayer() {
+        if let obs = timeObserver, let player {
+            player.removeTimeObserver(obs)
+        }
+        timeObserver = nil
+        player?.pause()
+        player = nil
+        isPlaying = false
+    }
+
+    private func formatClock(_ sec: Double) -> String {
+        let total = max(0, Int(sec.rounded(.down)))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

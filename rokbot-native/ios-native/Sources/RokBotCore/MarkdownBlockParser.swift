@@ -8,13 +8,26 @@ public enum MarkdownTableAlignment: String, Sendable, Equatable {
     case trailing
 }
 
+public struct MarkdownTaskItem: Sendable, Equatable {
+    public var isChecked: Bool
+    public var content: String
+
+    public init(isChecked: Bool, content: String) {
+        self.isChecked = isChecked
+        self.content = content
+    }
+}
+
 public enum MarkdownBlock: Identifiable, Sendable, Equatable {
     case heading(id: Int, level: Int, content: String)
     case paragraph(id: Int, content: String)
     case bulletList(id: Int, items: [String])
     case orderedList(id: Int, items: [MarkdownOrderedItem])
+    case taskList(id: Int, items: [MarkdownTaskItem])
     case quote(id: Int, content: String)
     case code(id: Int, lang: String, content: String, isUnclosed: Bool)
+    case math(id: Int, content: String, isUnclosed: Bool)
+    case thinking(id: Int, content: String, isUnclosed: Bool)
     case table(id: Int, headers: [String], alignments: [MarkdownTableAlignment], rows: [[String]])
     case thematicBreak(id: Int)
 
@@ -24,8 +37,11 @@ public enum MarkdownBlock: Identifiable, Sendable, Equatable {
              .paragraph(let id, _),
              .bulletList(let id, _),
              .orderedList(let id, _),
+             .taskList(let id, _),
              .quote(let id, _),
              .code(let id, _, _, _),
+             .math(let id, _, _),
+             .thinking(let id, _, _),
              .table(let id, _, _, _),
              .thematicBreak(let id):
             return id
@@ -43,8 +59,42 @@ public struct MarkdownOrderedItem: Sendable, Equatable {
     }
 }
 
+private final class MarkdownBlockCacheBox: NSObject {
+    let blocks: [MarkdownBlock]
+    init(blocks: [MarkdownBlock]) {
+        self.blocks = blocks
+    }
+}
+
+private final class MarkdownParseCache: @unchecked Sendable {
+    private let cache: NSCache<NSString, MarkdownBlockCacheBox> = {
+        let c = NSCache<NSString, MarkdownBlockCacheBox>()
+        c.countLimit = 256
+        return c
+    }()
+
+    func get(_ key: String) -> [MarkdownBlock]? {
+        cache.object(forKey: key as NSString)?.blocks
+    }
+
+    func set(_ blocks: [MarkdownBlock], for key: String) {
+        cache.setObject(MarkdownBlockCacheBox(blocks: blocks), forKey: key as NSString)
+    }
+}
+
 public enum MarkdownBlockParser {
+    private static let parseCache = MarkdownParseCache()
+
     public static func parse(_ raw: String) -> [MarkdownBlock] {
+        if let cached = parseCache.get(raw) {
+            return cached
+        }
+        let parsed = parseUncached(raw)
+        parseCache.set(parsed, for: raw)
+        return parsed
+    }
+
+    private static func parseUncached(_ raw: String) -> [MarkdownBlock] {
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
@@ -65,7 +115,53 @@ public enum MarkdownBlockParser {
             let line = lines[idx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            // 1. Fenced code block (supports ``` and ~~~, closed or streaming unclosed)
+            // 1. Collapsible <think> / <thinking> block (closed or streaming unclosed)
+            if let openTag = parseThinkingOpenTag(trimmed) {
+                flushParagraph()
+                let closeTag = openTag == "<thinking>" ? "</thinking>" : "</think>"
+                let afterOpen = String(trimmed.dropFirst(openTag.count))
+                if let closeRange = afterOpen.range(of: closeTag, options: .caseInsensitive) {
+                    let body = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    blocks.append(.thinking(id: nextId, content: body, isUnclosed: false))
+                    nextId += 1
+                    let trailing = String(afterOpen[closeRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trailing.isEmpty {
+                        paraBuffer.append(trailing)
+                    }
+                    idx += 1
+                    continue
+                }
+                var thinkLines: [String] = []
+                let firstRemainder = afterOpen.trimmingCharacters(in: .whitespaces)
+                if !firstRemainder.isEmpty {
+                    thinkLines.append(firstRemainder)
+                }
+                idx += 1
+                var closed = false
+                while idx < lines.count {
+                    let candidate = lines[idx]
+                    if let closeRange = candidate.range(of: closeTag, options: .caseInsensitive) {
+                        let beforeClose = String(candidate[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                        if !beforeClose.isEmpty {
+                            thinkLines.append(beforeClose)
+                        }
+                        closed = true
+                        idx += 1
+                        break
+                    }
+                    thinkLines.append(candidate)
+                    idx += 1
+                }
+                blocks.append(.thinking(
+                    id: nextId,
+                    content: thinkLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+                    isUnclosed: !closed
+                ))
+                nextId += 1
+                continue
+            }
+
+            // 2. Fenced code block (supports ``` and ~~~, closed or streaming unclosed)
             if let fence = parseFencePrefix(trimmed) {
                 flushParagraph()
                 let lang = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
@@ -92,7 +188,53 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 2. Thematic break (---, ***, ___)
+            // 3. Display math block ($$ ... $$, single-line or multi-line, closed or streaming unclosed)
+            if trimmed.hasPrefix("$$") {
+                flushParagraph()
+                let afterOpen = String(trimmed.dropFirst(2))
+                if let closeRange = afterOpen.range(of: "$$"), !afterOpen.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let body = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    blocks.append(.math(id: nextId, content: body, isUnclosed: false))
+                    nextId += 1
+                    idx += 1
+                    continue
+                }
+                var mathLines: [String] = []
+                let firstRemainder = afterOpen.trimmingCharacters(in: .whitespaces)
+                if !firstRemainder.isEmpty {
+                    mathLines.append(firstRemainder)
+                }
+                idx += 1
+                var closed = false
+                while idx < lines.count {
+                    let candidate = lines[idx].trimmingCharacters(in: .whitespaces)
+                    if candidate == "$$" {
+                        closed = true
+                        idx += 1
+                        break
+                    }
+                    if candidate.hasSuffix("$$") && candidate.count >= 2 {
+                        let bodyPart = String(candidate.dropLast(2)).trimmingCharacters(in: .whitespaces)
+                        if !bodyPart.isEmpty {
+                            mathLines.append(bodyPart)
+                        }
+                        closed = true
+                        idx += 1
+                        break
+                    }
+                    mathLines.append(lines[idx])
+                    idx += 1
+                }
+                blocks.append(.math(
+                    id: nextId,
+                    content: mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+                    isUnclosed: !closed
+                ))
+                nextId += 1
+                continue
+            }
+
+            // 4. Thematic break (---, ***, ___)
             if isThematicBreak(trimmed) {
                 flushParagraph()
                 blocks.append(.thematicBreak(id: nextId))
@@ -101,7 +243,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 3. ATX Heading (# ... ######)
+            // 5. ATX Heading (# ... ######)
             if let heading = parseHeading(trimmed) {
                 flushParagraph()
                 blocks.append(.heading(id: nextId, level: heading.level, content: heading.text))
@@ -110,7 +252,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 4. GFM Table (header row + separator row)
+            // 6. GFM Table (header row + separator row)
             if trimmed.contains("|"), idx + 1 < lines.count,
                let alignments = parseTableSeparator(lines[idx + 1]) {
                 flushParagraph()
@@ -131,7 +273,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 5. Blockquote (> ...)
+            // 7. Blockquote (> ...)
             if trimmed.hasPrefix(">") {
                 flushParagraph()
                 var qLines: [String] = []
@@ -147,13 +289,29 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 6. Unordered list (- , * , + )
+            // 8. GFM Task list (- [ ] ..., - [x] ..., * [ ] ...)
+            if let firstTask = parseTaskListLine(trimmed) {
+                flushParagraph()
+                var items: [MarkdownTaskItem] = [firstTask]
+                idx += 1
+                while idx < lines.count {
+                    let lt = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard let task = parseTaskListLine(lt) else { break }
+                    items.append(task)
+                    idx += 1
+                }
+                blocks.append(.taskList(id: nextId, items: items))
+                nextId += 1
+                continue
+            }
+
+            // 9. Unordered list (- , * , + )
             if isBulletLine(trimmed) {
                 flushParagraph()
                 var items: [String] = []
                 while idx < lines.count {
                     let lt = lines[idx].trimmingCharacters(in: .whitespaces)
-                    guard isBulletLine(lt) else { break }
+                    guard isBulletLine(lt), parseTaskListLine(lt) == nil else { break }
                     items.append(String(lt.dropFirst(2)).trimmingCharacters(in: .whitespaces))
                     idx += 1
                 }
@@ -162,7 +320,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 7. Ordered list (1. , 2. )
+            // 10. Ordered list (1. , 2. )
             if let firstItem = parseOrderedListLine(trimmed) {
                 flushParagraph()
                 var items: [MarkdownOrderedItem] = [firstItem]
@@ -178,7 +336,7 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 8. Blank line or paragraph continuation
+            // 11. Blank line or paragraph continuation
             if trimmed.isEmpty {
                 flushParagraph()
             } else {
@@ -189,6 +347,13 @@ public enum MarkdownBlockParser {
 
         flushParagraph()
         return blocks
+    }
+
+    private static func parseThinkingOpenTag(_ trimmed: String) -> String? {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("<thinking>") { return "<thinking>" }
+        if lower.hasPrefix("<think>") { return "<think>" }
+        return nil
     }
 
     private static func parseFencePrefix(_ trimmed: String) -> String? {
@@ -221,6 +386,20 @@ public enum MarkdownBlockParser {
 
     private static func isBulletLine(_ trimmed: String) -> Bool {
         trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ")
+    }
+
+    private static func parseTaskListLine(_ trimmed: String) -> MarkdownTaskItem? {
+        guard isBulletLine(trimmed) else { return nil }
+        let rest = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        if rest.hasPrefix("[ ] ") || rest == "[ ]" {
+            let content = rest.count > 4 ? String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces) : ""
+            return MarkdownTaskItem(isChecked: false, content: content)
+        }
+        if rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ") || rest == "[x]" || rest == "[X]" {
+            let content = rest.count > 4 ? String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces) : ""
+            return MarkdownTaskItem(isChecked: true, content: content)
+        }
+        return nil
     }
 
     private static func parseOrderedListLine(_ trimmed: String) -> MarkdownOrderedItem? {

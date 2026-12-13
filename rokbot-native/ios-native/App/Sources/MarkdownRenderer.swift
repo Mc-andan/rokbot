@@ -5,7 +5,8 @@ import UIKit
 /// Cleanroom Markdown renderer powered by `MarkdownBlockParser`:
 /// - Full-width wrapped prose (`frame(maxWidth: .infinity, alignment: .leading)`) with zero right clipping
 /// - Standalone elevated horizontally scrollable GFM table cards
-/// - Headered syntax-highlighted copyable code blocks with animated checkmark & streaming unclosed-fence handling
+/// - Headered syntax-highlighted copyable code blocks with language badge, animated checkmark & streaming unclosed-fence handling
+/// - Task list checkboxes, styled blockquotes, math display blocks, and collapsible Thinking accordion
 /// - Optional inline find highlights (`findQuery`, `isActiveFindEntry`, `activeFindOccurrence`) for `ChatFindBar`
 struct MarkdownRenderer: View {
     let text: String
@@ -82,22 +83,48 @@ struct MarkdownRenderer: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                case .taskList(_, let items):
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 9) {
+                                Image(systemName: item.isChecked ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(item.isChecked ? accentColor : p.textMuted)
+                                    .padding(.top, 2)
+                                inlineText(item.content)
+                                    .font(.system(size: 15.5))
+                                    .lineSpacing(2.5)
+                                    .strikethrough(item.isChecked, color: textColor.opacity(0.45))
+                                    .foregroundStyle(item.isChecked ? textColor.opacity(0.65) : textColor)
+                                    .tint(accentColor)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                 case .quote(_, let content):
                     HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(accentColor.opacity(0.65))
-                            .frame(width: 3)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(accentColor.opacity(0.78))
+                            .frame(width: 3.5)
                         inlineText(content)
                             .font(.system(size: 15))
-                            .lineSpacing(2.5)
-                            .foregroundStyle(textColor.opacity(0.85))
+                            .lineSpacing(3)
+                            .foregroundStyle(textColor.opacity(0.86))
+                            .tint(accentColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 10)
-                    .background(p.bgSurface2.opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .background(surfaceColor.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(borderColor.opacity(0.6), lineWidth: 0.7)
+                    )
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 case .thematicBreak:
@@ -111,6 +138,28 @@ struct MarkdownRenderer: View {
                         lang: lang,
                         code: code,
                         isStreaming: isUnclosed,
+                        palette: p,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence
+                    )
+
+                case .math(_, let expression, let isUnclosed):
+                    MathDisplayCard(
+                        expression: expression,
+                        isStreaming: isUnclosed,
+                        accentColor: accentColor,
+                        palette: p,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence
+                    )
+
+                case .thinking(_, let content, let isUnclosed):
+                    CollapsibleThinkingAccordion(
+                        content: content,
+                        isStreaming: isUnclosed,
+                        accentColor: accentColor,
                         palette: p,
                         findQuery: findQuery,
                         isActiveFindEntry: isActiveFindEntry,
@@ -218,9 +267,214 @@ enum RokBotFindHighlightHelper {
             to: AttributedString(raw),
             query: q,
             isActiveEntry: isActiveEntry,
-            activeOccurrence: activeOccurrence
+            activeOccurrence: activeFindOccurrenceValue(activeOccurrence)
         )
         return Text(attr)
+    }
+
+    private static func activeFindOccurrenceValue(_ v: Int) -> Int { v }
+}
+
+// MARK: - Collapsible Thinking Accordion
+
+private struct CollapsibleThinkingAccordion: View {
+    let content: String
+    let isStreaming: Bool
+    let accentColor: Color
+    let palette: RokBotPalette
+    var findQuery: String = ""
+    var isActiveFindEntry: Bool = false
+    var activeFindOccurrence: Int = 0
+
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                RokBotHaptics.tick()
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(isStreaming ? accentColor : palette.textSecondary)
+
+                    Text(isStreaming ? L10n.t("思考中…", "Thinking…") : L10n.t("思考过程", "Thought process"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    if isStreaming {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 6, height: 6)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(palette.toolBubble)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(palette.border.opacity(0.7), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.plain)
+
+            if expanded && !content.isEmpty {
+                let baseAttr = AttributedString(content)
+                let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? baseAttr
+                    : RokBotFindHighlightHelper.apply(
+                        to: baseAttr,
+                        query: findQuery,
+                        isActiveEntry: isActiveFindEntry,
+                        activeOccurrence: activeFindOccurrence
+                    )
+                Text(finalAttr)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(2.5)
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .background(palette.bgSurface2.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(palette.border.opacity(0.6), lineWidth: 0.7)
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Math Display Block Card
+
+private struct MathDisplayCard: View {
+    let expression: String
+    let isStreaming: Bool
+    let accentColor: Color
+    let palette: RokBotPalette
+    var findQuery: String = ""
+    var isActiveFindEntry: Bool = false
+    var activeFindOccurrence: Int = 0
+
+    @State private var copied = false
+
+    var body: some View {
+        let rendered = LatexMathPrettyFormatter.format(expression)
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "function")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                    Text(L10n.t("公式", "Math"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                if isStreaming {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 6, height: 6)
+                }
+
+                Spacer()
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    UIPasteboard.general.string = expression
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                        copied = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            copied = false
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"))
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(palette.bgCard.opacity(0.65))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(palette.bgCodeHeader)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                let baseAttr = AttributedString(rendered)
+                let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? baseAttr
+                    : RokBotFindHighlightHelper.apply(
+                        to: baseAttr,
+                        query: findQuery,
+                        isActiveEntry: isActiveFindEntry,
+                        activeOccurrence: activeFindOccurrence
+                    )
+                Text(finalAttr)
+                    .font(.system(size: 15.5, weight: .medium, design: .serif))
+                    .italic()
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .background(palette.bgCodeBlock)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+    }
+}
+
+private enum LatexMathPrettyFormatter {
+    private static let replacements: [(String, String)] = [
+        ("\\alpha", "α"), ("\\beta", "β"), ("\\gamma", "γ"), ("\\delta", "δ"),
+        ("\\epsilon", "ε"), ("\\theta", "θ"), ("\\lambda", "λ"), ("\\mu", "μ"),
+        ("\\pi", "π"), ("\\sigma", "σ"), ("\\phi", "φ"), ("\\omega", "ω"),
+        ("\\Delta", "Δ"), ("\\Sigma", "∑"), ("\\Omega", "Ω"), ("\\Pi", "∏"),
+        ("\\sum", "∑"), ("\\prod", "∏"), ("\\int", "∫"), ("\\infty", "∞"),
+        ("\\partial", "∂"), ("\\nabla", "∇"), ("\\sqrt", "√"),
+        ("\\leq", "≤"), ("\\geq", "≥"), ("\\neq", "≠"), ("\\approx", "≈"),
+        ("\\equiv", "≡"), ("\\times", "×"), ("\\cdot", "·"), ("\\div", "÷"),
+        ("\\pm", "±"), ("\\rightarrow", "→"), ("\\to", "→"), ("\\leftarrow", "←"),
+        ("\\Rightarrow", "⇒"), ("\\Leftrightarrow", "⇔"), ("\\in", "∈"),
+        ("\\notin", "∉"), ("\\subset", "⊂"), ("\\forall", "∀"), ("\\exists", "∃"),
+    ]
+
+    static func format(_ raw: String) -> String {
+        var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (tex, sym) in replacements {
+            out = out.replacingOccurrences(of: tex, with: sym)
+        }
+        return out
     }
 }
 
@@ -268,9 +522,9 @@ private struct ElevatedMarkdownTableCard: View {
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(textColor)
                                 .tint(accentColor)
-                                .lineLimit(3)
+                                .lineLimit(4)
                                 .fixedSize(horizontal: cell.count <= 24, vertical: true)
-                                .frame(maxWidth: cell.count > 24 ? 190 : nil, alignment: textAlign(for: cIdx))
+                                .frame(maxWidth: cell.count > 24 ? 200 : nil, alignment: textAlign(for: cIdx))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
                         }
@@ -346,14 +600,18 @@ private struct CodeBlockCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.codeCommand)
-                    Text(lang.isEmpty ? "text" : lang)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text(lang.isEmpty ? "text" : lang.lowercased())
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.textSecondary)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(palette.bgCard.opacity(0.65))
+                .clipShape(Capsule())
 
                 if isStreaming {
                     Circle()
@@ -425,11 +683,14 @@ private struct CodeBlockCard: View {
 
 private enum CleanroomSyntaxHighlighter {
     private static let keywords: Set<String> = [
-        "func", "let", "var", "struct", "class", "enum", "protocol", "import", "return", "if", "else",
-        "for", "while", "switch", "case", "guard", "try", "await", "async", "throws", "throw",
-        "public", "private", "internal", "static", "final", "true", "false", "nil", "null", "undefined",
-        "const", "function", "export", "default", "interface", "type", "from", "def", "in", "as",
-        "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE", "JOIN", "ORDER", "BY",
+        "func", "let", "var", "struct", "class", "enum", "protocol", "extension", "import", "return",
+        "if", "else", "for", "while", "switch", "case", "default", "guard", "defer", "try", "catch",
+        "await", "async", "throws", "throw", "public", "private", "internal", "fileprivate", "open",
+        "static", "final", "mutating", "self", "Self", "super", "init", "where", "some", "any",
+        "true", "false", "nil", "null", "undefined", "None", "True", "False",
+        "const", "function", "export", "interface", "type", "from", "def", "in", "as", "is",
+        "fn", "pub", "impl", "use", "match", "package", "go", "chan", "yield", "lambda",
+        "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "TABLE", "JOIN", "ORDER", "BY", "GROUP",
     ]
 
     static func highlight(code: String, lang: String, palette p: RokBotPalette) -> AttributedString {
@@ -438,23 +699,40 @@ private enum CleanroomSyntaxHighlighter {
 
         let stringColor = p.isDark ? Color(rokHex: "#86EFAC") : Color(rokHex: "#15803D")
         let keywordColor = p.isDark ? Color(rokHex: "#93C5FD") : Color(rokHex: "#1D4ED8")
+        let typeColor = p.isDark ? Color(rokHex: "#C4B5FD") : Color(rokHex: "#6D28D9")
+        let attrColor = p.isDark ? Color(rokHex: "#F472B6") : Color(rokHex: "#BE185D")
         let commentColor = p.textMuted
         let numberColor = p.isDark ? Color(rokHex: "#FCD34D") : Color(rokHex: "#B45309")
 
-        // Highlight numbers & identifiers
         let ns = code as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
 
+        // Types (PascalCase identifiers) & Keywords
         if let idRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) {
             for m in idRegex.matches(in: code, range: fullRange) {
                 let word = ns.substring(with: m.range)
-                if keywords.contains(word), let r = Range(m.range, in: code),
-                   let attrR = Range(r, in: result) {
-                    result[attrR].foregroundColor = keywordColor
+                if keywords.contains(word) {
+                    if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
+                        result[attrR].foregroundColor = keywordColor
+                    }
+                } else if let first = word.first, first.isUppercase, word.count >= 2 {
+                    if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
+                        result[attrR].foregroundColor = typeColor
+                    }
                 }
             }
         }
 
+        // Attributes / decorators (@MainActor, @State, @decorator)
+        if let attrRegex = try? NSRegularExpression(pattern: #"@[A-Za-z_][A-Za-z0-9_]*"#) {
+            for m in attrRegex.matches(in: code, range: fullRange) {
+                if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
+                    result[attrR].foregroundColor = attrColor
+                }
+            }
+        }
+
+        // Numbers
         if let numRegex = try? NSRegularExpression(pattern: #"\b\d+(\.\d+)?\b"#) {
             for m in numRegex.matches(in: code, range: fullRange) {
                 if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
@@ -463,6 +741,7 @@ private enum CleanroomSyntaxHighlighter {
             }
         }
 
+        // Strings
         if let strRegex = try? NSRegularExpression(pattern: #"("([^"\\]|\\.)*"|'([^'\\]|\\.)*')"#) {
             for m in strRegex.matches(in: code, range: fullRange) {
                 if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
@@ -471,6 +750,16 @@ private enum CleanroomSyntaxHighlighter {
             }
         }
 
+        // Block comments /* ... */
+        if let blockCommentRegex = try? NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#) {
+            for m in blockCommentRegex.matches(in: code, range: fullRange) {
+                if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {
+                    result[attrR].foregroundColor = commentColor
+                }
+            }
+        }
+
+        // Line comments // or #
         if let commentRegex = try? NSRegularExpression(pattern: #"(//.*|#.*)$"#, options: [.anchorsMatchLines]) {
             for m in commentRegex.matches(in: code, range: fullRange) {
                 if let r = Range(m.range, in: code), let attrR = Range(r, in: result) {

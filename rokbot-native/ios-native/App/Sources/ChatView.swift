@@ -437,8 +437,10 @@ private struct ChatContentView: View {
                                     endVoiceCall()
                                 }
                             )
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
+                    .animation(.spring(response: 0.34, dampingFraction: 0.82), value: showVoiceCall)
                     .zIndex(15)
                 }
             }
@@ -1971,54 +1973,70 @@ private struct ChatContentView: View {
         return false
     }
 
+    private enum TrailingComposerMode: Equatable {
+        case edit(canSave: Bool)
+        case send(canSend: Bool)
+        case stop
+        case dictation(recording: Bool)
+    }
+
     @ViewBuilder
     private func trailingComposerButton(palette p: RokBotPalette) -> some View {
         let sendBg = botTint.enabled ? botTint.strong : p.accent
         let sendInk = botTint.enabled ? botTint.onSolid : p.accentText
         let hasContent = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.attachments.isEmpty
+        let trimmed = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let editing = editingEntry {
-            let trimmed = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-            Button {
-                RokBotHaptics.confirm()
-                let entryId = editing.id
-                let updatedText = trimmed
-                editingEntry = nil
-                vm.composerText = ""
-                Task { _ = await vm.editMessage(entryId: entryId, content: updatedText, rerun: true) }
-            } label: {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(sendInk)
-                    .frame(width: 36, height: 36)
-                    .background(trimmed.isEmpty ? p.textMuted.opacity(0.4) : sendBg)
-                    .clipShape(Circle())
-            }
-            .disabled(trimmed.isEmpty)
-            .accessibilityLabel(L10n.t("保存编辑", "Save edit"))
-        } else if hasContent {
-            Button {
-                RokBotHaptics.lightClick()
-                inlineGhostText = ""
-                let text = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
-                    vm.voiceCall.sendVoiceTextTurn(text)
+        let mode: TrailingComposerMode = {
+            if editingEntry != nil { return .edit(canSave: !trimmed.isEmpty) }
+            if hasContent { return .send(canSend: vm.canSend) }
+            if vm.isRunning { return .stop }
+            return .dictation(recording: vm.audioHelper.isRecording)
+        }()
+
+        ZStack {
+            if let editing = editingEntry {
+                Button {
+                    RokBotHaptics.confirm()
+                    let entryId = editing.id
+                    let updatedText = trimmed
+                    editingEntry = nil
                     vm.composerText = ""
-                } else {
-                    Task { await vm.sendMessage() }
+                    Task { _ = await vm.editMessage(entryId: entryId, content: updatedText, rerun: true) }
+                } label: {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(sendInk)
+                        .frame(width: 36, height: 36)
+                        .background(trimmed.isEmpty ? p.textMuted.opacity(0.4) : sendBg)
+                        .clipShape(Circle())
                 }
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(sendInk)
-                    .frame(width: 36, height: 36)
-                    .background(vm.canSend ? sendBg : p.textMuted.opacity(0.4))
-                    .clipShape(Circle())
-            }
-            .disabled(!vm.canSend)
-            .accessibilityLabel(L10n.t("发送", "Send"))
-        } else if vm.isRunning {
-            HStack(spacing: 8) {
+                .disabled(trimmed.isEmpty)
+                .accessibilityLabel(L10n.t("保存编辑", "Save edit"))
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
+            } else if hasContent {
+                Button {
+                    RokBotHaptics.lightClick()
+                    inlineGhostText = ""
+                    let text = trimmed
+                    if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
+                        vm.voiceCall.sendVoiceTextTurn(text)
+                        vm.composerText = ""
+                    } else {
+                        Task { await vm.sendMessage() }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(sendInk)
+                        .frame(width: 36, height: 36)
+                        .background(vm.canSend ? sendBg : p.textMuted.opacity(0.4))
+                        .clipShape(Circle())
+                }
+                .disabled(!vm.canSend)
+                .accessibilityLabel(L10n.t("发送", "Send"))
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
+            } else if vm.isRunning {
                 Button {
                     RokBotHaptics.heavyClick()
                     Task { await vm.stopRun() }
@@ -2031,11 +2049,8 @@ private struct ChatContentView: View {
                         .clipShape(Circle())
                 }
                 .accessibilityLabel(L10n.t("停止", "Stop"))
-
-                voiceCallWaveformButton(palette: p)
-            }
-        } else {
-            HStack(spacing: 8) {
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
+            } else {
                 Button {
                     RokBotHaptics.lightClick()
                     if vm.audioHelper.isRecording {
@@ -2052,31 +2067,11 @@ private struct ChatContentView: View {
                         .clipShape(Circle())
                 }
                 .accessibilityLabel(L10n.t("语音输入", "Voice dictation"))
-
-                voiceCallWaveformButton(palette: p)
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
         }
-    }
-
-    private func voiceCallWaveformButton(palette p: RokBotPalette) -> some View {
-        let idleBg = botTint.enabled ? botTint.strong : p.accent
-        let idleInk = botTint.enabled ? botTint.onSolid : p.accentText
-        return Button {
-            RokBotHaptics.lightClick()
-            if showVoiceCall {
-                endVoiceCall()
-            } else {
-                showVoiceCall = true
-            }
-        } label: {
-            Image(systemName: showVoiceCall ? "phone.down.fill" : "waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(showVoiceCall ? .white : idleInk)
-                .frame(width: 36, height: 36)
-                .background(showVoiceCall ? p.danger : idleBg)
-                .clipShape(Circle())
-        }
-        .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
+        .frame(width: 36, height: 36)
+        .animation(.spring(response: 0.32, dampingFraction: 0.80), value: mode)
     }
 
     private func shouldShowTimestamp(entry: TranscriptEntry, previous: TranscriptEntry?) -> Bool {
@@ -2761,7 +2756,14 @@ private struct TranscriptRowView: View {
                 }
             case "form":
                 if let form = entry.form {
-                    FormCard(form: form, palette: p, onRespondWidget: onRespondWidget, onDismiss: onDismissWidget, onSubmitForm: onSubmitForm)
+                    InteractiveFormCard(
+                        form: form,
+                        raw: entry.raw,
+                        palette: p,
+                        onRespondWidget: onRespondWidget,
+                        onDismiss: onDismissWidget,
+                        onSubmitForm: onSubmitForm
+                    )
                 }
             case "handoff":
                 HandoffBannerCard(reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"), palette: p, onTap: onTakeOverComputer)
@@ -3014,41 +3016,60 @@ private struct ReasoningCard: View {
     let entry: TranscriptEntry
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
+    @Environment(\.botTint) private var botTint
     @State private var expanded = false
 
     var body: some View {
+        let accent = botTint.enabled ? botTint.strong : p.blueAccent
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
+                RokBotHaptics.tick()
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                     expanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 12))
+                HStack(spacing: 7) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(entry.isStreaming ? accent : p.textSecondary)
                     Text(entry.isStreaming
                          ? L10n.t("思考中…", "Thinking…")
-                         : L10n.t("已思考 \(Int((entry.durationMs ?? 1000) / 1000))s", "Thought for \(Int((entry.durationMs ?? 1000) / 1000))s"))
-                        .font(.system(size: 13, weight: .medium))
+                         : L10n.t("已思考 \(max(1, Int((entry.durationMs ?? 1000) / 1000)))s", "Thought for \(max(1, Int((entry.durationMs ?? 1000) / 1000)))s"))
+                        .font(.system(size: 13, weight: .semibold))
+                    if entry.isStreaming {
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 6, height: 6)
+                    }
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 180 : 0))
                 }
                 .foregroundStyle(p.textSecondary)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .background(p.toolBubble)
                 .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.border.opacity(0.6), lineWidth: 0.7))
             }
             .buttonStyle(.plain)
 
             if expanded, let text = entry.content, !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.textSecondary)
-                    .padding(12)
-                    .background(p.toolBubble)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                MarkdownRenderer(
+                    text: text,
+                    textColor: p.textSecondary,
+                    accentColor: accent,
+                    surfaceColor: p.bgSurface2,
+                    borderColor: p.border
+                )
+                .padding(12)
+                .background(p.toolBubble)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(p.border.opacity(0.6), lineWidth: 0.7)
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3240,86 +3261,527 @@ private struct ApprovalCard: View {
     }
 }
 
-private struct FormCard: View {
+private struct InteractiveFormCard: View {
     let form: NormalisedForm
+    let raw: JSONValue
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
     let onRespondWidget: (String) -> Void
     let onDismiss: () -> Void
     let onSubmitForm: ([String: String]) -> Void
 
+    @Environment(\.botTint) private var botTint
     @State private var fieldValues: [String: String] = [:]
+    @State private var multiFieldSelections: [String: [String]] = [:]
+    @State private var stepIndex: Int = 0
+    @State private var stepSelections: [Int: [String]] = [:]
+    @State private var stepCustomInputs: [Int: String] = [:]
+    @State private var isSubmitting = false
+
+    private var accentColor: Color {
+        botTint.enabled ? botTint.strong : p.blueAccent
+    }
+
+    private var onAccentColor: Color {
+        botTint.enabled ? botTint.onSolid : p.accentText
+    }
+
+    private struct StepOptionItem: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        let description: String?
+    }
+
+    private struct StepSpec {
+        let prompt: String
+        let options: [StepOptionItem]
+        let multiSelect: Bool
+        let allowCustom: Bool
+    }
+
+    private var wireContainer: JSONValue? {
+        if let msg = raw["message"] {
+            return form.formType == "widget" ? (msg["widget"] ?? msg) : (msg["form"] ?? msg)
+        }
+        return raw
+    }
+
+    private var steps: [StepSpec]? {
+        guard let arr = wireContainer?["steps"]?.array, arr.count >= 2 else { return nil }
+        return arr.enumerated().map { sIdx, item in
+            let prompt = item["prompt"]?.text ?? item["title"]?.text ?? ""
+            let rawOpts: [JSONValue] = item["options"]?.array ?? []
+            let opts: [StepOptionItem] = rawOpts.enumerated().compactMap { oIdx, o in
+                if let str = o.string {
+                    return StepOptionItem(id: "\(sIdx)-\(oIdx)-\(str)", label: str, value: str, description: nil)
+                }
+                let lbl = o["label"]?.text ?? o["title"]?.text ?? o["value"]?.text
+                let val = o["value"]?.text ?? o["id"]?.text ?? lbl
+                guard let lbl, let val else { return nil }
+                return StepOptionItem(id: o["id"]?.text ?? "\(sIdx)-\(oIdx)-\(val)", label: lbl, value: val, description: o["description"]?.text)
+            }
+            return StepSpec(
+                prompt: prompt,
+                options: opts,
+                multiSelect: item["multiSelect"]?.bool ?? false,
+                allowCustom: item["allowCustom"]?.bool ?? false
+            )
+        }
+    }
+
+    private var rootMultiSelect: Bool {
+        wireContainer?["multiSelect"]?.bool ?? raw["multiSelect"]?.bool ?? false
+    }
+
+    private var rootAllowCustom: Bool {
+        wireContainer?["allowCustom"]?.bool ?? raw["allowCustom"]?.bool ?? false
+    }
+
+    private func fieldMetadata(for field: FormFieldDescriptor, index: Int) -> JSONValue? {
+        guard let arr = wireContainer?["fields"]?.array else { return nil }
+        return arr.first(where: { ($0["id"]?.text ?? $0["name"]?.text) == field.id }) ?? (arr.indices.contains(index) ? arr[index] : nil)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                Text(form.prompt.isEmpty ? (form.title ?? L10n.t("请确认", "Question")) : form.prompt)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(p.textPrimary)
-                Spacer()
-                if !form.resolved {
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
+        if form.resolved {
+            resolvedReceiptView
+        } else {
+            activeFormView
+        }
+    }
+
+    private var resolvedReceiptView: some View {
+        let summary = form.dismissed
+            ? L10n.t("已跳过", "Dismissed")
+            : (form.valueText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? form.valueText!
+                : L10n.t("已提交", "Submitted"))
+        let titleText = form.title?.isEmpty == false ? form.title! : (form.prompt.isEmpty ? L10n.t("已回答", "Answered") : form.prompt)
+
+        return HStack(spacing: 8) {
+            Image(systemName: form.dismissed ? "minus.circle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(form.dismissed ? p.textMuted : p.success)
+
+            Text(titleText)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+
+            Text("· \(summary)")
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(p.border, lineWidth: 1)
+        )
+    }
+
+    private var activeFormView: some View {
+        let activeSteps = steps
+        let activeIdx = activeSteps.map { min(stepIndex, $0.count - 1) } ?? 0
+        let currentStep = activeSteps?[activeIdx] ?? StepSpec(
+            prompt: form.prompt,
+            options: form.options.map { StepOptionItem(id: $0.id, label: $0.label, value: $0.value, description: $0.description) },
+            multiSelect: rootMultiSelect,
+            allowCustom: rootAllowCustom || (form.fields.isEmpty && form.options.isEmpty)
+        )
+        let isWidgetCard = form.fields.isEmpty && (form.formType == "widget" || !currentStep.options.isEmpty || activeSteps != nil)
+        let selectedValues = stepSelections[activeIdx] ?? []
+        let customText = stepCustomInputs[activeIdx] ?? ""
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let title = form.title, !title.isEmpty {
+                        Text(title)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    let heading = form.prompt.isEmpty ? (form.title == nil ? L10n.t("请确认", "Question") : "") : form.prompt
+                    if !heading.isEmpty && (activeSteps == nil || heading != currentStep.prompt) {
+                        Text(heading)
+                            .font(.system(size: form.title == nil ? 16 : 14.5, weight: form.title == nil ? .bold : .medium))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    if let desc = form.description, !desc.isEmpty {
+                        Text(desc)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.textSecondary)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    RokBotHaptics.tick()
+                    isSubmitting = true
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .frame(width: 26, height: 26)
+                        .background(p.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSubmitting)
+            }
+
+            // Widget / Choice Cards
+            if isWidgetCard {
+                if let activeSteps {
+                    HStack {
+                        Text(currentStep.prompt)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
+                        Text("\(activeIdx + 1) / \(activeSteps.count)")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
                             .foregroundStyle(p.textMuted)
                     }
-                    .buttonStyle(.plain)
+                }
+
+                if !currentStep.options.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(Array(currentStep.options.enumerated()), id: \.element.id) { idx, opt in
+                            let letter = String(UnicodeScalar(65 + (idx % 26))!)
+                            let isSelected = currentStep.multiSelect && selectedValues.contains(opt.value)
+                            Button {
+                                RokBotHaptics.tick()
+                                if currentStep.multiSelect {
+                                    var list = selectedValues
+                                    if let pos = list.firstIndex(of: opt.value) {
+                                        list.remove(at: pos)
+                                    } else {
+                                        list.append(opt.value)
+                                    }
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                        stepSelections[activeIdx] = list
+                                    }
+                                } else {
+                                    commitWidgetStep(answers: [opt.value], steps: activeSteps, activeIdx: activeIdx)
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Text(letter)
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundStyle(isSelected ? onAccentColor : p.textSecondary)
+                                        .frame(width: 26, height: 26)
+                                        .background(isSelected ? accentColor : p.bgCard)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(isSelected ? Color.clear : p.border, lineWidth: 0.8)
+                                        )
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(opt.label)
+                                            .font(.system(size: 14.5, weight: .medium))
+                                            .foregroundStyle(p.textPrimary)
+                                        if let desc = opt.description, !desc.isEmpty {
+                                            Text(desc)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(accentColor)
+                                    }
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 9)
+                                .background(isSelected ? accentColor.opacity(0.10) : p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(isSelected ? accentColor.opacity(0.65) : Color.clear, lineWidth: 1.2)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSubmitting)
+                        }
+                    }
+                }
+
+                if currentStep.allowCustom || currentStep.multiSelect {
+                    VStack(spacing: 8) {
+                        if currentStep.allowCustom {
+                            TextField(
+                                L10n.t("输入回答…", "Type your reply…"),
+                                text: Binding(
+                                    get: { stepCustomInputs[activeIdx] ?? "" },
+                                    set: { stepCustomInputs[activeIdx] = $0 }
+                                )
+                            )
+                            .font(.system(size: 14.5))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(p.bgSurface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
+                        }
+
+                        let hasAnswers = !selectedValues.isEmpty || !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        HStack(spacing: 8) {
+                            if activeSteps != nil && activeIdx > 0 {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                        stepIndex = max(0, activeIdx - 1)
+                                    }
+                                } label: {
+                                    Text(L10n.t("上一步", "Back"))
+                                        .font(.system(size: 13.5, weight: .medium))
+                                        .foregroundStyle(p.textPrimary)
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 36)
+                                        .background(p.bgSurface2)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                            Button {
+                                var parts: [String] = currentStep.multiSelect ? selectedValues : []
+                                let trimmedCustom = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmedCustom.isEmpty { parts.append(trimmedCustom) }
+                                commitWidgetStep(answers: parts, steps: activeSteps, activeIdx: activeIdx)
+                            } label: {
+                                Text(activeSteps != nil && activeIdx < (activeSteps?.count ?? 1) - 1
+                                     ? L10n.t("下一步", "Next")
+                                     : L10n.t("提交", "Submit"))
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(onAccentColor)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 36)
+                                    .background(hasAnswers ? accentColor : p.textMuted.opacity(0.4))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSubmitting || !hasAnswers)
+                        }
+                    }
                 }
             }
 
-            if form.resolved {
-                Text(form.dismissed ? L10n.t("已跳过", "Dismissed") : (form.valueText ?? L10n.t("已提交", "Submitted")))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.textSecondary)
-            } else if !form.options.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(Array(form.options.enumerated()), id: \.element.id) { idx, opt in
-                        let letter = String(UnicodeScalar(65 + (idx % 26))!)
-                        Button {
-                            onRespondWidget(opt.value)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(letter)
-                                    .font(.system(size: 12, weight: .bold))
+            // Structured Multi-Field Form
+            if !form.fields.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(form.fields.enumerated()), id: \.element.id) { fIdx, f in
+                        let meta = fieldMetadata(for: f, index: fIdx)
+                        let placeholder = meta?["placeholder"]?.text ?? f.label
+                        let fieldType = f.type.lowercased()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 3) {
+                                Text(f.label)
+                                    .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(p.textSecondary)
-                                    .frame(width: 24, height: 24)
-                                    .background(p.bgSurface2)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                Text(opt.label)
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(p.textPrimary)
-                                Spacer()
+                                if f.required {
+                                    Text("*")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundStyle(p.danger)
+                                }
                             }
-                            .padding(.vertical, 6)
+
+                            if fieldType == "boolean" || fieldType == "switch" || fieldType == "toggle" {
+                                RokBotSwitch(
+                                    label: placeholder == f.label ? L10n.t("启用", "Enable") : placeholder,
+                                    isOn: Binding(
+                                        get: {
+                                            let rawVal = (fieldValues[f.id] ?? meta?["defaultValue"]?.text ?? "false").lowercased()
+                                            return rawVal == "true" || rawVal == "1" || rawVal == "yes"
+                                        },
+                                        set: { fieldValues[f.id] = $0 ? "true" : "false" }
+                                    )
+                                )
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            } else if fieldType == "slider" || fieldType == "range" || (fieldType == "number" && (meta?["min"]?.double != nil || meta?["max"]?.double != nil)) {
+                                let minVal = meta?["min"]?.double ?? 0
+                                let maxVal = meta?["max"]?.double ?? 100
+                                let stepVal = meta?["step"]?.double ?? 1
+                                let curDouble = Double(fieldValues[f.id] ?? meta?["defaultValue"]?.text ?? "") ?? minVal
+
+                                VStack(spacing: 6) {
+                                    HStack {
+                                        Slider(
+                                            value: Binding(
+                                                get: { min(max(curDouble, minVal), maxVal) },
+                                                set: { newVal in
+                                                    let snapped = stepVal > 0 ? (newVal / stepVal).rounded() * stepVal : newVal
+                                                    fieldValues[f.id] = stepVal >= 1 ? String(Int(snapped.rounded())) : String(format: "%.2f", snapped)
+                                                }
+                                            ),
+                                            in: minVal...maxVal
+                                        )
+                                        .tint(accentColor)
+
+                                        Text(fieldValues[f.id] ?? (stepVal >= 1 ? "\(Int(curDouble))" : String(format: "%.1f", curDouble)))
+                                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(p.textPrimary)
+                                            .frame(minWidth: 42, alignment: .trailing)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(p.bgSurface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                            } else if (fieldType == "select" || fieldType == "multiselect") && !f.options.isEmpty {
+                                let isMulti = fieldType == "multiselect"
+                                VStack(spacing: 6) {
+                                    ForEach(Array(f.options.enumerated()), id: \.offset) { oIdx, optLabel in
+                                        let letter = String(UnicodeScalar(65 + (oIdx % 26))!)
+                                        let selected: Bool = isMulti
+                                            ? (multiFieldSelections[f.id] ?? []).contains(optLabel)
+                                            : (fieldValues[f.id] == optLabel)
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            if isMulti {
+                                                var list = multiFieldSelections[f.id] ?? []
+                                                if let pos = list.firstIndex(of: optLabel) { list.remove(at: pos) } else { list.append(optLabel) }
+                                                multiFieldSelections[f.id] = list
+                                                fieldValues[f.id] = list.joined(separator: ", ")
+                                            } else {
+                                                fieldValues[f.id] = optLabel
+                                            }
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Text(letter)
+                                                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(selected ? onAccentColor : p.textSecondary)
+                                                    .frame(width: 24, height: 24)
+                                                    .background(selected ? accentColor : p.bgCard)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                Text(optLabel)
+                                                    .font(.system(size: 14, weight: .medium))
+                                                    .foregroundStyle(p.textPrimary)
+                                                Spacer()
+                                                if selected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.system(size: 12, weight: .bold))
+                                                        .foregroundStyle(accentColor)
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 8)
+                                            .background(selected ? accentColor.opacity(0.10) : p.bgSurface2)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .stroke(selected ? accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            } else if fieldType == "textarea" {
+                                TextField(
+                                    placeholder,
+                                    text: Binding(
+                                        get: { fieldValues[f.id] ?? "" },
+                                        set: { fieldValues[f.id] = $0 }
+                                    ),
+                                    axis: .vertical
+                                )
+                                .lineLimit(3...6)
+                                .font(.system(size: 14.5))
+                                .padding(10)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
+                            } else if fieldType == "secret" || fieldType == "password" {
+                                SecureField(
+                                    placeholder,
+                                    text: Binding(
+                                        get: { fieldValues[f.id] ?? "" },
+                                        set: { fieldValues[f.id] = $0 }
+                                    )
+                                )
+                                .font(.system(size: 14.5))
+                                .padding(10)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
+                            } else {
+                                TextField(
+                                    placeholder,
+                                    text: Binding(
+                                        get: { fieldValues[f.id] ?? "" },
+                                        set: { fieldValues[f.id] = $0 }
+                                    )
+                                )
+                                .keyboardType(fieldType == "number" ? .decimalPad : .default)
+                                .font(.system(size: 14.5))
+                                .padding(10)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Spacer()
+                        Button {
+                            RokBotHaptics.tick()
+                            isSubmitting = true
+                            onDismiss()
+                        } label: {
+                            Text(L10n.t("忽略", "Dismiss"))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(p.textSecondary)
+                                .padding(.horizontal, 16)
+                                .frame(height: 38)
+                                .background(p.bgSurface2)
+                                .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isSubmitting)
+
+                        Button {
+                            RokBotHaptics.confirm()
+                            isSubmitting = true
+                            var finalVals = fieldValues
+                            for (fIdx, f) in form.fields.enumerated() {
+                                let t = f.type.lowercased()
+                                if (t == "boolean" || t == "switch" || t == "toggle") && finalVals[f.id] == nil {
+                                    finalVals[f.id] = fieldMetadata(for: f, index: fIdx)?["defaultValue"]?.text ?? "false"
+                                }
+                            }
+                            onSubmitForm(finalVals)
+                        } label: {
+                            Text(L10n.t("提交", "Submit"))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(onAccentColor)
+                                .padding(.horizontal, 20)
+                                .frame(height: 38)
+                                .background(canSubmitStructuredForm ? accentColor : p.textMuted.opacity(0.4))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSubmitting || !canSubmitStructuredForm)
                     }
-                }
-            } else if !form.fields.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(form.fields) { f in
-                        Text(f.label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.textSecondary)
-                        TextField(f.label, text: Binding(
-                            get: { fieldValues[f.id] ?? "" },
-                            set: { fieldValues[f.id] = $0 }
-                        ))
-                        .padding(10)
-                        .background(p.bgSurface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    Button {
-                        onSubmitForm(fieldValues)
-                    } label: {
-                        Text(L10n.t("提交", "Submit"))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(p.accentText)
-                            .padding(.horizontal, 20)
-                            .frame(height: 36)
-                            .background(p.accent)
-                            .clipShape(Capsule())
-                    }
+                    .padding(.top, 2)
                 }
             }
         }
@@ -3327,6 +3789,46 @@ private struct FormCard: View {
         .background(p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+        .shadow(color: p.isDark ? .clear : p.shadowAmbient, radius: 5, y: 2)
+    }
+
+    private var canSubmitStructuredForm: Bool {
+        for f in form.fields where f.required {
+            let t = f.type.lowercased()
+            if t == "boolean" || t == "switch" || t == "toggle" { continue }
+            let val = (fieldValues[f.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if val.isEmpty { return false }
+        }
+        return true
+    }
+
+    private func commitWidgetStep(answers: [String], steps: [StepSpec]?, activeIdx: Int) {
+        let cleaned = answers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        var nextMap = stepSelections
+        nextMap[activeIdx] = cleaned
+        stepSelections = nextMap
+
+        guard let steps else {
+            RokBotHaptics.confirm()
+            isSubmitting = true
+            onRespondWidget(cleaned.joined(separator: "\n"))
+            return
+        }
+        if activeIdx < steps.count - 1 {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                stepIndex = activeIdx + 1
+            }
+            return
+        }
+        let merged = steps.enumerated().map { idx, st in
+            let promptLine = st.prompt.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            let ans = (nextMap[idx] ?? []).joined(separator: "\n")
+            return "\(promptLine)\n\(ans)"
+        }.joined(separator: "\n\n")
+        RokBotHaptics.confirm()
+        isSubmitting = true
+        onRespondWidget(merged)
     }
 }
 
@@ -3469,41 +3971,6 @@ private func attachmentKindResolved(_ att: AttachmentRef) -> String {
         return "audio"
     }
     return "file"
-}
-
-private func resolveAttachmentStreamRequest(
-    att: AttachmentRef,
-    agentId: String,
-    http: RokBotHTTPClient,
-    download: Bool = false
-) async -> (url: URL, headers: [String: String])? {
-    guard let path = att.path, !path.isEmpty else { return nil }
-    let token = await http.currentToken()
-    var headers: [String: String] = [:]
-    if let token, !token.isEmpty {
-        headers["Authorization"] = "Bearer \(token)"
-    }
-    if path.hasPrefix("http://") || path.hasPrefix("https://"), let direct = URL(string: path) {
-        return (direct, headers)
-    }
-    guard let base = await http.currentBaseURL() else { return nil }
-    var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
-    var items = [
-        URLQueryItem(name: "agentId", value: agentId),
-        URLQueryItem(name: "path", value: path),
-    ]
-    if download {
-        items.append(URLQueryItem(name: "download", value: "1"))
-    }
-    comps?.queryItems = items
-    guard let url = comps?.url else { return nil }
-    return (url, headers)
-}
-
-private func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPlayer {
-    let options: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
-    let asset = AVURLAsset(url: url, options: options)
-    return AVPlayer(playerItem: AVPlayerItem(asset: asset))
 }
 
 private struct QueuedComposerAttachmentThumb: View {
@@ -4260,7 +4727,7 @@ private struct AttachmentBubbleList: View {
                 } else if kind == "video" {
                     VideoAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 } else if kind == "audio" {
-                    AudioWaveformBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
+                    AudioWaveformBubble(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 } else {
                     ClickableFileAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 }
@@ -4429,151 +4896,6 @@ private struct VideoAttachmentBubbleView: View {
                 }
             }
         }
-    }
-}
-
-private struct AudioWaveformBubbleView: View {
-    let att: AttachmentRef
-    let agentId: String
-    let isUser: Bool
-    let http: RokBotHTTPClient
-    let palette: RokBotPalette
-
-    @State private var player: AVPlayer?
-    @State private var isPlaying = false
-    @State private var currentTime: Double = 0
-    @State private var duration: Double = 0
-    @State private var speed: Float = 1.0
-    @State private var timeObserver: Any?
-
-    private func waveformAmplitude(index: Int, total: Int) -> CGFloat {
-        let seed = att.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        let phase = Double(index) * 0.62 + Double(abs(seed % 97)) * 0.13
-        let harmonic = (sin(phase) * 0.5 + 0.5) * 0.55 + (cos(phase * 1.7 + 0.8) * 0.5 + 0.5) * 0.45
-        return CGFloat(min(1.0, max(0.0, harmonic)))
-    }
-
-    var body: some View {
-        let progress = duration > 0 ? min(1.0, currentTime / duration) : 0.0
-
-        HStack(spacing: 10) {
-            Button {
-                Task { await togglePlayback() }
-            } label: {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(palette.blueAccent)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 4) {
-                GeometryReader { geo in
-                    let barCount = max(14, Int((geo.size.width + 2) / 4))
-                    HStack(spacing: 2) {
-                        ForEach(0..<barCount, id: \.self) { idx in
-                            let amp = waveformAmplitude(index: idx, total: barCount)
-                            let lit = Double(idx) / Double(barCount) <= progress
-                            Capsule()
-                                .fill(lit ? palette.blueAccent : palette.textMuted.opacity(0.35))
-                                .frame(width: 2, height: 3 + amp * 17)
-                                .contentShape(Rectangle().size(width: 4, height: 20))
-                                .onTapGesture {
-                                    seek(fraction: (Double(idx) + 0.5) / Double(barCount))
-                                }
-                        }
-                    }
-                    .frame(width: geo.size.width, height: 20, alignment: .leading)
-                }
-                .frame(height: 20)
-
-                Text(duration > 0 ? "\(formatClock(currentTime)) / \(formatClock(duration))" : att.name)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-            }
-            .frame(minWidth: 112, maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                let next: Float = speed == 1.0 ? 1.5 : (speed == 1.5 ? 2.0 : 1.0)
-                speed = next
-                if isPlaying, let player {
-                    player.rate = next
-                }
-            } label: {
-                Text(speed == 1.5 ? "1.5x" : "\(Int(speed))x")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.bgSurface2)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(9)
-        .frame(maxWidth: 276)
-        .background(palette.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(palette.border, lineWidth: 1))
-        .onDisappear { cleanupPlayer() }
-    }
-
-    private func togglePlayback() async {
-        if let player {
-            if isPlaying {
-                player.pause()
-                isPlaying = false
-            } else {
-                player.playImmediately(atRate: speed)
-                isPlaying = true
-            }
-            return
-        }
-        guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else { return }
-        let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
-        let obs = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { time in
-            Task { @MainActor in
-                currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
-                if let itemDur = p.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
-                    duration = itemDur
-                    if currentTime >= itemDur - 0.05 {
-                        isPlaying = false
-                        p.seek(to: .zero)
-                        p.pause()
-                        currentTime = 0
-                    }
-                }
-            }
-        }
-        timeObserver = obs
-        player = p
-        p.playImmediately(atRate: speed)
-        isPlaying = true
-    }
-
-    private func seek(fraction: Double) {
-        guard let player, duration > 0 else { return }
-        let target = CMTime(seconds: fraction * duration, preferredTimescale: 600)
-        player.seek(to: target)
-        currentTime = fraction * duration
-    }
-
-    private func cleanupPlayer() {
-        if let obs = timeObserver, let player {
-            player.removeTimeObserver(obs)
-        }
-        timeObserver = nil
-        player?.pause()
-        player = nil
-        isPlaying = false
-    }
-
-    private func formatClock(_ sec: Double) -> String {
-        let total = max(0, Int(sec.rounded(.down)))
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 

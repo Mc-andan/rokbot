@@ -38,10 +38,16 @@ object NativeActivityLauncher {
         startSimple(context, ComputersActivity::class.java)
     }
 
-    fun launchComputerViewer(context: Context, agentId: String, agentName: String? = null) {
+    fun launchComputerViewer(
+        context: Context,
+        agentId: String,
+        agentName: String? = null,
+        interactive: Boolean = false
+    ) {
         val intent = Intent(context, ComputerViewerActivity::class.java).apply {
             putExtra("agentId", agentId)
             if (!agentName.isNullOrBlank()) putExtra("agentName", agentName)
+            putExtra(ComputerViewerActivity.EXTRA_INTERACTIVE, interactive)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)

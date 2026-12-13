@@ -650,8 +650,13 @@ struct BotDetailView: View {
         .sheet(isPresented: $showSkillsSheet) {
             BotSkillsSheet(vm: vm)
         }
-        .sheet(item: $vncPayload) { payload in
-            VNCWebViewSheet(title: currentAgent.name, vncURL: payload.url, token: payload.token) {
+        .fullScreenCover(item: $vncPayload) { payload in
+            VNCWebViewSheet(
+                title: currentAgent.name,
+                vncURL: payload.url,
+                token: payload.token,
+                interactive: payload.interactive
+            ) {
                 Task { await vm.handBackComputer() }
             }
         }

@@ -322,7 +322,7 @@ private struct ChatContentView: View {
                                     onRespondWidget: { val in Task { await vm.respondWidget(entry, value: val) } },
                                     onDismissWidget: { Task { await vm.dismissWidget(entry) } },
                                     onSubmitForm: { vals in Task { await vm.submitForm(entry, values: vals) } },
-                                    onTakeOverComputer: { Task { await openComputerVNC() } },
+                                    onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
                                     onOpenImage: { img in lightboxImage = img },
                                     onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
                                 )
@@ -552,11 +552,12 @@ private struct ChatContentView: View {
                 }
             }
         }
-        .sheet(item: $vncPayload) { payload in
+        .fullScreenCover(item: $vncPayload) { payload in
             VNCWebViewSheet(
                 title: agent?.name ?? L10n.t("Bot 电脑", "Bot computer"),
                 vncURL: payload.url,
                 token: payload.token,
+                interactive: payload.interactive,
                 onHandBack: {
                     Task {
                         try? await session.http.handBackForeverBox(id: agentId)
@@ -2005,11 +2006,11 @@ private struct ChatContentView: View {
         return next?.author?.id != authorId
     }
 
-    private func openComputerVNC() async {
+    private func openComputerVNC(interactive: Bool = false) async {
         guard !isOpeningVNC else { return }
         isOpeningVNC = true
         defer { isOpeningVNC = false }
-        guard let payload = await ensureRunningVncURL(http: session.http, agentId: agentId) else {
+        guard let payload = await ensureRunningVncURL(http: session.http, agentId: agentId, interactive: interactive) else {
             session.showToast(L10n.t("电脑尚未就绪", "Computer not ready"))
             return
         }

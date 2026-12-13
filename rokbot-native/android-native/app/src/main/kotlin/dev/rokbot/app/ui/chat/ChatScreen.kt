@@ -1330,7 +1330,7 @@ fun ChatScreen(
                                                 },
                                                 onOpenImage = { src -> fullscreenImageSource = src },
                                                 onOpenComputer = {
-                                                    NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
+                                                    NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name, interactive = true)
                                                 }
                                             )
                                         }

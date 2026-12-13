@@ -10,10 +10,16 @@ import {
   type HostSettings,
   SearchAgentsResponseSchema,
   type SearchAgentsResponse,
+  SearchMessagesResponseSchema,
+  type SearchMessagesRequest,
+  type SearchMessagesResponse,
   type SetGroupMembersRequest,
   type UpdateAgentRequest,
 } from '../schemas/agent.js';
 import {
+  ChangePasswordResponseSchema,
+  type ChangePasswordRequest,
+  type ChangePasswordResponse,
   ConnectPairResponseSchema,
   type ConnectPairRequest,
   type ConnectPairResponse,
@@ -24,6 +30,12 @@ import {
   HostErrorResponseSchema,
   LocalStatusResponseSchema,
   type LocalStatusResponse,
+  NotificationSettingsSchema,
+  type NotificationSettings,
+  UserDevicesListResponseSchema,
+  type UserDevicesListResponse,
+  UserProfileSchema,
+  type UserProfile,
 } from '../schemas/common.js';
 import {
   AutomationSummarySchema,
@@ -33,19 +45,49 @@ import {
   CanvasListResponseSchema,
   type CanvasListResponse,
   type CanvasVisibility,
+  type CreateCanvasRequest,
+  type CreateLibraryDocRequest,
   ForeverBoxStatusResponseSchema,
   type ForeverBoxStatusResponse,
+  GetVoiceCallResponseSchema,
+  type GetVoiceCallResponse,
   InlineCompletionResponseSchema,
   type InlineCompletionResponse,
+  LibraryDocDetailResponseSchema,
+  type LibraryDocDetailResponse,
+  LibraryDocsListResponseSchema,
+  type LibraryDocsListResponse,
+  LibraryPinsResponseSchema,
+  type LibraryPinsResponse,
+  LinkPreviewResponseSchema,
+  type LinkPreviewRequest,
+  type LinkPreviewResponse,
   PluginCommandResponseSchema,
   type PluginCommandRequest,
   type PluginCommandResponse,
   PluginListResponseSchema,
   type PluginListResponse,
+  type RecordVoiceCallRequest,
+  type SetLibraryPinRequest,
+  SuggestionHabitsResponseSchema,
+  type SuggestionHabitsResponse,
   SuggestionsResponseSchema,
+  type SuggestionsRequest,
+  SuggestionsSettingsSchema,
   type SuggestionsResponse,
+  type SuggestionsSettings,
+  type UpdateCanvasRequest,
+  type UpdateLibraryDocRequest,
   type UploadAttachmentChunkRequest,
   type UploadAttachmentRequest,
+  VoiceOptionsResponseSchema,
+  type VoiceOptionsResponse,
+  VoicePreferenceResponseSchema,
+  type VoicePreferenceRequest,
+  type VoicePreferenceResponse,
+  VoiceReplayResponseSchema,
+  type VoiceReplayRequest,
+  type VoiceReplayResponse,
   VoiceSessionResponseSchema,
   type VoiceSessionRequest,
   type VoiceSessionResponse,
@@ -57,6 +99,17 @@ import {
   WorkflowSummarySchema,
   type WorkflowSummary,
 } from '../schemas/features.js';
+import {
+  AgentProgressSnapshotResponseSchema,
+  type AgentProgressSnapshotResponse,
+  ProactiveHistoryResponseSchema,
+  type ProactiveHistoryResponse,
+  ProactiveSettingsBundleSchema,
+  type ProactiveSettingsBundle,
+  type TaskMutateRequest,
+  TaskProgressOverviewResponseSchema,
+  type TaskProgressOverviewResponse,
+} from '../schemas/parity.js';
 import {
   LocalModelResponseSchema,
   type LocalModelResponse,
@@ -70,6 +123,13 @@ import {
 } from '../schemas/model-usage.js';
 import {
   type ApprovalType,
+  type BranchConversationRequest,
+  EditMessageResponseSchema,
+  type EditMessageRequest,
+  type EditMessageResponse,
+  RegenerateMessageResponseSchema,
+  type RegenerateMessageRequest,
+  type RegenerateMessageResponse,
   type ResolveApprovalRequest,
   SendPromptResponseSchema,
   type SendPromptRequest,
@@ -434,6 +494,40 @@ export class HostHttpClient {
     });
   }
 
+  searchMessages(
+    body: SearchMessagesRequest,
+    options?: RequestOptions,
+  ): Promise<SearchMessagesResponse> {
+    return this.request('POST', '/api/searchMessages', {
+      ...options,
+      body,
+      schema: SearchMessagesResponseSchema,
+    });
+  }
+
+  searchConversation(
+    agentId: string,
+    query: string,
+    limit?: number,
+    options?: RequestOptions,
+  ): Promise<SearchMessagesResponse> {
+    return this.request('POST', '/api/searchConversation', {
+      ...options,
+      body: { agentId, query, ...(limit !== undefined ? { limit } : {}) },
+      schema: SearchMessagesResponseSchema,
+    });
+  }
+
+  searchFiles(
+    params: { query?: string; agentId?: string; kinds?: string[]; limit?: number; cursor?: string },
+    options?: RequestOptions,
+  ): Promise<unknown> {
+    return this.request('POST', '/api/searchFiles', {
+      ...options,
+      body: params,
+    });
+  }
+
   // Transcript & Messaging
   openAgentWindowed(
     body: TranscriptWindowRequest,
@@ -493,6 +587,65 @@ export class HostHttpClient {
       ...options,
       body: { id },
       schema: z.object({ accepted: z.boolean() }),
+    });
+  }
+
+  listMessages(
+    agentId: string,
+    limit?: number,
+    options?: RequestOptions,
+  ): Promise<{ ok: boolean; agentId: string; messages: unknown[] }> {
+    return this.request('GET', '/local/messages', {
+      ...options,
+      query: { agentId, ...(limit !== undefined ? { limit } : {}) },
+    });
+  }
+
+  editMessage(
+    body: EditMessageRequest,
+    options?: RequestOptions,
+  ): Promise<EditMessageResponse> {
+    return this.request('POST', '/api/editMessage', {
+      ...options,
+      body,
+      schema: EditMessageResponseSchema,
+    });
+  }
+
+  regenerateMessage(
+    body: RegenerateMessageRequest,
+    options?: RequestOptions,
+  ): Promise<RegenerateMessageResponse> {
+    return this.request('POST', '/api/regenerateMessage', {
+      ...options,
+      body,
+      schema: RegenerateMessageResponseSchema,
+    });
+  }
+
+  rollBackConversation(
+    id: string,
+    toEntryId: string,
+    options?: RequestOptions,
+  ): Promise<unknown> {
+    return this.request('POST', '/api/rollBackConversation', {
+      ...options,
+      body: { id, toEntryId },
+    });
+  }
+
+  branchConversation(
+    body: BranchConversationRequest,
+    options?: RequestOptions,
+  ): Promise<{ ok: boolean; agent: AgentSummary; transcript: unknown[] }> {
+    return this.request('POST', '/api/branchConversation', {
+      ...options,
+      body,
+      schema: z.object({
+        ok: z.boolean(),
+        agent: AgentSummarySchema,
+        transcript: z.array(z.unknown()),
+      }),
     });
   }
 
@@ -773,13 +926,7 @@ export class HostHttpClient {
   }
 
   getSuggestions(
-    body: {
-      agentId: string;
-      lastEntryId?: string;
-      locale?: string;
-      requestId?: string;
-      prefetch?: boolean;
-    },
+    body: SuggestionsRequest,
     options?: RequestOptions,
   ): Promise<SuggestionsResponse> {
     return this.request('POST', '/local/suggestions', {
@@ -797,6 +944,348 @@ export class HostHttpClient {
       ...options,
       body,
       schema: InlineCompletionResponseSchema,
+    });
+  }
+
+  getSuggestionsSettings(options?: RequestOptions): Promise<SuggestionsSettings> {
+    return this.request('GET', '/local/suggestions/settings', {
+      ...options,
+      schema: SuggestionsSettingsSchema,
+    });
+  }
+
+  updateSuggestionsSettings(
+    patch: Partial<SuggestionsSettings>,
+    options?: RequestOptions,
+  ): Promise<SuggestionsSettings> {
+    return this.request('PUT', '/local/suggestions/settings', {
+      ...options,
+      body: patch,
+      schema: SuggestionsSettingsSchema,
+    });
+  }
+
+  listQuickPhrases(options?: RequestOptions): Promise<{ ok: boolean; quickPhrases: { id: string; text: string }[] }> {
+    return this.request('GET', '/local/suggestions/phrases', { ...options });
+  }
+
+  createQuickPhrase(text: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/local/suggestions/phrases', { ...options, body: { text } });
+  }
+
+  updateQuickPhrase(id: string, text: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('PUT', `/local/suggestions/phrases/${encodeURIComponent(id)}`, {
+      ...options,
+      body: { text },
+    });
+  }
+
+  deleteQuickPhrase(id: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('DELETE', `/local/suggestions/phrases/${encodeURIComponent(id)}`, { ...options });
+  }
+
+  reorderQuickPhrases(ids: string[], options?: RequestOptions): Promise<unknown> {
+    return this.request('PUT', '/local/suggestions/phrases/reorder', { ...options, body: { ids } });
+  }
+
+  sendSuggestionFeedback(
+    body: { action: 'tap' | 'dismiss'; agentId?: string; text?: string; shown?: string[] },
+    options?: RequestOptions,
+  ): Promise<{ recorded: boolean }> {
+    return this.request('POST', '/local/suggestions/feedback', { ...options, body });
+  }
+
+  listSuggestionHabits(options?: RequestOptions): Promise<SuggestionHabitsResponse> {
+    return this.request('GET', '/local/suggestions/habits', {
+      ...options,
+      schema: SuggestionHabitsResponseSchema,
+    });
+  }
+
+  clearSuggestionHabits(options?: RequestOptions): Promise<{ ok?: boolean; cleared: boolean }> {
+    return this.request('DELETE', '/local/suggestions/habits', { ...options });
+  }
+
+  // Canvas CRUD, Library Pins & Docs
+  createCanvas(body: CreateCanvasRequest, options?: RequestOptions): Promise<CanvasDetailResponse> {
+    return this.request('POST', '/local/canvases', {
+      ...options,
+      body,
+      schema: CanvasDetailResponseSchema,
+    });
+  }
+
+  getCanvas(canvasId: string, options?: RequestOptions): Promise<CanvasDetailResponse> {
+    return this.request('GET', `/local/canvases/${encodeURIComponent(canvasId)}`, {
+      ...options,
+      schema: CanvasDetailResponseSchema,
+    });
+  }
+
+  updateCanvas(
+    canvasId: string,
+    body: UpdateCanvasRequest,
+    options?: RequestOptions,
+  ): Promise<CanvasDetailResponse> {
+    return this.request('PATCH', `/local/canvases/${encodeURIComponent(canvasId)}`, {
+      ...options,
+      body,
+      schema: CanvasDetailResponseSchema,
+    });
+  }
+
+  deleteCanvas(canvasId: string, options?: RequestOptions): Promise<{ ok: boolean; canvasId: string }> {
+    return this.request('DELETE', `/local/canvases/${encodeURIComponent(canvasId)}`, { ...options });
+  }
+
+  listLibraryPins(agentId: string, options?: RequestOptions): Promise<LibraryPinsResponse> {
+    return this.request('GET', '/local/library/pins', {
+      ...options,
+      query: { agentId },
+      schema: LibraryPinsResponseSchema,
+    });
+  }
+
+  setLibraryPin(body: SetLibraryPinRequest, options?: RequestOptions): Promise<LibraryPinsResponse> {
+    return this.request('PUT', '/local/library/pins', {
+      ...options,
+      body,
+      schema: LibraryPinsResponseSchema,
+    });
+  }
+
+  deleteLibraryPin(pinId: string, options?: RequestOptions): Promise<{ ok: boolean; id: string }> {
+    return this.request('DELETE', `/local/library/pins/${encodeURIComponent(pinId)}`, { ...options });
+  }
+
+  listDocs(agentId: string, options?: RequestOptions): Promise<LibraryDocsListResponse> {
+    return this.request('GET', '/local/docs', {
+      ...options,
+      query: { agentId },
+      schema: LibraryDocsListResponseSchema,
+    });
+  }
+
+  createDoc(body: CreateLibraryDocRequest, options?: RequestOptions): Promise<LibraryDocDetailResponse> {
+    return this.request('POST', '/local/docs', {
+      ...options,
+      body,
+      schema: LibraryDocDetailResponseSchema,
+    });
+  }
+
+  getDoc(docId: string, options?: RequestOptions): Promise<LibraryDocDetailResponse> {
+    return this.request('GET', `/local/docs/${encodeURIComponent(docId)}`, {
+      ...options,
+      schema: LibraryDocDetailResponseSchema,
+    });
+  }
+
+  updateDoc(
+    docId: string,
+    body: UpdateLibraryDocRequest,
+    options?: RequestOptions,
+  ): Promise<LibraryDocDetailResponse> {
+    return this.request('PATCH', `/local/docs/${encodeURIComponent(docId)}`, {
+      ...options,
+      body,
+      schema: LibraryDocDetailResponseSchema,
+    });
+  }
+
+  deleteDoc(docId: string, options?: RequestOptions): Promise<{ ok: boolean; id: string }> {
+    return this.request('DELETE', `/local/docs/${encodeURIComponent(docId)}`, { ...options });
+  }
+
+  // Voice Preferences, Replay & Call Records
+  getVoiceOptions(options?: RequestOptions): Promise<VoiceOptionsResponse> {
+    return this.request('GET', '/local/voice/options', {
+      ...options,
+      schema: VoiceOptionsResponseSchema,
+    });
+  }
+
+  setVoicePreference(
+    body: VoicePreferenceRequest,
+    options?: RequestOptions,
+  ): Promise<VoicePreferenceResponse> {
+    return this.request('PUT', '/local/voice/preference', {
+      ...options,
+      body,
+      schema: VoicePreferenceResponseSchema,
+    });
+  }
+
+  replayVoice(body: VoiceReplayRequest, options?: RequestOptions): Promise<VoiceReplayResponse> {
+    return this.request('POST', '/local/voice/replay', {
+      ...options,
+      body,
+      schema: VoiceReplayResponseSchema,
+    });
+  }
+
+  recordVoiceCall(body: RecordVoiceCallRequest, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/api/recordVoiceCall', { ...options, body });
+  }
+
+  getVoiceCall(id: string, options?: RequestOptions): Promise<GetVoiceCallResponse> {
+    return this.request('POST', '/api/getVoiceCall', {
+      ...options,
+      body: { id },
+      schema: GetVoiceCallResponseSchema,
+    });
+  }
+
+  // Link Preview Unfurl
+  getLinkPreview(body: LinkPreviewRequest, options?: RequestOptions): Promise<LinkPreviewResponse> {
+    return this.request('POST', '/local/link-preview', {
+      ...options,
+      body,
+      schema: LinkPreviewResponseSchema,
+    });
+  }
+
+  // Tasks & Proactive
+  getTasksOverview(options?: RequestOptions): Promise<TaskProgressOverviewResponse> {
+    return this.request('GET', '/local/tasks/overview', {
+      ...options,
+      schema: TaskProgressOverviewResponseSchema,
+    });
+  }
+
+  getAgentTasksProgress(agentId: string, options?: RequestOptions): Promise<AgentProgressSnapshotResponse> {
+    return this.request('GET', `/local/tasks/${encodeURIComponent(agentId)}`, {
+      ...options,
+      schema: AgentProgressSnapshotResponseSchema,
+    });
+  }
+
+  mutateAgentTasks(
+    agentId: string,
+    body: TaskMutateRequest,
+    options?: RequestOptions,
+  ): Promise<AgentProgressSnapshotResponse> {
+    return this.request('POST', `/local/tasks/${encodeURIComponent(agentId)}/mutate`, {
+      ...options,
+      body,
+      schema: AgentProgressSnapshotResponseSchema,
+    });
+  }
+
+  nudgeAgentTasks(
+    agentId: string,
+    body: { note?: string; prompt?: string } = {},
+    options?: RequestOptions,
+  ): Promise<unknown> {
+    return this.request('POST', `/local/tasks/${encodeURIComponent(agentId)}/nudge`, {
+      ...options,
+      body,
+    });
+  }
+
+  getProactiveSettings(options?: RequestOptions): Promise<ProactiveSettingsBundle> {
+    return this.request('GET', '/local/proactive/settings', {
+      ...options,
+      schema: ProactiveSettingsBundleSchema,
+    });
+  }
+
+  updateProactiveSettings(
+    body: Record<string, unknown>,
+    options?: RequestOptions,
+  ): Promise<ProactiveSettingsBundle> {
+    return this.request('PUT', '/local/proactive/settings', {
+      ...options,
+      body,
+      schema: ProactiveSettingsBundleSchema,
+    });
+  }
+
+  getProactiveHistory(
+    query: { agentId?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<ProactiveHistoryResponse> {
+    return this.request('GET', '/local/proactive/history', {
+      ...options,
+      query,
+      schema: ProactiveHistoryResponseSchema,
+    });
+  }
+
+  triggerProactive(
+    agentId: string,
+    body: { promptHint?: string; hint?: string; prompt?: string } = {},
+    options?: RequestOptions,
+  ): Promise<unknown> {
+    return this.request('POST', `/local/proactive/${encodeURIComponent(agentId)}/trigger`, {
+      ...options,
+      body,
+    });
+  }
+
+  // Notification Settings, Profile, Account & Devices
+  getNotificationSettings(options?: RequestOptions): Promise<NotificationSettings> {
+    return this.request('GET', '/local/notification-settings', {
+      ...options,
+      schema: NotificationSettingsSchema,
+    });
+  }
+
+  updateNotificationSettings(
+    body: Partial<NotificationSettings>,
+    options?: RequestOptions,
+  ): Promise<NotificationSettings> {
+    return this.request('PUT', '/local/notification-settings', {
+      ...options,
+      body,
+      schema: NotificationSettingsSchema,
+    });
+  }
+
+  getProfile(options?: RequestOptions): Promise<UserProfile> {
+    return this.request('GET', '/local/profile', {
+      ...options,
+      schema: UserProfileSchema,
+    });
+  }
+
+  updateProfile(
+    body: { displayName?: string; avatarDataUrl?: string | null },
+    options?: RequestOptions,
+  ): Promise<UserProfile> {
+    return this.request('PUT', '/local/profile', {
+      ...options,
+      body,
+      schema: UserProfileSchema,
+    });
+  }
+
+  deleteProfileAvatar(options?: RequestOptions): Promise<{ ok: boolean; profile: UserProfile }> {
+    return this.request('DELETE', '/local/profile/avatar', { ...options });
+  }
+
+  changePassword(
+    body: ChangePasswordRequest,
+    options?: RequestOptions,
+  ): Promise<ChangePasswordResponse> {
+    return this.request('POST', '/local/account/password', {
+      ...options,
+      body,
+      schema: ChangePasswordResponseSchema,
+    });
+  }
+
+  listMyDevices(options?: RequestOptions): Promise<UserDevicesListResponse> {
+    return this.request('GET', '/local/devices', {
+      ...options,
+      schema: UserDevicesListResponseSchema,
+    });
+  }
+
+  revokeMyDevice(deviceId: string, options?: RequestOptions): Promise<{ ok: boolean; deviceId: string }> {
+    return this.request('POST', `/local/devices/${encodeURIComponent(deviceId)}/revoke`, {
+      ...options,
+      body: {},
     });
   }
 }

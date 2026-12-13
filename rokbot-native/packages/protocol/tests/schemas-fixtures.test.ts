@@ -217,6 +217,8 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
     expect(parsedWindow.entries).toHaveLength(3);
     expect(isEntryDeletable(GOLDEN_TRANSCRIPT_ENTRIES[2]!)).toBe(true); // user message
     expect(isEntryDeletable(GOLDEN_TRANSCRIPT_ENTRIES[4]!)).toBe(false); // tool-call
+    expect(isEntryDeletable(wireApproval)).toBe(false); // approval send-message card protected
+    expect(isEntryDeletable(wireWidget)).toBe(false); // widget send-message card protected
   });
 
   it('validates BotAvatarStyleSchema with orb default and avatarStyle on agent/update schemas', () => {

@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
@@ -17,6 +19,7 @@ import { uuid } from '../util/ids.js';
 import { handleAdminApi } from './admin-routes.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { AttachmentService } from './attachments.js';
+import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { handleLocalRoute } from './local-routes.js';
 import { HOST_VERSION, RpcRouter } from './rpc.js';
 import { VncProxy } from './vnc.js';
@@ -65,6 +68,38 @@ export interface HostServerOptions {
   boxWindowUrl?: string;
   boxVncUrl?: string;
   boxToken?: string;
+  linkPreviewLookupFn?: DnsLookupFn;
+}
+
+function renderSandboxedCanvasHtml(rawHtml: string, title: string, theme: 'light' | 'dark', nonce: string): {
+  html: string;
+  csp: string;
+} {
+  // Attach CSP nonce to any inline <script> tags authored in the canvas HTML
+  const withNonce = rawHtml.replace(/<script\b(?![^>]*\bnonce=)([^>]*)>/gi, `<script nonce="${nonce}"$1>`);
+  const safeTitle = title.replace(/[<>&"]/g, (ch) =>
+    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;',
+  );
+  const bg = theme === 'dark' ? '#141414' : '#FCFCFC';
+  const fg = theme === 'dark' ? '#F5F5F7' : '#141414';
+  const hasDocShell = /<!doctype|<html\b/i.test(withNonce);
+  const html = hasDocShell
+    ? withNonce.replace(/<html\b([^>]*)>/i, `<html$1 data-theme="${theme}">`)
+    : `<!doctype html>
+<html lang="en" data-theme="${theme}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle}</title>
+<style>html,body{margin:0;padding:0;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif;}</style>
+</head>
+<body>${withNonce}</body>
+</html>`;
+  const csp =
+    `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; ` +
+    `img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; ` +
+    `base-uri 'none'; frame-ancestors 'self'`;
+  return { html, csp };
 }
 
 export class HostServer {
@@ -80,6 +115,7 @@ export class HostServer {
   readonly scheduler: AutomationScheduler;
   readonly voice: VoiceGateway;
   readonly vnc: VncProxy;
+  readonly linkPreview: LinkPreviewService;
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
 
@@ -125,11 +161,15 @@ export class HostServer {
         userId: ag.ownerUserId,
         clientNonce: uuid(),
         prompt,
+        recordHabit: false,
       });
       await this.kernel.drainAgent(agentId);
     });
     this.voice = new VoiceGateway(this.db, this.bus, this.kernel);
     this.vnc = new VncProxy(this.boxManager);
+    this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
+      lookupFn: opts.linkPreviewLookupFn,
+    });
     this.rpc = new RpcRouter({
       db: this.db,
       auth: this.auth,
@@ -240,9 +280,15 @@ export class HostServer {
         return;
       }
 
-      if ((pathname === '/admin' || pathname === '/admin/') && method === 'GET') {
+      if (pathname === '/admin' && (method === 'GET' || method === 'HEAD')) {
+        res.writeHead(302, { Location: `/admin/${url.search}`, 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+
+      if (pathname === '/admin/' && (method === 'GET' || method === 'HEAD')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(ADMIN_HTML);
+        res.end(method === 'HEAD' ? undefined : ADMIN_HTML);
         return;
       }
 
@@ -256,6 +302,8 @@ export class HostServer {
           scheduler: this.scheduler,
           connectors: this.connectors,
           cuaRelay: this.cuaRelay,
+          origin,
+          webDistDir: this.webDistDir,
         });
         if (!handled) throw notFound('unknown admin endpoint');
         return;
@@ -308,7 +356,15 @@ export class HostServer {
           connected: true,
           needsModel: this.router.needsModel(),
           brand: 'RokBot',
+          hostName: os.hostname(),
           lastSeenAt: auth.device?.lastSeenAtMs ?? Date.now(),
+          user: {
+            id: auth.user.id,
+            username: auth.user.username,
+            displayName: auth.user.displayName,
+            role: auth.user.role,
+          },
+          tailcat: { enabled: false, link: null },
         });
         return;
       }
@@ -352,8 +408,39 @@ export class HostServer {
         return;
       }
 
-      if (pathname === '/web' || pathname.startsWith('/web/')) {
+      if (pathname === '/web' && (method === 'GET' || method === 'HEAD')) {
+        res.writeHead(302, { Location: `/web/${url.search}`, 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+
+      if (pathname.startsWith('/web/')) {
         this.serveWebUi(res, pathname);
+        return;
+      }
+
+      /* ---------------------- 4b. Public Canvas Share (/canvas/:token) ---------------------- */
+      const publicCanvasMatch = /^\/canvas\/([A-Za-z0-9_-]{43})$/.exec(pathname);
+      if (publicCanvasMatch && method === 'GET') {
+        const token = publicCanvasMatch[1]!;
+        const globalSettings = this.db.getJsonScope<Record<string, unknown>>('global', {});
+        if (globalSettings.publicCanvasSharingEnabled === false) {
+          throw notFound('canvas not found');
+        }
+        const row = this.db.db
+          .prepare("SELECT * FROM canvases WHERE visibility = 'public' AND public_token = ?")
+          .get(token) as Record<string, unknown> | undefined;
+        if (!row) throw notFound('canvas not found');
+        const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+        const nonce = randomBytes(16).toString('base64');
+        const { html, csp } = renderSandboxedCanvasHtml(String(row.html ?? ''), String(row.title ?? 'Canvas'), theme, nonce);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': csp,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(html);
         return;
       }
 
@@ -452,6 +539,25 @@ export class HostServer {
       /* ---------------------- 7. Authenticated Device Routes ---------------------- */
       const auth = this.auth.authenticateDeviceRequest(req);
 
+      const canvasFrameMatch = /^\/canvas\/app\/([^/]+)\/frame$/.exec(pathname);
+      if (canvasFrameMatch && method === 'GET') {
+        const canvasId = decodeURIComponent(canvasFrameMatch[1]!);
+        const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
+        if (!row) throw notFound('canvas not found');
+        this.auth.assertAgentAccess(auth, String(row.agent_id));
+        const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+        const nonce = randomBytes(16).toString('base64');
+        const { html, csp } = renderSandboxedCanvasHtml(String(row.html ?? ''), String(row.title ?? 'Canvas'), theme, nonce);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': csp,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(html);
+        return;
+      }
+
       if (pathname.startsWith('/api/')) {
         if (method !== 'POST') throw new HttpError(405, 'method not allowed');
         const rpcMethod = pathname.slice('/api/'.length);
@@ -483,6 +589,7 @@ export class HostServer {
             scheduler: this.scheduler,
             attachments: this.attachments,
             voice: this.voice,
+            linkPreview: this.linkPreview,
             rpc: this.rpc,
           },
           origin,

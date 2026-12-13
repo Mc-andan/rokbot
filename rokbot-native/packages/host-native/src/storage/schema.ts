@@ -284,6 +284,7 @@ CREATE TABLE IF NOT EXISTS proactive_configs (
   mode TEXT NOT NULL DEFAULT 'inherit',
   style_override TEXT NOT NULL DEFAULT 'auto',
   cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+  quiet_hours_mode TEXT NOT NULL DEFAULT 'inherit',
   quiet_hours_start TEXT,
   quiet_hours_end TEXT,
   time_zone TEXT,
@@ -418,8 +419,10 @@ CREATE TABLE IF NOT EXISTS boxes (
 CREATE TABLE IF NOT EXISTS agent_tasks (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  task_key TEXT,
   title TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open',
+  status TEXT NOT NULL DEFAULT 'queued',
+  notes TEXT NOT NULL DEFAULT '',
   done INTEGER NOT NULL DEFAULT 0,
   read INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
@@ -427,6 +430,63 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_agent ON agent_tasks(agent_id, updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS voice_calls (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  ended_at_ms INTEGER,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('active', 'completed', 'failed')),
+  turns_json TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  receipt_entry_id TEXT,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_calls_agent ON voice_calls(agent_id, started_at_ms);
+
+CREATE TABLE IF NOT EXISTS library_pins (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('file', 'doc', 'canvas', 'message', 'link')),
+  target_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  subtitle TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  pinned_at_ms INTEGER NOT NULL,
+  UNIQUE(agent_id, target_kind, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_library_pins_agent ON library_pins(agent_id, pinned_at_ms);
+
+CREATE TABLE IF NOT EXISTS library_docs (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT 'markdown',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_library_docs_agent ON library_docs(agent_id, updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS suggestion_habits (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL DEFAULT '',
+  normalized_key TEXT NOT NULL,
+  text TEXT NOT NULL,
+  tap_count INTEGER NOT NULL DEFAULT 0,
+  send_count INTEGER NOT NULL DEFAULT 0,
+  dismiss_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at_ms INTEGER NOT NULL,
+  UNIQUE(user_id, agent_id, normalized_key)
+);
+CREATE INDEX IF NOT EXISTS idx_suggestion_habits_user ON suggestion_habits(user_id, last_used_at_ms);
 
 CREATE TABLE IF NOT EXISTS trays (
   id TEXT PRIMARY KEY,
@@ -481,5 +541,8 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'connectors', 'last_error', 'TEXT');
   ensureColumn(db, 'approvals', 'tool_args_json', 'TEXT');
   ensureColumn(db, 'plugins', 'capabilities_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'agent_tasks', 'task_key', 'TEXT');
+  ensureColumn(db, 'agent_tasks', 'notes', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");
   return db;
 }

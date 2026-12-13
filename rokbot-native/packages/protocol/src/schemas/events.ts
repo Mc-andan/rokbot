@@ -29,6 +29,7 @@ export const SseChannelSchema = z.enum([
   'agent-run',
   'agent-transcript',
   'agent-state',
+  'profile',
 ]);
 export type SseChannel = z.infer<typeof SseChannelSchema>;
 
@@ -190,6 +191,10 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
       agentId: z.string(),
       status: z.string(),
     }),
+  }),
+  z.object({
+    channel: z.literal('profile'),
+    payload: z.record(z.string(), z.unknown()),
   }),
 ]);
 export type HostSseEnvelope = z.infer<typeof HostSseEnvelopeSchema>;

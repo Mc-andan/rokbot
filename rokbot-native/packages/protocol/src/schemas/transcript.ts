@@ -45,6 +45,10 @@ const BaseTranscriptFields = {
   reactions: z.record(z.string(), z.array(z.string())).optional(),
   /** Thumbs vote persisted by voteFeedback. */
   feedback: z.enum(['up', 'down']).nullable().optional(),
+  /** Epoch ms when a user message was edited. */
+  editedAtMs: z.number().nonnegative().optional(),
+  /** Original entry id when an assistant turn was regenerated. */
+  regeneratedFromEntryId: z.string().optional(),
 };
 
 export const AgentPeerRefSchema = z.object({
@@ -407,3 +411,73 @@ export const SubmitUserFormRequestSchema = z.object({
   values: z.record(z.string(), z.unknown()),
 });
 export type SubmitUserFormRequest = z.infer<typeof SubmitUserFormRequestSchema>;
+
+export const VoiceCallTurnSchema = z.object({
+  speaker: z.enum(['user', 'assistant']),
+  text: z.string(),
+  timestampMs: z.number().nonnegative(),
+  hasCachedAudio: z.boolean().optional(),
+}).passthrough();
+export type VoiceCallTurn = z.infer<typeof VoiceCallTurnSchema>;
+
+export const VoiceCallReceiptTranscriptEntrySchema = z.object({
+  ...BaseTranscriptFields,
+  kind: z.literal('voice-call'),
+  callId: z.string().min(1),
+  startedAtMs: z.number().nonnegative(),
+  endedAtMs: z.number().nonnegative(),
+  durationMs: z.number().nonnegative(),
+  turns: z.array(VoiceCallTurnSchema).default([]),
+  summary: z.string().optional(),
+  message: z
+    .object({
+      type: z.literal('voice-call-receipt'),
+      callId: z.string().min(1),
+      startedAtMs: z.number().nonnegative(),
+      endedAtMs: z.number().nonnegative(),
+      durationMs: z.number().nonnegative(),
+      turns: z.array(VoiceCallTurnSchema).default([]),
+      summary: z.string().optional(),
+    })
+    .passthrough()
+    .optional(),
+}).passthrough();
+export type VoiceCallReceiptTranscriptEntry = z.infer<typeof VoiceCallReceiptTranscriptEntrySchema>;
+
+export const EditMessageRequestSchema = z.object({
+  agentId: z.string().min(1),
+  entryId: z.string().min(1),
+  content: z.string().min(1).max(256 * 1024),
+  rerun: z.boolean().optional(),
+});
+export type EditMessageRequest = z.infer<typeof EditMessageRequestSchema>;
+
+export const EditMessageResponseSchema = z.object({
+  ok: z.boolean(),
+  agentId: z.string().min(1),
+  entry: TolerantTranscriptEntrySchema,
+  rerun: z.boolean(),
+  branchedIds: z.array(z.string()),
+}).passthrough();
+export type EditMessageResponse = z.infer<typeof EditMessageResponseSchema>;
+
+export const RegenerateMessageRequestSchema = z.object({
+  agentId: z.string().min(1),
+  entryId: z.string().min(1).optional(),
+});
+export type RegenerateMessageRequest = z.infer<typeof RegenerateMessageRequestSchema>;
+
+export const RegenerateMessageResponseSchema = z.object({
+  ok: z.boolean(),
+  accepted: z.boolean(),
+  agentId: z.string().min(1),
+  branchedIds: z.array(z.string()),
+}).passthrough();
+export type RegenerateMessageResponse = z.infer<typeof RegenerateMessageResponseSchema>;
+
+export const BranchConversationRequestSchema = z.object({
+  id: z.string().min(1),
+  toEntryId: z.string().min(1),
+  name: z.string().min(1).max(120).optional(),
+});
+export type BranchConversationRequest = z.infer<typeof BranchConversationRequestSchema>;

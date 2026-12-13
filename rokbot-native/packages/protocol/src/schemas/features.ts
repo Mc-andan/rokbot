@@ -84,8 +84,124 @@ export type CanvasListResponse = z.infer<typeof CanvasListResponseSchema>;
 
 export const CanvasDetailResponseSchema = z.object({
   canvas: CanvasMetadataSchema,
-});
+}).passthrough();
 export type CanvasDetailResponse = z.infer<typeof CanvasDetailResponseSchema>;
+
+export const CreateCanvasRequestSchema = z.object({
+  agentId: z.string().min(1),
+  title: z.string().min(1).max(200),
+  html: z.string(),
+  visibility: CanvasVisibilitySchema.optional(),
+});
+export type CreateCanvasRequest = z.infer<typeof CreateCanvasRequestSchema>;
+
+export const UpdateCanvasRequestSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  html: z.string().optional(),
+});
+export type UpdateCanvasRequest = z.infer<typeof UpdateCanvasRequestSchema>;
+
+// Library Pins & Docs
+export const LibraryPinTargetKindSchema = z.enum(['file', 'doc', 'canvas', 'message', 'link']);
+export type LibraryPinTargetKind = z.infer<typeof LibraryPinTargetKindSchema>;
+
+export const LibraryPinSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  userId: z.string().min(1).optional(),
+  targetKind: LibraryPinTargetKindSchema,
+  targetId: z.string().min(1),
+  title: z.string().default(''),
+  subtitle: z.string().default(''),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  pinnedAtMs: z.number(),
+}).passthrough();
+export type LibraryPin = z.infer<typeof LibraryPinSchema>;
+
+export const LibraryPinsResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  pins: z.array(LibraryPinSchema),
+}).passthrough();
+export type LibraryPinsResponse = z.infer<typeof LibraryPinsResponseSchema>;
+
+export const SetLibraryPinRequestSchema = z.object({
+  agentId: z.string().min(1),
+  targetKind: LibraryPinTargetKindSchema,
+  targetId: z.string().min(1),
+  pinned: z.boolean(),
+  title: z.string().optional(),
+  subtitle: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+export type SetLibraryPinRequest = z.infer<typeof SetLibraryPinRequestSchema>;
+
+export const LibraryDocSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  userId: z.string().min(1).optional(),
+  title: z.string(),
+  content: z.string().optional(),
+  format: z.string().default('markdown'),
+  version: z.number().int().positive().default(1),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type LibraryDoc = z.infer<typeof LibraryDocSchema>;
+
+export const LibraryDocsListResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  docs: z.array(LibraryDocSchema),
+}).passthrough();
+export type LibraryDocsListResponse = z.infer<typeof LibraryDocsListResponseSchema>;
+
+export const LibraryDocDetailResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  doc: LibraryDocSchema,
+}).passthrough();
+export type LibraryDocDetailResponse = z.infer<typeof LibraryDocDetailResponseSchema>;
+
+export const CreateLibraryDocRequestSchema = z.object({
+  agentId: z.string().min(1),
+  title: z.string().min(1).max(200),
+  content: z.string(),
+  format: z.string().optional(),
+});
+export type CreateLibraryDocRequest = z.infer<typeof CreateLibraryDocRequestSchema>;
+
+export const UpdateLibraryDocRequestSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  content: z.string().optional(),
+  format: z.string().optional(),
+});
+export type UpdateLibraryDocRequest = z.infer<typeof UpdateLibraryDocRequestSchema>;
+
+// Link Preview Unfurl
+export const LinkPreviewSchema = z.object({
+  url: z.string().url(),
+  canonicalUrl: z.string().url(),
+  title: z.string(),
+  description: z.string(),
+  siteName: z.string(),
+  hostname: z.string(),
+  imageDataUrl: z.string().nullable(),
+  faviconDataUrl: z.string().nullable(),
+  fetchedAt: z.number(),
+}).passthrough();
+export type LinkPreview = z.infer<typeof LinkPreviewSchema>;
+
+export const LinkPreviewRequestSchema = z.object({
+  url: z.string().min(1).max(2048),
+  cacheOnly: z.boolean().optional(),
+  beforeHover: z.boolean().optional(),
+});
+export type LinkPreviewRequest = z.infer<typeof LinkPreviewRequestSchema>;
+
+export const LinkPreviewResponseSchema = z.object({
+  ok: z.boolean(),
+  cached: z.boolean(),
+  preview: LinkPreviewSchema.nullable(),
+}).passthrough();
+export type LinkPreviewResponse = z.infer<typeof LinkPreviewResponseSchema>;
 
 // Automations & Workflows
 export const AutomationScheduleSchema = z.object({
@@ -126,11 +242,113 @@ export const WorkflowSummarySchema = z.object({
 export type WorkflowSummary = z.infer<typeof WorkflowSummarySchema>;
 
 // Voice
+export const VoicePreferenceSchema = z.object({
+  id: z.string().min(1).optional(),
+  voiceId: z.string().min(1).optional(),
+  speed: z.number().min(0.5).max(2.0).optional(),
+}).passthrough();
+export type VoicePreference = z.infer<typeof VoicePreferenceSchema>;
+
 export const VoiceSessionRequestSchema = z.object({
   agentId: z.string().min(1).default('agent-default'),
   audioProcessing: z.string().optional(),
+  voice: VoicePreferenceSchema.optional(),
 });
 export type VoiceSessionRequest = z.infer<typeof VoiceSessionRequestSchema>;
+
+export const VoiceOptionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  language: z.string().optional(),
+  previewText: z.string().optional(),
+}).passthrough();
+export type VoiceOption = z.infer<typeof VoiceOptionSchema>;
+
+export const VoiceOptionsResponseSchema = z.object({
+  automatic: z.boolean().optional(),
+  voices: z.array(VoiceOptionSchema),
+  speed: z
+    .object({
+      min: z.number(),
+      max: z.number(),
+      default: z.number(),
+    })
+    .optional(),
+  speeds: z.array(z.number()),
+  defaults: z.object({
+    voiceId: z.string(),
+    speed: z.number(),
+  }),
+}).passthrough();
+export type VoiceOptionsResponse = z.infer<typeof VoiceOptionsResponseSchema>;
+
+export const VoicePreferenceRequestSchema = z.object({
+  agentId: z.string().min(1),
+  voice: VoicePreferenceSchema,
+});
+export type VoicePreferenceRequest = z.infer<typeof VoicePreferenceRequestSchema>;
+
+export const VoicePreferenceResponseSchema = z.object({
+  ok: z.boolean(),
+  applied: z.boolean(),
+  voice: VoicePreferenceSchema,
+}).passthrough();
+export type VoicePreferenceResponse = z.infer<typeof VoicePreferenceResponseSchema>;
+
+export const VoiceReplayRequestSchema = z.object({
+  agentId: z.string().min(1),
+  speaker: z.enum(['user', 'assistant']),
+  text: z.string().min(1),
+  voice: VoicePreferenceSchema.optional(),
+  callId: z.string().optional(),
+});
+export type VoiceReplayRequest = z.infer<typeof VoiceReplayRequestSchema>;
+
+export const VoiceReplayResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  audioBase64: z.string().min(1),
+  audio: z.string().min(1).optional(),
+  mimeType: z.string(),
+  source: z.enum(['cache', 'tts']).optional(),
+  durationMs: z.number().nonnegative().optional(),
+}).passthrough();
+export type VoiceReplayResponse = z.infer<typeof VoiceReplayResponseSchema>;
+
+export const VoiceCallRecordSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  userId: z.string().min(1).optional(),
+  startedAtMs: z.number(),
+  endedAtMs: z.number().nullable().optional(),
+  durationMs: z.number().nonnegative(),
+  status: z.enum(['active', 'completed', 'failed']),
+  turns: z.array(z.record(z.string(), z.unknown())).default([]),
+  summary: z.string().optional(),
+  receiptEntryId: z.string().nullable().optional(),
+  createdAtMs: z.number().optional(),
+}).passthrough();
+export type VoiceCallRecord = z.infer<typeof VoiceCallRecordSchema>;
+
+export const RecordVoiceCallRequestSchema = z.object({
+  id: z.string().min(1).optional(),
+  agentId: z.string().min(1).optional(),
+  callId: z.string().min(1).optional(),
+  startedAtMs: z.number(),
+  endedAtMs: z.number().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  turns: z.array(z.record(z.string(), z.unknown())).optional(),
+  summary: z.string().optional(),
+  audioBase64: z.string().optional(),
+}).passthrough();
+export type RecordVoiceCallRequest = z.infer<typeof RecordVoiceCallRequestSchema>;
+
+export const GetVoiceCallResponseSchema = z.object({
+  active: z.boolean(),
+  callId: z.string().optional(),
+  startedAt: z.number().optional(),
+  lastCall: VoiceCallRecordSchema.nullable().optional(),
+}).passthrough();
+export type GetVoiceCallResponse = z.infer<typeof GetVoiceCallResponseSchema>;
 
 export const VoiceSessionResponseSchema = z.object({
   clientSecret: z.string().min(1),
@@ -348,6 +566,35 @@ export const SuggestionsResponseSchema = z.object({
   historyId: z.string(),
 });
 export type SuggestionsResponse = z.infer<typeof SuggestionsResponseSchema>;
+
+export const SuggestionsRequestSchema = z.object({
+  agentId: z.string().min(1),
+  lastEntryId: z.string().optional(),
+  locale: z.string().optional(),
+  requestId: z.string().optional(),
+  prefetch: z.boolean().optional(),
+  quotes: z.array(z.string()).optional(),
+  recentMessages: z.array(z.record(z.string(), z.unknown())).optional(),
+}).passthrough();
+export type SuggestionsRequest = z.infer<typeof SuggestionsRequestSchema>;
+
+export const SuggestionHabitSchema = z.object({
+  id: z.string().optional(),
+  agentId: z.string().optional(),
+  text: z.string(),
+  tapCount: z.number().int().nonnegative().default(0),
+  sendCount: z.number().int().nonnegative().default(0),
+  dismissCount: z.number().int().nonnegative().default(0),
+  lastUsedAtMs: z.number(),
+}).passthrough();
+export type SuggestionHabit = z.infer<typeof SuggestionHabitSchema>;
+
+export const SuggestionHabitsResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  items: z.array(SuggestionHabitSchema),
+  total: z.number().int().nonnegative().optional(),
+}).passthrough();
+export type SuggestionHabitsResponse = z.infer<typeof SuggestionHabitsResponseSchema>;
 
 export const InlineCompletionResponseSchema = z.object({
   enabled: z.boolean(),

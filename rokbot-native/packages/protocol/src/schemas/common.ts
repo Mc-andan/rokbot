@@ -77,7 +77,16 @@ export const ConnectStatusResponseSchema = z.object({
   connected: z.boolean(),
   needsModel: z.boolean(),
   brand: z.string().optional(),
+  hostName: z.string().optional(),
   lastSeenAt: z.number().optional(),
+  user: PairedUserSchema.optional(),
+  tailcat: z
+    .object({
+      enabled: z.boolean().optional(),
+      link: z.string().nullable().optional(),
+    })
+    .passthrough()
+    .optional(),
 }).passthrough();
 export type ConnectStatusResponse = z.infer<typeof ConnectStatusResponseSchema>;
 
@@ -88,6 +97,8 @@ export const LocalStatusResponseSchema = z.object({
   canConfigureModel: z.boolean(),
   hostVersion: z.string(),
   defaultMachineId: z.string().optional(),
+  role: z.enum(['admin', 'member']).optional(),
+  user: PairedUserSchema.optional(),
 }).passthrough();
 export type LocalStatusResponse = z.infer<typeof LocalStatusResponseSchema>;
 
@@ -113,11 +124,24 @@ export const DeviceRegistrationSchema = z.object({
 }).passthrough();
 export type DeviceRegistration = z.infer<typeof DeviceRegistrationSchema>;
 
-export const NotificationFrequencySchema = z.enum(['every-reply', 'task-complete']);
+export const NotificationFrequencySchema = z.enum(['every-reply', 'task-complete', 'action-needed']);
 export type NotificationFrequency = z.infer<typeof NotificationFrequencySchema>;
+
+export const NOTIFICATION_SOUND_IDS = [
+  'ping-1-open-blip',
+  'ping-2-tick',
+  'ping-3-double-tick',
+  'ping-4-chime-a',
+  'ping-5-chime-b',
+  'none',
+] as const;
+export const NotificationSoundSchema = z.enum(NOTIFICATION_SOUND_IDS);
+export type NotificationSound = z.infer<typeof NotificationSoundSchema>;
 
 export const NotificationSettingsSchema = z.object({
   frequency: NotificationFrequencySchema,
+  sound: NotificationSoundSchema.optional(),
+  playSound: z.boolean().optional(),
 }).passthrough();
 export type NotificationSettings = z.infer<typeof NotificationSettingsSchema>;
 
@@ -133,11 +157,47 @@ export const NotificationItemSchema = z.object({
 export type NotificationItem = z.infer<typeof NotificationItemSchema>;
 
 export const UserProfileSchema = z.object({
+  id: z.string().min(1).optional(),
+  username: z.string().optional(),
   displayName: z.string(),
+  role: z.enum(['admin', 'member']).optional(),
+  hostName: z.string().optional(),
   avatarDataUrl: z.string().nullable(),
+  updatedAt: z.string().optional(),
   updatedAtMs: z.number(),
 }).passthrough();
 export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+export const UserDeviceSummarySchema = z.object({
+  id: z.string().min(1),
+  deviceName: z.string(),
+  platform: z.string(),
+  clientKind: z.string(),
+  isCurrent: z.boolean().optional(),
+  revokedAtMs: z.number().nullable().optional(),
+  createdAtMs: z.number().optional(),
+  lastSeenAtMs: z.number(),
+}).passthrough();
+export type UserDeviceSummary = z.infer<typeof UserDeviceSummarySchema>;
+
+export const UserDevicesListResponseSchema = z.object({
+  ok: z.boolean(),
+  devices: z.array(UserDeviceSummarySchema),
+}).passthrough();
+export type UserDevicesListResponse = z.infer<typeof UserDevicesListResponseSchema>;
+
+export const ChangePasswordRequestSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(4).max(128),
+  revokeOtherDevices: z.boolean().optional(),
+});
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
+
+export const ChangePasswordResponseSchema = z.object({
+  ok: z.boolean(),
+  revokedDevicesCount: z.number().int().nonnegative().optional(),
+}).passthrough();
+export type ChangePasswordResponse = z.infer<typeof ChangePasswordResponseSchema>;
 
 export const ComputerSummarySchema = z.object({
   id: z.string().min(1),

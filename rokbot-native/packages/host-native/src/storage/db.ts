@@ -3,12 +3,14 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
   BOT_AVATAR_STYLE_IDS,
+  NOTIFICATION_SOUND_IDS,
   derivePendingAction,
   type AgentSummary,
   type BotAvatarStyle,
   type HostSettings,
   type LastEntry,
   type ModelRoutingConfig,
+  type NotificationSound,
   type PushMessageContent,
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
@@ -90,6 +92,11 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   webauthnProxyEnabled: true,
   pinnedAgentIds: [],
   sidebarSections: [],
+  collapsedSectionIds: [],
+  hapticFeedbackEnabled: true,
+  botColorInChatEnabled: false,
+  notificationSound: 'ping-1-open-blip',
+  playNotificationSound: true,
   userTimeZone: 'Asia/Shanghai',
   userTimeZoneOverride: false,
   hasSeenOnboarding: true,
@@ -100,6 +107,11 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
 export const USER_SCOPED_SETTING_KEYS = new Set<string>([
   'pinnedAgentIds',
   'sidebarSections',
+  'collapsedSectionIds',
+  'hapticFeedbackEnabled',
+  'botColorInChatEnabled',
+  'notificationSound',
+  'playNotificationSound',
   'userTimeZone',
   'userTimeZoneOverride',
   'notifications',
@@ -146,16 +158,31 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
 
 export interface SidebarSectionEntry {
   id: string;
+  title: string;
   name: string;
   agentIds: string[];
   collapsed?: boolean;
+  [key: string]: unknown;
 }
 
-export function normalizeSidebarSections(raw: unknown): SidebarSectionEntry[] {
+export function sanitizeSidebarSectionTitle(raw: string): string {
+  // Strip C0/C1 control characters and collapse all whitespace/newlines into a single ASCII space.
+  return raw
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeSidebarSections(
+  raw: unknown,
+  opts: { strictLength?: boolean } = {},
+): SidebarSectionEntry[] {
+  const strictLength = opts.strictLength !== false;
   if (!Array.isArray(raw)) {
     throw badRequest('sidebarSections must be an array');
   }
   const seenIds = new Set<string>();
+  const globalSeenAgents = new Set<string>();
   const result: SidebarSectionEntry[] = [];
   for (let i = 0; i < raw.length && result.length < 64; i++) {
     const item = raw[i];
@@ -164,12 +191,24 @@ export function normalizeSidebarSections(raw: unknown): SidebarSectionEntry[] {
     }
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === 'string' ? obj.id.trim() : '';
-    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const rawTitle = typeof obj.title === 'string' ? obj.title : typeof obj.name === 'string' ? obj.name : '';
     if (!id || id.length > 80) {
       throw badRequest(`sidebarSections[${i}].id must be a non-empty string (<= 80 chars)`);
     }
-    if (!name || name.length > 120) {
-      throw badRequest(`sidebarSections[${i}].name must be a non-empty string (<= 120 chars)`);
+    const sanitized = sanitizeSidebarSectionTitle(rawTitle);
+    if (!sanitized) {
+      if (strictLength) {
+        throw badRequest(`sidebarSections[${i}].title must be a non-empty string (<= 32 chars)`);
+      }
+      continue;
+    }
+    const chars = Array.from(sanitized);
+    let finalTitle = sanitized;
+    if (chars.length > 32) {
+      if (strictLength) {
+        throw badRequest(`sidebarSections[${i}].title must be <= 32 characters`);
+      }
+      finalTitle = chars.slice(0, 32).join('').trim();
     }
     if (seenIds.has(id)) continue;
     seenIds.add(id);
@@ -178,24 +217,42 @@ export function normalizeSidebarSections(raw: unknown): SidebarSectionEntry[] {
       throw badRequest(`sidebarSections[${i}].agentIds must be an array of strings`);
     }
     const agentIds: string[] = [];
-    const seenAgents = new Set<string>();
     if (Array.isArray(obj.agentIds)) {
       for (const a of obj.agentIds) {
         if (typeof a !== 'string') continue;
         const trimmed = a.trim();
-        if (trimmed && !seenAgents.has(trimmed)) {
-          seenAgents.add(trimmed);
+        if (trimmed && !globalSeenAgents.has(trimmed)) {
+          globalSeenAgents.add(trimmed);
           agentIds.push(trimmed);
         }
       }
     }
-    const entry: SidebarSectionEntry = { id, name, agentIds };
+    const entry: SidebarSectionEntry = { id, title: finalTitle, name: finalTitle, agentIds };
     if (typeof obj.collapsed === 'boolean') {
       entry.collapsed = obj.collapsed;
     }
     result.push(entry);
   }
   return result;
+}
+
+export function normalizeCollapsedSectionIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    throw badRequest('collapsedSectionIds must be an array of strings');
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 80) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+      if (out.length >= 128) break;
+    }
+  }
+  return out;
 }
 
 export function normalizeAvatarStyle(raw: string | null | undefined): BotAvatarStyle {
@@ -205,17 +262,176 @@ export function normalizeAvatarStyle(raw: string | null | undefined): BotAvatarS
   return 'orb';
 }
 
+export type CanonicalTaskStatus = 'queued' | 'in_progress' | 'for_review' | 'done' | 'canceled';
+
+export function normalizeTaskStatus(raw: unknown, doneHint?: boolean): CanonicalTaskStatus {
+  if (raw === 'queued' || raw === 'in_progress' || raw === 'for_review' || raw === 'done' || raw === 'canceled') {
+    return raw;
+  }
+  if (raw === 'open' || raw === 'todo' || raw === 'pending') {
+    return doneHint ? 'done' : 'queued';
+  }
+  if (raw === 'completed') return 'done';
+  if (raw === 'cancelled') return 'canceled';
+  return doneHint ? 'done' : 'queued';
+}
+
+export interface AgentTaskRow {
+  id: string;
+  key: string;
+  agentId: string;
+  title: string;
+  status: CanonicalTaskStatus;
+  notes: string;
+  done: boolean;
+  read: boolean;
+  pinned: boolean;
+  updatedAtMs: number;
+}
+
+export interface SearchHitRow {
+  kind: 'message';
+  agentId: string;
+  agentName: string;
+  entryId: string;
+  seq: number;
+  role: 'user' | 'assistant';
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+  timestamp: number;
+  timestampMs: number;
+}
+
+export interface SuggestionHabitRow {
+  id: string;
+  userId: string;
+  agentId: string;
+  normalizedKey: string;
+  text: string;
+  tapCount: number;
+  sendCount: number;
+  dismissCount: number;
+  lastUsedAtMs: number;
+}
+
+export interface LibraryPinRow {
+  id: string;
+  agentId: string;
+  userId: string;
+  targetKind: 'file' | 'doc' | 'canvas' | 'message' | 'link';
+  targetId: string;
+  title: string;
+  subtitle: string;
+  metadata: Record<string, unknown>;
+  pinnedAtMs: number;
+}
+
+export interface LibraryDocRow {
+  id: string;
+  agentId: string;
+  userId: string;
+  title: string;
+  content: string;
+  format: string;
+  version: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+function extractSearchableText(entry: TolerantTranscriptEntry): { text: string; role: 'user' | 'assistant' } | null {
+  if (!entry || typeof entry !== 'object') return null;
+  if ((entry as { branched?: boolean }).branched === true) return null;
+  if (entry.kind === 'message') {
+    const ch = (entry as { channel?: string }).channel;
+    if (typeof ch === 'string' && OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p))) return null;
+    const roleRaw = (entry as { role?: string }).role;
+    if (roleRaw === 'system') return null;
+    const text = String((entry as { content?: string }).content ?? '');
+    return text.trim() ? { text, role: roleRaw === 'user' ? 'user' : 'assistant' } : null;
+  }
+  if (entry.kind === 'send-message') {
+    const msg = (entry as { message?: Record<string, unknown> }).message;
+    if (!msg || typeof msg !== 'object') return null;
+    const ch = typeof msg.channel === 'string' ? msg.channel : '';
+    if (ch && OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p))) return null;
+    const parts: string[] = [];
+    for (const key of ['content', 'text', 'title', 'caption'] as const) {
+      const val = msg[key];
+      if (typeof val === 'string' && val.trim()) parts.push(val.trim());
+    }
+    const combined = parts.join(' ').trim();
+    return combined ? { text: combined, role: 'assistant' } : null;
+  }
+  if (entry.kind === 'agent-message') {
+    const msg = (entry as { message?: Record<string, unknown> }).message;
+    const raw =
+      typeof (entry as { content?: string }).content === 'string'
+        ? (entry as { content: string }).content
+        : typeof msg?.content === 'string'
+          ? msg.content
+          : typeof msg?.text === 'string'
+            ? msg.text
+            : '';
+    return raw.trim() ? { text: raw, role: 'assistant' } : null;
+  }
+  if (entry.kind === 'user-attachment') {
+    const fn = String((entry as { file_name?: string }).file_name ?? '').trim();
+    return fn ? { text: fn, role: 'user' } : null;
+  }
+  return null;
+}
+
+function buildCenteredSnippet(text: string, matchIdx: number, matchLen: number): {
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+} {
+  const flat = text.replace(/\s+/g, ' ');
+  const lowerFlat = flat.toLowerCase();
+  const target = text.slice(matchIdx, matchIdx + matchLen).replace(/\s+/g, ' ').toLowerCase();
+  const idx = Math.max(0, lowerFlat.indexOf(target));
+  const len = Math.max(1, target.length);
+  const maxWindow = 160;
+  if (flat.length <= maxWindow) {
+    return { snippet: flat, matchStart: idx, matchEnd: idx + len };
+  }
+  const lead = 64;
+  let start = Math.max(0, idx - lead);
+  let end = Math.min(flat.length, start + maxWindow);
+  if (end - start < maxWindow) {
+    start = Math.max(0, end - maxWindow);
+  }
+  const hasPrefix = start > 0;
+  const hasSuffix = end < flat.length;
+  const body = flat.slice(start, end);
+  const prefix = hasPrefix ? '…' : '';
+  const suffix = hasSuffix ? '…' : '';
+  const snippet = `${prefix}${body}${suffix}`;
+  const matchStart = idx - start + prefix.length;
+  const matchEnd = Math.min(snippet.length - suffix.length, matchStart + len);
+  return { snippet, matchStart, matchEnd };
+}
+
 export class HostDatabase {
   readonly db: Database.Database;
   readonly dataDir: string;
   readonly dbPath: string;
   readonly agentsDir: string;
+  readonly voiceCacheDir: string;
+  readonly linkPreviewCacheDir: string;
+  readonly snapshotEpoch: number = Date.now();
+  private snapshotSeqCounter = 0;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.agentsDir = path.join(this.dataDir, 'agents');
     fs.mkdirSync(this.agentsDir, { recursive: true });
+    this.voiceCacheDir = path.join(this.dataDir, 'voice-cache');
+    fs.mkdirSync(this.voiceCacheDir, { recursive: true });
+    this.linkPreviewCacheDir = path.join(this.dataDir, 'link-preview-cache');
+    fs.mkdirSync(this.linkPreviewCacheDir, { recursive: true });
     this.dbPath = path.join(this.dataDir, 'host.db');
     this.db = openSqlite(this.dbPath);
     this.seedDefaults();
@@ -494,6 +710,25 @@ export class HostDatabase {
 
   revokeDevice(deviceId: string): void {
     this.db.prepare('UPDATE devices SET revoked_at_ms = ? WHERE id = ?').run(Date.now(), deviceId);
+  }
+
+  revokeOtherDevices(userId: string, exceptDeviceId: string | null): number {
+    const now = Date.now();
+    const res = exceptDeviceId
+      ? this.db
+          .prepare('UPDATE devices SET revoked_at_ms = ? WHERE user_id = ? AND id != ? AND revoked_at_ms IS NULL')
+          .run(now, userId, exceptDeviceId)
+      : this.db
+          .prepare('UPDATE devices SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL')
+          .run(now, userId);
+    return res.changes;
+  }
+
+  deleteAdminSessionsForUser(userId: string, exceptSessionHash?: string | null): number {
+    const res = exceptSessionHash
+      ? this.db.prepare('DELETE FROM admin_sessions WHERE user_id = ? AND id != ?').run(userId, exceptSessionHash)
+      : this.db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(userId);
+    return res.changes;
   }
 
   listDevices(userId?: string): DeviceRow[] {
@@ -795,6 +1030,9 @@ export class HostDatabase {
       newestEntryId: newestAny?.id ?? null,
       hasUnread: rec.hasUnread,
       unreadCount: rec.unreadCount,
+      unreadThreadCount: 0,
+      snapshotEpoch: this.snapshotEpoch,
+      snapshotSeq: ++this.snapshotSeqCounter,
       lastViewedAt: rec.lastViewedAtMs,
       lastActivityAt: rec.lastActivityAtMs || rec.updatedAtMs,
       awaitingUserResponse: rec.awaitingUserResponse,
@@ -972,11 +1210,21 @@ export class HostDatabase {
   }
 
   markBranchedAfter(agentId: string, toEntryId: string): boolean {
+    return this.markBranchedAfterReturningIds(agentId, toEntryId).ok;
+  }
+
+  markBranchedAfterReturningIds(agentId: string, toEntryId: string): { ok: boolean; branchedIds: string[] } {
     const target = this.getTranscriptEntry(agentId, toEntryId);
-    if (!target || typeof target.seq !== 'number') return false;
+    if (!target || typeof target.seq !== 'number') return { ok: false, branchedIds: [] };
+    const branchedIds = this.markBranchedFromSeq(agentId, target.seq + 1);
+    return { ok: true, branchedIds };
+  }
+
+  markBranchedFromSeq(agentId: string, minSeq: number): string[] {
     const rows = this.db
-      .prepare('SELECT id, payload_json FROM transcript_entries WHERE agent_id = ? AND seq > ?')
-      .all(agentId, target.seq) as { id: string; payload_json: string }[];
+      .prepare('SELECT id, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND branched = 0 ORDER BY seq ASC')
+      .all(agentId, minSeq) as { id: string; payload_json: string }[];
+    const ids: string[] = [];
     const tx = this.db.transaction(() => {
       const upd = this.db.prepare(
         'UPDATE transcript_entries SET branched = 1, payload_json = ? WHERE agent_id = ? AND id = ?',
@@ -985,10 +1233,105 @@ export class HostDatabase {
         const obj = JSON.parse(r.payload_json) as Record<string, unknown>;
         obj.branched = true;
         upd.run(JSON.stringify(obj), agentId, r.id);
+        ids.push(r.id);
       }
     });
     tx();
-    return true;
+    return ids;
+  }
+
+  expirePendingApprovalsForEntries(agentId: string, entryIds: string[]): number {
+    if (entryIds.length === 0) return 0;
+    const now = Date.now();
+    let changed = 0;
+    const stmt = this.db.prepare(
+      "UPDATE approvals SET status = 'expired', resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'",
+    );
+    const tx = this.db.transaction(() => {
+      for (const eid of entryIds) {
+        changed += stmt.run(now, agentId, eid).changes;
+      }
+    });
+    tx();
+    return changed;
+  }
+
+  recomputeLastActivityAt(agentId: string): AgentRecord | null {
+    const rec = this.getAgentRecord(agentId);
+    if (!rec) return null;
+    const tail = this.getTranscriptTail(agentId, undefined, 200).entries;
+    const chatEntries = tail.filter(isChatEntry);
+    const newest = chatEntries.length > 0 ? chatEntries[chatEntries.length - 1]! : null;
+    const nextActivity = newest && typeof newest.timestampMs === 'number' ? newest.timestampMs : rec.createdAtMs;
+    return this.updateAgentFields(agentId, { lastActivityAtMs: nextActivity });
+  }
+
+  searchTranscriptEntries(params: {
+    agents: AgentRecord[];
+    query: string;
+    limit: number;
+    cursorOffset: number;
+  }): { matches: SearchHitRow[]; nextCursor?: string; scannedUntilMs?: number } {
+    const trimmed = params.query.trim();
+    if (!trimmed || params.agents.length === 0) {
+      return { matches: [] };
+    }
+    const lowerQuery = trimmed.toLowerCase();
+    const agentById = new Map(params.agents.map((a) => [a.id, a]));
+    const placeholders = params.agents.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT agent_id, id, seq, kind, timestamp_ms, payload_json
+         FROM transcript_entries
+         WHERE branched = 0
+           AND agent_id IN (${placeholders})
+           AND kind IN ('message', 'send-message', 'agent-message', 'user-attachment')
+         ORDER BY timestamp_ms DESC, seq DESC`,
+      )
+      .all(...params.agents.map((a) => a.id)) as {
+        agent_id: string;
+        id: string;
+        seq: number;
+        kind: string;
+        timestamp_ms: number;
+        payload_json: string;
+      }[];
+
+    const allHits: SearchHitRow[] = [];
+    let scannedUntilMs: number | undefined;
+    for (const r of rows) {
+      scannedUntilMs = r.timestamp_ms;
+      const entry = safeJsonParse<TolerantTranscriptEntry | null>(r.payload_json, null);
+      if (!entry) continue;
+      const extracted = extractSearchableText(entry);
+      if (!extracted) continue;
+      const idx = extracted.text.toLowerCase().indexOf(lowerQuery);
+      if (idx === -1) continue;
+      const { snippet, matchStart, matchEnd } = buildCenteredSnippet(extracted.text, idx, trimmed.length);
+      const ag = agentById.get(r.agent_id);
+      allHits.push({
+        kind: 'message',
+        agentId: r.agent_id,
+        agentName: ag?.name ?? r.agent_id,
+        entryId: r.id,
+        seq: r.seq,
+        role: extracted.role,
+        snippet,
+        matchStart,
+        matchEnd,
+        timestamp: r.timestamp_ms,
+        timestampMs: r.timestamp_ms,
+      });
+    }
+
+    const offset = Math.max(0, params.cursorOffset);
+    const page = allHits.slice(offset, offset + params.limit);
+    const nextCursor = offset + params.limit < allHits.length ? String(offset + params.limit) : undefined;
+    return {
+      matches: page,
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(scannedUntilMs !== undefined ? { scannedUntilMs } : {}),
+    };
   }
 
   clearTranscript(agentId: string): void {
@@ -1013,13 +1356,22 @@ export class HostDatabase {
       ...globalSettings,
       ...userSettings,
     } as HostSettings;
-    if (!Array.isArray(merged.sidebarSections)) {
+    if (Array.isArray(merged.sidebarSections)) {
+      try {
+        merged.sidebarSections = normalizeSidebarSections(merged.sidebarSections, { strictLength: false });
+      } catch {
+        merged.sidebarSections = [];
+      }
+    } else {
       merged.sidebarSections = [];
+    }
+    if (!Array.isArray(merged.collapsedSectionIds)) {
+      merged.collapsedSectionIds = [];
     }
     return merged;
   }
 
-  setHostSettings(userId: string, role: UserRole, patch: Record<string, unknown>): { settings: HostSettings; fields: string[] } {
+  setHostSettings(userId: string, role: UserRole, patch: Record<string, unknown>): { settings: HostSettings; fields: string[]; userScopedOnly: boolean } {
     const now = Date.now();
     const fields: string[] = [];
 
@@ -1039,7 +1391,21 @@ export class HostDatabase {
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
       if (USER_SCOPED_SETTING_KEYS.has(k)) {
-        userSettings[k] = k === 'sidebarSections' ? normalizeSidebarSections(v) : v;
+        if (k === 'sidebarSections') {
+          userSettings[k] = normalizeSidebarSections(v, { strictLength: true });
+        } else if (k === 'collapsedSectionIds') {
+          userSettings[k] = normalizeCollapsedSectionIds(v);
+        } else if (k === 'hapticFeedbackEnabled' || k === 'botColorInChatEnabled' || k === 'playNotificationSound') {
+          if (typeof v !== 'boolean') throw badRequest(`${k} must be a boolean`);
+          userSettings[k] = v;
+        } else if (k === 'notificationSound') {
+          if (typeof v !== 'string' || !(NOTIFICATION_SOUND_IDS as readonly string[]).includes(v)) {
+            throw badRequest(`notificationSound must be one of: ${NOTIFICATION_SOUND_IDS.join(', ')}`);
+          }
+          userSettings[k] = v as NotificationSound;
+        } else {
+          userSettings[k] = v;
+        }
         userDirty = true;
         fields.push(k);
       } else if (role === 'admin') {
@@ -1064,7 +1430,419 @@ export class HostDatabase {
         .run(`user:${userId}`, JSON.stringify(userSettings), now);
     }
 
-    return { settings: this.getHostSettings(userId), fields };
+    return { settings: this.getHostSettings(userId), fields, userScopedOnly: userDirty && !globalDirty };
+  }
+
+  /* ---------------------------- Agent Tasks & Progress ---------------------------- */
+
+  listAgentTasks(agentId: string): AgentTaskRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? ORDER BY pinned DESC, updated_at_ms DESC, created_at_ms DESC')
+      .all(agentId) as Record<string, unknown>[];
+    return rows.map((r) => {
+      const id = String(r.id);
+      const done = Boolean(r.done);
+      const status = normalizeTaskStatus(r.status, done);
+      return {
+        id,
+        key: typeof r.task_key === 'string' && r.task_key.trim() ? r.task_key.trim() : id,
+        agentId: String(r.agent_id),
+        title: String(r.title),
+        status,
+        notes: typeof r.notes === 'string' ? r.notes : '',
+        done: done || status === 'done',
+        read: Boolean(r.read),
+        pinned: Boolean(r.pinned),
+        updatedAtMs: Number(r.updated_at_ms),
+      };
+    });
+  }
+
+  recomputeActiveProgress(agentId: string): Record<string, unknown> | null {
+    const agent = this.getAgentRecord(agentId);
+    if (!agent) return null;
+    const tasks = this.listAgentTasks(agentId);
+    const done = tasks.filter((t) => t.status === 'done' || t.done).length;
+    const blocked = tasks.filter((t) => t.status === 'for_review').length;
+    const open = tasks.filter((t) => t.status === 'queued' || t.status === 'in_progress' || t.status === 'for_review').length;
+    const total = done + open;
+    const runningWorkers = 0;
+    const phase: 'idle' | 'waiting' | 'working' | 'blocked' =
+      blocked > 0 ? 'blocked' : agent.isRunning || runningWorkers > 0 ? 'working' : open > 0 ? 'waiting' : 'idle';
+    const summary =
+      total > 0
+        ? `${done}/${total} tasks done${blocked > 0 ? ` (${blocked} for review)` : ''}`
+        : agent.isRunning
+          ? 'Working'
+          : 'Idle';
+    const activeProgress =
+      total > 0 || agent.isRunning
+        ? { summary, phase, done, total, open, blocked, runningWorkers }
+        : null;
+    this.updateAgentFields(agentId, { activeProgress });
+    return activeProgress;
+  }
+
+  getAgentProgressSnapshot(agentId: string) {
+    const agent = this.getAgentRecord(agentId);
+    if (!agent) return null;
+    const tasks = this.listAgentTasks(agentId);
+    const activeProgress = this.recomputeActiveProgress(agentId);
+    const activity = tasks.slice(0, 10).map((t) => ({
+      kind: 'task',
+      label: `${t.title} (${t.status})`,
+      atMs: t.updatedAtMs,
+    }));
+    return {
+      agentId: agent.id,
+      name: agent.name,
+      isRunning: agent.isRunning,
+      activeProgress,
+      tasks,
+      workers: [] as {
+        kind: string;
+        workId: string;
+        title: string;
+        status: string;
+        elapsedMs: number;
+        toolCallCount: number;
+        lastActivity: string;
+        stalled: boolean;
+      }[],
+      activity,
+    };
+  }
+
+  getTasksOverview(userId: string, role: UserRole) {
+    const agents = this.listAgentRecordsForUser(userId, role);
+    const items: Record<string, unknown>[] = [];
+    for (const ag of agents) {
+      const tasks = this.listAgentTasks(ag.id);
+      const openTaskCount = tasks.filter((t) => t.status === 'queued' || t.status === 'in_progress' || t.status === 'for_review').length;
+      const blockedTaskCount = tasks.filter((t) => t.status === 'for_review').length;
+      const activeProgress = tasks.length > 0 || ag.isRunning ? this.recomputeActiveProgress(ag.id) : ag.activeProgress;
+      if (ag.isRunning || tasks.length > 0 || activeProgress) {
+        items.push({
+          agentId: ag.id,
+          name: ag.name,
+          isRunning: ag.isRunning,
+          isGroup: ag.isGroup,
+          openTaskCount,
+          blockedTaskCount,
+          runningWorkerCount: 0,
+          activeProgress: activeProgress ?? null,
+        });
+      }
+    }
+    return items;
+  }
+
+  mutateAgentTask(
+    agentId: string,
+    payload: {
+      op: string;
+      id?: string;
+      key?: string;
+      title?: string;
+      status?: string;
+      notes?: string;
+      done?: boolean;
+      read?: boolean;
+      pinned?: boolean;
+    },
+  ) {
+    const now = Date.now();
+    const op = String(payload.op ?? '');
+    const findTask = () => {
+      if (payload.id) {
+        const r = this.db.prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND id = ?').get(agentId, payload.id) as Record<string, unknown> | undefined;
+        if (r) return r;
+      }
+      if (payload.key) {
+        const r = this.db.prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND (task_key = ? OR id = ?)').get(agentId, payload.key, payload.key) as Record<string, unknown> | undefined;
+        if (r) return r;
+      }
+      return undefined;
+    };
+
+    if (op === 'create') {
+      const title = String(payload.title ?? '').trim();
+      if (!title) throw badRequest('task title is required');
+      const id = payload.id?.trim() || `task-${uuid().slice(0, 10)}`;
+      const key = payload.key?.trim() || id;
+      const status = normalizeTaskStatus(payload.status, payload.done);
+      const done = status === 'done' || payload.done === true ? 1 : 0;
+      const notes = typeof payload.notes === 'string' ? payload.notes : '';
+      const pinned = payload.pinned ? 1 : 0;
+      const read = payload.read ? 1 : 0;
+      this.db
+        .prepare(
+          `INSERT INTO agent_tasks (id, agent_id, task_key, title, status, notes, done, read, pinned, kind, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?)`,
+        )
+        .run(id, agentId, key, title, done ? 'done' : status, notes, done, read, pinned, now, now);
+    } else if (op === 'update') {
+      const cur = findTask();
+      if (!cur) throw badRequest('task not found');
+      const curDone = Boolean(cur.done);
+      let nextStatus = payload.status !== undefined ? normalizeTaskStatus(payload.status, payload.done) : normalizeTaskStatus(cur.status, curDone);
+      let nextDone = payload.done !== undefined ? payload.done : nextStatus === 'done';
+      if (payload.status !== undefined && payload.done === undefined) {
+        nextDone = nextStatus === 'done';
+      } else if (payload.done !== undefined && payload.status === undefined) {
+        nextStatus = nextDone ? 'done' : nextStatus === 'done' ? 'in_progress' : nextStatus;
+      }
+      const nextTitle = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : String(cur.title);
+      const nextNotes = typeof payload.notes === 'string' ? payload.notes : String(cur.notes ?? '');
+      const nextRead = payload.read !== undefined ? (payload.read ? 1 : 0) : Number(cur.read);
+      const nextPinned = payload.pinned !== undefined ? (payload.pinned ? 1 : 0) : Number(cur.pinned);
+      this.db
+        .prepare(
+          `UPDATE agent_tasks SET title = ?, status = ?, notes = ?, done = ?, read = ?, pinned = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`,
+        )
+        .run(nextTitle, nextStatus, nextNotes, nextDone ? 1 : 0, nextRead, nextPinned, now, String(cur.id), agentId);
+    } else if (op === 'delete') {
+      const cur = findTask();
+      if (cur) {
+        this.db.prepare('DELETE FROM agent_tasks WHERE id = ? AND agent_id = ?').run(String(cur.id), agentId);
+      }
+    } else if (op === 'mark_done') {
+      const cur = findTask();
+      if (cur) {
+        const done = payload.done !== undefined ? payload.done : true;
+        const nextStatus: CanonicalTaskStatus = done ? 'done' : 'in_progress';
+        this.db
+          .prepare('UPDATE agent_tasks SET done = ?, status = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
+          .run(done ? 1 : 0, nextStatus, now, String(cur.id), agentId);
+      }
+    } else if (op === 'mark_read') {
+      const cur = findTask();
+      if (cur) {
+        const read = payload.read !== undefined ? payload.read : true;
+        this.db
+          .prepare('UPDATE agent_tasks SET read = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
+          .run(read ? 1 : 0, now, String(cur.id), agentId);
+      }
+    } else if (op === 'clear_done') {
+      this.db
+        .prepare("DELETE FROM agent_tasks WHERE agent_id = ? AND (done = 1 OR status IN ('done', 'canceled'))")
+        .run(agentId);
+    } else {
+      throw badRequest(`unsupported task mutation op: ${op}`);
+    }
+
+    return this.getAgentProgressSnapshot(agentId)!;
+  }
+
+  /* ---------------------------- Suggestion Habits ---------------------------- */
+
+  recordSuggestionHabit(
+    userId: string,
+    agentId: string,
+    text: string,
+    action: 'send' | 'tap' | 'dismiss',
+  ): void {
+    const cleaned = text.replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 2 || cleaned.length > 200) return;
+    const normalizedKey = cleaned.toLowerCase();
+    const now = Date.now();
+    const sendInc = action === 'send' ? 1 : 0;
+    const tapInc = action === 'tap' ? 1 : 0;
+    const dismissInc = action === 'dismiss' ? 1 : 0;
+    this.db
+      .prepare(
+        `INSERT INTO suggestion_habits (id, user_id, agent_id, normalized_key, text, tap_count, send_count, dismiss_count, last_used_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, agent_id, normalized_key) DO UPDATE SET
+           text = excluded.text,
+           tap_count = suggestion_habits.tap_count + excluded.tap_count,
+           send_count = suggestion_habits.send_count + excluded.send_count,
+           dismiss_count = suggestion_habits.dismiss_count + excluded.dismiss_count,
+           last_used_at_ms = excluded.last_used_at_ms`,
+      )
+      .run(uuid(), userId, agentId, normalizedKey, cleaned, tapInc, sendInc, dismissInc, now);
+  }
+
+  listSuggestionHabits(userId: string, agentId?: string, limit = 100): SuggestionHabitRow[] {
+    const rows = agentId
+      ? (this.db
+          .prepare(
+            `SELECT * FROM suggestion_habits
+             WHERE user_id = ? AND (agent_id = ? OR agent_id = '')
+             ORDER BY (send_count * 2 + tap_count * 3 - dismiss_count) DESC, last_used_at_ms DESC
+             LIMIT ?`,
+          )
+          .all(userId, agentId, limit) as Record<string, unknown>[])
+      : (this.db
+          .prepare(
+            `SELECT * FROM suggestion_habits
+             WHERE user_id = ?
+             ORDER BY (send_count * 2 + tap_count * 3 - dismiss_count) DESC, last_used_at_ms DESC
+             LIMIT ?`,
+          )
+          .all(userId, limit) as Record<string, unknown>[]);
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      agentId: String(r.agent_id),
+      normalizedKey: String(r.normalized_key),
+      text: String(r.text),
+      tapCount: Number(r.tap_count),
+      sendCount: Number(r.send_count),
+      dismissCount: Number(r.dismiss_count),
+      lastUsedAtMs: Number(r.last_used_at_ms),
+    }));
+  }
+
+  clearSuggestionHabits(userId: string): number {
+    const res = this.db.prepare('DELETE FROM suggestion_habits WHERE user_id = ?').run(userId);
+    this.setJsonScope(`habits:${userId}`, []);
+    return res.changes;
+  }
+
+  /* ---------------------------- Library Pins & Docs ---------------------------- */
+
+  listLibraryPins(agentId: string): LibraryPinRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM library_pins WHERE agent_id = ? ORDER BY pinned_at_ms DESC')
+      .all(agentId) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      userId: String(r.user_id),
+      targetKind: r.target_kind as LibraryPinRow['targetKind'],
+      targetId: String(r.target_id),
+      title: String(r.title ?? ''),
+      subtitle: String(r.subtitle ?? ''),
+      metadata: safeJsonParse<Record<string, unknown>>(String(r.metadata_json ?? '{}'), {}),
+      pinnedAtMs: Number(r.pinned_at_ms),
+    }));
+  }
+
+  setLibraryPin(params: {
+    agentId: string;
+    userId: string;
+    targetKind: LibraryPinRow['targetKind'];
+    targetId: string;
+    pinned: boolean;
+    title?: string;
+    subtitle?: string;
+    metadata?: Record<string, unknown>;
+  }): { pinned: boolean; pin: LibraryPinRow | null; pins: LibraryPinRow[] } {
+    if (!params.pinned) {
+      this.db
+        .prepare('DELETE FROM library_pins WHERE agent_id = ? AND target_kind = ? AND target_id = ?')
+        .run(params.agentId, params.targetKind, params.targetId);
+      return { pinned: false, pin: null, pins: this.listLibraryPins(params.agentId) };
+    }
+    const now = Date.now();
+    const id = uuid();
+    this.db
+      .prepare(
+        `INSERT INTO library_pins (id, agent_id, user_id, target_kind, target_id, title, subtitle, metadata_json, pinned_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id, target_kind, target_id) DO UPDATE SET
+           title = excluded.title,
+           subtitle = excluded.subtitle,
+           metadata_json = excluded.metadata_json,
+           pinned_at_ms = excluded.pinned_at_ms`,
+      )
+      .run(
+        id,
+        params.agentId,
+        params.userId,
+        params.targetKind,
+        params.targetId,
+        params.title ?? '',
+        params.subtitle ?? '',
+        JSON.stringify(params.metadata ?? {}),
+        now,
+      );
+    const pins = this.listLibraryPins(params.agentId);
+    const pin = pins.find((p) => p.targetKind === params.targetKind && p.targetId === params.targetId) ?? null;
+    return { pinned: true, pin, pins };
+  }
+
+  deleteLibraryPin(pinId: string): LibraryPinRow | null {
+    const r = this.db.prepare('SELECT * FROM library_pins WHERE id = ?').get(pinId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    this.db.prepare('DELETE FROM library_pins WHERE id = ?').run(pinId);
+    return {
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      userId: String(r.user_id),
+      targetKind: r.target_kind as LibraryPinRow['targetKind'],
+      targetId: String(r.target_id),
+      title: String(r.title ?? ''),
+      subtitle: String(r.subtitle ?? ''),
+      metadata: safeJsonParse<Record<string, unknown>>(String(r.metadata_json ?? '{}'), {}),
+      pinnedAtMs: Number(r.pinned_at_ms),
+    };
+  }
+
+  listLibraryDocs(agentId: string): LibraryDocRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM library_docs WHERE agent_id = ? ORDER BY updated_at_ms DESC')
+      .all(agentId) as Record<string, unknown>[];
+    return rows.map((r) => this.mapLibraryDoc(r));
+  }
+
+  getLibraryDoc(id: string): LibraryDocRow | null {
+    const r = this.db.prepare('SELECT * FROM library_docs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapLibraryDoc(r) : null;
+  }
+
+  createLibraryDoc(params: {
+    agentId: string;
+    userId: string;
+    title: string;
+    content: string;
+    format?: string;
+  }): LibraryDocRow {
+    const id = `doc-${uuid().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO library_docs (id, agent_id, user_id, title, content, format, version, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .run(id, params.agentId, params.userId, params.title, params.content, params.format ?? 'markdown', now, now);
+    return this.getLibraryDoc(id)!;
+  }
+
+  updateLibraryDoc(id: string, patch: { title?: string; content?: string; format?: string }): LibraryDocRow | null {
+    const cur = this.getLibraryDoc(id);
+    if (!cur) return null;
+    const now = Date.now();
+    this.db
+      .prepare('UPDATE library_docs SET title = ?, content = ?, format = ?, version = version + 1, updated_at_ms = ? WHERE id = ?')
+      .run(
+        patch.title !== undefined ? patch.title : cur.title,
+        patch.content !== undefined ? patch.content : cur.content,
+        patch.format !== undefined ? patch.format : cur.format,
+        now,
+        id,
+      );
+    return this.getLibraryDoc(id);
+  }
+
+  deleteLibraryDoc(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM library_docs WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
+  private mapLibraryDoc(r: Record<string, unknown>): LibraryDocRow {
+    return {
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      userId: String(r.user_id),
+      title: String(r.title),
+      content: String(r.content),
+      format: String(r.format ?? 'markdown'),
+      version: Number(r.version ?? 1),
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    };
   }
 
   getJsonScope<T>(scope: string, fallback: T): T {

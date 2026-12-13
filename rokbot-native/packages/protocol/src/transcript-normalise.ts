@@ -214,11 +214,15 @@ export function isEntryDeletable(entry: TolerantTranscriptEntry): boolean {
     const role = (entry as { role?: unknown }).role;
     return role === 'user' || role === 'assistant';
   }
-  return (
-    entry.kind === 'send-message' ||
-    entry.kind === 'agent-message' ||
-    entry.kind === 'user-attachment'
-  );
+  if (entry.kind === 'send-message') {
+    const msg = readRecord((entry as { message?: unknown }).message);
+    const msgType = readString(msg, 'type');
+    if (msgType && (APPROVAL_TYPE_SET.has(msgType) || msgType === 'widget' || msgType === 'user-form')) {
+      return false;
+    }
+    return true;
+  }
+  return entry.kind === 'agent-message' || entry.kind === 'user-attachment';
 }
 
 /**

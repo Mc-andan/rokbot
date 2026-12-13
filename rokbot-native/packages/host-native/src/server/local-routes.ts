@@ -1,24 +1,31 @@
 import { randomBytes } from 'node:crypto';
+import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isEntryDeletable, type TolerantTranscriptEntry } from '@rokbot/protocol';
+import {
+  isEntryDeletable,
+  NOTIFICATION_SOUND_IDS,
+  type NotificationSound,
+  type TolerantTranscriptEntry,
+} from '@rokbot/protocol';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
-import type { AuthContext, AuthService } from '../auth/service.js';
+import { ADMIN_COOKIE_NAME, type AuthContext, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
-import type { AgentKernel } from '../kernel/kernel.js';
+import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
-import { badRequest, forbidden, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
-import { newToken, uuid } from '../util/ids.js';
-import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
+import { badRequest, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
+import { newToken, sha256Hex, uuid } from '../util/ids.js';
+import { generateArtisticAvatarPng } from '../util/png.js';
 import type { AttachmentService } from './attachments.js';
+import type { LinkPreviewService } from './link-preview.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
-import type { VoiceGateway } from './voice.js';
+import { normalizeVoicePreference, synthesizeDemoWav, type VoiceGateway } from './voice.js';
 
 export interface LocalDeps {
   db: HostDatabase;
@@ -32,7 +39,406 @@ export interface LocalDeps {
   scheduler: AutomationScheduler;
   attachments: AttachmentService;
   voice: VoiceGateway;
+  linkPreview: LinkPreviewService;
   rpc: RpcRouter;
+}
+
+const DEFAULT_SUGGESTIONS_SETTINGS = {
+  enabled: true,
+  aiEnabled: true,
+  completionEnabled: true,
+  learningEnabled: true,
+  localCompletionEnabled: true,
+  quickPhrases: [
+    { id: 'qp-1', text: 'Summarize our status' },
+    { id: 'qp-2', text: 'Run checks and report' },
+  ],
+};
+
+interface SuggestionsCacheEntry {
+  expiresAtMs: number;
+  aiSuggestions: string[];
+}
+
+const suggestionsMemoryCache = new Map<string, SuggestionsCacheEntry>();
+const passwordFailureTracker = new Map<string, { count: number; resetAtMs: number }>();
+
+const DEFAULT_PROACTIVE_DEFAULTS = {
+  enabled: true,
+  mode: 'full' as 'off' | 'task_only' | 'full',
+  personaAdapt: true,
+  quietHours: { enabled: true, start: '22:30', end: '08:00' },
+  maxDailyPerBot: 3,
+  minIntervalMinutes: 60,
+  checkInIntervalMinutes: 120,
+  milestoneReportMinutes: 5,
+  backoffAfterUnanswered: 2,
+};
+
+function sanitizeUserVoiceText(raw: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (!isUserVoiceHabitCandidate(cleaned)) return '';
+  return cleaned;
+}
+
+function isZhLocale(locale: string): boolean {
+  return locale.toLowerCase().startsWith('zh');
+}
+
+function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
+  enabled: boolean;
+  aiEnabled: boolean;
+  completionEnabled: boolean;
+  learningEnabled: boolean;
+  localCompletionEnabled: boolean;
+  quickPhrases: { id: string; text: string }[];
+  updatedAt: string | null;
+} {
+  const scope = `suggestions:${userId}`;
+  const existing = db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get(scope) as
+    | { settings_json: string }
+    | undefined;
+  if (!existing) {
+    return {
+      ...DEFAULT_SUGGESTIONS_SETTINGS,
+      quickPhrases: DEFAULT_SUGGESTIONS_SETTINGS.quickPhrases.map((p) => ({ ...p })),
+      updatedAt: null,
+    };
+  }
+  const cur = db.getJsonScope<Record<string, unknown>>(scope, DEFAULT_SUGGESTIONS_SETTINGS);
+  const phrases = Array.isArray(cur.quickPhrases)
+    ? (cur.quickPhrases as { id?: unknown; text?: unknown }[])
+        .filter((p) => p && typeof p.id === 'string' && typeof p.text === 'string' && p.text.trim())
+        .map((p) => ({ id: String(p.id), text: String(p.text).trim() }))
+    : [];
+  return {
+    enabled: cur.enabled !== false,
+    aiEnabled: cur.aiEnabled !== false,
+    completionEnabled: cur.completionEnabled !== false,
+    learningEnabled: cur.learningEnabled !== false,
+    localCompletionEnabled: cur.localCompletionEnabled !== false,
+    quickPhrases: phrases,
+    updatedAt: typeof cur.updatedAt === 'string' ? cur.updatedAt : null,
+  };
+}
+
+function buildSmartSuggestions(
+  locale: string,
+  agent: AgentRecord | null,
+  lastContextText: string,
+  quotes: string[],
+): string[] {
+  const zh = isZhLocale(locale);
+  const context = `${lastContextText} ${quotes.join(' ')}`.toLowerCase();
+  let candidates: string[];
+  if (zh) {
+    if (/报错|错误|bug|失败|异常|error/.test(context)) {
+      candidates = ['定位根因并给出修复方案', '检查相关日志和复现步骤', '补一个回归测试验证修复'];
+    } else if (/计划|方案|设计|需求|架构/.test(context)) {
+      candidates = ['拆解成可执行步骤和优先级', '列出主要风险与备选方案', '先从第一步开始实施'];
+    } else if (/代码|实现|重构|pr|提交/.test(context)) {
+      candidates = ['跑一下测试确认没有回归', '总结这次改动的核心要点', '检查边界条件和错误处理'];
+    } else {
+      const botRef = agent?.name ? `给 ${agent.name}：` : '';
+      candidates = [
+        `${botRef}总结一下当前进度和下一步`,
+        '列出待办事项并按优先级排序',
+        '帮我快速检查一下关键细节',
+      ];
+    }
+  } else {
+    if (/error|bug|fail|crash|exception/.test(context)) {
+      candidates = ['Find the root cause and propose a fix', 'Check logs and reproduction steps', 'Add a regression test for this'];
+    } else if (/plan|design|spec|architecture/.test(context)) {
+      candidates = ['Break this into actionable next steps', 'List key risks and trade-offs', 'Start implementing step 1'];
+    } else if (/code|commit|test|refactor|pr/.test(context)) {
+      candidates = ['Run the test suite and report results', 'Summarize the key changes', 'Check edge cases and error handling'];
+    } else {
+      candidates = ['Summarize our current progress', 'List open tasks by priority', 'Run a quick status check'];
+    }
+  }
+  return candidates.map(sanitizeUserVoiceText).filter(Boolean).slice(0, 3);
+}
+
+function buildSmartCompletion(
+  text: string,
+  locale: string,
+  habitTexts: string[],
+  localCompletionEnabled: boolean,
+): { completion: string; source: string } {
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
+  if (localCompletionEnabled) {
+    for (const h of habitTexts) {
+      if (h.toLowerCase().startsWith(lower) && h.length > trimmed.length) {
+        const suffix = h.slice(trimmed.length);
+        if (suffix.trim()) {
+          return { completion: suffix, source: 'habit' };
+        }
+      }
+    }
+  }
+  const zh = isZhLocale(locale) || /[\u4e00-\u9fff]/.test(trimmed);
+  let suffix = '';
+  if (zh) {
+    if (/总结|汇总/.test(trimmed)) suffix = '目前的进展和下一步计划';
+    else if (/检查|排查/.test(trimmed)) suffix = '相关日志和边界条件';
+    else if (/帮我/.test(trimmed)) suffix = '整理关键要点并给出建议';
+    else suffix = '，并列出关键结论';
+  } else {
+    if (/\bsummar/i.test(trimmed)) suffix = ' the key progress and next steps.';
+    else if (/\bcheck\b|\bverify\b|\btest\b/i.test(trimmed)) suffix = ' and report any issues found.';
+    else if (/\bplease\b|\bhelp\b/i.test(trimmed)) suffix = ' outline the next actionable steps.';
+    else suffix = ' and highlight the key takeaways.';
+  }
+  // Ensure completion doesn't sound like an assistant offer
+  if (!isUserVoiceHabitCandidate(trimmed + suffix)) {
+    return { completion: '', source: 'filtered' };
+  }
+  return { completion: suffix, source: 'model' };
+}
+
+function getUserNotificationSettings(db: HostDatabase, userId: string): {
+  frequency: 'every-reply' | 'task-complete' | 'action-needed';
+  sound: NotificationSound;
+  playSound: boolean;
+} {
+  const key = `notif_settings:${userId}`;
+  const raw = db.getJsonScope<Record<string, unknown>>(key, {});
+  const freq =
+    raw.frequency === 'task-complete' || raw.frequency === 'action-needed' ? raw.frequency : 'every-reply';
+  const sound: NotificationSound =
+    typeof raw.sound === 'string' && (NOTIFICATION_SOUND_IDS as readonly string[]).includes(raw.sound)
+      ? (raw.sound as NotificationSound)
+      : 'ping-1-open-blip';
+  const playSound = typeof raw.playSound === 'boolean' ? raw.playSound : true;
+  return { frequency: freq, sound, playSound };
+}
+
+function buildUserProfilePayload(user: {
+  id: string;
+  username: string;
+  displayName: string;
+  role: string;
+  avatarDataUrl: string | null;
+  updatedAtMs: number;
+}) {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    hostName: os.hostname(),
+    avatarDataUrl: user.avatarDataUrl,
+    updatedAt: new Date(user.updatedAtMs).toISOString(),
+    updatedAtMs: user.updatedAtMs,
+  };
+}
+
+function inferPersonaArchetype(ag: AgentRecord, styleOverride?: string): {
+  archetype: 'executive' | 'companion' | 'coach' | 'researcher' | 'concise';
+  labelZh: string;
+  labelEn: string;
+  toneZh: string;
+  toneEn: string;
+} {
+  const catalog = {
+    executive: {
+      archetype: 'executive' as const,
+      labelZh: '执行助理',
+      labelEn: 'Executive Assistant',
+      toneZh: '条理清晰、精炼高效',
+      toneEn: 'Clear, structured, and concise',
+    },
+    companion: {
+      archetype: 'companion' as const,
+      labelZh: '贴心伙伴',
+      labelEn: 'Companion',
+      toneZh: '温和自然、主动关心',
+      toneEn: 'Warm, conversational, and supportive',
+    },
+    coach: {
+      archetype: 'coach' as const,
+      labelZh: '效率教练',
+      labelEn: 'Coach',
+      toneZh: '目标导向、积极推进',
+      toneEn: 'Goal-oriented and motivating',
+    },
+    researcher: {
+      archetype: 'researcher' as const,
+      labelZh: '研究分析',
+      labelEn: 'Researcher',
+      toneZh: '严谨深入、结构化洞察',
+      toneEn: 'Analytical, thorough, and evidence-based',
+    },
+    concise: {
+      archetype: 'concise' as const,
+      labelZh: '极简速报',
+      labelEn: 'Concise',
+      toneZh: '短句直达重点',
+      toneEn: 'Ultra-brief bullet points',
+    },
+  };
+  if (styleOverride && styleOverride in catalog) {
+    return catalog[styleOverride as keyof typeof catalog];
+  }
+  const hay = `${ag.name} ${ag.title} ${ag.description}`.toLowerCase();
+  if (/research|analyst|study|data|研究|分析|调研/.test(hay)) return catalog.researcher;
+  if (/coach|mentor|trainer|fitness|教练|督促/.test(hay)) return catalog.coach;
+  if (/friend|companion|chat|life|伙伴|陪伴|生活/.test(hay)) return catalog.companion;
+  if (/brief|concise|quick|ops|alert|速报|监控/.test(hay)) return catalog.concise;
+  return catalog.executive;
+}
+
+function isWithinQuietHours(startStr: string, endStr: string, now = new Date()): boolean {
+  const parseHm = (s: string): number | null => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(s.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  };
+  const s = parseHm(startStr);
+  const e = parseHm(endStr);
+  if (s === null || e === null || s === e) return false;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+
+function mapCanonicalProactiveMode(raw: unknown): 'inherit' | 'off' | 'task_only' | 'full' {
+  if (raw === 'inherit' || raw === 'off' || raw === 'task_only' || raw === 'full') return raw;
+  if (raw === 'silent') return 'off';
+  if (raw === 'digest') return 'task_only';
+  if (raw === 'active') return 'full';
+  return 'inherit';
+}
+
+function readProactiveBotRow(db: HostDatabase, agentId: string) {
+  const row = db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  const mode = mapCanonicalProactiveMode(row.mode);
+  const qhMode =
+    row.quiet_hours_mode === 'custom' || row.quiet_hours_mode === 'off' ? row.quiet_hours_mode : 'inherit';
+  return {
+    agentId,
+    enabled: Boolean(row.enabled),
+    mode,
+    styleOverride: typeof row.style_override === 'string' ? row.style_override : 'auto',
+    cooldownMinutes: Number(row.cooldown_minutes ?? 60),
+    quietHours: {
+      mode: qhMode as 'inherit' | 'custom' | 'off',
+      enabled: qhMode !== 'off',
+      start: typeof row.quiet_hours_start === 'string' ? row.quiet_hours_start : undefined,
+      end: typeof row.quiet_hours_end === 'string' ? row.quiet_hours_end : undefined,
+    },
+    quietHoursStart: typeof row.quiet_hours_start === 'string' ? row.quiet_hours_start : undefined,
+    quietHoursEnd: typeof row.quiet_hours_end === 'string' ? row.quiet_hours_end : undefined,
+    timeZone: typeof row.time_zone === 'string' ? row.time_zone : undefined,
+    customHint: typeof row.custom_hint === 'string' ? row.custom_hint : '',
+    topics: (() => {
+      try {
+        return JSON.parse(String(row.topics_json ?? '[]')) as string[];
+      } catch {
+        return [];
+      }
+    })(),
+    maxDailyMessages: Number(row.max_daily_messages ?? 5),
+    updatedAtMs: Number(row.updated_at_ms),
+  };
+}
+
+function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<string, unknown>) {
+  const cur = readProactiveBotRow(db, agentId);
+  const now = Date.now();
+  const mode = patch.mode !== undefined ? mapCanonicalProactiveMode(patch.mode) : (cur?.mode ?? 'inherit');
+  const enabled =
+    typeof patch.enabled === 'boolean'
+      ? patch.enabled
+      : mode === 'off'
+        ? false
+        : mode === 'full' || mode === 'task_only'
+          ? true
+          : (cur?.enabled ?? false);
+  const styleOverride =
+    typeof patch.styleOverride === 'string' &&
+    ['auto', 'executive', 'companion', 'coach', 'researcher', 'concise'].includes(patch.styleOverride)
+      ? patch.styleOverride
+      : (cur?.styleOverride ?? 'auto');
+  const cooldownMinutes =
+    typeof patch.cooldownMinutes === 'number' && Number.isFinite(patch.cooldownMinutes)
+      ? Math.max(0, Math.round(patch.cooldownMinutes))
+      : (cur?.cooldownMinutes ?? 60);
+  const qhObj = patch.quietHours && typeof patch.quietHours === 'object' ? (patch.quietHours as Record<string, unknown>) : null;
+  const quietHoursMode =
+    qhObj && (qhObj.mode === 'inherit' || qhObj.mode === 'custom' || qhObj.mode === 'off')
+      ? qhObj.mode
+      : qhObj && qhObj.enabled === false
+        ? 'off'
+        : typeof patch.quietHoursStart === 'string' || typeof patch.quietHoursEnd === 'string'
+          ? 'custom'
+          : (cur?.quietHours.mode ?? 'inherit');
+  const quietHoursStart =
+    typeof qhObj?.start === 'string'
+      ? qhObj.start
+      : typeof patch.quietHoursStart === 'string'
+        ? patch.quietHoursStart
+        : (cur?.quietHoursStart ?? null);
+  const quietHoursEnd =
+    typeof qhObj?.end === 'string'
+      ? qhObj.end
+      : typeof patch.quietHoursEnd === 'string'
+        ? patch.quietHoursEnd
+        : (cur?.quietHoursEnd ?? null);
+  const timeZone = typeof patch.timeZone === 'string' ? patch.timeZone : (cur?.timeZone ?? null);
+  const customHint = typeof patch.customHint === 'string' ? patch.customHint : (cur?.customHint ?? null);
+  const topics = Array.isArray(patch.topics) ? patch.topics.map(String) : (cur?.topics ?? []);
+  const maxDailyMessages =
+    typeof patch.maxDailyMessages === 'number' && Number.isFinite(patch.maxDailyMessages)
+      ? Math.max(0, Math.round(patch.maxDailyMessages))
+      : typeof patch.maxDailyPerBot === 'number' && Number.isFinite(patch.maxDailyPerBot)
+        ? Math.max(0, Math.round(patch.maxDailyPerBot))
+        : (cur?.maxDailyMessages ?? 5);
+
+  db.db
+    .prepare(
+      `INSERT INTO proactive_configs (
+         agent_id, enabled, mode, style_override, cooldown_minutes, quiet_hours_mode, quiet_hours_start,
+         quiet_hours_end, time_zone, custom_hint, topics_json, max_daily_messages, updated_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(agent_id) DO UPDATE SET
+         enabled = excluded.enabled,
+         mode = excluded.mode,
+         style_override = excluded.style_override,
+         cooldown_minutes = excluded.cooldown_minutes,
+         quiet_hours_mode = excluded.quiet_hours_mode,
+         quiet_hours_start = excluded.quiet_hours_start,
+         quiet_hours_end = excluded.quiet_hours_end,
+         time_zone = excluded.time_zone,
+         custom_hint = excluded.custom_hint,
+         topics_json = excluded.topics_json,
+         max_daily_messages = excluded.max_daily_messages,
+         updated_at_ms = excluded.updated_at_ms`,
+    )
+    .run(
+      agentId,
+      enabled ? 1 : 0,
+      mode,
+      styleOverride,
+      cooldownMinutes,
+      quietHoursMode,
+      quietHoursStart,
+      quietHoursEnd,
+      timeZone,
+      customHint,
+      JSON.stringify(topics),
+      maxDailyMessages,
+      now,
+    );
+  return readProactiveBotRow(db, agentId)!;
 }
 
 function normalizeDeletableText(entry: TolerantTranscriptEntry): {
@@ -97,7 +503,62 @@ export async function handleLocalRoute(
       canConfigureModel: auth.hasAdminStepUp,
       hostVersion: HOST_VERSION,
       defaultMachineId: 'local',
+      role: auth.user.role,
+      user: {
+        id: auth.user.id,
+        username: auth.user.username,
+        displayName: auth.user.displayName,
+        role: auth.user.role,
+      },
     });
+    return true;
+  }
+
+  /* ---------------------------- 1b. Search & Link Preview ---------------------------- */
+  if (pathname === '/local/search' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    sendJson(res, 200, deps.rpc.runSearchMessages(body, 'searchMessages', auth, false));
+    return true;
+  }
+
+  if (pathname === '/local/search' && method === 'GET') {
+    const q = url.searchParams.get('q') ?? url.searchParams.get('query') ?? '';
+    const agentId = url.searchParams.get('agentId') ?? undefined;
+    const limitParam = url.searchParams.get('limit');
+    const cursor = url.searchParams.get('cursor') ?? undefined;
+    const includeBotsParam = url.searchParams.get('includeBots');
+    const args: Record<string, unknown> = {
+      query: q,
+      ...(agentId ? { agentId } : {}),
+      ...(limitParam ? { limit: Number(limitParam) || 50 } : {}),
+      ...(cursor ? { cursor } : {}),
+      ...(includeBotsParam !== null ? { includeBots: includeBotsParam !== '0' && includeBotsParam !== 'false' } : {}),
+    };
+    sendJson(res, 200, deps.rpc.runSearchMessages(args, 'searchMessages', auth, false));
+    return true;
+  }
+
+  if (pathname === '/local/link-preview' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const rawUrl = typeof body.url === 'string' ? body.url : '';
+    const result = await deps.linkPreview.unfurl({
+      url: rawUrl,
+      userId: auth.user.id,
+      cacheOnly: body.cacheOnly === true,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/local/link-preview' && method === 'GET') {
+    const rawUrl = url.searchParams.get('url') ?? '';
+    const cacheOnly = url.searchParams.get('cacheOnly') === '1' || url.searchParams.get('cacheOnly') === 'true';
+    const result = await deps.linkPreview.unfurl({
+      url: rawUrl,
+      userId: auth.user.id,
+      cacheOnly,
+    });
+    sendJson(res, 200, result);
     return true;
   }
 
@@ -203,44 +664,94 @@ export async function handleLocalRoute(
   if (pathname === '/local/suggestions' && method === 'POST') {
     const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const agentId = String(body.agentId ?? '');
-    if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+    const agentRec = agentId ? deps.auth.assertAgentAccess(auth, agentId) : null;
     const requestId = typeof body.requestId === 'string' ? body.requestId : uuid();
+    const lang = typeof body.locale === 'string' && body.locale.trim() ? body.locale.trim() : 'en';
+    const quotes = Array.isArray(body.quotes) ? body.quotes.map(String).filter(Boolean).slice(0, 8) : [];
+    const cfg = getUserSuggestionsSettings(deps.db, auth.user.id);
+    const phrases = cfg.quickPhrases;
+
+    // Extract recent transcript context + lastEntryId for cache key
+    const tail = agentId ? deps.db.getTranscriptTail(agentId, undefined, 12).entries : [];
+    const lastEntryId =
+      (typeof body.lastEntryId === 'string' && body.lastEntryId.trim()) ||
+      (tail.length > 0 ? String(tail[tail.length - 1]?.id ?? '') : '');
+    const lastContextText = tail
+      .slice(-4)
+      .map((e) => {
+        if (e.kind === 'message') return String((e as { content?: string }).content ?? '');
+        if (e.kind === 'send-message') {
+          const m = (e as { message?: Record<string, unknown> }).message;
+          return String(m?.content ?? m?.text ?? '');
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join(' ');
+    const quoteHash = sha256Hex(quotes.join('\0')).slice(0, 12);
+    const cacheKey = `${auth.user.id}:${agentId}:${lastEntryId}:${quoteHash}:${lang}`;
+
     if (body.prefetch === true) {
+      if (cfg.enabled && cfg.aiEnabled && !(agentRec?.isRunning || agentRec?.isComposingMessage)) {
+        const computed = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
+        suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions: computed });
+      }
       sendJson(res, 202, { accepted: true, agentId, requestId });
       return true;
     }
-    const cfg = deps.db.getJsonScope<Record<string, unknown>>('suggestions', {
-      enabled: true,
-      aiEnabled: true,
-      completionEnabled: true,
-      learningEnabled: true,
-      localCompletionEnabled: true,
-      quickPhrases: [],
-    });
-    const phrases = Array.isArray(cfg.quickPhrases)
-      ? (cfg.quickPhrases as { id: string; text: string }[])
+
+    const habits = cfg.learningEnabled ? deps.db.listSuggestionHabits(auth.user.id, agentId || undefined, 60) : [];
+    const frequentSuggestions = cfg.learningEnabled
+      ? habits
+          .filter((h) => h.sendCount + h.tapCount > h.dismissCount)
+          .map((h) => h.text)
+          .slice(0, 5)
       : [];
-    const aiSuggestions = cfg.aiEnabled
-      ? ['Summarize our progress', 'Show a status table', 'Run a quick check']
-      : [];
+    const completionCandidates = cfg.learningEnabled ? habits.map((h) => h.text).slice(0, 60) : [];
+
+    const isBusy = Boolean(agentRec && (agentRec.isRunning || agentRec.isComposingMessage));
+    let aiSuggestions: string[] = [];
+    let source = 'disabled';
+    let cached = false;
+
+    if (!cfg.enabled) {
+      source = 'disabled';
+    } else if (isBusy) {
+      source = 'busy';
+    } else if (cfg.aiEnabled) {
+      const hit = suggestionsMemoryCache.get(cacheKey);
+      if (hit && hit.expiresAtMs > Date.now()) {
+        aiSuggestions = hit.aiSuggestions;
+        cached = true;
+      } else {
+        aiSuggestions = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
+        suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions });
+      }
+      source = 'model';
+    } else {
+      source = 'phrases-only';
+    }
+
     const items = [
       ...phrases.map((p) => ({ type: 'phrase' as const, id: p.id, text: p.text })),
+      ...frequentSuggestions.map((t) => ({ type: 'frequent' as const, text: t })),
       ...aiSuggestions.map((t) => ({ type: 'ai' as const, text: t })),
     ];
+
     sendJson(res, 200, {
-      enabled: Boolean(cfg.enabled),
-      aiEnabled: Boolean(cfg.aiEnabled),
+      enabled: cfg.enabled,
+      aiEnabled: cfg.aiEnabled,
       quickPhrases: phrases,
       aiSuggestions,
-      frequentSuggestions: [],
-      completionCandidates: [],
-      learningEnabled: Boolean(cfg.learningEnabled),
-      localCompletionEnabled: Boolean(cfg.localCompletionEnabled),
+      frequentSuggestions,
+      completionCandidates,
+      learningEnabled: cfg.learningEnabled,
+      localCompletionEnabled: cfg.localCompletionEnabled,
       suggestions: items.map((i) => i.text),
       items,
-      source: cfg.enabled ? (cfg.aiEnabled ? 'model' : 'phrases-only') : 'disabled',
-      cached: false,
-      lang: typeof body.locale === 'string' ? body.locale : 'en',
+      source,
+      cached,
+      lang,
       agentId,
       requestId,
       historyId: uuid(),
@@ -249,73 +760,145 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/suggestions/complete' && method === 'POST') {
-    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-    const text = String(body.text ?? '');
-    const tooShort = text.trim().length < 2;
-    sendJson(res, 200, {
-      enabled: true,
-      text,
-      completion: tooShort ? '' : ' and summarize the key takeaways.',
-      source: tooShort ? 'too-short' : 'model',
-      cached: false,
-      lang: typeof body.locale === 'string' ? body.locale : 'en',
-    });
-    return true;
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort();
+    };
+    res.once('close', onClose);
+    try {
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const agentId = typeof body.agentId === 'string' ? body.agentId : '';
+      if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+      const text = String(body.text ?? '');
+      const lang = typeof body.locale === 'string' && body.locale.trim() ? body.locale.trim() : 'en';
+      const cfg = getUserSuggestionsSettings(deps.db, auth.user.id);
+
+      if (!cfg.enabled || !cfg.completionEnabled) {
+        sendJson(res, 200, {
+          enabled: false,
+          text,
+          completion: '',
+          source: 'disabled',
+          cached: false,
+          lang,
+        });
+        return true;
+      }
+
+      if (text.trim().length < 2) {
+        sendJson(res, 200, {
+          enabled: true,
+          text,
+          completion: '',
+          source: 'too-short',
+          cached: false,
+          lang,
+        });
+        return true;
+      }
+
+      if (ac.signal.aborted) return true;
+
+      const habits = cfg.learningEnabled ? deps.db.listSuggestionHabits(auth.user.id, agentId || undefined, 60) : [];
+      const { completion, source } = buildSmartCompletion(
+        text,
+        lang,
+        habits.map((h) => h.text),
+        cfg.localCompletionEnabled,
+      );
+      sendJson(res, 200, {
+        enabled: true,
+        text,
+        completion,
+        source,
+        cached: false,
+        lang,
+      });
+      return true;
+    } finally {
+      res.off('close', onClose);
+    }
   }
 
   if (pathname === '/local/suggestions/settings' && (method === 'GET' || method === 'PUT')) {
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('suggestions', {
-      enabled: true,
-      aiEnabled: true,
-      completionEnabled: true,
-      learningEnabled: true,
-      localCompletionEnabled: true,
-      quickPhrases: [],
-      updatedAt: new Date().toISOString(),
-    });
+    const scope = `suggestions:${auth.user.id}`;
+    const cur = getUserSuggestionsSettings(deps.db, auth.user.id);
     if (method === 'GET') {
       sendJson(res, 200, cur);
       return true;
     }
     const patch = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-    const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
-    deps.db.setJsonScope('suggestions', next);
+    const next = { ...cur };
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+    if (typeof patch.aiEnabled === 'boolean') next.aiEnabled = patch.aiEnabled;
+    if (typeof patch.completionEnabled === 'boolean') next.completionEnabled = patch.completionEnabled;
+    if (typeof patch.learningEnabled === 'boolean') next.learningEnabled = patch.learningEnabled;
+    if (typeof patch.localCompletionEnabled === 'boolean') next.localCompletionEnabled = patch.localCompletionEnabled;
+    if (patch.quickPhrases !== undefined) {
+      if (!Array.isArray(patch.quickPhrases)) throw badRequest('quickPhrases must be an array');
+      if (patch.quickPhrases.length > 50) throw badRequest('quickPhrases max count is 50');
+      const seenTexts = new Set<string>();
+      const cleaned: { id: string; text: string }[] = [];
+      for (const item of patch.quickPhrases) {
+        if (!item || typeof item !== 'object') continue;
+        const p = item as Record<string, unknown>;
+        const text = typeof p.text === 'string' ? p.text.replace(/\s+/g, ' ').trim() : '';
+        if (!text || text.length > 200) throw badRequest('quickPhrase text must be 1..200 chars');
+        const key = text.toLowerCase();
+        if (seenTexts.has(key)) continue;
+        seenTexts.add(key);
+        const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `qp-${uuid().slice(0, 8)}`;
+        cleaned.push({ id, text });
+      }
+      next.quickPhrases = cleaned;
+    }
+    next.updatedAt = new Date().toISOString();
+    deps.db.setJsonScope(scope, next);
     sendJson(res, 200, next);
     return true;
   }
 
   if (pathname === '/local/suggestions/phrases' && method === 'GET') {
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('suggestions', { quickPhrases: [], updatedAt: new Date().toISOString() });
-    sendJson(res, 200, { ok: true, quickPhrases: cur.quickPhrases ?? [], updatedAt: cur.updatedAt });
+    const cur = getUserSuggestionsSettings(deps.db, auth.user.id);
+    sendJson(res, 200, { ok: true, quickPhrases: cur.quickPhrases, updatedAt: cur.updatedAt });
     return true;
   }
 
   if (pathname === '/local/suggestions/phrases' && method === 'POST') {
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const text = String(body.text ?? '').trim();
+    const text = String(body.text ?? '').replace(/\s+/g, ' ').trim();
     if (!text) throw badRequest('phrase text required');
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('suggestions', { quickPhrases: [] });
-    const phrases = Array.isArray(cur.quickPhrases) ? [...(cur.quickPhrases as { id: string; text: string }[])] : [];
+    if (text.length > 200) throw badRequest('phrase text must be <= 200 chars');
+    const scope = `suggestions:${auth.user.id}`;
+    const cur = getUserSuggestionsSettings(deps.db, auth.user.id);
+    if (cur.quickPhrases.length >= 50) throw badRequest('maximum 50 quick phrases reached');
+    if (cur.quickPhrases.some((p) => p.text.toLowerCase() === text.toLowerCase())) {
+      throw new HttpError(409, 'duplicate quick phrase');
+    }
     const phrase = { id: `qp-${uuid().slice(0, 8)}`, text };
-    phrases.push(phrase);
-    const next = { ...cur, quickPhrases: phrases, updatedAt: new Date().toISOString() };
-    deps.db.setJsonScope('suggestions', next);
-    sendJson(res, 200, { ok: true, phrase, quickPhrases: phrases });
+    const phrases = [...cur.quickPhrases, phrase];
+    const updatedAt = new Date().toISOString();
+    deps.db.setJsonScope(scope, { ...cur, quickPhrases: phrases, updatedAt });
+    sendJson(res, 200, { ok: true, phrase, quickPhrases: phrases, updatedAt });
     return true;
   }
 
   if (pathname === '/local/suggestions/phrases/reorder' && (method === 'PUT' || method === 'POST')) {
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('suggestions', { quickPhrases: [] });
-    const phrases = Array.isArray(cur.quickPhrases) ? (cur.quickPhrases as { id: string; text: string }[]) : [];
+    if (!Array.isArray(body.ids) || body.ids.length > 50) {
+      throw badRequest('ids must be an array of up to 50 phrase ids');
+    }
+    const ids = body.ids.map(String);
+    const scope = `suggestions:${auth.user.id}`;
+    const cur = getUserSuggestionsSettings(deps.db, auth.user.id);
+    const phrases = cur.quickPhrases;
     const byId = new Map(phrases.map((p) => [p.id, p]));
     const reordered = ids.map((id) => byId.get(id)).filter((p): p is { id: string; text: string } => Boolean(p));
     for (const p of phrases) {
       if (!ids.includes(p.id)) reordered.push(p);
     }
     const updatedAt = new Date().toISOString();
-    deps.db.setJsonScope('suggestions', { ...cur, quickPhrases: reordered, updatedAt });
+    deps.db.setJsonScope(scope, { ...cur, quickPhrases: reordered, updatedAt });
     sendJson(res, 200, { ok: true, quickPhrases: reordered, updatedAt });
     return true;
   }
@@ -323,39 +906,69 @@ export async function handleLocalRoute(
   const phraseMatch = /^\/local\/suggestions\/phrases\/([^/]+)$/.exec(pathname);
   if (phraseMatch) {
     const id = decodeURIComponent(phraseMatch[1]!);
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('suggestions', { quickPhrases: [] });
-    const phrases = Array.isArray(cur.quickPhrases) ? [...(cur.quickPhrases as { id: string; text: string }[])] : [];
+    const scope = `suggestions:${auth.user.id}`;
+    const cur = getUserSuggestionsSettings(deps.db, auth.user.id);
+    const phrases = [...cur.quickPhrases];
+    const idx = phrases.findIndex((p) => p.id === id);
+    if (idx === -1) throw notFound(`quick phrase not found: ${id}`);
     if (method === 'DELETE') {
       const filtered = phrases.filter((p) => p.id !== id);
-      deps.db.setJsonScope('suggestions', { ...cur, quickPhrases: filtered, updatedAt: new Date().toISOString() });
-      sendJson(res, 200, { ok: true, quickPhrases: filtered });
+      const updatedAt = new Date().toISOString();
+      deps.db.setJsonScope(scope, { ...cur, quickPhrases: filtered, updatedAt });
+      sendJson(res, 200, { ok: true, quickPhrases: filtered, updatedAt });
       return true;
     }
     if (method === 'PUT' || method === 'PATCH') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-      const text = String(body.text ?? '').trim();
-      const updated = phrases.map((p) => (p.id === id ? { ...p, text: text || p.text } : p));
-      deps.db.setJsonScope('suggestions', { ...cur, quickPhrases: updated, updatedAt: new Date().toISOString() });
-      sendJson(res, 200, { ok: true, quickPhrases: updated });
+      const text = String(body.text ?? '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 200) throw badRequest('phrase text must be 1..200 chars');
+      if (phrases.some((p, i) => i !== idx && p.text.toLowerCase() === text.toLowerCase())) {
+        throw new HttpError(409, 'duplicate quick phrase');
+      }
+      const updated = phrases.map((p) => (p.id === id ? { ...p, text } : p));
+      const updatedAt = new Date().toISOString();
+      deps.db.setJsonScope(scope, { ...cur, quickPhrases: updated, updatedAt });
+      sendJson(res, 200, { ok: true, quickPhrases: updated, updatedAt });
       return true;
     }
   }
 
   if (pathname === '/local/suggestions/feedback' && method === 'POST') {
-    await readJson(req, 32 * 1024);
-    sendJson(res, 200, { recorded: true });
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const cfg = getUserSuggestionsSettings(deps.db, auth.user.id);
+    const action = body.action === 'dismiss' ? 'dismiss' : 'tap';
+    const agentId = typeof body.agentId === 'string' ? body.agentId : '';
+    if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+    let recordedCount = 0;
+    if (cfg.learningEnabled) {
+      if (typeof body.text === 'string' && isUserVoiceHabitCandidate(body.text)) {
+        deps.db.recordSuggestionHabit(auth.user.id, agentId, body.text, action);
+        recordedCount += 1;
+      }
+      if (action === 'dismiss' && Array.isArray(body.shown)) {
+        for (const s of body.shown.slice(0, 10)) {
+          if (typeof s === 'string' && isUserVoiceHabitCandidate(s)) {
+            deps.db.recordSuggestionHabit(auth.user.id, agentId, s, 'dismiss');
+            recordedCount += 1;
+          }
+        }
+      }
+    }
+    sendJson(res, 200, { ok: true, recorded: true, recordedCount });
     return true;
   }
 
   if (pathname === '/local/suggestions/habits' && method === 'GET') {
-    const items = deps.db.getJsonScope<unknown[]>(`habits:${auth.user.id}`, []);
-    sendJson(res, 200, { items });
+    const agentId = url.searchParams.get('agentId') ?? undefined;
+    if (agentId) deps.auth.assertAgentAccess(auth, agentId);
+    const items = deps.db.listSuggestionHabits(auth.user.id, agentId);
+    sendJson(res, 200, { ok: true, items, total: items.length });
     return true;
   }
 
   if ((pathname === '/local/suggestions/habits' && method === 'DELETE') || (pathname === '/local/suggestions/habits/clear' && method === 'POST')) {
-    deps.db.setJsonScope(`habits:${auth.user.id}`, []);
-    sendJson(res, 200, { cleared: true });
+    deps.db.clearSuggestionHabits(auth.user.id);
+    sendJson(res, 200, { ok: true, cleared: true });
     return true;
   }
 
@@ -423,16 +1036,52 @@ export async function handleLocalRoute(
       if (entry && isEntryDeletable(entry)) allowedIds.push(id);
     }
     const deletedIds = deps.db.deleteTranscriptEntries(agentId, allowedIds);
-    const remaining = deps.db.getTranscriptTail(agentId, undefined, 500).entries;
     const remainingCount = deps.db.countTranscriptEntries(agentId);
+    const updatedRec = deps.db.recomputeLastActivityAt(agentId) ?? rec;
 
+    if (deletedIds.length > 0) {
+      deps.bus.publish(
+        'transcript',
+        { type: 'removed', agentId, entryIds: deletedIds },
+        { ownerUserId: rec.ownerUserId, agentId },
+      );
+    }
     deps.bus.publish(
-      'transcript',
-      { type: 'snapshot', activeAgentId: agentId, entries: remaining },
-      { ownerUserId: rec.ownerUserId, agentId },
+      'agent-upserted',
+      { activeAgentId: agentId, agent: deps.db.toAgentSummary(updatedRec, false) },
+      { ownerUserId: updatedRec.ownerUserId, agentId },
     );
-    deps.bus.publishAgentsSnapshot(auth.user.role === 'admin' ? undefined : auth.user.id);
     sendJson(res, 200, { ok: true, agentId, deletedIds, remainingCount });
+    return true;
+  }
+
+  if (pathname === '/local/messages/edit' && method === 'POST') {
+    const body = (await readJson(req, 300 * 1024)) as Record<string, unknown>;
+    const result = await deps.rpc.dispatch('editMessage', body, auth, req);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/local/messages/regenerate' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const result = await deps.rpc.dispatch('regenerateMessage', body, auth, req);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const msgEditMatch = /^\/local\/messages\/([^/]+)$/.exec(pathname);
+  if (msgEditMatch && (method === 'PATCH' || method === 'PUT')) {
+    const entryId = decodeURIComponent(msgEditMatch[1]!);
+    const body = (await readJson(req, 300 * 1024)) as Record<string, unknown>;
+    const result = await deps.rpc.dispatch('editMessage', { ...body, entryId }, auth, req);
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/local/conversations/branch' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const result = await deps.rpc.dispatch('branchConversation', body, auth, req);
+    sendJson(res, 200, result);
     return true;
   }
 
@@ -481,7 +1130,120 @@ export async function handleLocalRoute(
     return true;
   }
 
+  /* ------------------------- 28b. Library Pins & Docs ------------------------- */
+  if (pathname === '/local/library/pins' && method === 'GET') {
+    const agentId = url.searchParams.get('agentId') ?? '';
+    deps.auth.assertAgentAccess(auth, agentId);
+    sendJson(res, 200, { ok: true, pins: deps.db.listLibraryPins(agentId) });
+    return true;
+  }
+
+  if (pathname === '/local/library/pins' && (method === 'PUT' || method === 'POST')) {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const targetKind = String(body.targetKind ?? '');
+    if (!['file', 'doc', 'canvas', 'message', 'link'].includes(targetKind)) {
+      throw badRequest('targetKind must be one of: file, doc, canvas, message, link');
+    }
+    const targetId = String(body.targetId ?? '').trim();
+    if (!targetId) throw badRequest('targetId is required');
+    const pinned = body.pinned !== false;
+    const result = deps.db.setLibraryPin({
+      agentId,
+      userId: auth.user.id,
+      targetKind: targetKind as 'file' | 'doc' | 'canvas' | 'message' | 'link',
+      targetId,
+      pinned,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      subtitle: typeof body.subtitle === 'string' ? body.subtitle : undefined,
+      metadata: body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? (body.metadata as Record<string, unknown>)
+        : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
+  const pinDelMatch = /^\/local\/library\/pins\/([^/]+)$/.exec(pathname);
+  if (pinDelMatch && method === 'DELETE') {
+    const pinId = decodeURIComponent(pinDelMatch[1]!);
+    const existing = deps.db.db.prepare('SELECT agent_id FROM library_pins WHERE id = ?').get(pinId) as
+      | { agent_id: string }
+      | undefined;
+    if (!existing) throw notFound('library pin not found');
+    deps.auth.assertAgentAccess(auth, existing.agent_id);
+    deps.db.deleteLibraryPin(pinId);
+    sendJson(res, 200, { ok: true, id: pinId });
+    return true;
+  }
+
+  if (pathname === '/local/docs' && method === 'GET') {
+    const agentId = url.searchParams.get('agentId') ?? '';
+    deps.auth.assertAgentAccess(auth, agentId);
+    sendJson(res, 200, { ok: true, docs: deps.db.listLibraryDocs(agentId) });
+    return true;
+  }
+
+  if (pathname === '/local/docs' && method === 'POST') {
+    const body = (await readJson(req, 2 * 1024 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const title = String(body.title ?? '').trim();
+    if (!title || title.length > 200) throw badRequest('title must be 1..200 chars');
+    const content = typeof body.content === 'string' ? body.content : '';
+    const format = typeof body.format === 'string' && body.format.trim() ? body.format.trim() : 'markdown';
+    const doc = deps.db.createLibraryDoc({ agentId, userId: auth.user.id, title, content, format });
+    sendJson(res, 201, { ok: true, doc });
+    return true;
+  }
+
+  const docMatch = /^\/local\/docs\/([^/]+)$/.exec(pathname);
+  if (docMatch) {
+    const docId = decodeURIComponent(docMatch[1]!);
+    const existing = deps.db.getLibraryDoc(docId);
+    if (!existing) throw notFound('doc not found');
+    deps.auth.assertAgentAccess(auth, existing.agentId);
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, doc: existing });
+      return true;
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = (await readJson(req, 2 * 1024 * 1024)) as Record<string, unknown>;
+      const title = typeof body.title === 'string' ? body.title.trim() : undefined;
+      if (title !== undefined && (!title || title.length > 200)) throw badRequest('title must be 1..200 chars');
+      const content = typeof body.content === 'string' ? body.content : undefined;
+      const format = typeof body.format === 'string' && body.format.trim() ? body.format.trim() : undefined;
+      const updated = deps.db.updateLibraryDoc(docId, { title, content, format })!;
+      sendJson(res, 200, { ok: true, doc: updated });
+      return true;
+    }
+    if (method === 'DELETE') {
+      deps.db.deleteLibraryDoc(docId);
+      sendJson(res, 200, { ok: true, id: docId });
+      return true;
+    }
+  }
+
   /* ------------------------- 29-33. Canvases ------------------------- */
+  const mapCanvasRow = (r: Record<string, unknown>) => {
+    const id = String(r.id);
+    const publicToken = r.public_token ? String(r.public_token) : null;
+    const visibility = String(r.visibility);
+    return {
+      id,
+      agentId: String(r.agent_id),
+      title: String(r.title),
+      html: String(r.html),
+      visibility,
+      publicToken,
+      appUrl: `${origin}/canvas/app/${encodeURIComponent(id)}`,
+      publicUrl: visibility === 'public' && publicToken ? `${origin}/canvas/${publicToken}` : null,
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    };
+  };
+
   if (pathname === '/local/canvases' && method === 'GET') {
     const agentId = url.searchParams.get('agentId') ?? '';
     if (agentId) deps.auth.assertAgentAccess(auth, agentId);
@@ -489,17 +1251,33 @@ export async function handleLocalRoute(
       ? (deps.db.db.prepare('SELECT * FROM canvases WHERE agent_id = ? ORDER BY updated_at_ms DESC').all(agentId) as Record<string, unknown>[])
       : (deps.db.db.prepare('SELECT * FROM canvases WHERE user_id = ? ORDER BY updated_at_ms DESC').all(auth.user.id) as Record<string, unknown>[]);
     sendJson(res, 200, {
-      canvases: rows.map((r) => ({
-        id: String(r.id),
-        agentId: String(r.agent_id),
-        title: String(r.title),
-        html: String(r.html),
-        visibility: String(r.visibility),
-        publicToken: r.public_token ? String(r.public_token) : null,
-        createdAtMs: Number(r.created_at_ms),
-        updatedAtMs: Number(r.updated_at_ms),
-      })),
+      canvases: rows.map(mapCanvasRow),
     });
+    return true;
+  }
+
+  if (pathname === '/local/canvases' && method === 'POST') {
+    const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const title = String(body.title ?? '').trim() || 'Untitled Canvas';
+    const html = typeof body.html === 'string' ? body.html : '';
+    const vis = body.visibility === 'public' ? 'public' : 'private';
+    const settings = deps.db.getHostSettings(auth.user.id) as Record<string, unknown>;
+    if (vis === 'public' && settings.publicCanvasSharingEnabled === false) {
+      throw forbidden('public canvas sharing disabled');
+    }
+    const id = `cnv-${uuid().slice(0, 12)}`;
+    const now = Date.now();
+    const token = vis === 'public' ? newToken() : null;
+    deps.db.db
+      .prepare(
+        `INSERT INTO canvases (id, agent_id, user_id, title, html, visibility, public_token, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, agentId, auth.user.id, title, html, vis, token, now, now);
+    const created = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(id) as Record<string, unknown>;
+    sendJson(res, 201, { ok: true, canvas: mapCanvasRow(created) });
     return true;
   }
 
@@ -510,19 +1288,20 @@ export async function handleLocalRoute(
     const row = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
     if (!row) throw notFound('canvas not found');
     deps.auth.assertAgentAccess(auth, String(row.agent_id));
-    const mapCanvas = (r: Record<string, unknown>) => ({
-      id: String(r.id),
-      agentId: String(r.agent_id),
-      title: String(r.title),
-      html: String(r.html),
-      visibility: String(r.visibility),
-      publicToken: r.public_token ? String(r.public_token) : null,
-      createdAtMs: Number(r.created_at_ms),
-      updatedAtMs: Number(r.updated_at_ms),
-    });
 
     if (!sub && method === 'GET') {
-      sendJson(res, 200, { canvas: mapCanvas(row) });
+      sendJson(res, 200, { canvas: mapCanvasRow(row) });
+      return true;
+    }
+    if (!sub && (method === 'PUT' || method === 'PATCH')) {
+      const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
+      const nextTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : String(row.title);
+      const nextHtml = typeof body.html === 'string' ? body.html : String(row.html);
+      deps.db.db
+        .prepare('UPDATE canvases SET title = ?, html = ?, updated_at_ms = ? WHERE id = ?')
+        .run(nextTitle, nextHtml, Date.now(), canvasId);
+      const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
+      sendJson(res, 200, { ok: true, canvas: mapCanvasRow(updated) });
       return true;
     }
     if (!sub && method === 'DELETE') {
@@ -543,16 +1322,20 @@ export async function handleLocalRoute(
         .prepare('UPDATE canvases SET visibility = ?, public_token = ?, updated_at_ms = ? WHERE id = ?')
         .run(vis, token, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
-      sendJson(res, 200, { canvas: mapCanvas(updated) });
+      sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
     }
     if (sub === '/link' && method === 'POST') {
+      const settings = deps.db.getHostSettings(auth.user.id) as Record<string, unknown>;
+      if (settings.publicCanvasSharingEnabled === false) {
+        throw forbidden('public canvas sharing disabled');
+      }
       const token = newToken();
       deps.db.db
         .prepare("UPDATE canvases SET visibility = 'public', public_token = ?, updated_at_ms = ? WHERE id = ?")
         .run(token, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
-      sendJson(res, 200, { canvas: mapCanvas(updated) });
+      sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
     }
   }
@@ -751,68 +1534,168 @@ export async function handleLocalRoute(
     return true;
   }
 
-  /* ------------------------- 44-47. Profile & Password ------------------------- */
+  /* ------------------------- 44-47. Profile, Avatar, Password & Self-Devices ------------------------- */
   if (pathname === '/local/profile' && method === 'GET') {
-    sendJson(res, 200, {
-      displayName: auth.user.displayName,
-      avatarDataUrl: auth.user.avatarDataUrl,
-      updatedAtMs: auth.user.updatedAtMs,
-    });
+    sendJson(res, 200, buildUserProfilePayload(auth.user));
     return true;
   }
 
   if (pathname === '/local/profile' && method === 'PUT') {
     const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
-    if (!('avatarDataUrl' in body)) {
-      throw badRequest('avatarDataUrl is required (may be null)');
+    const patch: { displayName?: string; avatarDataUrl?: string | null } = {};
+    if ('displayName' in body && body.displayName !== undefined) {
+      if (typeof body.displayName !== 'string') throw badRequest('displayName must be a string');
+      const trimmed = body.displayName.trim();
+      if (trimmed.length < 1 || trimmed.length > 80) throw badRequest('displayName must be 1..80 characters');
+      patch.displayName = trimmed;
     }
-    const avatarDataUrl =
-      body.avatarDataUrl === null
-        ? null
-        : typeof body.avatarDataUrl === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(body.avatarDataUrl)
-          ? body.avatarDataUrl
-          : undefined;
-    if (avatarDataUrl === undefined) throw badRequest('avatarDataUrl must be data-url(png|jpeg|webp) or null');
-    const updated = deps.db.updateUserProfile(auth.user.id, {
-      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
-      avatarDataUrl,
-    })!;
-    sendJson(res, 200, {
-      displayName: updated.displayName,
-      avatarDataUrl: updated.avatarDataUrl,
-      updatedAtMs: updated.updatedAtMs,
-    });
+    if ('avatarDataUrl' in body && body.avatarDataUrl !== undefined) {
+      if (body.avatarDataUrl === null) {
+        patch.avatarDataUrl = null;
+      } else if (typeof body.avatarDataUrl === 'string') {
+        const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(body.avatarDataUrl.trim());
+        if (!m) throw badRequest('avatarDataUrl must be data-url(png|jpeg|webp) or null');
+        const decodedBytes = Buffer.from(m[2]!, 'base64');
+        if (decodedBytes.length > 3 * 1024 * 1024) throw new HttpError(413, 'avatar exceeds 3 MiB');
+        patch.avatarDataUrl = body.avatarDataUrl.trim();
+      } else {
+        throw badRequest('avatarDataUrl must be data-url(png|jpeg|webp) or null');
+      }
+    }
+    const updated = deps.db.updateUserProfile(auth.user.id, patch)!;
+    const profile = buildUserProfilePayload(updated);
+    deps.bus.publish('profile', profile, { ownerUserId: auth.user.id });
+    sendJson(res, 200, profile);
+    return true;
+  }
+
+  if (pathname === '/local/profile/avatar' && method === 'POST') {
+    const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
+    let dataUrl = '';
+    if (typeof body.avatarDataUrl === 'string' && body.avatarDataUrl.trim()) {
+      dataUrl = body.avatarDataUrl.trim();
+    } else if (typeof body.bytesBase64 === 'string' && body.bytesBase64.trim()) {
+      const mime =
+        typeof body.mimeType === 'string' && /^image\/(png|jpeg|webp)$/i.test(body.mimeType.trim())
+          ? body.mimeType.trim().toLowerCase()
+          : 'image/png';
+      dataUrl = `data:${mime};base64,${body.bytesBase64.trim().replace(/^data:image\/[^;]+;base64,/i, '')}`;
+    } else {
+      throw badRequest('avatarDataUrl or bytesBase64 is required');
+    }
+    const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!m) throw badRequest('avatar must be png, jpeg, or webp');
+    const decoded = Buffer.from(m[2]!, 'base64');
+    if (decoded.length > 3 * 1024 * 1024) throw new HttpError(413, 'avatar exceeds 3 MiB');
+    const updated = deps.db.updateUserProfile(auth.user.id, { avatarDataUrl: dataUrl })!;
+    const profile = buildUserProfilePayload(updated);
+    deps.bus.publish('profile', profile, { ownerUserId: auth.user.id });
+    sendJson(res, 200, { ok: true, profile });
+    return true;
+  }
+
+  if (pathname === '/local/profile/avatar' && method === 'DELETE') {
+    const updated = deps.db.updateUserProfile(auth.user.id, { avatarDataUrl: null })!;
+    const profile = buildUserProfilePayload(updated);
+    deps.bus.publish('profile', profile, { ownerUserId: auth.user.id });
+    sendJson(res, 200, { ok: true, profile });
     return true;
   }
 
   if (pathname === '/local/profile/avatar' && method === 'GET') {
-    if (auth.user.avatarDataUrl) {
-      const m = /^data:([^;]+);base64,(.+)$/.exec(auth.user.avatarDataUrl);
-      if (m) {
-        const buf = Buffer.from(m[2]!, 'base64');
-        res.writeHead(200, { 'Content-Type': m[1]!, 'Content-Length': buf.length });
-        res.end(buf);
-        return true;
-      }
+    if (!auth.user.avatarDataUrl) {
+      throw notFound('user avatar not set');
     }
-    const png = makeDemoPng(64, 64);
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length });
-    res.end(png);
+    const m = /^data:([^;]+);base64,(.+)$/.exec(auth.user.avatarDataUrl);
+    if (!m) {
+      throw notFound('user avatar not set');
+    }
+    const etag = `"uav-${auth.user.updatedAtMs}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        ETag: etag,
+        'Cache-Control': 'private, max-age=3600',
+      });
+      res.end();
+      return true;
+    }
+    const buf = Buffer.from(m[2]!, 'base64');
+    res.writeHead(200, {
+      'Content-Type': m[1]!,
+      'Content-Length': buf.length,
+      ETag: etag,
+      'Cache-Control': 'private, max-age=3600',
+    });
+    res.end(buf);
     return true;
   }
 
   if (pathname === '/local/account/password' && method === 'POST') {
+    const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+    const rlKey = `${remoteIp}:${auth.user.id}`;
+    const now = Date.now();
+    const rlRec = passwordFailureTracker.get(rlKey);
+    if (rlRec && now < rlRec.resetAtMs && rlRec.count >= 10) {
+      throw new HttpError(429, 'too many failed password attempts, try again later');
+    }
+
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
     const currentPassword = String(body.currentPassword ?? '');
     const newPassword = String(body.newPassword ?? '');
     if (!verifyPassword(currentPassword, auth.user.passwordHash)) {
+      if (!rlRec || now >= rlRec.resetAtMs) {
+        passwordFailureTracker.set(rlKey, { count: 1, resetAtMs: now + 15 * 60_000 });
+      } else {
+        rlRec.count += 1;
+      }
       throw new HttpError(401, 'currentPassword is incorrect');
     }
+    passwordFailureTracker.delete(rlKey);
     if (newPassword.length < 4 || newPassword.length > 128) {
       throw badRequest('newPassword must be 4..128 characters');
     }
     deps.db.updateUserPassword(auth.user.id, hashPassword(newPassword));
-    sendJson(res, 200, { ok: true });
+
+    // Invalidate admin_sessions for this user (except current admin cookie if present)
+    const cookies = parseCookies(req.headers.cookie);
+    const currentAdminCookie = cookies[ADMIN_COOKIE_NAME];
+    deps.db.deleteAdminSessionsForUser(
+      auth.user.id,
+      auth.via === 'admin-session' && currentAdminCookie ? sha256Hex(currentAdminCookie) : null,
+    );
+
+    let revokedDevicesCount = 0;
+    if (body.revokeOtherDevices === true) {
+      revokedDevicesCount = deps.db.revokeOtherDevices(auth.user.id, auth.device?.id ?? null);
+    }
+    sendJson(res, 200, { ok: true, revokedDevicesCount });
+    return true;
+  }
+
+  if (pathname === '/local/devices' && method === 'GET') {
+    const devices = deps.db.listDevices(auth.user.id).map((d) => ({
+      id: d.id,
+      deviceName: d.deviceName,
+      platform: d.platform,
+      clientKind: d.clientKind,
+      isCurrent: d.id === auth.device?.id,
+      revokedAtMs: d.revokedAtMs,
+      createdAtMs: d.createdAtMs,
+      lastSeenAtMs: d.lastSeenAtMs,
+    }));
+    sendJson(res, 200, { ok: true, devices });
+    return true;
+  }
+
+  const selfDevRevokeMatch = /^\/local\/devices\/([^/]+)\/revoke$/.exec(pathname);
+  if (selfDevRevokeMatch && method === 'POST') {
+    const targetId = decodeURIComponent(selfDevRevokeMatch[1]!);
+    const dev = deps.db.getDeviceById(targetId);
+    if (!dev || dev.userId !== auth.user.id) {
+      throw notFound(`device not found: ${targetId}`);
+    }
+    deps.db.revokeDevice(targetId);
+    sendJson(res, 200, { ok: true, deviceId: targetId });
     return true;
   }
 
@@ -857,6 +1740,16 @@ export async function handleLocalRoute(
         lines.push(`${r.id},${r.agentId},${r.providerId},${r.profileId},${r.model},${r.input},${r.output},${r.reasoning},${r.createdAtMs}`);
       }
       const csv = lines.join('\n');
+      const accept = String(req.headers.accept ?? '').toLowerCase();
+      if (accept.includes('application/json') && !accept.includes('text/csv')) {
+        sendJson(res, 200, {
+          ok: true,
+          filename: 'usage-report.csv',
+          csv,
+          count: report.items.length,
+        });
+        return true;
+      }
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="usage-report.csv"' });
       res.end(csv);
       return true;
@@ -1025,17 +1918,36 @@ export async function handleLocalRoute(
   /* ------------------ 55-56. Notification Settings ------------------ */
   if (pathname === '/local/notification-settings' && (method === 'GET' || method === 'PUT')) {
     const key = `notif_settings:${auth.user.id}`;
-    const cur = deps.db.getJsonScope<{ frequency: string }>(key, { frequency: 'every-reply' });
+    const cur = getUserNotificationSettings(deps.db, auth.user.id);
     if (method === 'GET') {
       sendJson(res, 200, cur);
       return true;
     }
     const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
-    const freq =
-      body.frequency === 'task-complete' || body.frequency === 'action-needed'
-        ? body.frequency
-        : 'every-reply';
-    const next = { frequency: freq };
+    let frequency = cur.frequency;
+    if (body.frequency !== undefined) {
+      if (
+        body.frequency !== 'every-reply' &&
+        body.frequency !== 'task-complete' &&
+        body.frequency !== 'action-needed'
+      ) {
+        throw badRequest('frequency must be every-reply | task-complete | action-needed');
+      }
+      frequency = body.frequency;
+    }
+    let sound = cur.sound;
+    if (body.sound !== undefined) {
+      if (typeof body.sound !== 'string' || !(NOTIFICATION_SOUND_IDS as readonly string[]).includes(body.sound)) {
+        throw badRequest(`sound must be one of: ${NOTIFICATION_SOUND_IDS.join(', ')}`);
+      }
+      sound = body.sound as NotificationSound;
+    }
+    let playSound = cur.playSound;
+    if (body.playSound !== undefined) {
+      if (typeof body.playSound !== 'boolean') throw badRequest('playSound must be boolean');
+      playSound = body.playSound;
+    }
+    const next = { frequency, sound, playSound };
     deps.db.setJsonScope(key, next);
     deps.bus.publishNotificationSettingsEvent(auth.user.id, next);
     sendJson(res, 200, next);
@@ -1043,7 +1955,24 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/notification-settings/events' && method === 'GET') {
-    deps.bus.subscribeSimpleStream('notification-settings', res, auth.user.id);
+    const initial = getUserNotificationSettings(deps.db, auth.user.id);
+    deps.bus.subscribeSimpleStream('notification-settings', res, auth.user.id, initial);
+    return true;
+  }
+
+  const notifSoundMatch = /^\/local\/notification-sounds\/([^/]+)\.wav$/.exec(pathname);
+  if (notifSoundMatch && method === 'GET') {
+    const soundId = decodeURIComponent(notifSoundMatch[1]!);
+    if (!(NOTIFICATION_SOUND_IDS as readonly string[]).includes(soundId) || soundId === 'none') {
+      throw notFound(`unknown notification sound: ${soundId}`);
+    }
+    const { wav } = synthesizeDemoWav(`notification:${soundId}`, { voiceId: 'nova', speed: 1.5 });
+    res.writeHead(200, {
+      'Content-Type': 'audio/wav',
+      'Content-Length': wav.length,
+      'Cache-Control': 'public, max-age=86400',
+    });
+    res.end(wav);
     return true;
   }
 
@@ -1090,6 +2019,7 @@ export async function handleLocalRoute(
       userId: auth.user.id,
       deviceId: auth.device?.id ?? null,
       audioProcessing: typeof body.audioProcessing === 'string' ? body.audioProcessing : 'native-aec-v1',
+      voice: body.voice,
       origin,
     });
     sendJson(res, 200, sess);
@@ -1103,10 +2033,14 @@ export async function handleLocalRoute(
 
   if (pathname === '/local/voice/options' && method === 'GET') {
     sendJson(res, 200, {
+      automatic: true,
       voices: [
-        { id: 'alloy', name: 'Alloy', language: 'en' },
-        { id: 'nova', name: 'Nova', language: 'en' },
+        { id: 'alloy', name: 'Alloy', language: 'en', previewText: 'Hello, I am Alloy.' },
+        { id: 'nova', name: 'Nova', language: 'en', previewText: 'Hi there, I am Nova.' },
+        { id: 'shimmer', name: 'Shimmer', language: 'zh', previewText: '你好，我是 Shimmer。' },
+        { id: 'echo', name: 'Echo', language: 'en', previewText: 'Echo ready for voice chat.' },
       ],
+      speed: { min: 0.5, max: 2.0, default: 1.0 },
       speeds: [0.75, 1.0, 1.25, 1.5],
       defaults: { voiceId: 'alloy', speed: 1.0 },
     });
@@ -1116,17 +2050,30 @@ export async function handleLocalRoute(
   if (pathname === '/local/voice/preference' && method === 'PUT') {
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
     const agentId = String(body.agentId ?? '');
-    deps.auth.assertAgentAccess(auth, agentId);
-    const voice = body.voice && typeof body.voice === 'object' ? (body.voice as Record<string, unknown>) : {};
-    deps.db.updateAgentFields(agentId, { voice });
-    sendJson(res, 200, { ok: true, voice });
+    const rec = deps.auth.assertAgentAccess(auth, agentId);
+    const voiceInput =
+      body.voice && typeof body.voice === 'object' ? (body.voice as Record<string, unknown>) : body;
+    const voice = normalizeVoicePreference(voiceInput, normalizeVoicePreference(rec.voice));
+    deps.db.updateAgentFields(agentId, { voice: { ...voice } });
+    const applied = deps.voice.updateActiveSessionVoice(agentId, voice);
+    sendJson(res, 200, { ok: true, applied, voice });
     return true;
   }
 
   if (pathname === '/local/voice/replay' && method === 'POST') {
-    await readJson(req, 64 * 1024);
-    const wav = Buffer.alloc(64);
-    sendJson(res, 200, { audio: wav.toString('base64'), mimeType: 'audio/wav' });
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const speaker = body.speaker === 'user' ? 'user' : 'assistant';
+    const text = String(body.text ?? '');
+    const replay = deps.voice.replayTurn({
+      agentId,
+      speaker,
+      text,
+      voice: body.voice,
+      callId: typeof body.callId === 'string' ? body.callId : undefined,
+    });
+    sendJson(res, 200, replay);
     return true;
   }
 
@@ -1146,79 +2093,191 @@ export async function handleLocalRoute(
 
   /* ------------------------- 66-72. Tasks & Proactive ------------------------- */
   if (pathname === '/local/tasks/overview' && method === 'GET') {
-    sendJson(res, 200, deps.rpc.internalLocalApplicationRpc('rokbot.task-progress.list', {}, auth));
+    sendJson(res, 200, { ok: true, items: deps.db.getTasksOverview(auth.user.id, auth.user.role) });
     return true;
   }
 
   const tasksMatch = /^\/local\/tasks\/([^/]+)(\/mutate|\/nudge)?$/.exec(pathname);
   if (tasksMatch) {
     const agentId = decodeURIComponent(tasksMatch[1]!);
-    deps.auth.assertAgentAccess(auth, agentId);
+    const rec = deps.auth.assertAgentAccess(auth, agentId);
     if (!tasksMatch[2] && method === 'GET') {
-      sendJson(res, 200, deps.rpc.internalLocalApplicationRpc('rokbot.task-progress.get', { agentId }, auth));
+      sendJson(res, 200, { ok: true, snapshot: deps.db.getAgentProgressSnapshot(agentId) });
       return true;
     }
     if (tasksMatch[2] === '/mutate' && method === 'POST') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-      const rec = deps.db.updateAgentFields(agentId, { activeProgress: body });
-      sendJson(res, 200, { ok: true, snapshot: rec?.activeProgress ?? null });
+      const snapshot = deps.db.mutateAgentTask(agentId, {
+        op: String(body.op ?? ''),
+        id: typeof body.id === 'string' ? body.id : undefined,
+        key: typeof body.key === 'string' ? body.key : undefined,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        status: typeof body.status === 'string' ? body.status : undefined,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+        done: typeof body.done === 'boolean' ? body.done : undefined,
+        read: typeof body.read === 'boolean' ? body.read : undefined,
+        pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
+      });
+      deps.bus.publish('task-progress', { agentId, snapshot }, { ownerUserId: rec.ownerUserId, agentId });
+      deps.bus.publish('todos', { agentId, items: snapshot.tasks }, { ownerUserId: rec.ownerUserId, agentId });
+      const updated = deps.db.getAgentRecord(agentId);
+      if (updated) {
+        deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: agentId, agent: deps.db.toAgentSummary(updated, false) },
+          { ownerUserId: updated.ownerUserId, agentId },
+        );
+      }
+      sendJson(res, 200, { ok: true, snapshot });
       return true;
     }
     if (tasksMatch[2] === '/nudge' && method === 'POST') {
-      await readJson(req, 32 * 1024);
-      sendJson(res, 200, { ok: true });
+      const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+      const snapshot = deps.db.getAgentProgressSnapshot(agentId)!;
+      const openTasks = snapshot.tasks.filter((t) => !t.done && t.status !== 'canceled');
+      const customNote =
+        (typeof body.note === 'string' && body.note.trim()) ||
+        (typeof body.prompt === 'string' && body.prompt.trim());
+      const nudgePrompt =
+        customNote ||
+        (openTasks.length > 0
+          ? `Task check-in: please update status on ${openTasks.map((t) => `"${t.title}" (${t.status})`).slice(0, 5).join(', ')}.`
+          : `Status check-in for ${rec.name}.`);
+      deps.kernel.sendPrompt({
+        agentId,
+        userId: auth.user.id,
+        clientNonce: uuid(),
+        prompt: nudgePrompt,
+        recordHabit: false,
+      });
+      sendJson(res, 200, { ok: true, nudged: true, snapshot });
       return true;
     }
   }
 
   if (pathname === '/local/proactive/settings' && (method === 'GET' || method === 'PUT')) {
-    const key = `proactive_bundle:${auth.user.id}`;
-    const defaultSettings = {
-      defaults: {
-        enabled: true,
-        mode: 'full',
-        personaAdapt: true,
-        quietHours: { enabled: true, start: '22:30', end: '08:00' },
-        maxDailyPerBot: 3,
-        minIntervalMinutes: 60,
-        checkInIntervalMinutes: 120,
-        milestoneReportMinutes: 5,
-        backoffAfterUnanswered: 2,
-      },
-      bots: {} as Record<string, Record<string, unknown>>,
+    const defaultsKey = `proactive_defaults:${auth.user.id}`;
+    let defaults = {
+      ...DEFAULT_PROACTIVE_DEFAULTS,
+      ...deps.db.getJsonScope<Partial<typeof DEFAULT_PROACTIVE_DEFAULTS>>(defaultsKey, {}),
     };
-    let stored = deps.db.getJsonScope<typeof defaultSettings>(key, defaultSettings);
+
     if (method === 'PUT') {
       const patch = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-      const incoming = patch.settings && typeof patch.settings === 'object' ? (patch.settings as Record<string, unknown>) : patch;
-      stored = {
-        defaults: {
-          ...defaultSettings.defaults,
-          ...(stored.defaults ?? {}),
-          ...(incoming.defaults && typeof incoming.defaults === 'object' ? (incoming.defaults as Record<string, unknown>) : {}),
+      const incoming =
+        patch.settings && typeof patch.settings === 'object' ? (patch.settings as Record<string, unknown>) : patch;
+      if (incoming.defaults && typeof incoming.defaults === 'object') {
+        const dPatch = incoming.defaults as Record<string, unknown>;
+        defaults = {
+          ...defaults,
+          ...(typeof dPatch.enabled === 'boolean' ? { enabled: dPatch.enabled } : {}),
+          ...(dPatch.mode !== undefined
+            ? { mode: mapCanonicalProactiveMode(dPatch.mode) === 'inherit' ? defaults.mode : (mapCanonicalProactiveMode(dPatch.mode) as 'off' | 'task_only' | 'full') }
+            : {}),
+          ...(typeof dPatch.personaAdapt === 'boolean' ? { personaAdapt: dPatch.personaAdapt } : {}),
+          ...(dPatch.quietHours && typeof dPatch.quietHours === 'object'
+            ? {
+                quietHours: {
+                  ...defaults.quietHours,
+                  ...(dPatch.quietHours as { enabled?: boolean; start?: string; end?: string }),
+                },
+              }
+            : {}),
+          ...(typeof dPatch.maxDailyPerBot === 'number' ? { maxDailyPerBot: Math.max(0, Math.round(dPatch.maxDailyPerBot)) } : {}),
+          ...(typeof dPatch.minIntervalMinutes === 'number' ? { minIntervalMinutes: Math.max(1, Math.round(dPatch.minIntervalMinutes)) } : {}),
+          ...(typeof dPatch.checkInIntervalMinutes === 'number' ? { checkInIntervalMinutes: Math.max(1, Math.round(dPatch.checkInIntervalMinutes)) } : {}),
+          ...(typeof dPatch.milestoneReportMinutes === 'number' ? { milestoneReportMinutes: Math.max(1, Math.round(dPatch.milestoneReportMinutes)) } : {}),
+          ...(typeof dPatch.backoffAfterUnanswered === 'number' ? { backoffAfterUnanswered: Math.max(1, Math.round(dPatch.backoffAfterUnanswered)) } : {}),
+        };
+        deps.db.setJsonScope(defaultsKey, defaults);
+      }
+      if (incoming.bots && typeof incoming.bots === 'object') {
+        for (const [botId, botCfg] of Object.entries(incoming.bots as Record<string, unknown>)) {
+          if (!botCfg || typeof botCfg !== 'object') continue;
+          const accessible = deps.db.canUserAccessAgent(auth.user.id, auth.user.role, botId);
+          if (!accessible) continue;
+          upsertProactiveBotRow(deps.db, botId, botCfg as Record<string, unknown>);
+        }
+      }
+    }
+
+    const agents = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+    const history = deps.db.getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, []);
+    const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
+    const botsMap: Record<string, Record<string, unknown>> = {};
+    const botsList = agents.map((ag) => {
+      const botCfg = readProactiveBotRow(deps.db, ag.id);
+      if (botCfg) {
+        botsMap[ag.id] = {
+          enabled: botCfg.enabled,
+          mode: botCfg.mode,
+          styleOverride: botCfg.styleOverride,
+          quietHours: botCfg.quietHours,
+          customHint: botCfg.customHint,
+          maxDailyMessages: botCfg.maxDailyMessages,
+          cooldownMinutes: botCfg.cooldownMinutes,
+          topics: botCfg.topics,
+          updatedAtMs: botCfg.updatedAtMs,
+        };
+      }
+      const persona = inferPersonaArchetype(ag, botCfg?.styleOverride !== 'auto' ? botCfg?.styleOverride : undefined);
+      const effectiveMode =
+        !defaults.enabled ? 'off' : !botCfg || botCfg.mode === 'inherit' ? defaults.mode : botCfg.mode;
+      const effectiveMaxDaily = botCfg ? botCfg.maxDailyMessages : defaults.maxDailyPerBot;
+      const qhEnabled =
+        botCfg?.quietHours.mode === 'off'
+          ? false
+          : botCfg?.quietHours.mode === 'custom'
+            ? true
+            : defaults.quietHours.enabled;
+      const qhStart =
+        botCfg?.quietHours.mode === 'custom' && botCfg.quietHours.start
+          ? botCfg.quietHours.start
+          : defaults.quietHours.start;
+      const qhEnd =
+        botCfg?.quietHours.mode === 'custom' && botCfg.quietHours.end
+          ? botCfg.quietHours.end
+          : defaults.quietHours.end;
+      const inQuietHours = qhEnabled ? isWithinQuietHours(qhStart, qhEnd) : false;
+
+      const todaySent = history.filter(
+        (h) => h.agentId === ag.id && h.decision === 'sent' && Number(h.atMs ?? 0) >= startOfTodayMs,
+      );
+      const dailySentCount = todaySent.length;
+      // Count recent consecutive proactive sends after the user's last message
+      const tail = deps.db.getTranscriptTail(ag.id, undefined, 20).entries;
+      const lastUserAtMs =
+        tail
+          .filter((e) => e.kind === 'message' && (e as { role?: string }).role === 'user')
+          .reduce((m, e) => Math.max(m, e.timestampMs ?? 0), 0);
+      const unansweredCount = history.filter(
+        (h) => h.agentId === ag.id && h.decision === 'sent' && Number(h.atMs ?? 0) > lastUserAtMs,
+      ).length;
+      const backedOff = unansweredCount >= defaults.backoffAfterUnanswered;
+
+      return {
+        agentId: ag.id,
+        name: ag.name,
+        persona,
+        effective: {
+          mode: effectiveMode,
+          maxDaily: effectiveMaxDaily,
+          quietHours: { enabled: qhEnabled, start: qhStart, end: qhEnd },
         },
-        bots: {
-          ...(stored.bots ?? {}),
-          ...(incoming.bots && typeof incoming.bots === 'object' ? (incoming.bots as Record<string, Record<string, unknown>>) : {}),
+        state: {
+          dailySentCount,
+          unansweredCount,
+          inQuietHours,
+          backedOff,
         },
       };
-      deps.db.setJsonScope(key, stored);
-    }
-    const agents = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
-    const botsList = agents.map((ag) => ({
-      agentId: ag.id,
-      name: ag.name,
-      persona: {
-        archetype: 'executive',
-        labelZh: '执行助理',
-        labelEn: 'Executive Assistant',
-        toneZh: '条理清晰、精炼高效',
-        toneEn: 'Clear, structured, and concise',
-      },
-      effective: { maxDaily: stored.defaults.maxDailyPerBot },
-      state: { dailySentCount: 0, unansweredCount: 0, inQuietHours: false, backedOff: false },
-    }));
-    sendJson(res, 200, { ok: true, settings: stored, bots: botsList });
+    });
+
+    sendJson(res, 200, {
+      ok: true,
+      settings: { defaults, bots: botsMap },
+      bots: botsList,
+    });
     return true;
   }
 
@@ -1238,22 +2297,38 @@ export async function handleLocalRoute(
     const agentId = decodeURIComponent(proMatch[1]!);
     const rec = deps.auth.assertAgentAccess(auth, agentId);
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const preview = typeof body.hint === 'string' && body.hint.trim() ? body.hint.trim() : `Check-in from ${rec.name}`;
+    const botCfg = readProactiveBotRow(deps.db, agentId);
+    const persona = inferPersonaArchetype(rec, botCfg?.styleOverride !== 'auto' ? botCfg?.styleOverride : undefined);
+    const resolvedHint =
+      (typeof body.promptHint === 'string' && body.promptHint.trim()) ||
+      (typeof body.hint === 'string' && body.hint.trim()) ||
+      (typeof body.prompt === 'string' && body.prompt.trim()) ||
+      (botCfg?.customHint && botCfg.customHint.trim()) ||
+      `Check-in from ${rec.name}`;
+    const decision: 'sent' | 'silent' | 'superseded' =
+      rec.isRunning ? 'superseded' : body.dryRun === true ? 'silent' : 'sent';
+    const atMs = Date.now();
     const histKey = `proactive_history:${auth.user.id}`;
     const curHist = deps.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
     curHist.unshift({
       agentId,
       botName: rec.name,
       trigger: 'manual',
-      archetype: 'executive',
-      decision: 'sent',
-      preview,
+      archetype: persona.archetype,
+      decision,
+      preview: resolvedHint,
       manualTest: true,
-      atMs: Date.now(),
+      atMs,
     });
     deps.db.setJsonScope(histKey, curHist.slice(0, 100));
-    deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, ...body }, auth);
-    sendJson(res, 200, { ok: true, triggered: true, decision: 'sent', preview, atMs: Date.now() });
+    if (decision === 'sent') {
+      deps.rpc.internalLocalApplicationRpc(
+        'rokbot.proactive.trigger',
+        { agentId, promptHint: resolvedHint },
+        auth,
+      );
+    }
+    sendJson(res, 200, { ok: true, triggered: decision === 'sent', decision, preview: resolvedHint, archetype: persona.archetype, atMs });
     return true;
   }
 
@@ -1421,84 +2496,59 @@ export async function handleLocalRoute(
 
     if (sub === '/proactive') {
       if (method === 'GET') {
-        const row = deps.db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
-          | Record<string, unknown>
-          | undefined;
+        const cfg = readProactiveBotRow(deps.db, agentId);
         sendJson(res, 200, {
           ok: true,
-          config: row
-            ? {
-                agentId,
-                enabled: Boolean(row.enabled),
-                mode: String(row.mode),
-                styleOverride: String(row.style_override),
-                cooldownMinutes: Number(row.cooldown_minutes),
-                quietHoursStart: row.quiet_hours_start ? String(row.quiet_hours_start) : undefined,
-                quietHoursEnd: row.quiet_hours_end ? String(row.quiet_hours_end) : undefined,
-                timeZone: row.time_zone ? String(row.time_zone) : undefined,
-                customHint: row.custom_hint ? String(row.custom_hint) : '',
-                topics: JSON.parse(String(row.topics_json ?? '[]')) as string[],
-                maxDailyMessages: Number(row.max_daily_messages),
-                updatedAtMs: Number(row.updated_at_ms),
-              }
-            : {
-                agentId,
-                enabled: false,
-                mode: 'digest',
-                styleOverride: 'auto',
-                cooldownMinutes: 60,
-                topics: [],
-                maxDailyMessages: 5,
-              },
+          config: cfg ?? {
+            agentId,
+            enabled: false,
+            mode: 'inherit',
+            styleOverride: 'auto',
+            cooldownMinutes: 60,
+            quietHours: { mode: 'inherit', enabled: true },
+            customHint: '',
+            topics: [],
+            maxDailyMessages: 5,
+          },
         });
         return true;
       }
       if (method === 'PUT' || method === 'PATCH') {
         const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-        const now = Date.now();
-        deps.db.db
-          .prepare(
-            `INSERT INTO proactive_configs (
-               agent_id, enabled, mode, style_override, cooldown_minutes, quiet_hours_start,
-               quiet_hours_end, time_zone, custom_hint, topics_json, max_daily_messages, updated_at_ms
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(agent_id) DO UPDATE SET
-               enabled = excluded.enabled,
-               mode = excluded.mode,
-               style_override = excluded.style_override,
-               cooldown_minutes = excluded.cooldown_minutes,
-               quiet_hours_start = excluded.quiet_hours_start,
-               quiet_hours_end = excluded.quiet_hours_end,
-               time_zone = excluded.time_zone,
-               custom_hint = excluded.custom_hint,
-               topics_json = excluded.topics_json,
-               max_daily_messages = excluded.max_daily_messages,
-               updated_at_ms = excluded.updated_at_ms`,
-          )
-          .run(
-            agentId,
-            body.enabled ? 1 : 0,
-            typeof body.mode === 'string' ? body.mode : 'digest',
-            typeof body.styleOverride === 'string' ? body.styleOverride : 'auto',
-            typeof body.cooldownMinutes === 'number' ? body.cooldownMinutes : 60,
-            typeof body.quietHoursStart === 'string' ? body.quietHoursStart : null,
-            typeof body.quietHoursEnd === 'string' ? body.quietHoursEnd : null,
-            typeof body.timeZone === 'string' ? body.timeZone : null,
-            typeof body.customHint === 'string' ? body.customHint : null,
-            JSON.stringify(Array.isArray(body.topics) ? body.topics.map(String) : []),
-            typeof body.maxDailyMessages === 'number' ? body.maxDailyMessages : 5,
-            now,
-          );
-        sendJson(res, 200, { ok: true, agentId, updatedAtMs: now });
+        const updated = upsertProactiveBotRow(deps.db, agentId, body);
+        sendJson(res, 200, { ok: true, agentId, config: updated, updatedAtMs: updated.updatedAtMs });
         return true;
       }
     }
 
     if (sub === '/proactive/test' && method === 'POST') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-      const preview = typeof body.hint === 'string' && body.hint.trim() ? body.hint.trim() : `Proactive test from ${rec.name}`;
-      deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, prompt: preview }, auth);
-      sendJson(res, 200, { ok: true, agentId, decision: 'sent', preview, atMs: Date.now() });
+      const botCfg = readProactiveBotRow(deps.db, agentId);
+      const persona = inferPersonaArchetype(rec, botCfg?.styleOverride !== 'auto' ? botCfg?.styleOverride : undefined);
+      const preview =
+        (typeof body.promptHint === 'string' && body.promptHint.trim()) ||
+        (typeof body.hint === 'string' && body.hint.trim()) ||
+        (typeof body.prompt === 'string' && body.prompt.trim()) ||
+        `Proactive test from ${rec.name}`;
+      const decision: 'sent' | 'silent' | 'superseded' = rec.isRunning ? 'superseded' : 'sent';
+      const atMs = Date.now();
+      const histKey = `proactive_history:${auth.user.id}`;
+      const curHist = deps.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
+      curHist.unshift({
+        agentId,
+        botName: rec.name,
+        trigger: 'manual',
+        archetype: persona.archetype,
+        decision,
+        preview,
+        manualTest: true,
+        atMs,
+      });
+      deps.db.setJsonScope(histKey, curHist.slice(0, 100));
+      if (decision === 'sent') {
+        deps.rpc.internalLocalApplicationRpc('rokbot.proactive.trigger', { agentId, promptHint: preview }, auth);
+      }
+      sendJson(res, 200, { ok: true, agentId, decision, preview, archetype: persona.archetype, atMs });
       return true;
     }
   }
@@ -1705,7 +2755,7 @@ export async function handleLocalRoute(
 
   const mobileRpcMatch = /^\/local\/mobile-rpc\/([^/]+)$/.exec(pathname);
   if (mobileRpcMatch && method === 'POST') {
-    const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+    const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
     const rpcMethod = decodeURIComponent(mobileRpcMatch[1]!);
     if (rpcMethod === 'ListMarketplaces') {
       sendJson(res, 200, { marketplaces: [] });
@@ -1730,8 +2780,85 @@ export async function handleLocalRoute(
       sendJson(res, 200, { ok: true, permissions });
       return true;
     }
-    sendJson(res, 200, { ok: true, method: rpcMethod });
-    return true;
+    if (rpcMethod === 'ListGrokBotLibraryPins') {
+      const resData = await deps.rpc.dispatch('listLibraryPins', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'SetGrokBotLibraryPin') {
+      const resData = await deps.rpc.dispatch('setLibraryPin', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'GetDocumentPayload') {
+      const resData = await deps.rpc.dispatch('getDocumentPayload', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'GetCanvasPayload') {
+      const canvasId = String(body.canvasId ?? body.id ?? '');
+      if (!canvasId) throw badRequest('canvasId required');
+      const row = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
+      if (!row) throw notFound('canvas not found');
+      deps.auth.assertAgentAccess(auth, String(row.agent_id));
+      sendJson(res, 200, { ok: true, canvas: mapCanvasRow(row) });
+      return true;
+    }
+    if (rpcMethod === 'ListGrokBotAgentTasks') {
+      const resData = await deps.rpc.dispatch('getAgentTasks', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'MarkGrokBotAgentTaskDone') {
+      await deps.rpc.dispatch('markAgentTaskDone', body, auth, req);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (rpcMethod === 'MarkGrokBotAgentTaskRead') {
+      await deps.rpc.dispatch('markAgentTaskRead', body, auth, req);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (rpcMethod === 'RecordGrokBotVoiceCall') {
+      const resData = await deps.rpc.dispatch('recordVoiceCall', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'GetGrokBotVoiceCall') {
+      const resData = await deps.rpc.dispatch('getVoiceCall', body, auth, req);
+      sendJson(res, 200, resData);
+      return true;
+    }
+    if (rpcMethod === 'UploadUserProfilePicture') {
+      let dataUrl = '';
+      if (typeof body.avatarDataUrl === 'string' && body.avatarDataUrl.trim()) {
+        dataUrl = body.avatarDataUrl.trim();
+      } else if (typeof body.bytesBase64 === 'string' && body.bytesBase64.trim()) {
+        const mime =
+          typeof body.mimeType === 'string' && /^image\/(png|jpeg|webp)$/i.test(body.mimeType.trim())
+            ? body.mimeType.trim().toLowerCase()
+            : 'image/png';
+        dataUrl = `data:${mime};base64,${body.bytesBase64.trim().replace(/^data:image\/[^;]+;base64,/i, '')}`;
+      } else {
+        throw badRequest('avatarDataUrl or bytesBase64 required');
+      }
+      const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!m) throw badRequest('invalid image format');
+      if (Buffer.from(m[2]!, 'base64').length > 3 * 1024 * 1024) throw new HttpError(413, 'avatar exceeds 3 MiB');
+      const updated = deps.db.updateUserProfile(auth.user.id, { avatarDataUrl: dataUrl })!;
+      const profile = buildUserProfilePayload(updated);
+      deps.bus.publish('profile', profile, { ownerUserId: auth.user.id });
+      sendJson(res, 200, { ok: true, profile });
+      return true;
+    }
+    if (rpcMethod === 'DeleteGrokBotUserProfilePhoto') {
+      const updated = deps.db.updateUserProfile(auth.user.id, { avatarDataUrl: null })!;
+      const profile = buildUserProfilePayload(updated);
+      deps.bus.publish('profile', profile, { ownerUserId: auth.user.id });
+      sendJson(res, 200, { ok: true, profile });
+      return true;
+    }
+    throw notFound(`unknown mobile-rpc method: ${rpcMethod}`);
   }
 
   const appIntentMatch = /^\/local\/app-intents\/([^/]+)$/.exec(pathname);

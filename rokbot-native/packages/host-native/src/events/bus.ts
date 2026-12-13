@@ -325,7 +325,12 @@ export class EventBus {
     }
   }
 
-  subscribeSimpleStream(kind: 'plugins' | 'notification-settings', res: ServerResponse, userId: string): void {
+  subscribeSimpleStream(
+    kind: 'plugins' | 'notification-settings',
+    res: ServerResponse,
+    userId: string,
+    initialPayload?: unknown,
+  ): void {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -333,6 +338,9 @@ export class EventBus {
       Connection: 'keep-alive',
     });
     res.write('retry: 1000\n\n');
+    if (initialPayload !== undefined) {
+      res.write(`id: ${uuid()}\ndata: ${JSON.stringify(initialPayload)}\n\n`);
+    }
     const timer = setInterval(() => {
       try {
         res.write(':ping\n\n');
@@ -351,6 +359,9 @@ export class EventBus {
 
   private canSeeEvent(sub: EventSubscriber, evt: BufferedEvent): boolean {
     if (sub.channels && !sub.channels.has(evt.channel)) return false;
+    if ((evt.channel === 'host-settings' || evt.channel === 'profile') && evt.ownerUserId && evt.ownerUserId !== sub.userId) {
+      return false;
+    }
     if (sub.role === 'admin') return true;
     if (evt.ownerUserId && evt.ownerUserId !== sub.userId) return false;
     if (evt.agentId) {

@@ -289,8 +289,8 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     const savedAdmin = await call('setHostSettings', { sidebarSections: adminSections });
     expect(savedAdmin.status).toBe(200);
     expect(savedAdmin.body.sidebarSections).toEqual([
-      { id: 'sec-work', name: 'Work Bots', agentIds: ['main', 'bot-1'], collapsed: false },
-      { id: 'sec-fun', name: 'Creative', agentIds: ['bot-2'], collapsed: true },
+      { id: 'sec-work', title: 'Work Bots', name: 'Work Bots', agentIds: ['main', 'bot-1'], collapsed: false },
+      { id: 'sec-fun', title: 'Creative', name: 'Creative', agentIds: ['bot-2'], collapsed: true },
     ]);
 
     // Reload for admin
@@ -308,8 +308,12 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     const memberSections = [{ id: 'sec-m1', name: 'My Group', agentIds: ['bot-m1'] }];
     const savedMember = await call('setHostSettings', { sidebarSections: memberSections }, memberToken);
     expect(savedMember.status).toBe(200);
-    expect(savedMember.body.sidebarSections).toEqual(memberSections);
-    expect((await call('getHostSettings', {}, memberToken)).body.sidebarSections).toEqual(memberSections);
+    expect(savedMember.body.sidebarSections).toEqual([
+      { id: 'sec-m1', title: 'My Group', name: 'My Group', agentIds: ['bot-m1'] },
+    ]);
+    expect((await call('getHostSettings', {}, memberToken)).body.sidebarSections).toEqual([
+      { id: 'sec-m1', title: 'My Group', name: 'My Group', agentIds: ['bot-m1'] },
+    ]);
 
     // Does not clobber admin sections
     expect((await call('getHostSettings')).body.sidebarSections).toEqual(savedAdmin.body.sidebarSections);

@@ -20,6 +20,16 @@ export interface SendPromptInput {
   attachmentNames?: string[];
   replyTo?: string;
   directAddressedAcceptance?: boolean;
+  recordHabit?: boolean;
+}
+
+const ASSISTANT_OFFER_RE = /^(would you like me to|do you want me to|shall i|let me know if you|要不要我|需要我帮你|我可以帮你)/i;
+
+export function isUserVoiceHabitCandidate(text: string): boolean {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length < 2 || t.length > 200) return false;
+  if (ASSISTANT_OFFER_RE.test(t)) return false;
+  return true;
 }
 
 export class AgentKernel {
@@ -120,8 +130,42 @@ export class AgentKernel {
       );
     }
 
+    if (input.recordHabit !== false && isUserVoiceHabitCandidate(promptText)) {
+      const sugCfg = this.db.getJsonScope<{ learningEnabled?: boolean }>(`suggestions:${input.userId}`, {
+        learningEnabled: true,
+      });
+      if (sugCfg.learningEnabled !== false) {
+        this.db.recordSuggestionHabit(input.userId, input.agentId, promptText, 'send');
+      }
+    }
+
     this.enqueueTurn(input.agentId, () => this.executeTurn(input.agentId, input.userId, promptText));
     return responsePayload;
+  }
+
+  /** Enqueues a turn without appending a new user message (used by editMessage rerun and regenerateMessage). */
+  runFollowUpTurn(
+    agentId: string,
+    userId: string,
+    promptText: string,
+    opts: { regeneratedFromEntryId?: string } = {},
+  ): void {
+    const updated = this.db.updateAgentFields(agentId, {
+      isRunning: true,
+      hasUnread: false,
+      unreadCount: 0,
+      awaitingUserResponse: null,
+    });
+    if (updated) {
+      this.bus.publish(
+        'agent-upserted',
+        { activeAgentId: agentId, agent: this.db.toAgentSummary(updated, false) },
+        { ownerUserId: updated.ownerUserId, agentId },
+      );
+    }
+    this.enqueueTurn(agentId, () =>
+      this.executeTurn(agentId, userId, promptText, opts.regeneratedFromEntryId),
+    );
   }
 
   getPromptAcceptanceStatus(clientNonce: string): { accepted: boolean } | null {
@@ -168,7 +212,12 @@ export class AgentKernel {
     if (q) await q;
   }
 
-  private async executeTurn(agentId: string, userId: string, promptText: string): Promise<void> {
+  private async executeTurn(
+    agentId: string,
+    userId: string,
+    promptText: string,
+    regeneratedFromEntryId?: string,
+  ): Promise<void> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return;
 
@@ -206,9 +255,9 @@ export class AgentKernel {
 
     try {
       if (agent.isGroup) {
-        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, ac.signal);
+        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, ac.signal, regeneratedFromEntryId);
       } else {
-        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, ac.signal, false);
+        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, ac.signal, false, regeneratedFromEntryId);
       }
       if (ac.signal.aborted) status = 'interrupted';
     } catch (err) {
@@ -308,6 +357,7 @@ export class AgentKernel {
     promptText: string,
     requestId: string,
     signal: AbortSignal,
+    regeneratedFromEntryId?: string,
   ): Promise<Usage> {
     const memberIds = this.db.getGroupMemberIds(group.id);
     const members = memberIds
@@ -315,7 +365,7 @@ export class AgentKernel {
       .filter((m): m is AgentRecord => m !== null);
 
     if (members.length === 0) {
-      return this.runBotLoop(group, group, userId, requestId, signal, true);
+      return this.runBotLoop(group, group, userId, requestId, signal, true, regeneratedFromEntryId);
     }
 
     // Group turn-taking: match explicit @Name mentions first, otherwise turn-take across members (up to 3)
@@ -328,7 +378,7 @@ export class AgentKernel {
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, reasoning: 0 };
     for (const speaker of speakers) {
       if (signal.aborted) break;
-      const u = await this.runBotLoop(group, speaker, userId, requestId, signal, true);
+      const u = await this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId);
       agg.input += u.input;
       agg.output += u.output;
       agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
@@ -383,6 +433,7 @@ export class AgentKernel {
     requestId: string,
     signal: AbortSignal,
     isGroup: boolean,
+    regeneratedFromEntryId?: string,
   ): Promise<Usage> {
     const convId = conversation.id;
     const messages = this.buildChatHistory(convId, speaker);
@@ -489,6 +540,7 @@ export class AgentKernel {
               id: textEntryId,
               streaming: true,
               requestId,
+              ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
               ...(author ? { author } : {}),
               message: { type: 'text', content: textAccum },
               timestampMs: textTs,
@@ -508,6 +560,7 @@ export class AgentKernel {
               seq: textSeq ?? undefined,
               streaming: true,
               requestId,
+              ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
               ...(author ? { author } : {}),
               message: { type: 'text', content: textAccum },
               timestampMs: textTs ?? Date.now(),
@@ -589,6 +642,7 @@ export class AgentKernel {
           seq: textSeq ?? undefined,
           streaming: false,
           requestId,
+          ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
           ...(author ? { author } : {}),
           message: { type: 'text', content: textAccum },
           timestampMs: textTs ?? Date.now(),
@@ -621,6 +675,7 @@ export class AgentKernel {
             id: `card-${uuid().slice(0, 12)}`,
             streaming: false,
             requestId,
+            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
             ...(author ? { author } : {}),
             message: isWidget
               ? {
@@ -699,6 +754,7 @@ export class AgentKernel {
             id: cardId,
             streaming: false,
             requestId,
+            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
             ...(author ? { author } : {}),
             message: {
               type: approvalType,

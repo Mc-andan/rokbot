@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
@@ -23,6 +25,8 @@ export interface AdminDeps {
   scheduler: AutomationScheduler;
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
+  origin?: string;
+  webDistDir?: string;
 }
 
 export async function handleAdminApi(
@@ -105,11 +109,19 @@ export async function handleAdminApi(
   }
 
   if (sub === '/session' && method === 'GET') {
+    const publicUrl = deps.origin ?? `${url.protocol}//${url.host}`;
+    const webLoginUrl = `${publicUrl}/web/login`;
+    const webClientAvailable = Boolean(
+      deps.webDistDir && fs.existsSync(path.join(deps.webDistDir, 'index.html')),
+    );
     try {
       const auth = deps.auth.authenticateAdminSession(req, false);
       sendJson(res, 200, {
         authenticated: true,
         initialized: deps.auth.isInitialized(),
+        publicUrl,
+        webLoginUrl,
+        webClientAvailable,
         user: {
           id: auth.user.id,
           username: auth.user.username,
@@ -121,6 +133,9 @@ export async function handleAdminApi(
       sendJson(res, 200, {
         authenticated: false,
         initialized: deps.auth.isInitialized(),
+        publicUrl,
+        webLoginUrl,
+        webClientAvailable,
         user: null,
       });
     }

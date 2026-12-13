@@ -367,9 +367,14 @@ export class RpcRouter {
       case 'setAgentNotifyOnUpdates': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const enabled = optBool(args, 'enabled', method);
+        const enabled = optBool(args, 'enabled', method) ?? optBool(args, 'isEnabled', method);
         if (enabled === undefined) throw badRequest(`${method}: args.enabled: must be boolean`);
-        this.deps.db.updateAgentFields(id, { notifyOnUpdatesEnabled: enabled });
+        const updated = this.deps.db.updateAgentFields(id, { notifyOnUpdatesEnabled: enabled })!;
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+          { ownerUserId: updated.ownerUserId, agentId: id },
+        );
         return null;
       }
 
@@ -412,37 +417,20 @@ export class RpcRouter {
         return null;
       }
 
-      case 'searchAgents': {
-        const query = str(args, 'query', method).toLowerCase();
-        const limit = optNum(args, 'limit', method) ?? 50;
-        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
-        const items: { agentId: string; entryId?: string; snippet: string; timestampMs: number }[] = [];
-        for (const ag of agents) {
-          if (items.length >= limit) break;
-          if (!query || ag.name.toLowerCase().includes(query) || ag.title.toLowerCase().includes(query)) {
-            items.push({ agentId: ag.id, snippet: ag.name, timestampMs: ag.updatedAtMs });
-          }
-          const entries = this.deps.db.getTranscriptTail(ag.id, undefined, 200).entries;
-          for (let i = entries.length - 1; i >= 0 && items.length < limit; i--) {
-            const e = entries[i]!;
-            const txt = JSON.stringify(e);
-            if (!query || txt.toLowerCase().includes(query)) {
-              const snippet =
-                (e as { content?: string }).content ??
-                ((e as { message?: { content?: string } }).message?.content) ??
-                txt.slice(0, 120);
-              items.push({ agentId: ag.id, entryId: e.id, snippet: String(snippet).slice(0, 160), timestampMs: e.timestampMs ?? 0 });
-            }
-          }
-        }
-        return { items: items.slice(0, limit) };
+      case 'searchMessages': {
+        return this.runSearchMessages(args, method, auth, false);
       }
 
+      case 'searchAgents': {
+        return this.runSearchMessages(args, method, auth, true);
+      }
+
+      case 'searchFiles':
       case 'searchMedia': {
         const query = (optStr(args, 'query', method) ?? '').toLowerCase();
         const targetAgentId = optStr(args, 'agentId', method);
         const kindsFilter = args.kinds !== undefined ? new Set(strArray(args, 'kinds', method)) : null;
-        const limit = Math.min(200, optNum(args, 'limit', method) ?? 50);
+        const limit = Math.max(1, Math.min(200, optNum(args, 'limit', method) ?? 50));
         const cursor = Number(optStr(args, 'cursor', method) ?? '0') || 0;
 
         const agents = targetAgentId
@@ -460,6 +448,7 @@ export class RpcRouter {
           fileName: string;
           mimeType: string;
           kind: string;
+          timestamp: number;
           timestampMs: number;
         }[] = [];
 
@@ -468,9 +457,16 @@ export class RpcRouter {
           if (!allowedIds.has(agId)) continue;
           const fileName = String(r.file_name);
           const mimeType = String(r.mime_type);
-          const kind = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('video/') ? 'video' : mimeType.startsWith('audio/') ? 'audio' : 'file';
+          const kind = mimeType.startsWith('image/')
+            ? 'image'
+            : mimeType.startsWith('video/')
+              ? 'video'
+              : mimeType.startsWith('audio/')
+                ? 'audio'
+                : 'file';
           if (kindsFilter && !kindsFilter.has(kind)) continue;
           if (query && !fileName.toLowerCase().includes(query)) continue;
+          const ts = Number(r.created_at_ms);
           items.push({
             agentId: agId,
             entryId: String(r.id),
@@ -478,28 +474,29 @@ export class RpcRouter {
             fileName,
             mimeType,
             kind,
-            timestampMs: Number(r.created_at_ms),
+            timestamp: ts,
+            timestampMs: ts,
           });
         }
 
         const page = items.slice(cursor, cursor + limit);
         const nextCursor = cursor + limit < items.length ? String(cursor + limit) : undefined;
-        return { items: page, ...(nextCursor ? { nextCursor } : {}) };
+        return {
+          ok: true,
+          query,
+          items: page,
+          matches: page,
+          ...(nextCursor ? { nextCursor } : {}),
+          coverage: {
+            kind: nextCursor ? 'resumable' : 'complete',
+            ...(nextCursor ? { continuation: nextCursor } : {}),
+          },
+        };
       }
 
       case 'searchConversation': {
         const agentId = str(args, 'agentId', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, agentId);
-        const query = str(args, 'query', method).toLowerCase();
-        const entries = this.deps.db.getTranscriptTail(agentId, undefined, 500).entries;
-        const items = entries
-          .filter((e) => JSON.stringify(e).toLowerCase().includes(query))
-          .map((e) => ({
-            entryId: e.id,
-            snippet: String((e as { content?: string }).content ?? (e as { message?: { content?: string } }).message?.content ?? '').slice(0, 160),
-            timestampMs: e.timestampMs,
-          }));
-        return { items };
+        return this.runSearchMessages({ ...args, agentId, includeBots: false }, method, auth, false);
       }
 
       /* --------------------------- Groups --------------------------- */
@@ -702,11 +699,210 @@ export class RpcRouter {
         const id = str(args, 'id', method, { min: 1 });
         const toEntryId = str(args, 'toEntryId', method, { min: 1 });
         const rec = this.deps.auth.assertAgentAccess(auth, id);
-        const ok = this.deps.db.markBranchedAfter(id, toEntryId);
+        this.deps.kernel.interruptAgentRun(id);
+        const { ok, branchedIds } = this.deps.db.markBranchedAfterReturningIds(id, toEntryId);
         if (!ok) throw notFound(`entry not found: ${toEntryId}`);
+        this.deps.db.expirePendingApprovalsForEntries(id, branchedIds);
+        this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
+        const updatedRec = this.deps.db.recomputeLastActivityAt(id) ?? this.deps.db.getAgentRecord(id)!;
         const entries = this.deps.db.getTranscriptTail(id, undefined, 500).entries;
         this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries }, { ownerUserId: rec.ownerUserId, agentId: id });
-        return null;
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: id, agent: this.deps.db.toAgentSummary(updatedRec, slim) },
+          { ownerUserId: updatedRec.ownerUserId, agentId: id },
+        );
+        return { ok: true, id, toEntryId, branchedIds };
+      }
+
+      case 'editMessage': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const entryId = str(args, 'entryId', method, { min: 1 });
+        const rawContent = str(args, 'content', method);
+        const content = rawContent.trim();
+        if (!content || Buffer.byteLength(content, 'utf8') > 256 * 1024) {
+          throw badRequest(`${method}: args.content: must be non-empty string (<= 256 KB)`);
+        }
+        const rerun = optBool(args, 'rerun', method) !== false;
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
+        if (!entry) throw notFound(`entry not found: ${entryId}`);
+        if (entry.kind !== 'message' || (entry as { role?: string }).role !== 'user') {
+          throw badRequest(`${method}: only user messages can be edited`);
+        }
+        if ((entry as { branched?: boolean }).branched) {
+          throw badRequest(`${method}: cannot edit a branched message`);
+        }
+        this.deps.kernel.interruptAgentRun(agentId);
+        const prevContent = String((entry as { content?: string }).content ?? '');
+        const existingOriginal = (entry as { originalContent?: string }).originalContent;
+        const updatedEntry = this.deps.db.updateTranscriptEntry(agentId, {
+          ...entry,
+          content,
+          editedAtMs: Date.now(),
+          ...(existingOriginal === undefined ? { originalContent: prevContent } : {}),
+        } as TolerantTranscriptEntry);
+
+        let branchedIds: string[] = [];
+        this.deps.bus.publish(
+          'transcript',
+          { type: 'updated', agentId, activeAgentId: agentId, entry: updatedEntry },
+          { ownerUserId: rec.ownerUserId, agentId },
+        );
+        if (rerun) {
+          const seq = typeof updatedEntry.seq === 'number' ? updatedEntry.seq : 0;
+          branchedIds = this.deps.db.markBranchedFromSeq(agentId, seq + 1);
+          this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
+          this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+          if (branchedIds.length > 0) {
+            this.deps.bus.publish(
+              'transcript',
+              { type: 'removed', agentId, entryIds: branchedIds },
+              { ownerUserId: rec.ownerUserId, agentId },
+            );
+          }
+          this.deps.kernel.runFollowUpTurn(agentId, auth.user.id, content);
+        }
+        return { ok: true, agentId, entry: updatedEntry, rerun, branchedIds };
+      }
+
+      case 'regenerateMessage': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const entryId = optStr(args, 'entryId', method);
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        this.deps.kernel.interruptAgentRun(agentId);
+
+        const all = this.deps.db.getTranscriptTail(agentId, undefined, 2000).entries.filter(
+          (e) => !(e as { branched?: boolean }).branched,
+        );
+
+        let targetUser: TolerantTranscriptEntry | null = null;
+        let cutSeq = 0;
+        let regeneratedFromId: string | undefined;
+
+        if (entryId) {
+          const idx = all.findIndex((e) => e.id === entryId);
+          if (idx === -1) throw notFound(`entry not found: ${entryId}`);
+          const target = all[idx]!;
+          if (target.kind === 'message' && (target as { role?: string }).role === 'user') {
+            targetUser = target;
+            cutSeq = (target.seq ?? 0) + 1;
+            const nextAssistant = all.slice(idx + 1).find((e) => e.kind === 'send-message' || (e.kind === 'message' && (e as { role?: string }).role === 'assistant'));
+            regeneratedFromId = nextAssistant?.id ?? entryId;
+          } else {
+            regeneratedFromId = target.id;
+            for (let i = idx - 1; i >= 0; i--) {
+              const cand = all[i]!;
+              if (cand.kind === 'message' && (cand as { role?: string }).role === 'user') {
+                targetUser = cand;
+                cutSeq = (cand.seq ?? 0) + 1;
+                break;
+              }
+            }
+          }
+        } else {
+          for (let i = all.length - 1; i >= 0; i--) {
+            const cand = all[i]!;
+            if (cand.kind === 'message' && (cand as { role?: string }).role === 'user') {
+              targetUser = cand;
+              cutSeq = (cand.seq ?? 0) + 1;
+              const nextAssistant = all.slice(i + 1).find((e) => e.kind === 'send-message' || (e.kind === 'message' && (e as { role?: string }).role === 'assistant'));
+              regeneratedFromId = nextAssistant?.id;
+              break;
+            }
+          }
+        }
+
+        if (!targetUser) {
+          throw badRequest(`${method}: no user message found to regenerate from`);
+        }
+        const promptText = String((targetUser as { content?: string }).content ?? '');
+        const branchedIds = this.deps.db.markBranchedFromSeq(agentId, cutSeq);
+        this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
+        this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+        if (branchedIds.length > 0) {
+          this.deps.bus.publish(
+            'transcript',
+            { type: 'removed', agentId, entryIds: branchedIds },
+            { ownerUserId: rec.ownerUserId, agentId },
+          );
+        }
+        this.deps.kernel.runFollowUpTurn(agentId, auth.user.id, promptText, {
+          regeneratedFromEntryId: regeneratedFromId ?? branchedIds[0],
+        });
+        return { ok: true, accepted: true, agentId, branchedIds };
+      }
+
+      case 'branchConversation': {
+        const id = optStr(args, 'id', method) ?? str(args, 'agentId', method, { min: 1 });
+        const toEntryId = str(args, 'toEntryId', method, { min: 1 });
+        const src = this.deps.auth.assertAgentAccess(auth, id);
+        const target = this.deps.db.getTranscriptEntry(id, toEntryId);
+        if (!target || typeof target.seq !== 'number') {
+          throw notFound(`entry not found: ${toEntryId}`);
+        }
+        const rawName = optStr(args, 'name', method)?.trim();
+        const name = rawName && rawName.length > 0 ? rawName.slice(0, 120) : `${src.name} (Branch)`;
+        const now = Date.now();
+        const newId = `bot-${uuid().slice(0, 12)}`;
+        const memberIds = src.isGroup ? this.deps.db.getGroupMemberIds(src.id) : [];
+        const clonedRec: AgentRecord = {
+          id: newId,
+          ownerUserId: auth.user.id,
+          name,
+          title: src.title,
+          description: src.description,
+          role: src.role,
+          avatarPath: null,
+          avatarVersion: 1,
+          avatarShape: src.avatarShape,
+          avatarColor: src.avatarColor,
+          avatarStyle: src.avatarStyle,
+          isActive: false,
+          isRunning: false,
+          isComposingMessage: false,
+          hasUnread: false,
+          unreadCount: 0,
+          lastViewedAtMs: now,
+          lastActivityAtMs: now,
+          awaitingUserResponse: null,
+          activeProgress: null,
+          notificationsEnabled: src.notificationsEnabled,
+          notifyOnUpdatesEnabled: src.notifyOnUpdatesEnabled,
+          isHiddenFromSidebar: false,
+          origin: 'user',
+          isGroup: src.isGroup,
+          voice: { ...src.voice },
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        this.deps.db.insertAgent(clonedRec, memberIds);
+
+        const srcRows = this.deps.db.db
+          .prepare(
+            'SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq <= ? ORDER BY seq ASC',
+          )
+          .all(id, target.seq) as { payload_json: string }[];
+        const branchedFrom = { agentId: id, entryId: toEntryId };
+        const copiedEntries: TolerantTranscriptEntry[] = [];
+        for (const r of srcRows) {
+          const parsed = JSON.parse(r.payload_json) as Record<string, unknown>;
+          const copied = this.deps.db.appendTranscriptEntry(newId, {
+            ...parsed,
+            id: `${String(parsed.id ?? uuid())}-br`,
+            seq: undefined,
+            branchedFrom,
+          } as unknown as TolerantTranscriptEntry);
+          copiedEntries.push(copied);
+        }
+        const finalRec = this.deps.db.recomputeLastActivityAt(newId) ?? this.deps.db.getAgentRecord(newId)!;
+        const summary = this.deps.db.toAgentSummary(finalRec, slim);
+        this.deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: newId, agent: summary },
+          { ownerUserId: auth.user.id, agentId: newId },
+        );
+        return { ok: true, agent: summary, transcript: copiedEntries, branchedFrom };
       }
 
       case 'sendDraft':
@@ -745,7 +941,7 @@ export class RpcRouter {
         const updated = this.deps.db.updateTranscriptEntry(agentId, { ...entry, reactions } as TolerantTranscriptEntry);
         this.deps.bus.publish(
           'transcript',
-          { type: 'updated', activeAgentId: agentId, entry: updated },
+          { type: 'updated', agentId, activeAgentId: agentId, entry: updated },
           { ownerUserId: rec.ownerUserId, agentId },
         );
         return {
@@ -773,7 +969,7 @@ export class RpcRouter {
         const updated = this.deps.db.updateTranscriptEntry(agentId, { ...entry, feedback: nextVote } as TolerantTranscriptEntry);
         this.deps.bus.publish(
           'transcript',
-          { type: 'updated', activeAgentId: agentId, entry: updated },
+          { type: 'updated', agentId, activeAgentId: agentId, entry: updated },
           { ownerUserId: rec.ownerUserId, agentId },
         );
         return { ok: true, agentId, entryId, vote: nextVote };
@@ -937,8 +1133,14 @@ export class RpcRouter {
       }
 
       case 'setHostSettings': {
-        const { settings, fields } = this.deps.db.setHostSettings(auth.user.id, auth.user.role, args);
-        this.deps.bus.publish('host-settings', { fields }, { ownerUserId: auth.user.role === 'admin' ? undefined : auth.user.id });
+        const { settings, fields, userScopedOnly } = this.deps.db.setHostSettings(auth.user.id, auth.user.role, args);
+        if (fields.length > 0) {
+          this.deps.bus.publish(
+            'host-settings',
+            { fields },
+            { ownerUserId: userScopedOnly ? auth.user.id : auth.user.role === 'admin' ? undefined : auth.user.id },
+          );
+        }
         return settings;
       }
 
@@ -1141,51 +1343,174 @@ export class RpcRouter {
       }
 
       case 'getAgentTasks': {
-        const agentId = str(args, 'agentId', method, { min: 1 });
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
-        const rows = this.deps.db.db
-          .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? ORDER BY created_at_ms DESC')
-          .all(agentId) as Record<string, unknown>[];
         return {
-          items: rows.map((r) => ({
-            id: String(r.id),
-            agentId: String(r.agent_id),
-            title: String(r.title),
-            status: String(r.status),
-            done: Boolean(r.done),
-            read: Boolean(r.read),
-            pinned: Boolean(r.pinned),
-          })),
+          items: this.deps.db.listAgentTasks(agentId),
         };
+      }
+
+      case 'createAgentTask': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const snapshot = this.deps.db.mutateAgentTask(agentId, {
+          op: 'create',
+          key: optStr(args, 'key', method),
+          title: str(args, 'title', method, { min: 1 }),
+          status: optStr(args, 'status', method),
+          notes: optStr(args, 'notes', method),
+          done: optBool(args, 'done', method),
+          pinned: optBool(args, 'pinned', method),
+        });
+        this.publishTaskUpdate(rec.ownerUserId, agentId, snapshot, slim);
+        return { ok: true, snapshot, items: snapshot.tasks };
+      }
+
+      case 'updateAgentTask': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const snapshot = this.deps.db.mutateAgentTask(agentId, {
+          op: 'update',
+          id: optStr(args, 'taskId', method) ?? optStr(args, 'id', method),
+          key: optStr(args, 'key', method),
+          title: optStr(args, 'title', method),
+          status: optStr(args, 'status', method),
+          notes: optStr(args, 'notes', method),
+          done: optBool(args, 'done', method),
+          read: optBool(args, 'read', method),
+          pinned: optBool(args, 'pinned', method),
+        });
+        this.publishTaskUpdate(rec.ownerUserId, agentId, snapshot, slim);
+        return { ok: true, snapshot, items: snapshot.tasks };
+      }
+
+      case 'deleteAgentTask': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const snapshot = this.deps.db.mutateAgentTask(agentId, {
+          op: 'delete',
+          id: optStr(args, 'taskId', method),
+          key: optStr(args, 'key', method),
+        });
+        this.publishTaskUpdate(rec.ownerUserId, agentId, snapshot, slim);
+        return { ok: true, snapshot, items: snapshot.tasks };
       }
 
       case 'markAgentTaskDone':
       case 'markAgentTaskRead':
       case 'setAgentTaskPinned': {
-        const agentId = str(args, 'agentId', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, agentId);
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
         const taskId = optStr(args, 'taskId', method);
-        if (taskId) {
-          const col = method === 'markAgentTaskDone' ? 'done' : method === 'markAgentTaskRead' ? 'read' : 'pinned';
-          const val = method === 'setAgentTaskPinned' ? (optBool(args, 'pinned', method) ? 1 : 0) : 1;
-          this.deps.db.db.prepare(`UPDATE agent_tasks SET ${col} = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`).run(val, Date.now(), taskId, agentId);
+        const taskKey = optStr(args, 'key', method);
+        if (taskId || taskKey) {
+          const snapshot =
+            method === 'markAgentTaskDone'
+              ? this.deps.db.mutateAgentTask(agentId, {
+                  op: 'mark_done',
+                  id: taskId,
+                  key: taskKey,
+                  done: optBool(args, 'done', method) ?? true,
+                })
+              : method === 'markAgentTaskRead'
+                ? this.deps.db.mutateAgentTask(agentId, {
+                    op: 'mark_read',
+                    id: taskId,
+                    key: taskKey,
+                    read: optBool(args, 'read', method) ?? true,
+                  })
+                : this.deps.db.mutateAgentTask(agentId, {
+                    op: 'update',
+                    id: taskId,
+                    key: taskKey,
+                    pinned: optBool(args, 'pinned', method) ?? true,
+                  });
+          this.publishTaskUpdate(rec.ownerUserId, agentId, snapshot, slim);
         }
         return null;
       }
 
       /* ---------------------- Voice Calls ---------------------- */
       case 'getVoiceCall': {
-        const id = str(args, 'id', method, { min: 1 });
+        const id = optStr(args, 'id', method) ?? str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         return this.deps.voice.getCallForAgent(id);
       }
 
-      case 'recordVoiceCall':
+      case 'recordVoiceCall': {
+        const recordObj = args.record && typeof args.record === 'object' ? (args.record as Args) : args;
+        const agentId = optStr(recordObj, 'agentId', method) ?? optStr(recordObj, 'id', method) ?? optStr(args, 'id', method);
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const startedAtMs = optNum(recordObj, 'startedAtMs', method) ?? Date.now();
+        const endedAtMs = optNum(recordObj, 'endedAtMs', method);
+        const durationMs = optNum(recordObj, 'durationMs', method);
+        const rawTurns = Array.isArray(recordObj.turns) ? recordObj.turns : [];
+        const turns = rawTurns
+          .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+          .map((t) => ({
+            speaker: (t.speaker === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+            text: String(t.text ?? ''),
+            timestampMs: typeof t.timestampMs === 'number' ? t.timestampMs : Date.now(),
+            hasCachedAudio: Boolean(t.hasCachedAudio),
+          }));
+        return this.deps.voice.recordVoiceCall({
+          agentId,
+          userId: auth.user.id,
+          callId: optStr(recordObj, 'callId', method),
+          startedAtMs,
+          endedAtMs,
+          durationMs,
+          turns,
+          summary: optStr(recordObj, 'summary', method),
+          audioBase64: optStr(recordObj, 'audioBase64', method),
+        });
+      }
+
       case 'setVoiceCallPresence':
       case 'nudgeVoiceCall': {
         const id = optStr(args, 'id', method) ?? (args.record && typeof args.record === 'object' ? optStr(args.record as Args, 'agentId', method) : undefined);
         if (id) this.deps.auth.assertAgentAccess(auth, id);
         return null;
+      }
+
+      /* ---------------------- Library Pins & Docs ---------------------- */
+      case 'listLibraryPins': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return { ok: true, pins: this.deps.db.listLibraryPins(agentId) };
+      }
+
+      case 'setLibraryPin': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const targetKind = str(args, 'targetKind', method, { min: 1 });
+        if (!['file', 'doc', 'canvas', 'message', 'link'].includes(targetKind)) {
+          throw badRequest(`${method}: invalid targetKind`);
+        }
+        const targetId = str(args, 'targetId', method, { min: 1 });
+        const pinned = optBool(args, 'pinned', method) ?? true;
+        const result = this.deps.db.setLibraryPin({
+          agentId,
+          userId: auth.user.id,
+          targetKind: targetKind as 'file' | 'doc' | 'canvas' | 'message' | 'link',
+          targetId,
+          pinned,
+          title: optStr(args, 'title', method),
+          subtitle: optStr(args, 'subtitle', method),
+          metadata: args.metadata && typeof args.metadata === 'object' && !Array.isArray(args.metadata)
+            ? (args.metadata as Record<string, unknown>)
+            : undefined,
+        });
+        return { ok: true, ...result };
+      }
+
+      case 'getDocumentPayload': {
+        const docId = optStr(args, 'docId', method) ?? str(args, 'id', method, { min: 1 });
+        const doc = this.deps.db.getLibraryDoc(docId);
+        if (!doc) throw notFound(`document not found: ${docId}`);
+        this.deps.auth.assertAgentAccess(auth, doc.agentId);
+        return { ok: true, doc };
       }
 
       /* ---------------------- Connectors & Tool Permissions ---------------------- */
@@ -1367,30 +1692,128 @@ export class RpcRouter {
         return this.deps.kernel.compactContext(agentId, payload.force !== false);
       }
       case 'rokbot.task-progress.list': {
-        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
         return {
           ok: true,
-          items: agents.filter((a) => a.activeProgress).map((a) => ({ agentId: a.id, ...a.activeProgress })),
+          items: this.deps.db.getTasksOverview(auth.user.id, auth.user.role),
         };
       }
       case 'rokbot.task-progress.get': {
         const agentId = String(payload.agentId ?? '');
-        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
-        return { ok: true, snapshot: rec.activeProgress };
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return { ok: true, snapshot: this.deps.db.getAgentProgressSnapshot(agentId) };
       }
       case 'rokbot.proactive.trigger': {
         const agentId = String(payload.agentId ?? '');
         this.deps.auth.assertAgentAccess(auth, agentId);
+        const resolvedPrompt =
+          (typeof payload.promptHint === 'string' && payload.promptHint.trim()) ||
+          (typeof payload.hint === 'string' && payload.hint.trim()) ||
+          (typeof payload.prompt === 'string' && payload.prompt.trim()) ||
+          'Proactive check-in';
         this.deps.kernel.sendPrompt({
           agentId,
           userId: auth.user.id,
           clientNonce: uuid(),
-          prompt: String(payload.prompt ?? 'Proactive check-in'),
+          prompt: resolvedPrompt,
+          recordHabit: false,
         });
         return { ok: true, triggered: true };
       }
       default:
         return { ok: true, action };
+    }
+  }
+
+  runSearchMessages(args: Args, method: string, auth: AuthContext, includeAgentItems: boolean) {
+    const query = (optStr(args, 'query', method) ?? '').trim();
+    const agentId = optStr(args, 'agentId', method);
+    const limit = Math.max(1, Math.min(200, optNum(args, 'limit', method) ?? 50));
+    const cursorOffset = Math.max(0, Number(optStr(args, 'cursor', method) ?? '0') || 0);
+    const includeBots = optBool(args, 'includeBots', method) ?? !agentId;
+
+    if (!query) {
+      return {
+        ok: true,
+        query: '',
+        bots: [],
+        matches: [],
+        items: [],
+        coverage: { kind: 'complete' as const },
+      };
+    }
+
+    const agents = agentId
+      ? [this.deps.auth.assertAgentAccess(auth, agentId)]
+      : this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+
+    const lowerQ = query.toLowerCase();
+    const bots = includeBots
+      ? agents
+          .filter(
+            (ag) =>
+              ag.name.toLowerCase().includes(lowerQ) ||
+              ag.title.toLowerCase().includes(lowerQ) ||
+              ag.description.toLowerCase().includes(lowerQ),
+          )
+          .map((ag) => ({
+            agentId: ag.id,
+            name: ag.name,
+            title: ag.title,
+            description: ag.description,
+            avatarUrl: ag.avatarPath && fs.existsSync(ag.avatarPath) ? `/avatars/${ag.id}?v=${ag.avatarVersion}` : null,
+            avatarShape: ag.avatarShape,
+            avatarColor: ag.avatarColor,
+            avatarStyle: ag.avatarStyle ?? 'orb',
+            isGroup: ag.isGroup,
+            updatedAtMs: ag.updatedAtMs,
+          }))
+      : [];
+
+    const { matches, nextCursor, scannedUntilMs } = this.deps.db.searchTranscriptEntries({
+      agents,
+      query,
+      limit,
+      cursorOffset,
+    });
+
+    const botHits = includeAgentItems
+      ? bots.map((b) => ({
+          kind: 'agent' as const,
+          agentId: b.agentId,
+          agentName: b.name,
+          snippet: b.name,
+          timestamp: b.updatedAtMs,
+          timestampMs: b.updatedAtMs,
+        }))
+      : [];
+
+    const items = includeAgentItems ? [...botHits, ...matches].slice(0, limit) : matches;
+
+    return {
+      ok: true,
+      query,
+      bots,
+      matches,
+      items,
+      ...(nextCursor ? { nextCursor } : {}),
+      coverage: {
+        kind: nextCursor ? ('resumable' as const) : ('complete' as const),
+        ...(scannedUntilMs !== undefined ? { scannedUntilMs } : {}),
+        ...(nextCursor ? { continuation: nextCursor } : {}),
+      },
+    };
+  }
+
+  private publishTaskUpdate(ownerUserId: string, agentId: string, snapshot: ReturnType<HostDatabase['getAgentProgressSnapshot']>, slim: boolean): void {
+    this.deps.bus.publish('task-progress', { agentId, snapshot }, { ownerUserId, agentId });
+    this.deps.bus.publish('todos', { agentId, items: snapshot?.tasks ?? [] }, { ownerUserId, agentId });
+    const updated = this.deps.db.getAgentRecord(agentId);
+    if (updated) {
+      this.deps.bus.publish(
+        'agent-upserted',
+        { activeAgentId: agentId, agent: this.deps.db.toAgentSummary(updated, slim) },
+        { ownerUserId: updated.ownerUserId, agentId },
+      );
     }
   }
 }

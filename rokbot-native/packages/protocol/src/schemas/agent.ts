@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NotificationSoundSchema } from './common.js';
 
 export const BOT_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel'] as const;
 const BotAvatarStyleEnum = z.enum(BOT_AVATAR_STYLE_IDS);
@@ -84,6 +85,9 @@ export const AgentSummarySchema = z.object({
   newestEntryId: z.string().nullable().default(null),
   hasUnread: z.boolean().default(false),
   unreadCount: z.number().int().nonnegative().default(0),
+  unreadThreadCount: z.number().int().nonnegative().optional(),
+  snapshotEpoch: z.number().int().nonnegative().optional(),
+  snapshotSeq: z.number().int().nonnegative().optional(),
   lastViewedAt: z.number().default(0),
   lastActivityAt: z.number().default(0),
   awaitingUserResponse: z.unknown().nullable().default(null),
@@ -108,9 +112,9 @@ export const LocalToolPermissionSchema = z.enum(['always', 'ask', 'never']);
 export type LocalToolPermission = z.infer<typeof LocalToolPermissionSchema>;
 
 export const SidebarSectionSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().optional(),
-  title: z.string().optional(),
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(32).optional(),
+  title: z.string().min(1).max(32).optional(),
   agentIds: z.array(z.string()),
   collapsed: z.boolean().optional(),
 }).passthrough();
@@ -139,6 +143,12 @@ export const HostSettingsSchema = z.object({
   webauthnProxyEnabled: z.boolean().optional(),
   pinnedAgentIds: z.array(z.string()).optional(),
   sidebarSections: z.array(SidebarSectionSchema).optional(),
+  collapsedSectionIds: z.array(z.string()).optional(),
+  hapticFeedbackEnabled: z.boolean().optional(),
+  botColorInChatEnabled: z.boolean().optional(),
+  notificationSound: NotificationSoundSchema.optional(),
+  playNotificationSound: z.boolean().optional(),
+  publicCanvasSharingEnabled: z.boolean().optional(),
   hasSeenOnboarding: z.boolean().optional(),
   defaultBotAvatarStyle: BotAvatarStyleEnum.optional(),
 }).passthrough();
@@ -196,18 +206,60 @@ export const DeleteAgentsResponseSchema = z.object({
 }).passthrough();
 export type DeleteAgentsResponse = z.infer<typeof DeleteAgentsResponseSchema>;
 
+export const SearchBotSummarySchema = z.object({
+  agentId: z.string().min(1),
+  name: z.string(),
+  title: z.string().default(''),
+  description: z.string().default(''),
+  avatarUrl: z.string().nullable().optional(),
+  avatarShape: z.string().optional(),
+  avatarColor: z.string().optional(),
+  avatarStyle: BotAvatarStyleEnum.optional(),
+  isGroup: z.boolean().default(false),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type SearchBotSummary = z.infer<typeof SearchBotSummarySchema>;
+
+export const SearchHitSchema = z.object({
+  kind: z.enum(['message', 'agent']).optional(),
+  agentId: z.string(),
+  agentName: z.string().optional(),
+  entryId: z.string().optional(),
+  seq: z.number().int().nonnegative().optional(),
+  role: z.enum(['user', 'assistant']).optional(),
+  snippet: z.string().optional(),
+  matchStart: z.number().int().nonnegative().optional(),
+  matchEnd: z.number().int().nonnegative().optional(),
+  timestamp: z.number().optional(),
+  timestampMs: z.number().optional(),
+}).passthrough();
+export type SearchHit = z.infer<typeof SearchHitSchema>;
+
+export const SearchCoverageSchema = z.object({
+  kind: z.enum(['complete', 'recent', 'resumable']),
+  scannedUntilMs: z.number().optional(),
+  continuation: z.string().optional(),
+}).passthrough();
+export type SearchCoverage = z.infer<typeof SearchCoverageSchema>;
+
+export const SearchMessagesRequestSchema = z.object({
+  query: z.string(),
+  agentId: z.string().min(1).optional(),
+  limit: z.number().int().positive().max(200).optional(),
+  cursor: z.string().optional(),
+  includeBots: z.boolean().optional(),
+});
+export type SearchMessagesRequest = z.infer<typeof SearchMessagesRequestSchema>;
+
 export const SearchAgentsResponseSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        agentId: z.string(),
-        entryId: z.string().optional(),
-        snippet: z.string().optional(),
-        timestampMs: z.number().optional(),
-      }).passthrough(),
-    )
-    .optional(),
-  matches: z.array(z.record(z.string(), z.unknown())).optional(),
-  coverage: z.unknown().optional(),
+  ok: z.boolean().optional(),
+  query: z.string().optional(),
+  bots: z.array(SearchBotSummarySchema).optional(),
+  items: z.array(SearchHitSchema).optional(),
+  matches: z.array(SearchHitSchema).optional(),
+  nextCursor: z.string().optional(),
+  coverage: SearchCoverageSchema.optional(),
 }).passthrough();
 export type SearchAgentsResponse = z.infer<typeof SearchAgentsResponseSchema>;
+export const SearchMessagesResponseSchema = SearchAgentsResponseSchema;
+export type SearchMessagesResponse = SearchAgentsResponse;

@@ -2,14 +2,18 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
+  Camera,
   Check,
   KeyRound,
+  Loader2,
   LogOut,
   Play,
   Plus,
   RefreshCw,
   ShieldAlert,
   Trash2,
+  Upload,
+  UserPlus,
   Volume2,
 } from 'lucide-react';
 import type {
@@ -25,7 +29,60 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { Avatar } from '@/components/common/Avatar';
+import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+
+async function fileToResizedPngDataUrl(file: File, targetSize = 256): Promise<string> {
+  const readRaw = () =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+  if (
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return readRaw();
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = setTimeout(() => reject(new Error('decode-timeout')), 2000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('decode-error'));
+      };
+      el.src = objectUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = targetSize;
+    canvas.height = targetSize;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return readRaw();
+    const iw = img.naturalWidth || img.width || targetSize;
+    const ih = img.naturalHeight || img.height || targetSize;
+    const scale = Math.max(targetSize / iw, targetSize / ih);
+    const sw = targetSize / scale;
+    const sh = targetSize / scale;
+    const sx = (iw - sw) / 2;
+    const sy = (ih - sh) / 2;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return readRaw();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 const SCENARIOS: Array<{ key: ScenarioKey; zh: string; en: string }> = [
   { key: 'suggestions', zh: '输入框建议', en: 'Input suggestions' },
@@ -52,24 +109,52 @@ export const AccountSettingsPanel: React.FC = () => {
   const profile = useSessionStore((s) => s.profile);
   const accounts = useSessionStore((s) => s.accounts);
   const activeAccount = useSessionStore((s) => s.activeAccount);
+  const routeType = useSessionStore((s) => s.routeType);
+  const pair = useSessionStore((s) => s.pair);
   const switchAccount = useSessionStore((s) => s.switchAccount);
+  const removeAccount = useSessionStore((s) => s.removeAccount);
   const logout = useSessionStore((s) => s.logout);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
   const closeSettings = useUiStore((s) => s.closeSettings);
-  const setRoute = useUiStore((s) => s.setRoute);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [displayName, setDisplayName] = useState(profile.displayName ?? '');
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+
+  const [pwModalOpen, setPwModalOpen] = useState(false);
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [addHostUrl, setAddHostUrl] = useState(
+    activeAccount?.gatewayUrl ||
+      (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : 'http://127.0.0.1:18081'),
+  );
+  const [addUsername, setAddUsername] = useState('');
+  const [addPassword, setAddPassword] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayName(profile.displayName ?? '');
+  }, [profile.displayName]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const trimmed = displayName.trim();
       await api.updateProfile({
-        displayName: displayName.trim(),
+        displayName: trimmed,
         avatarDataUrl: profile.avatarDataUrl ?? null,
       });
+      useSessionStore.setState((s) => ({
+        profile: { ...s.profile, displayName: trimmed },
+      }));
       await refreshHostContext();
       pushToast(bi('个人资料已保存', 'Profile saved', lang), 'success');
     } catch (err) {
@@ -77,36 +162,149 @@ export const AccountSettingsPanel: React.FC = () => {
     }
   };
 
+  const handleUploadUserAvatar = async (file: File) => {
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await fileToResizedPngDataUrl(file, 256);
+      useSessionStore.setState((s) => ({
+        profile: { ...s.profile, avatarDataUrl: dataUrl },
+      }));
+      await api.updateProfile({
+        displayName: displayName.trim() || profile.displayName || '',
+        avatarDataUrl: dataUrl,
+      });
+      await refreshHostContext();
+      setAvatarModalOpen(false);
+      pushToast(bi('个人头像已更新', 'Profile photo updated', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('上传失败', 'Upload failed', lang), 'danger');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveUserAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      useSessionStore.setState((s) => ({
+        profile: { ...s.profile, avatarDataUrl: null },
+      }));
+      await api.updateProfile({
+        displayName: displayName.trim() || profile.displayName || '',
+        avatarDataUrl: null,
+      });
+      await refreshHostContext();
+      setAvatarModalOpen(false);
+      pushToast(bi('个人头像已移除', 'Profile photo removed', lang), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('移除失败', 'Remove failed', lang), 'danger');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!curPw || !newPw) return;
+    if (confirmPw && confirmPw !== newPw) {
+      pushToast(bi('两次输入的新密码不一致', 'New passwords do not match', lang), 'warning');
+      return;
+    }
+    setPwBusy(true);
     try {
       await api.changePassword(curPw, newPw);
       setCurPw('');
       setNewPw('');
+      setConfirmPw('');
+      setPwModalOpen(false);
       pushToast(bi('密码已更新', 'Password updated', lang), 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleAddAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = addHostUrl.trim();
+    if (!trimmedUrl || !addPassword) return;
+    setAddBusy(true);
+    setAddError(null);
+    try {
+      await pair({
+        gatewayUrl: trimmedUrl,
+        password: addPassword,
+        ...(addUsername.trim() ? { username: addUsername.trim() } : {}),
+      });
+      setAddUsername('');
+      setAddPassword('');
+      setAddAccountOpen(false);
+      void Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
+      pushToast(bi('已添加并切换到新账号', 'Added & switched to account', lang), 'success');
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : bi('登录失败', 'Sign in failed', lang));
+    } finally {
+      setAddBusy(false);
     }
   };
 
   return (
     <div data-testid="settings-panel-account" className="space-y-5">
+      {/* Interactive 56px User Avatar (Tap-to-Edit) */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center gap-3.5">
-        <Avatar
-          id={activeAccount?.deviceId ?? 'user'}
-          name={profile.displayName || activeAccount?.label || 'RokBot'}
-          avatarDataUrl={profile.avatarDataUrl}
-          size={56}
-        />
+        <button
+          type="button"
+          data-testid="account-avatar-edit-btn"
+          onClick={() => setAvatarModalOpen(true)}
+          aria-label={bi('更换个人头像', 'Change profile photo', lang)}
+          title={bi('点击更换或移除个人头像', 'Click to upload or remove photo', lang)}
+          className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
+        >
+          <Avatar
+            id={activeAccount?.deviceId ?? 'user'}
+            name={profile.displayName || activeAccount?.label || 'RokBot'}
+            avatarDataUrl={profile.avatarDataUrl}
+            size={56}
+          />
+          {avatarBusy && (
+            <span className="absolute inset-0 rounded-full bg-black/45 flex items-center justify-center">
+              <Loader2 className="w-5 h-5 text-white animate-spin" />
+            </span>
+          )}
+          <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-sm flex items-center justify-center text-[var(--rok-text-primary)] group-hover:scale-105 transition-transform">
+            <Camera className="w-3 h-3" />
+          </span>
+        </button>
+
         <div className="min-w-0 flex-1">
-          <div className="text-[16px] font-bold truncate">
-            {profile.displayName || activeAccount?.user?.displayName || 'RokBot User'}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[16px] font-bold truncate">
+              {profile.displayName || activeAccount?.user?.displayName || 'RokBot User'}
+            </span>
+            {activeAccount?.user?.role && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold shrink-0">
+                {activeAccount.user.role === 'admin'
+                  ? bi('管理员', 'Admin', lang)
+                  : bi('成员', 'Member', lang)}
+              </span>
+            )}
           </div>
           <div className="text-[12.5px] text-[var(--rok-text-muted)] truncate">
+            {activeAccount?.user?.username ? `@${activeAccount.user.username} · ` : ''}
             {activeAccount?.gatewayUrl}
           </div>
         </div>
+
+        <button
+          type="button"
+          data-testid="account-change-password-btn"
+          onClick={() => setPwModalOpen(true)}
+          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          <span>{bi('改密', 'Password', lang)}</span>
+        </button>
       </div>
 
       <form
@@ -119,13 +317,20 @@ export const AccountSettingsPanel: React.FC = () => {
         <div className="flex gap-2">
           <input
             type="text"
+            data-testid="account-display-name-input"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                e.preventDefault();
+              }
+            }}
             placeholder={bi('显示名称', 'Display name', lang)}
             className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
           />
           <button
             type="submit"
+            data-testid="account-save-profile-btn"
             className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
           >
             {bi('保存', 'Save', lang)}
@@ -133,86 +338,91 @@ export const AccountSettingsPanel: React.FC = () => {
         </div>
       </form>
 
-      {/* Multi-account switcher */}
+      {/* Multi-account switcher with Role badge, Remove, and Add-in-place */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase">
-            {bi('已连接 Host 账号', 'Host Accounts', lang)}
+            {bi('已连接 Host 账号', 'Host Accounts', lang)} ({accounts.length})
           </span>
           <button
             type="button"
+            data-testid="settings-add-account-btn"
             onClick={() => {
-              closeSettings();
-              setRoute('login');
+              setAddError(null);
+              setAddAccountOpen(true);
             }}
-            className="text-xs font-semibold text-[var(--rok-blue-accent)] cursor-pointer"
+            className="text-xs font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
           >
-            {bi('+ 添加 Host', '+ Add Host', lang)}
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>{bi('添加账号', 'Add Account', lang)}</span>
           </button>
         </div>
         <div className="divide-y divide-[var(--rok-border)]">
-          {accounts.map((acc) => (
-            <div key={acc.id} className="py-2 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-sm font-medium truncate">{acc.label}</div>
-                <div className="text-xs text-[var(--rok-text-muted)] truncate">{acc.gatewayUrl}</div>
+          {accounts.map((acc) => {
+            const isActive = acc.id === activeAccount?.id;
+            return (
+              <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm font-medium truncate">{acc.label}</span>
+                    {acc.user?.role && (
+                      <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
+                        {acc.user.role === 'admin'
+                          ? bi('管理员', 'Admin', lang)
+                          : bi('成员', 'Member', lang)}
+                      </span>
+                    )}
+                    {isActive && routeType && (
+                      <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] shrink-0">
+                        {routeType === 'relay' ? 'Relay' : 'Direct'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[var(--rok-text-muted)] truncate">
+                    {acc.user?.username ? `@${acc.user.username} · ` : ''}
+                    {acc.gatewayUrl}
+                  </div>
+                </div>
+                {isActive ? (
+                  <span className="text-xs font-semibold text-[var(--rok-success)] flex items-center gap-1 shrink-0">
+                    <Check className="w-3.5 h-3.5" />
+                    {bi('当前', 'Active', lang)}
+                  </span>
+                ) : (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`account-switch-${acc.id}`}
+                      onClick={() =>
+                        void switchAccount(acc.id).then(() => {
+                          void refreshHostContext();
+                          void useRosterStore.getState().loadAgents();
+                        })
+                      }
+                      className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                    >
+                      {bi('切换', 'Switch', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`account-remove-${acc.id}`}
+                      onClick={() =>
+                        void removeAccount(acc.id).then(() =>
+                          pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
+                        )
+                      }
+                      aria-label={bi('移除账号', 'Remove account', lang)}
+                      className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
-              {acc.id === activeAccount?.id ? (
-                <span className="text-xs font-semibold text-[var(--rok-success)] flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" />
-                  {bi('当前', 'Active', lang)}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void switchAccount(acc.id).then(() => {
-                      void refreshHostContext();
-                      void useRosterStore.getState().loadAgents();
-                    })
-                  }
-                  className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-                >
-                  {bi('切换', 'Switch', lang)}
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
-
-      {/* Password change */}
-      <form
-        onSubmit={handleChangePassword}
-        className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
-      >
-        <div className="text-[13px] font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('修改密码', 'Change Password', lang)}
-        </div>
-        <input
-          type="password"
-          value={curPw}
-          onChange={(e) => setCurPw(e.target.value)}
-          placeholder={bi('当前密码', 'Current password', lang)}
-          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-        />
-        <input
-          type="password"
-          value={newPw}
-          onChange={(e) => setNewPw(e.target.value)}
-          placeholder={bi('新密码', 'New password', lang)}
-          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-        />
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={!curPw || !newPw}
-            className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold disabled:opacity-40 cursor-pointer"
-          >
-            {bi('更新密码', 'Update password', lang)}
-          </button>
-        </div>
-      </form>
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -238,6 +448,194 @@ export const AccountSettingsPanel: React.FC = () => {
           {bi('撤销本设备授权', 'Revoke this device', lang)}
         </button>
       </div>
+
+      {/* User Profile Avatar Upload/Crop/Remove Modal */}
+      <Modal
+        open={avatarModalOpen}
+        onClose={() => setAvatarModalOpen(false)}
+        title={bi('个人头像', 'Profile Photo', lang)}
+        testId="user-avatar-modal"
+      >
+        <div className="p-4 space-y-4">
+          <div className="flex items-center gap-4 p-3 rounded-[16px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)]">
+            <Avatar
+              id={activeAccount?.deviceId ?? 'user'}
+              name={profile.displayName || activeAccount?.label || 'RokBot'}
+              avatarDataUrl={profile.avatarDataUrl}
+              size={64}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold truncate">
+                {profile.displayName || activeAccount?.user?.displayName || 'RokBot User'}
+              </div>
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('自动居中裁切为 256×256 PNG', 'Auto center-cropped to 256×256 PNG', lang)}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="w-full h-10 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer hover:opacity-90 transition">
+              <Upload className="w-4 h-4" />
+              <span>
+                {avatarBusy
+                  ? bi('处理中…', 'Uploading…', lang)
+                  : bi('上传新头像 (256×256 PNG)', 'Upload Photo (256×256 PNG)', lang)}
+              </span>
+              <input
+                data-testid="user-avatar-upload-input"
+                type="file"
+                accept="image/*"
+                className="hidden"
+                disabled={avatarBusy}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleUploadUserAvatar(f);
+                }}
+              />
+            </label>
+
+            {profile.avatarDataUrl && (
+              <button
+                type="button"
+                data-testid="user-avatar-remove-btn"
+                disabled={avatarBusy}
+                onClick={() => void handleRemoveUserAvatar()}
+                className="w-full h-9 px-4 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {bi('移除当前头像', 'Remove photo', lang)}
+              </button>
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Change Password Modal (POST /local/account/password) */}
+      <Modal
+        open={pwModalOpen}
+        onClose={() => setPwModalOpen(false)}
+        title={bi('修改密码', 'Change Password', lang)}
+        testId="change-password-modal"
+      >
+        <form onSubmit={handleChangePassword} className="p-4 space-y-3">
+          <input
+            type="password"
+            data-testid="change-pw-current-input"
+            value={curPw}
+            onChange={(e) => setCurPw(e.target.value)}
+            placeholder={bi('当前密码', 'Current password', lang)}
+            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+          />
+          <input
+            type="password"
+            data-testid="change-pw-new-input"
+            value={newPw}
+            onChange={(e) => setNewPw(e.target.value)}
+            placeholder={bi('新密码', 'New password', lang)}
+            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+          />
+          <input
+            type="password"
+            data-testid="change-pw-confirm-input"
+            value={confirmPw}
+            onChange={(e) => setConfirmPw(e.target.value)}
+            placeholder={bi('确认新密码（可选）', 'Confirm new password', lang)}
+            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+          />
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setPwModalOpen(false)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="submit"
+              data-testid="change-pw-submit-btn"
+              disabled={pwBusy || !curPw || !newPw}
+              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              {pwBusy ? bi('更新中…', 'Updating…', lang) : bi('更新密码', 'Update password', lang)}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* In-Place Add Another Account Modal */}
+      <Modal
+        open={addAccountOpen}
+        onClose={() => setAddAccountOpen(false)}
+        title={bi('登录另一个账号', 'Sign in another account', lang)}
+        testId="add-account-modal"
+      >
+        <form onSubmit={handleAddAccount} className="p-4 space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
+              {bi('Host 地址', 'Host URL', lang)}
+            </label>
+            <input
+              type="url"
+              required
+              data-testid="add-account-url-input"
+              value={addHostUrl}
+              onChange={(e) => setAddHostUrl(e.target.value)}
+              placeholder="http://127.0.0.1:18081"
+              className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
+              {bi('用户名', 'Username', lang)}
+            </label>
+            <input
+              type="text"
+              data-testid="add-account-username-input"
+              value={addUsername}
+              onChange={(e) => setAddUsername(e.target.value)}
+              placeholder="admin"
+              className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
+              {bi('密码', 'Password', lang)}
+            </label>
+            <input
+              type="password"
+              required
+              data-testid="add-account-password-input"
+              value={addPassword}
+              onChange={(e) => setAddPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+          </div>
+          {addError && (
+            <div className="px-3 py-2 rounded-[10px] bg-[var(--rok-danger)]/10 text-xs text-[var(--rok-danger)]">
+              {addError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setAddAccountOpen(false)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="submit"
+              data-testid="add-account-submit-btn"
+              disabled={addBusy || !addHostUrl.trim() || !addPassword}
+              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              {addBusy ? bi('登录中…', 'Signing in…', lang) : bi('登录并切换', 'Sign in & switch', lang)}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };
@@ -731,19 +1129,26 @@ export const AppearanceSettingsPanel: React.FC = () => {
   const appearance = useSessionStore((s) => s.appearance);
   const localeMode = useSessionStore((s) => s.localeMode);
   const soundId = useSessionStore((s) => s.soundId);
+  const playNotificationSoundEnabled = useSessionStore((s) => s.playNotificationSound);
   const hapticsEnabled = useSessionStore((s) => s.hapticsEnabled);
   const hostSettings = useSessionStore((s) => s.hostSettings);
 
   const setAppearance = useSessionStore((s) => s.setAppearance);
   const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
   const setSoundId = useSessionStore((s) => s.setSoundId);
+  const setPlayNotificationSound = useSessionStore((s) => s.setPlayNotificationSound);
   const setHapticsEnabled = useSessionStore((s) => s.setHapticsEnabled);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
+  const listArrangement = useRosterStore((s) => s.listArrangement);
+  const setListArrangement = useRosterStore((s) => s.setListArrangement);
   const pushToast = useUiStore((s) => s.pushToast);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
 
   const [frequency, setFrequency] = useState<'every-reply' | 'task-complete'>('every-reply');
+  const [browserNotifPerm, setBrowserNotifPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  );
 
   useEffect(() => {
     void api
@@ -891,7 +1296,44 @@ export const AppearanceSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Haptics & Notification frequency */}
+      {/* Chat display & List arrangement */}
+      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium">
+              {bi('在聊天中使用 Bot 主题色', 'Bot color in chat', lang)}
+            </div>
+            <div className="text-xs text-[var(--rok-text-muted)]">
+              {bi('使用 Bot 头像颜色点缀群聊名称与强调元素', 'Tint speaker accents with each Bot avatar color', lang)}
+            </div>
+          </div>
+          <RokBotSwitch
+            testId="settings-bot-color-switch"
+            checked={Boolean(hostSettings.botColorInChatEnabled)}
+            onChange={(checked) =>
+              void updateHostSettings({ botColorInChatEnabled: checked })
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--rok-border-subtle)]">
+          <div>
+            <div className="text-sm font-medium">
+              {bi('按最后消息时间排列（4 状态分组）', 'Group by status (last message)', lang)}
+            </div>
+            <div className="text-xs text-[var(--rok-text-muted)]">
+              {bi('开启后分为「待处理」「进行中」「未读」「已读」四组', 'Group chats into Needs attention, In progress, Unread, Read', lang)}
+            </div>
+          </div>
+          <RokBotSwitch
+            testId="settings-list-arrangement-switch"
+            checked={listArrangement === 'lastMessage'}
+            onChange={(checked) => setListArrangement(checked ? 'lastMessage' : 'official')}
+          />
+        </div>
+      </div>
+
+      {/* Haptics & Notification preferences */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
@@ -907,10 +1349,27 @@ export const AppearanceSettingsPanel: React.FC = () => {
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium">{bi('启用通知', 'Notifications enabled', lang)}</span>
           <RokBotSwitch
+            testId="settings-notifications-enabled-switch"
             checked={hostSettings.notifications?.isEnabled ?? false}
             onChange={(checked) =>
               void updateHostSettings({ notifications: { isEnabled: checked } })
             }
+          />
+        </div>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm font-medium">
+              {bi('播放通知提示音', 'Play notification sound', lang)}
+            </div>
+            <div className="text-xs text-[var(--rok-text-muted)]">
+              {bi('独立控制声音播放，关闭后仅显示静默横幅', 'Control alert audio independently from banners', lang)}
+            </div>
+          </div>
+          <RokBotSwitch
+            testId="settings-play-sound-switch"
+            checked={playNotificationSoundEnabled && hostSettings.playNotificationSound !== false}
+            onChange={(checked) => setPlayNotificationSound(checked)}
           />
         </div>
 
@@ -929,6 +1388,29 @@ export const AppearanceSettingsPanel: React.FC = () => {
             <option value="task-complete">{bi('仅任务完成', 'Task complete only', lang)}</option>
           </select>
         </div>
+
+        {browserNotifPerm !== 'unsupported' && (
+          <div className="flex items-center justify-between pt-1 border-t border-[var(--rok-border-subtle)] text-xs">
+            <span className="text-[var(--rok-text-secondary)]">
+              {bi('浏览器通知权限', 'Browser notification permission', lang)}:{' '}
+              <strong className="text-[var(--rok-text-primary)]">{browserNotifPerm}</strong>
+            </span>
+            {browserNotifPerm !== 'granted' && (
+              <button
+                type="button"
+                data-testid="settings-request-browser-notif-btn"
+                onClick={() => {
+                  if (typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
+                    void Notification.requestPermission().then((p) => setBrowserNotifPerm(p));
+                  }
+                }}
+                className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer"
+              >
+                {bi('请求授权', 'Request permission', lang)}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <button

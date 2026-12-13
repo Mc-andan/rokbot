@@ -17,6 +17,10 @@ import {
   type TransportAccount,
 } from '@/transport';
 import type { HostConnectionState, SoundName } from '@/transport/desktop-bridge';
+import { useChatStore } from './chat-store';
+import { useOutboxStore } from './outbox-store';
+import { useRosterStore } from './roster-store';
+import { isRealtimeSyncActive, startRealtimeSync, stopRealtimeSync, syncUnreadBadge } from './sse-coordinator';
 import { navigateUrlForRoute, useUiStore } from './ui-store';
 
 export interface DiskPressureState {
@@ -46,6 +50,7 @@ interface SessionState {
   localeMode: LocaleMode;
   lang: Lang;
   soundId: SoundName;
+  playNotificationSound: boolean;
   hapticsEnabled: boolean;
 
   routeType: 'direct' | 'relay' | null;
@@ -77,6 +82,7 @@ interface SessionState {
   setAppearance: (mode: AppearanceMode) => void;
   setLocaleMode: (mode: LocaleMode) => void;
   setSoundId: (id: SoundName) => void;
+  setPlayNotificationSound: (enabled: boolean) => void;
   setHapticsEnabled: (enabled: boolean) => void;
   setConnectionState: (state: HostConnectionState['state']) => void;
   setBoxDiskPressure: (p: DiskPressureState | null) => void;
@@ -90,8 +96,71 @@ const DEFAULT_SETTINGS: HostSettings = {
   pinnedAgentIds: [],
   sidebarSections: [],
   notifications: { isEnabled: false },
+  playNotificationSound: true,
+  botColorInChatEnabled: false,
   localToolPermission: 'ask',
 };
+
+/**
+ * Atomic multi-account workspace reset: stops live SSE, clears in-memory chat/roster/notification
+ * state so zero messages leak across accounts, rehydrates host-scoped caches (roster sections,
+ * listArrangement, drafts, outbox), and restarts SSE if active or requested.
+ */
+export function resetWorkspaceForAccountSwitch(opts?: {
+  restartSse?: boolean;
+  loadFresh?: boolean;
+}): void {
+  const wasSyncing = isRealtimeSyncActive();
+  stopRealtimeSync();
+
+  const ui = useUiStore.getState();
+  ui.setVoiceCallAgentId(null);
+  ui.closeLightbox();
+  ui.setToolDrawerEntry(null);
+  ui.setSearchOpen(false);
+  ui.setNotificationsOpen(false);
+
+  useChatStore.setState({
+    entriesByAgent: {},
+    nextBeforeSeqByAgent: {},
+    loadingInitialByAgent: {},
+    loadingOlderByAgent: {},
+    unreadDividerEntryIdByAgent: {},
+    optimisticByAgent: {},
+    draftByAgent: {},
+    multiSelectMode: false,
+    selectedEntryIds: [],
+  });
+
+  useSessionStore.setState({
+    notifications: [],
+    unreadNotificationCount: 0,
+    unreadNotificationIds: [],
+    trays: [],
+    boxDiskPressure: null,
+    connectionState: 'closed',
+  });
+
+  syncUnreadBadge(0);
+
+  const session = useSessionStore.getState();
+  if (session.cache) {
+    ui.setRightPanelOpen(session.cache.readRightPanelOpen());
+  }
+  useRosterStore.getState().hydrateFromCache();
+  useOutboxStore.getState().hydrate();
+
+  const shouldRestart = opts?.restartSse ?? (wasSyncing && session.authenticated);
+  if (shouldRestart && session.authenticated) {
+    startRealtimeSync();
+  }
+  if (opts?.loadFresh && session.authenticated) {
+    void Promise.all([
+      useSessionStore.getState().refreshHostContext(),
+      useRosterStore.getState().loadAgents(),
+    ]);
+  }
+}
 
 export const useSessionStore = create<SessionState>((set, get) => {
   const initialAppearance = readStoredAppearance();
@@ -111,6 +180,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     localeMode: initialLocale,
     lang: resolveLanguage(initialLocale),
     soundId: 'ping-1-open-blip',
+    playNotificationSound: true,
     hapticsEnabled: true,
 
     routeType: null,
@@ -159,6 +229,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         hostId,
         cache,
         soundId: cache.readSoundPref(),
+        playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
         profile: snap?.snapshot.profile ?? {},
@@ -170,10 +241,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     pair: async (params) => {
+      const prevHostId = get().hostId;
       const account = await api.transport.pair(params);
       const accounts = await api.transport.listAccounts();
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
+      const snap = cache.readHomeSnapshot();
       set({
         initialized: true,
         authenticated: true,
@@ -183,9 +256,15 @@ export const useSessionStore = create<SessionState>((set, get) => {
         hostId,
         cache,
         soundId: cache.readSoundPref(),
+        playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
+        hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
+        profile: snap?.snapshot.profile ?? {},
         routeType: api.transport.routeType,
       });
+      if (prevHostId && prevHostId !== hostId) {
+        resetWorkspaceForAccountSwitch({ restartSse: isRealtimeSyncActive() });
+      }
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
       return account;
@@ -194,6 +273,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     login: async (params) => get().pair(params),
 
     switchAccount: async (id) => {
+      const wasSyncing = isRealtimeSyncActive();
       const account = await api.transport.switchAccount(id);
       const accounts = await api.transport.listAccounts();
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
@@ -207,10 +287,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
         hostId,
         cache,
         soundId: cache.readSoundPref(),
+        playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
         profile: snap?.snapshot.profile ?? {},
       });
+      resetWorkspaceForAccountSwitch({ restartSse: wasSyncing });
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
     },
@@ -229,6 +311,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           hostId: null,
           cache: null,
         });
+        resetWorkspaceForAccountSwitch({ restartSse: false });
         useUiStore.getState().setRoute('login');
         navigateUrlForRoute('login');
       } else if (wasActive) {
@@ -257,6 +340,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         await get().removeAccount(current.id);
       } else {
         set({ authenticated: false, hadSession: false, activeAccount: null, hostId: null, cache: null });
+        resetWorkspaceForAccountSwitch({ restartSse: false });
         useUiStore.getState().setRoute('login');
         navigateUrlForRoute('login');
       }
@@ -303,6 +387,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
     setSoundId: (soundId) => {
       get().cache?.writeSoundPref(soundId);
       set({ soundId });
+    },
+
+    setPlayNotificationSound: (playNotificationSound) => {
+      get().cache?.writePlayNotificationSound(playNotificationSound);
+      set({ playNotificationSound });
+      if (get().authenticated) {
+        void get().updateHostSettings({ playNotificationSound }).catch(() => undefined);
+      }
     },
 
     setHapticsEnabled: (hapticsEnabled) => {

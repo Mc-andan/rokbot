@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ChevronDown,
   Download,
   Eye,
   EyeOff,
@@ -9,6 +10,7 @@ import {
   Lock,
   Monitor,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Trash2,
@@ -16,9 +18,12 @@ import {
 } from 'lucide-react';
 import type {
   AutomationSummary,
+  BotToolPermissions,
   CanvasMetadata,
   ForeverBoxStatusResponse,
+  InstalledConnector,
   LibraryFile,
+  ToolPermissionLevel,
   WorkflowSummary,
 } from '@rokbot/protocol';
 import { bi, formatBytes } from '@/lib/i18n';
@@ -600,6 +605,237 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             src={api.transport.assetUrl(selectedCanvas.appUrl)}
             className="w-full h-full border-0"
           />
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CUA_TOOLS: ReadonlyArray<{ id: string; zh: string; en: string; mutating?: boolean }> = [
+  { id: 'cua_screenshot', zh: '屏幕截图', en: 'Screenshot' },
+  { id: 'cua_ui_tree', zh: '读取 UI 树', en: 'Inspect UI Tree' },
+  { id: 'cua_click', zh: '鼠标点击', en: 'Pointer Click', mutating: true },
+  { id: 'cua_type_text', zh: '键盘输入', en: 'Type Text', mutating: true },
+  { id: 'cua_hotkey', zh: '快捷键组合', en: 'Hotkey Combo', mutating: true },
+  { id: 'cua_launch_app', zh: '启动应用', en: 'Launch App', mutating: true },
+  { id: 'cua_clipboard_write', zh: '写入剪贴板', en: 'Clipboard Write', mutating: true },
+];
+
+export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(null);
+  const [connectors, setConnectors] = useState<InstalledConnector[]>([]);
+  const [expandedConnectors, setExpandedConnectors] = useState<Record<string, boolean>>({
+    'cua-driver': true,
+  });
+
+  useEffect(() => {
+    void api
+      .getBotToolPermissions(agentId)
+      .then(setBotPerms)
+      .catch(() =>
+        setBotPerms({ agentId, defaultLevel: 'ask', tools: {}, connectors: {} }),
+      );
+    void api.listConnectors().then(setConnectors).catch(() => setConnectors([]));
+  }, [agentId]);
+
+  const persistPerms = async (next: BotToolPermissions) => {
+    setBotPerms(next);
+    try {
+      const saved = await api.updateBotToolPermissions(agentId, {
+        defaultLevel: next.defaultLevel,
+        connectors: next.connectors,
+        tools: next.tools,
+      });
+      if (saved) setBotPerms(saved);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('权限保存失败', 'Failed to save permissions', lang), 'danger');
+    }
+  };
+
+  const handleConnectorLevel = (cid: string, lvl: ToolPermissionLevel) => {
+    if (!botPerms) return;
+    void persistPerms({
+      ...botPerms,
+      connectors: { ...botPerms.connectors, [cid]: lvl },
+    });
+  };
+
+  const handleToolOverride = (toolId: string, rawVal: string) => {
+    if (!botPerms) return;
+    const nextTools = { ...(botPerms.tools ?? {}) };
+    if (rawVal === 'inherit') {
+      delete nextTools[toolId];
+    } else {
+      nextTools[toolId] = rawVal as ToolPermissionLevel;
+    }
+    void persistPerms({
+      ...botPerms,
+      tools: nextTools,
+    });
+  };
+
+  const connectorIds = ['cua-driver', ...connectors.map((c) => c.id)];
+
+  return (
+    <div data-testid="detail-tools-tab" className="space-y-3">
+      <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[13.5px] font-semibold">
+            {bi('连接器与桌面 CUA', 'Connectors & CUA', lang)}
+          </div>
+          <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+            {bi('管理应用授权与图形驱动', 'Manage apps & GUI driver', lang)}
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="detail-open-connectors-btn"
+          onClick={() => openConnectors('permissions')}
+          className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+        >
+          <Plug className="w-3.5 h-3.5" />
+          <span>{bi('管理应用', 'Manage', lang)}</span>
+        </button>
+      </div>
+
+      {botPerms && (
+        <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+              {bi('工具执行权限策略', 'Tool Permission Matrix', lang)}
+            </span>
+            <select
+              data-testid="bot-tools-default-level"
+              value={botPerms.defaultLevel}
+              onChange={(e) =>
+                void persistPerms({
+                  ...botPerms,
+                  defaultLevel: e.target.value as ToolPermissionLevel,
+                })
+              }
+              className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
+            >
+              <option value="allow">{bi('默认允许', 'Default: Allow', lang)}</option>
+              <option value="ask">{bi('默认询问', 'Default: Ask', lang)}</option>
+              <option value="deny">{bi('默认拒绝', 'Default: Deny', lang)}</option>
+            </select>
+          </div>
+
+          <div className="divide-y divide-[var(--rok-border-subtle)]">
+            {connectorIds.map((cid) => {
+              const lvl = botPerms.connectors[cid] ?? botPerms.defaultLevel;
+              const isCua = cid === 'cua-driver';
+              const extraTools = Object.keys(botPerms.tools ?? {}).filter(
+                (t) => !isCua && t.startsWith(`${cid}:`),
+              );
+              const hasSubTools = isCua || extraTools.length > 0;
+              const expanded = Boolean(expandedConnectors[cid]);
+
+              return (
+                <div key={cid} className="py-2 first:pt-0 last:pb-0 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={!hasSubTools}
+                      onClick={() =>
+                        setExpandedConnectors((prev) => ({ ...prev, [cid]: !prev[cid] }))
+                      }
+                      className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer disabled:cursor-default"
+                    >
+                      {hasSubTools && (
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 transition-transform ${
+                            expanded ? '' : '-rotate-90'
+                          }`}
+                        />
+                      )}
+                      <span className="text-xs font-mono font-semibold truncate">{cid}</span>
+                    </button>
+                    <select
+                      data-testid={`bot-connector-perm-${cid}`}
+                      value={lvl}
+                      onChange={(e) =>
+                        handleConnectorLevel(cid, e.target.value as ToolPermissionLevel)
+                      }
+                      className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs shrink-0"
+                    >
+                      <option value="allow">{bi('允许', 'Allow', lang)}</option>
+                      <option value="ask">{bi('询问', 'Ask', lang)}</option>
+                      <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
+                    </select>
+                  </div>
+
+                  {hasSubTools && expanded && (
+                    <div
+                      data-testid={`bot-tool-overrides-${cid}`}
+                      className="pl-4 space-y-1.5 pt-1 border-l border-[var(--rok-border-subtle)] ml-1.5"
+                    >
+                      {isCua &&
+                        CUA_TOOLS.map((tool) => {
+                          const override = botPerms.tools?.[tool.id];
+                          return (
+                            <div
+                              key={tool.id}
+                              className="flex items-center justify-between gap-2 text-[11.5px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono text-[var(--rok-text-primary)] truncate block">
+                                  {tool.id}
+                                </span>
+                                <span className="text-[10.5px] text-[var(--rok-text-muted)]">
+                                  {bi(tool.zh, tool.en, lang)}
+                                  {tool.mutating
+                                    ? ` · ${bi('变更操作', 'Mutating', lang)}`
+                                    : ` · ${bi('只读', 'Read-only', lang)}`}
+                                </span>
+                              </div>
+                              <select
+                                data-testid={`bot-tool-perm-${tool.id}`}
+                                value={override ?? 'inherit'}
+                                onChange={(e) => handleToolOverride(tool.id, e.target.value)}
+                                className="h-6 px-2 rounded-md bg-[var(--rok-bg-surface-2)] text-[11px] shrink-0"
+                              >
+                                <option value="inherit">
+                                  {bi('跟随连接器', 'Inherit', lang)}
+                                </option>
+                                <option value="allow">{bi('允许', 'Allow', lang)}</option>
+                                <option value="ask">{bi('询问', 'Ask', lang)}</option>
+                                <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+
+                      {!isCua &&
+                        extraTools.map((toolId) => (
+                          <div
+                            key={toolId}
+                            className="flex items-center justify-between gap-2 text-[11.5px]"
+                          >
+                            <span className="font-mono truncate">{toolId}</span>
+                            <select
+                              data-testid={`bot-tool-perm-${toolId}`}
+                              value={botPerms.tools?.[toolId] ?? 'inherit'}
+                              onChange={(e) => handleToolOverride(toolId, e.target.value)}
+                              className="h-6 px-2 rounded-md bg-[var(--rok-bg-surface-2)] text-[11px] shrink-0"
+                            >
+                              <option value="inherit">{bi('跟随连接器', 'Inherit', lang)}</option>
+                              <option value="allow">{bi('允许', 'Allow', lang)}</option>
+                              <option value="ask">{bi('询问', 'Ask', lang)}</option>
+                              <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
+                            </select>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

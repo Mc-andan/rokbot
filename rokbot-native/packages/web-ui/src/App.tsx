@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
@@ -94,9 +95,44 @@ export const App: React.FC = () => {
       unsubCua = bridge.cua.onStatusChanged((snap) => setCuaStatus(snap));
     }
 
+    const unsubAccounts = bridge.accounts?.onChanged?.((active) => {
+      const cur = useSessionStore.getState().activeAccount;
+      if (!active) {
+        useSessionStore.setState({
+          authenticated: false,
+          hadSession: false,
+          activeAccount: null,
+          hostId: null,
+          cache: null,
+        });
+        resetWorkspaceForAccountSwitch({ restartSse: false });
+        setRoute('login');
+        return;
+      }
+      if (cur && cur.id === active.id) return;
+      const hostId = computeHostId(active.gatewayUrl, active.deviceId);
+      const cache = new HostLocalCache(hostId);
+      void bridge.accounts.list().then((accounts) => {
+        useSessionStore.setState({
+          authenticated: true,
+          hadSession: true,
+          accounts,
+          activeAccount: active,
+          hostId,
+          cache,
+          soundId: cache.readSoundPref(),
+          playNotificationSound: cache.readPlayNotificationSound(),
+          hapticsEnabled: cache.readHapticsEnabled(),
+        });
+        resetWorkspaceForAccountSwitch({ loadFresh: true });
+        setRoute('workspace');
+      }).catch(() => undefined);
+    });
+
     return () => {
       unsubDeep();
       unsubCua?.();
+      unsubAccounts?.();
     };
   }, [openConnectors, openSettings, setAppearance, setCuaStatus, setPendingConnectLink, setRoute]);
 

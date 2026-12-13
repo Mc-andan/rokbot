@@ -8,7 +8,7 @@ import {
 } from '@rokbot/protocol';
 import {
   computeHostId,
-  getOrCreateClientDeviceId,
+  generateAccountClientDeviceId,
   loadBrowserAccounts,
   loadLastAccountId,
   saveBrowserAccounts,
@@ -146,7 +146,9 @@ export class BrowserTransport implements RokBotTransport {
 
   async pair(params: PairParams): Promise<TransportAccount> {
     const gatewayUrl = stripTrailingSlash(params.gatewayUrl || this.getBaseUrl());
-    const clientDeviceId = getOrCreateClientDeviceId();
+    // Generate a fresh unique per-account clientDeviceId (web-acct-<24hex>) so multiple accounts
+    // on the same Host never collide or overwrite each other's device record.
+    const clientDeviceId = generateAccountClientDeviceId();
     const deviceName =
       params.deviceName?.trim() ||
       (typeof navigator !== 'undefined' ? `RokBot Web (${navigator.platform || 'Browser'})` : 'RokBot Web');
@@ -188,7 +190,8 @@ export class BrowserTransport implements RokBotTransport {
 
     const paired = ConnectPairResponseSchema.parse(parsed);
     const canonicalGateway = stripTrailingSlash(paired.gatewayUrl || gatewayUrl);
-    const id = computeHostId(canonicalGateway, paired.deviceId);
+    const identityKey = paired.user?.id || paired.user?.username || paired.deviceId;
+    const id = computeHostId(canonicalGateway, `${identityKey}:${paired.deviceId}`);
     let hostname = canonicalGateway;
     try {
       hostname = new URL(canonicalGateway).host;
@@ -200,6 +203,7 @@ export class BrowserTransport implements RokBotTransport {
       id,
       gatewayUrl: canonicalGateway,
       deviceId: paired.deviceId,
+      clientDeviceId,
       token: paired.token,
       label: paired.user?.displayName || hostname,
       user: paired.user ?? null,
@@ -207,8 +211,24 @@ export class BrowserTransport implements RokBotTransport {
       pairedAt: Date.now(),
     };
 
-    this.accounts = [account, ...this.accounts.filter((a) => a.id !== id)];
+    // Deduplicate by same canonical gateway + user identity (or exact id) while preserving other users on same Host
+    this.accounts = [
+      account,
+      ...this.accounts.filter((a) => {
+        if (a.id === id) return false;
+        if (
+          a.gatewayUrl === canonicalGateway &&
+          paired.user?.id &&
+          a.user?.id &&
+          a.user.id === paired.user.id
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    ];
     this.activeAccount = account;
+    this._lastEventId = undefined;
     saveBrowserAccounts(this.accounts);
     saveLastAccountId(id);
     return account;
@@ -218,6 +238,7 @@ export class BrowserTransport implements RokBotTransport {
     const found = this.accounts.find((a) => a.id === id);
     if (!found) throw new TransportError('Account not found', 404);
     this.activeAccount = found;
+    this._lastEventId = undefined;
     saveLastAccountId(found.id);
     return found;
   }
@@ -226,6 +247,7 @@ export class BrowserTransport implements RokBotTransport {
     this.accounts = this.accounts.filter((a) => a.id !== id);
     if (this.activeAccount?.id === id) {
       this.activeAccount = this.accounts[0] ?? null;
+      this._lastEventId = undefined;
       saveLastAccountId(this.activeAccount?.id ?? null);
     }
     saveBrowserAccounts(this.accounts);

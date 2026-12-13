@@ -1,19 +1,50 @@
 import { playNotificationSound } from '@/lib/sounds';
 import { api } from '@/transport';
-import type { Unsub } from '@/transport/desktop-bridge';
+import { getDesktopBridge, type Unsub } from '@/transport/desktop-bridge';
 import { useChatStore } from './chat-store';
 import { useOutboxStore } from './outbox-store';
-import { useRosterStore } from './roster-store';
+import { classifyAgentGroup, useRosterStore } from './roster-store';
 import { useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
 let activeUnsub: Unsub | null = null;
+let storeUnsubRoster: (() => void) | null = null;
+let storeUnsubSession: (() => void) | null = null;
+
+function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string }): string | null {
+  if (n.agentId) return n.agentId;
+  const m = n.deepLink ? /agent\/([^/?#]+)/.exec(n.deepLink) : null;
+  return m ? decodeURIComponent(m[1]!) : null;
+}
+
+export function computeUnreadBadgeCount(): number {
+  const agents = useRosterStore.getState().agents;
+  const agentAttention = agents.filter((a) => {
+    if (a.isHiddenFromSidebar) return false;
+    const g = classifyAgentGroup(a);
+    return g === 'pending' || g === 'unread';
+  }).length;
+  const notifUnread = useSessionStore.getState().unreadNotificationCount;
+  return Math.max(0, agentAttention, notifUnread);
+}
+
+export function syncUnreadBadge(explicitCount?: number): void {
+  const count = Math.max(0, explicitCount ?? computeUnreadBadgeCount());
+  if (typeof document !== 'undefined') {
+    document.title = count > 0 ? `(${count > 99 ? '99+' : count}) RokBot` : 'RokBot';
+  }
+  const bridge = getDesktopBridge();
+  if (bridge?.notify?.setBadge) {
+    void Promise.resolve(bridge.notify.setBadge(count)).catch(() => undefined);
+  }
+}
+
+export function isRealtimeSyncActive(): boolean {
+  return activeUnsub !== null;
+}
 
 export function startRealtimeSync(): Unsub {
-  if (activeUnsub) {
-    activeUnsub();
-    activeUnsub = null;
-  }
+  stopRealtimeSync();
 
   let wasClosed = false;
 
@@ -52,8 +83,61 @@ export function startRealtimeSync(): Unsub {
     onNotification: (notif) => {
       const session = useSessionStore.getState();
       session.pushNotification(notif);
-      if (session.hostSettings.notifications?.isEnabled !== false) {
-        void playNotificationSound(session.soundId);
+      syncUnreadBadge();
+
+      const notificationsEnabled = session.hostSettings.notifications?.isEnabled !== false;
+      const playSound =
+        session.playNotificationSound && session.hostSettings.playNotificationSound !== false;
+      const notifAgentId = resolveNotificationAgentId(notif);
+      const selectedAgentId = useRosterStore.getState().selectedAgentId;
+      const isDocHidden = typeof document !== 'undefined' && document.hidden;
+      const isDocFocused =
+        typeof document !== 'undefined' &&
+        !document.hidden &&
+        (typeof document.hasFocus !== 'function' || document.hasFocus());
+      const isViewingTarget =
+        Boolean(notifAgentId) && selectedAgentId === notifAgentId && isDocFocused;
+
+      if (!notificationsEnabled || isViewingTarget) {
+        return;
+      }
+
+      const bridge = getDesktopBridge();
+      if (bridge?.notify?.show) {
+        void Promise.resolve(
+          bridge.notify.show({
+            title: notif.title || 'RokBot',
+            body: notif.body,
+            ...(notifAgentId ? { agentId: notifAgentId } : {}),
+            sound: playSound ? session.soundId : null,
+            silent: !playSound,
+          }),
+        ).catch(() => undefined);
+      } else {
+        if (playSound) {
+          void playNotificationSound(session.soundId);
+        }
+        if (
+          isDocHidden &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            const webNotif = new Notification(notif.title || 'RokBot', {
+              body: notif.body,
+              tag: notif.id,
+            });
+            webNotif.onclick = () => {
+              if (typeof window !== 'undefined') window.focus();
+              if (notifAgentId) {
+                useRosterStore.getState().selectAgent(notifAgentId);
+              }
+              webNotif.close();
+            };
+          } catch {
+            // ignore Notification constructor errors in restricted browsers
+          }
+        }
       }
     },
 
@@ -61,14 +145,17 @@ export function startRealtimeSync(): Unsub {
       switch (env.channel) {
         case 'agents': {
           useRosterStore.getState().replaceAgents(env.payload.agents);
+          syncUnreadBadge();
           break;
         }
         case 'agent-upserted': {
           useRosterStore.getState().upsertAgent(env.payload.agent);
+          syncUnreadBadge();
           break;
         }
         case 'agent-deleted': {
           useRosterStore.getState().removeAgent(env.payload.id);
+          syncUnreadBadge();
           break;
         }
         case 'transcript': {
@@ -114,11 +201,31 @@ export function startRealtimeSync(): Unsub {
     },
   });
 
+  storeUnsubRoster = useRosterStore.subscribe((state, prev) => {
+    if (state.agents !== prev.agents) {
+      syncUnreadBadge();
+    }
+  });
+  storeUnsubSession = useSessionStore.subscribe((state, prev) => {
+    if (state.unreadNotificationCount !== prev.unreadNotificationCount) {
+      syncUnreadBadge();
+    }
+  });
+  syncUnreadBadge();
+
   activeUnsub = unsub;
   return unsub;
 }
 
 export function stopRealtimeSync(): void {
+  if (storeUnsubRoster) {
+    storeUnsubRoster();
+    storeUnsubRoster = null;
+  }
+  if (storeUnsubSession) {
+    storeUnsubSession();
+    storeUnsubSession = null;
+  }
   if (activeUnsub) {
     activeUnsub();
     activeUnsub = null;

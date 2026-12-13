@@ -56,6 +56,9 @@ export const WorkspacePage: React.FC = () => {
   const dismissTray = useSessionStore((s) => s.dismissTray);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
   const cache = useSessionStore((s) => s.cache);
+  const botColorInChatEnabled = useSessionStore(
+    (s) => Boolean(s.hostSettings.botColorInChatEnabled),
+  );
 
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
@@ -82,6 +85,22 @@ export const WorkspacePage: React.FC = () => {
   useEffect(() => {
     cache?.writeRightPanelOpen(rightPanelOpen);
   }, [cache, rightPanelOpen]);
+
+  // Inform desktop bridge which agent is actively viewed for NotificationDecider suppression
+  useEffect(() => {
+    const winBridge = (
+      typeof window !== 'undefined'
+        ? (window.rokbot?.window as
+            | { setViewingAgent?: (id: string | null) => void | Promise<void> }
+            | undefined)
+        : undefined
+    );
+    try {
+      void winBridge?.setViewingAgent?.(selectedAgentId ?? null);
+    } catch {
+      // ignore
+    }
+  }, [selectedAgentId]);
 
   // Initial load + SSE realtime sync
   useEffect(() => {
@@ -217,6 +236,7 @@ export const WorkspacePage: React.FC = () => {
   return (
     <div
       data-testid="workspace-page"
+      data-bot-color-in-chat={botColorInChatEnabled ? '1' : '0'}
       className="h-full w-full flex flex-col bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] overflow-hidden"
     >
       {/* Global disk pressure & tray banners */}

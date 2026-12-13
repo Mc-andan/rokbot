@@ -10,10 +10,24 @@ export type ListArrangement = 'lastMessage' | 'official';
 
 export const LIST_ARRANGEMENT_STORAGE_KEY = 'rokbot.listArrangement';
 
+function tryGetSessionCache() {
+  try {
+    return typeof useSessionStore === 'function' ? useSessionStore.getState()?.cache ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readStoredListArrangement(): ListArrangement {
+  const cache = tryGetSessionCache();
+  if (cache) {
+    return cache.readListArrangement();
+  }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(LIST_ARRANGEMENT_STORAGE_KEY);
+      const saved =
+        window.localStorage.getItem(LIST_ARRANGEMENT_STORAGE_KEY) ??
+        window.localStorage.getItem('rokbot.listArrangement.v1');
       if (saved === 'official' || saved === 'lastMessage') {
         return saved;
       }
@@ -25,12 +39,31 @@ export function readStoredListArrangement(): ListArrangement {
 }
 
 function writeStoredListArrangement(mode: ListArrangement): void {
+  const cache = tryGetSessionCache();
+  if (cache) {
+    cache.writeListArrangement(mode);
+    return;
+  }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(LIST_ARRANGEMENT_STORAGE_KEY, mode);
     }
   } catch {
     // ignore storage errors
+  }
+}
+
+function notifyDesktopViewingAgent(agentId: string | null): void {
+  if (typeof window === 'undefined') return;
+  const winBridge = (
+    window.rokbot?.window as
+      | { setViewingAgent?: (id: string | null) => void | Promise<void> }
+      | undefined
+  );
+  try {
+    void winBridge?.setViewingAgent?.(agentId);
+  } catch {
+    // ignore
   }
 }
 
@@ -206,7 +239,8 @@ interface RosterState {
   removeAgent: (id: string) => void;
   selectAgent: (id: string | null) => void;
   toggleSection: (key: RosterGroupKey) => void;
-  toggleCustomSection: (sectionKey: string) => void;
+  toggleCustomSection: (sectionKey: string, currentCollapsed?: boolean) => void;
+  pruneCustomSectionCollapse: (sectionKey: string) => void;
   setSidebarFilter: (q: string) => void;
   setListArrangement: (mode: ListArrangement) => void;
   toggleListArrangement: () => ListArrangement;
@@ -263,15 +297,33 @@ export const useRosterStore = create<RosterState>((set, get) => ({
 
   hydrateFromCache: () => {
     const cache = useSessionStore.getState().cache;
-    if (!cache) return;
+    if (!cache) {
+      set({
+        agents: [],
+        selectedAgentId: null,
+        snapshotStale: false,
+        collapsedSections: {
+          pending: false,
+          running: false,
+          unread: false,
+          read: false,
+          custom: {},
+        },
+        draftPreviews: {},
+        listArrangement: readStoredListArrangement(),
+      });
+      return;
+    }
     const snapRes = cache.readHomeSnapshot();
     const agents = snapRes?.snapshot.agents ?? [];
     const readCount = agents.filter((a) => classifyAgentGroup(a) === 'read').length;
     set({
       agents,
+      selectedAgentId: null,
       snapshotStale: snapRes?.isStale7d ?? false,
       collapsedSections: cache.readSections(readCount),
       draftPreviews: cache.listDraftPreviews(),
+      listArrangement: cache.readListArrangement(),
     });
   },
 
@@ -341,6 +393,7 @@ export const useRosterStore = create<RosterState>((set, get) => ({
 
   selectAgent: (id) => {
     set({ selectedAgentId: id });
+    notifyDesktopViewingAgent(id);
     if (id) {
       useUiStore.getState().setMobileView('chat');
     } else {
@@ -359,15 +412,31 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     });
   },
 
-  toggleCustomSection: (sectionKey) => {
+  toggleCustomSection: (sectionKey, currentCollapsed) => {
     set((s) => {
       const prevCustom = s.collapsedSections.custom ?? {};
+      const effectiveCurrent =
+        currentCollapsed !== undefined ? currentCollapsed : Boolean(prevCustom[sectionKey]);
       const next: SectionCollapseState = {
         ...s.collapsedSections,
         custom: {
           ...prevCustom,
-          [sectionKey]: !prevCustom[sectionKey],
+          [sectionKey]: !effectiveCurrent,
         },
+      };
+      useSessionStore.getState().cache?.writeSections(next);
+      return { collapsedSections: next };
+    });
+  },
+
+  pruneCustomSectionCollapse: (sectionKey) => {
+    set((s) => {
+      const prevCustom = s.collapsedSections.custom ?? {};
+      if (!(sectionKey in prevCustom)) return s;
+      const { [sectionKey]: _removed, ...restCustom } = prevCustom;
+      const next: SectionCollapseState = {
+        ...s.collapsedSections,
+        custom: restCustom,
       };
       useSessionStore.getState().cache?.writeSections(next);
       return { collapsedSections: next };

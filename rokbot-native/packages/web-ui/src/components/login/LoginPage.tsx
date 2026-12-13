@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -20,7 +21,7 @@ import { bi } from '@/lib/i18n';
 import type { AppearanceMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore } from '@/stores/ui-store';
+import { navigateUrlForRoute, useUiStore } from '@/stores/ui-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 
@@ -84,10 +85,13 @@ export const LoginPage: React.FC = () => {
   const setAppearance = useSessionStore((s) => s.setAppearance);
   const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
   const accounts = useSessionStore((s) => s.accounts);
+  const authenticated = useSessionStore((s) => s.authenticated);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const pair = useSessionStore((s) => s.pair);
   const switchAccount = useSessionStore((s) => s.switchAccount);
   const removeAccount = useSessionStore((s) => s.removeAccount);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
+  const setRoute = useUiStore((s) => s.setRoute);
   const pendingConnectLink = useUiStore((s) => s.pendingConnectLink);
   const setPendingConnectLink = useUiStore((s) => s.setPendingConnectLink);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -313,7 +317,23 @@ export const LoginPage: React.FC = () => {
     >
       {/* Top utility bar */}
       <div className="w-full max-w-[460px] flex items-center justify-between gap-2 mb-5">
-        <span className="text-[15px] font-bold tracking-tight">RokBot</span>
+        <div className="flex items-center gap-2">
+          {authenticated && activeAccount && (
+            <button
+              type="button"
+              data-testid="login-back-workspace-btn"
+              onClick={() => {
+                setRoute('workspace');
+                navigateUrlForRoute('workspace');
+              }}
+              className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{bi('返回工作区', 'Back to Workspace', lang)}</span>
+            </button>
+          )}
+          <span className="text-[15px] font-bold tracking-tight">RokBot</span>
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -391,7 +411,16 @@ export const LoginPage: React.FC = () => {
                       onClick={() => void handleSwitchSaved(acc.id)}
                       className="flex-1 text-left min-w-0 pr-2 cursor-pointer"
                     >
-                      <div className="text-[14px] font-semibold truncate">{acc.label}</div>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[14px] font-semibold truncate">{acc.label}</span>
+                        {acc.user?.role && (
+                          <span className="text-[10.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
+                            {acc.user.role === 'admin'
+                              ? bi('管理员', 'Admin', lang)
+                              : bi('成员', 'Member', lang)}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
                         {acc.gatewayUrl} {acc.user?.username ? `· @${acc.user.username}` : ''}
                       </div>

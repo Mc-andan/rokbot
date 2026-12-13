@@ -75,6 +75,7 @@ export interface StoredBrowserAccount {
   id: string;
   gatewayUrl: string;
   deviceId: string;
+  clientDeviceId?: string;
   token?: string;
   label: string;
   user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
@@ -128,14 +129,24 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+export function generateAccountClientDeviceId(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `web-acct-${hex}`;
+}
+
 export function getOrCreateClientDeviceId(): string {
   const key = 'rb:global:clientDeviceId';
   const existing = safeGetItem(key);
   if (existing && existing.length >= 8) return existing;
-  const created =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const created = generateAccountClientDeviceId();
   safeSetItem(key, created);
   return created;
 }
@@ -298,6 +309,32 @@ export class HostLocalCache {
 
   writeSections(state: SectionCollapseState): void {
     writeJson(this.k('sections'), state);
+    const collapsedIds = Object.entries(state.custom ?? {})
+      .filter(([, collapsed]) => Boolean(collapsed))
+      .map(([id]) => id);
+    writeJson(this.k('collapsedSectionIds'), collapsedIds);
+  }
+
+  readCollapsedSectionIds(): string[] {
+    const list = readJson<string[]>(this.k('collapsedSectionIds'));
+    return Array.isArray(list) ? list : [];
+  }
+
+  // Per-host list arrangement (migrating legacy global key on first read)
+  readListArrangement(): 'official' | 'lastMessage' {
+    const perHost = safeGetItem(this.k('listArrangement'));
+    if (perHost === 'official' || perHost === 'lastMessage') return perHost;
+    const legacy = safeGetItem('rokbot.listArrangement') ?? safeGetItem('rokbot.listArrangement.v1');
+    if (legacy === 'official' || legacy === 'lastMessage') {
+      safeSetItem(this.k('listArrangement'), legacy);
+      return legacy;
+    }
+    return 'official';
+  }
+
+  writeListArrangement(mode: 'official' | 'lastMessage'): void {
+    safeSetItem(this.k('listArrangement'), mode);
+    safeSetItem('rokbot.listArrangement', mode);
   }
 
   // Right panel open state (UX_SPEC §9.5)
@@ -318,6 +355,15 @@ export class HostLocalCache {
 
   writeSoundPref(id: SoundName): void {
     safeSetItem(this.k('soundId'), id);
+  }
+
+  readPlayNotificationSound(): boolean {
+    const v = safeGetItem(this.k('playSound'));
+    return v === null ? true : v === '1';
+  }
+
+  writePlayNotificationSound(enabled: boolean): void {
+    safeSetItem(this.k('playSound'), enabled ? '1' : '0');
   }
 
   readHapticsEnabled(): boolean {

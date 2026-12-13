@@ -416,3 +416,16 @@ body,
     transform: none;
   }
 }
+
+/* Search keyword highlight */
+.rok-search-mark {
+  background-color: color-mix(in srgb, var(--rok-blue-accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Optional Bot accent tinting in chat when botColorInChatEnabled is active */
+[data-bot-color-in-chat="1"] [data-testid="group-speaker-header"] {
+  color: var(--rok-blue-accent);
+}

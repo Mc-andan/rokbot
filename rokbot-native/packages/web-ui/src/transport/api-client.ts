@@ -252,8 +252,12 @@ export class RokBotApi {
     return this.transport.rpc('voteFeedback', { agentId, entryId, vote });
   }
 
-  reactToMessage(agentId: string, entryId: string, emoji: string): Promise<null> {
-    return this.transport.rpc('reactToMessage', { agentId, entryId, reaction: emoji });
+  reactToMessage(
+    agentId: string,
+    entryId: string,
+    emoji: string,
+  ): Promise<{ ok?: boolean; reactions?: Record<string, string[]> } | null> {
+    return this.transport.rpc('reactToMessage', { agentId, entryId, emoji, reaction: emoji });
   }
 
   async deleteMessages(
@@ -969,6 +973,10 @@ export class RokBotApi {
 
   async clearNotifications(): Promise<void> {
     await this.transport.request({ method: 'DELETE', path: '/notifications' });
+  }
+
+  async markNotificationsReadAll(): Promise<void> {
+    await this.transport.request({ method: 'POST', path: '/notifications/read-all', body: {} });
   }
 
   async sendTestNotification(agentId?: string): Promise<void> {

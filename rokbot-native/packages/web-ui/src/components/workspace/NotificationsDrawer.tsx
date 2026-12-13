@@ -78,7 +78,10 @@ export const NotificationsDrawer: React.FC = () => {
           type="button"
           data-testid="notifications-mark-all-read"
           disabled={unreadCount === 0 && unreadIds.length === 0}
-          onClick={clearUnread}
+          onClick={() => {
+            clearUnread();
+            void api.markNotificationsReadAll().catch(() => undefined);
+          }}
           className={btnCls}
         >
           <CheckCheck className="w-3.5 h-3.5" />

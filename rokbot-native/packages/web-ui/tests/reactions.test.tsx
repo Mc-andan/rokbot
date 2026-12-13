@@ -48,6 +48,20 @@ describe('reaction helpers', () => {
     ]);
   });
 
+  it('natively handles host Record<emoji, userId[]> with the signed-in user id', () => {
+    const e = { id: 'm', reactions: { '👍': ['u2'], '❤️': ['u1', 'u2'] } };
+    expect(getReactionPills(e, 'u1')).toEqual([
+      { emoji: '👍', count: 1, mine: false },
+      { emoji: '❤️', count: 2, mine: true },
+    ]);
+    const on = applyReactionToggle(e, '👍', 'u1') as typeof e;
+    expect(on.reactions['👍']).toEqual(['u2', 'u1']);
+    const off = applyReactionToggle(on, '❤️', 'u1') as typeof e;
+    expect(off.reactions['❤️']).toEqual(['u2']);
+    const first = applyReactionToggle({ id: 'x' }, '🔥', 'u1') as unknown as { reactions: Record<string, string[]> };
+    expect(first.reactions).toEqual({ '🔥': ['u1'] });
+  });
+
   it('tolerates array and string[] wire shapes', () => {
     expect(getReactionPills({ reactions: [{ emoji: '🔥', count: 3, mine: true }] })).toEqual([
       { emoji: '🔥', count: 3, mine: true },
@@ -133,6 +147,12 @@ describe('chat-store toggleReaction', () => {
     ]);
     await p;
     expect(spy).toHaveBeenCalledWith('a1', 'm1', '👍');
+  });
+
+  it('reconciles with authoritative host reactions', async () => {
+    vi.spyOn(api, 'reactToMessage').mockResolvedValue({ ok: true, reactions: { '👍': ['x', 'y'] } });
+    await useChatStore.getState().toggleReaction('a1', 'm1', '👍');
+    expect(getReactionPills(useChatStore.getState().entriesByAgent.a1![0])[0]).toMatchObject({ count: 2 });
   });
 
   it('reverts when the host call fails', async () => {

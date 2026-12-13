@@ -27,12 +27,19 @@ type ReactionHolder = {
   myReactions?: unknown;
 };
 
+/** Placeholder identity used when the signed-in user id is not known. */
+export const SELF_REACTOR = '__me__';
+
 function asStringArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
-/** Normalise whatever the wire gave us into an ordered list of pills. */
-export function getReactionPills(entry: unknown): ReactionPill[] {
+/**
+ * Normalise whatever the wire gave us into an ordered list of pills.
+ * Host-native persists `reactions: Record<emoji, userId[]>`; `Record<emoji, count>`,
+ * `[{emoji,count,mine}]` and a sibling `myReactions: string[]` are also tolerated.
+ */
+export function getReactionPills(entry: unknown, userId?: string | null): ReactionPill[] {
   const holder = (entry ?? {}) as ReactionHolder;
   const raw = holder.reactions;
   const mineSet = new Set(asStringArray(holder.myReactions));
@@ -49,37 +56,67 @@ export function getReactionPills(entry: unknown): ReactionPill[] {
     }
   } else if (raw && typeof raw === 'object') {
     for (const [emoji, v] of Object.entries(raw as Record<string, unknown>)) {
-      const count = typeof v === 'number' ? v : Array.isArray(v) ? v.length : 0;
-      if (count <= 0) continue;
-      out.push({ emoji, count, mine: mineSet.has(emoji) });
+      if (Array.isArray(v)) {
+        const users = asStringArray(v);
+        if (users.length === 0) continue;
+        const mine =
+          mineSet.has(emoji) || users.includes(SELF_REACTOR) || (userId ? users.includes(userId) : false);
+        out.push({ emoji, count: users.length, mine });
+      } else if (typeof v === 'number' && v > 0) {
+        out.push({ emoji, count: v, mine: mineSet.has(emoji) });
+      }
     }
   }
   return out;
 }
 
-export function hasReacted(entry: unknown, emoji: string): boolean {
-  return getReactionPills(entry).some((p) => p.emoji === emoji && p.mine);
+export function hasReacted(entry: unknown, emoji: string, userId?: string | null): boolean {
+  return getReactionPills(entry, userId).some((p) => p.emoji === emoji && p.mine);
 }
 
 /** Returns a new entry with `emoji` toggled for the current user (optimistic). */
-export function applyReactionToggle<T extends object>(entry: T, emoji: string): T {
-  const pills = getReactionPills(entry);
-  const reactions: Record<string, number> = {};
-  const mine = new Set<string>();
-  for (const p of pills) {
-    reactions[p.emoji] = p.count;
-    if (p.mine) mine.add(p.emoji);
+export function applyReactionToggle<T extends object>(entry: T, emoji: string, userId?: string | null): T {
+  const uid = userId || SELF_REACTOR;
+  const raw = (entry as ReactionHolder).reactions;
+  const numeric =
+    raw && typeof raw === 'object' && !Array.isArray(raw) &&
+    Object.values(raw as Record<string, unknown>).some((v) => typeof v === 'number');
+  const legacy = Array.isArray(raw) || numeric || (entry as ReactionHolder).myReactions !== undefined;
+
+  if (legacy) {
+    const pills = getReactionPills(entry, userId);
+    const reactions: Record<string, number> = {};
+    const mine = new Set<string>();
+    for (const p of pills) {
+      reactions[p.emoji] = p.count;
+      if (p.mine) mine.add(p.emoji);
+    }
+    if (mine.has(emoji)) {
+      mine.delete(emoji);
+      const next = (reactions[emoji] ?? 1) - 1;
+      if (next <= 0) delete reactions[emoji];
+      else reactions[emoji] = next;
+    } else {
+      mine.add(emoji);
+      reactions[emoji] = (reactions[emoji] ?? 0) + 1;
+    }
+    return { ...entry, reactions, myReactions: [...mine] };
   }
-  if (mine.has(emoji)) {
-    mine.delete(emoji);
-    const next = (reactions[emoji] ?? 1) - 1;
-    if (next <= 0) delete reactions[emoji];
-    else reactions[emoji] = next;
-  } else {
-    mine.add(emoji);
-    reactions[emoji] = (reactions[emoji] ?? 0) + 1;
+
+  const reactions: Record<string, string[]> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const users = asStringArray(v);
+      if (users.length) reactions[k] = users;
+    }
   }
-  return { ...entry, reactions, myReactions: [...mine] };
+  const users = reactions[emoji] ?? [];
+  const has = users.includes(uid) || users.includes(SELF_REACTOR);
+  const next = users.filter((u) => u !== uid && u !== SELF_REACTOR);
+  if (!has) next.push(uid);
+  if (next.length > 0) reactions[emoji] = next;
+  else delete reactions[emoji];
+  return { ...entry, reactions };
 }
 
 export interface Rect {

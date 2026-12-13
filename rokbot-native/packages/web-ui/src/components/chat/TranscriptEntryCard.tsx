@@ -563,6 +563,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
   const setQuote = useChatStore((s) => s.setQuote);
   const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
+  const activeUserId = useSessionStore((s) => s.activeAccount?.user?.id ?? null);
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const openLightbox = useUiStore((s) => s.openLightbox);
@@ -975,7 +976,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     });
   };
 
-  const reactionPills = getReactionPills(entry);
+  const reactionPills = getReactionPills(entry, activeUserId);
   const canReact = Boolean(entry.id);
   const handleReact = (emoji: string) => {
     if (entry.id) void toggleReaction(agentId, entry.id, emoji);

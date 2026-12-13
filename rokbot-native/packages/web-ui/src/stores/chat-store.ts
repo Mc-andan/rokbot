@@ -800,14 +800,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const prev = get().entriesByAgent[agentId] ?? [];
     const target = prev.find((e) => e.id === entryId);
     if (!target) return;
+    const uid = useSessionStore.getState().activeAccount?.user?.id ?? null;
     const apply = (list: TolerantTranscriptEntry[]) =>
-      list.map((e) => (e.id === entryId ? applyReactionToggle(e, emoji) : e));
+      list.map((e) => (e.id === entryId ? applyReactionToggle(e, emoji, uid) : e));
     set((s) => ({
       entriesByAgent: { ...s.entriesByAgent, [agentId]: apply(s.entriesByAgent[agentId] ?? []) },
     }));
     useSessionStore.getState().cache?.writeTranscriptTail(agentId, get().entriesByAgent[agentId] ?? []);
     try {
-      await api.reactToMessage(agentId, entryId, emoji);
+      const res = await api.reactToMessage(agentId, entryId, emoji);
+      // Reconcile with the authoritative host state when it is returned.
+      if (res && res.reactions && typeof res.reactions === 'object') {
+        const authoritative = res.reactions;
+        set((s) => ({
+          entriesByAgent: {
+            ...s.entriesByAgent,
+            [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
+              e.id === entryId
+                ? ({ ...e, reactions: authoritative, myReactions: undefined } as TolerantTranscriptEntry)
+                : e,
+            ),
+          },
+        }));
+      }
     } catch (err) {
       // revert by toggling again (idempotent inverse), leaving other concurrent edits intact
       set((s) => ({

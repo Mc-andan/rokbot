@@ -102,11 +102,19 @@ private struct RootContentView: View {
                 .fullScreenCover(isPresented: $session.isConnectorsPresented) {
                     ConnectorsView(session: session)
                 }
+                .fullScreenCover(isPresented: $session.isPluginsPresented) {
+                    PluginMarketplaceView(session: session)
+                }
                 .fullScreenCover(isPresented: $session.isAvatarStylePresented) {
                     AvatarStyleView(session: session, targetAgentId: session.avatarStyleTargetAgentId)
                 }
             } else {
                 PairingView(session: session)
+            }
+
+            if session.isPaired && session.showOnboarding {
+                OnboardingOverlay(session: session)
+                    .zIndex(50)
             }
 
             if session.isAutoPairing {
@@ -151,6 +159,8 @@ private struct RootContentView: View {
         }
         .animation(.easeInOut(duration: RokBotMotion.durBase), value: session.toastMessage)
         .animation(.easeInOut(duration: RokBotMotion.durFast), value: session.isAutoPairing)
+        .animation(.easeInOut(duration: RokBotMotion.durBase), value: session.showOnboarding)
+        .tint(PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent))
     }
 
     private func syncWindowAppearance(scheme: ColorScheme, appearance: AppAppearance) {

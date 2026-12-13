@@ -132,6 +132,10 @@ struct HomeView: View {
                                 }
                             }
 
+                            PluginSlotRenderer(slot: PluginSlotLocation.homeBanner, session: session)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 12)
+
                             Spacer().frame(height: 88)
                         }
                         .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
@@ -185,9 +189,14 @@ struct HomeView: View {
                                 Label(L10n.t("连接应用与 MCP", "Connectors & Apps"), systemImage: "square.grid.2x2")
                             }
                             Button {
+                                session.isPluginsPresented = true
+                            } label: {
+                                Label(L10n.t("插件市场与扩展", "Plugins Marketplace"), systemImage: "puzzlepiece.extension")
+                            }
+                            Button {
                                 showRePairSheet = true
                             } label: {
-                                Label(L10n.t("切换 Host / 重新登录", "Switch Host / Sign In"), systemImage: "server.rack")
+                                Label(L10n.t("添加或切换账号", "Add / Switch Account"), systemImage: "person.2")
                             }
                         }
                         .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))
@@ -401,12 +410,12 @@ struct HomeView: View {
                     showAccountSwitcherSheet = false
                     session.isSettingsPresented = true
                 },
-                onSwitchHost: {
+                onAddAccount: {
                     showAccountSwitcherSheet = false
                     showRePairSheet = true
                 }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
             .presentationCornerRadius(RokBotRadius.sheet)
         }
         .sheet(isPresented: $showHiddenBotsSheet) {
@@ -445,7 +454,9 @@ struct HomeView: View {
             .presentationCornerRadius(RokBotRadius.sheet)
         }
         .sheet(isPresented: $showRePairSheet) {
-            PairingView(session: session)
+            PairingView(session: session, isModal: true, startInLoginForm: true) {
+                showRePairSheet = false
+            }
         }
         .confirmationDialog(
             L10n.t("删除 Bot？", "Delete Bot?"),
@@ -470,7 +481,7 @@ struct HomeView: View {
 
     private func topBar(home: HomeViewModel, palette p: RokBotPalette) -> some View {
         HStack(spacing: 8) {
-            // Crisp 40pt User Avatar: tap -> Settings (with Account/Host), long-press -> Account & Host Switcher sheet
+            // Crisp 40pt User Avatar: tap -> Account Switcher Sheet, long-press -> Settings
             UserProfileAvatarView(
                 name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
                 dataUrl: session.profileAvatarDataUrl,
@@ -485,15 +496,15 @@ struct HomeView: View {
             .contentShape(Circle())
             .onTapGesture {
                 RokBotHaptics.lightClick()
-                session.isSettingsPresented = true
+                showAccountSwitcherSheet = true
             }
             .onLongPressGesture(minimumDuration: 0.45) {
                 RokBotHaptics.heavyClick()
-                showAccountSwitcherSheet = true
+                session.isSettingsPresented = true
             }
             .accessibilityElement()
-            .accessibilityLabel(L10n.t("设置与账号", "Settings and account"))
-            .accessibilityHint(L10n.t("轻点打开设置，长按切换账号或 Host", "Tap for Settings, long press to switch account or Host"))
+            .accessibilityLabel(L10n.t("切换账号与设置", "Switch account and settings"))
+            .accessibilityHint(L10n.t("轻点切换账号，长按打开设置", "Tap to switch account, long press for Settings"))
             .accessibilityAddTraits(.isButton)
 
             Spacer(minLength: 4)
@@ -2628,91 +2639,7 @@ private struct EditSectionBotsSheet: View {
     }
 }
 
-// MARK: - Account Switcher, Hidden Bots, Failed Sends & Notification History Sheets
-
-private struct AccountSwitcherSheet: View {
-    let session: AppSessionViewModel
-    let onOpenSettings: () -> Void
-    let onSwitchHost: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                RokBotCardGroup {
-                    HStack(spacing: 12) {
-                        UserProfileAvatarView(
-                            name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
-                            dataUrl: session.profileAvatarDataUrl,
-                            size: 44
-                        )
-                        .overlay(Circle().stroke(p.border, lineWidth: 1))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "RokBot")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(p.textPrimary)
-                            Text(session.hostProfile?.gatewayUrl ?? "")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.textSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(p.success)
-                    }
-                    .padding(14)
-                }
-
-                RokBotCardGroup {
-                    Button(action: onOpenSettings) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "gearshape")
-                                .foregroundStyle(p.textPrimary)
-                            Text(L10n.t("打开设置与个人资料", "Account & Settings"))
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(p.textPrimary)
-                            Spacer()
-                            ChevronGlyph()
-                        }
-                        .padding(14)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    RokBotDivider()
-
-                    Button(action: onSwitchHost) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "server.rack")
-                                .foregroundStyle(p.blueAccent)
-                            Text(L10n.t("切换 Host / 添加账号", "Switch Host / Add Account"))
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(p.blueAccent)
-                            Spacer()
-                            ChevronGlyph()
-                        }
-                        .padding(14)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer()
-            }
-            .padding(16)
-            .background(p.bgPaper.ignoresSafeArea())
-            .navigationTitle(L10n.t("账号与 Host", "Accounts & Hosts"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("关闭", "Close")) { dismiss() }
-                }
-            }
-        }
-    }
-}
+// MARK: - Hidden Bots, Failed Sends & Notification History Sheets
 
 private struct HiddenBotsSheet: View {
     let hiddenAgents: [AgentSummary]

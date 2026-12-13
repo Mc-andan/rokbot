@@ -424,6 +424,38 @@ public actor PersistenceStore {
         getCodable(Bool.self, forKey: Self.globalKey("botColorInChat")) ?? false
     }
 
+    // MARK: Multi-Account & Onboarding (Round 16)
+
+    public func saveSavedAccounts(_ accounts: [SavedAccount]) throws {
+        try setCodable(accounts, forKey: Self.globalKey("savedAccounts"))
+    }
+
+    public func loadSavedAccounts() -> [SavedAccount] {
+        if let list = getCodable([SavedAccount].self, forKey: Self.globalKey("savedAccounts")) {
+            return list.sorted { $0.updatedAtMs > $1.updatedAtMs }
+        }
+        // Migrate any legacy UserDefaults savedAccounts.v1 entries once
+        if let legacyData = UserDefaults.standard.data(forKey: "rokbot.savedAccounts.v1"),
+           let legacy = try? decoder.decode([SavedAccount].self, from: legacyData),
+           !legacy.isEmpty {
+            try? saveSavedAccounts(legacy)
+            return legacy.sorted { $0.updatedAtMs > $1.updatedAtMs }
+        }
+        return []
+    }
+
+    public func hasCompletedOnboarding(accountKey: String = "default") -> Bool {
+        if getCodable(Bool.self, forKey: Self.globalKey("onboardingDone:\(accountKey)")) == true {
+            return true
+        }
+        return getCodable(Bool.self, forKey: Self.globalKey("onboardingDone")) ?? false
+    }
+
+    public func setCompletedOnboarding(_ completed: Bool, accountKey: String = "default") throws {
+        try setCodable(completed, forKey: Self.globalKey("onboardingDone:\(accountKey)"))
+        try setCodable(completed, forKey: Self.globalKey("onboardingDone"))
+    }
+
     public func purgeHostData(hostId: String) {
         let prefix = "rb:\(hostId):"
         let sql1 = "DELETE FROM kv_store WHERE key LIKE ?;"

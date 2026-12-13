@@ -91,9 +91,14 @@ struct ConnectorsView: View {
                         dismiss()
                     }
                     Spacer()
-                    Text(L10n.t("连接器与应用", "Connectors & Apps"))
-                        .font(.system(size: RokBotType.headerTitleSize, weight: RokBotType.headerTitleWeight))
-                        .foregroundStyle(p.textPrimary)
+                    VStack(spacing: 1) {
+                        Text(L10n.t("连接应用 (MCP / OAuth)", "Connectors (MCP / OAuth)"))
+                            .font(.system(size: RokBotType.headerTitleSize, weight: RokBotType.headerTitleWeight))
+                            .foregroundStyle(p.textPrimary)
+                        Text(L10n.t("CUA 桌面操控与外部应用授权", "CUA Desktop & external app auth"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.textSecondary)
+                    }
                     Spacer()
                     Menu {
                         Button {
@@ -256,7 +261,7 @@ struct ConnectorsView: View {
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
-        .navigationTitle(embeddedInNavigation ? L10n.t("连接器与应用", "Connectors") : "")
+        .navigationTitle(embeddedInNavigation ? L10n.t("连接应用 (MCP / OAuth)", "Connectors (MCP / OAuth)") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if embeddedInNavigation {

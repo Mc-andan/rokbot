@@ -774,6 +774,35 @@ public actor RokBotHTTPClient {
         return try await sendJSON("POST", path: "/local/model/test", body: .object(body), includeAdmin: true)
     }
 
+    public func getFreeModelPresets() async throws -> [FreeModelPreset] {
+        let json = try await getJSON("/local/models/presets")
+        return (json["presets"]?.array ?? []).compactMap(FreeModelPreset.init(json:))
+    }
+
+    public func quickConnectModelPreset(
+        presetId: String,
+        apiKey: String?,
+        baseUrl: String?,
+        model: String?,
+        setAsDefault: Bool
+    ) async throws -> QuickConnectResponse {
+        var body: [String: JSONValue] = [
+            "presetId": .string(presetId),
+            "setAsDefault": .bool(setAsDefault),
+        ]
+        if let apiKey, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["apiKey"] = .string(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let baseUrl, !baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["baseUrl"] = .string(baseUrl.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = .string(model.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let json = try await sendJSON("POST", path: "/local/models/quick-connect", body: .object(body), includeAdmin: true)
+        return QuickConnectResponse(json: json)
+    }
+
     public func getContextInspection(agentId: String, includeItems: Bool = false) async throws -> JSONValue {
         let q = includeItems ? "1" : "0"
         return try await getJSON("/local/context/\(urlEscaped(agentId))?includeItems=\(q)&category=all")
@@ -901,6 +930,118 @@ public actor RokBotHTTPClient {
         var body: [String: JSONValue] = ["pluginId": .string(pluginId)]
         if let machineId { body["machineId"] = .string(machineId) }
         _ = try await sendJSON("POST", path: "/local/plugins/marketplace/uninstall", body: .object(body))
+    }
+
+    public func getPluginRuntime(agentId: String = "main") async throws -> PluginRuntimePayload {
+        let json = try await getJSON("/local/plugins/runtime?agentId=\(urlEscaped(agentId))")
+        return PluginRuntimePayload(json: json)
+    }
+
+    public func getPluginMarketplace(query: String = "", category: String = "all") async throws -> [MarketplacePlugin] {
+        let json = try await getJSON("/local/plugins/marketplace?q=\(urlEscaped(query))&category=\(urlEscaped(category))")
+        return (json["items"]?.array ?? []).compactMap(MarketplacePlugin.init(json:))
+    }
+
+    public func createCustomPlugin(
+        manifest: JSONValue,
+        config: [String: JSONValue]? = nil,
+        enabled: Bool = true
+    ) async throws -> InstalledPluginInfo? {
+        var body: [String: JSONValue] = [
+            "manifest": manifest,
+            "enabled": .bool(enabled),
+        ]
+        if let config { body["config"] = .object(config) }
+        let json = try await sendJSON("POST", path: "/local/plugins/custom", body: .object(body))
+        return json["plugin"].flatMap(InstalledPluginInfo.init(json:))
+    }
+
+    public func updatePluginConfig(pluginId: String, config: [String: JSONValue]) async throws -> JSONValue {
+        try await sendJSON(
+            "PATCH",
+            path: "/local/plugins/\(urlEscaped(pluginId))/config",
+            body: .object(["config": .object(config)])
+        )
+    }
+
+    public func executePluginAction(
+        pluginId: String,
+        actionId: String? = nil,
+        slotId: String? = nil,
+        agentId: String? = nil,
+        payload: [String: JSONValue]? = nil
+    ) async throws -> PluginActionResult {
+        var body: [String: JSONValue] = [:]
+        if let actionId { body["actionId"] = .string(actionId) }
+        if let slotId { body["slotId"] = .string(slotId) }
+        if let agentId { body["agentId"] = .string(agentId) }
+        if let payload { body["payload"] = .object(payload) }
+        let json = try await sendJSON("POST", path: "/local/plugins/\(urlEscaped(pluginId))/action", body: .object(body))
+        return PluginActionResult(json: json)
+    }
+
+    public func issuePluginUiTicket(pluginId: String) async throws -> (ticket: String, url: String) {
+        let json = try await sendJSON("POST", path: "/local/plugins/ui-ticket", body: .object(["pluginId": .string(pluginId)]))
+        return (json["ticket"]?.text ?? "", json["url"]?.text ?? "/plugin-ui/\(urlEscaped(pluginId))/")
+    }
+
+    // MARK: - Webhooks (Round 16)
+
+    public func listWebhooks(agentId: String? = nil) async throws -> [WebhookRecord] {
+        let path: String
+        if let agentId, !agentId.isEmpty {
+            path = "/local/webhooks?agentId=\(urlEscaped(agentId))"
+        } else {
+            path = "/local/webhooks"
+        }
+        let json = try await getJSON(path)
+        return (json["webhooks"]?.array ?? []).compactMap(WebhookRecord.init(json:))
+    }
+
+    public func createWebhook(
+        name: String,
+        agentId: String?,
+        direction: String,
+        targetUrl: String?,
+        events: [String],
+        enabled: Bool = true
+    ) async throws -> WebhookCreateResult {
+        var body: [String: JSONValue] = [
+            "name": .string(name),
+            "direction": .string(direction),
+            "events": .array(events.map(JSONValue.string)),
+            "enabled": .bool(enabled),
+        ]
+        if let agentId, !agentId.isEmpty {
+            body["agentId"] = .string(agentId)
+        }
+        if let targetUrl, !targetUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["targetUrl"] = .string(targetUrl.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let json = try await sendJSON("POST", path: "/local/webhooks", body: .object(body))
+        guard let result = WebhookCreateResult(json: json) else {
+            throw RokBotError.invalidResponse("Malformed webhook response")
+        }
+        return result
+    }
+
+    public func updateWebhook(id: String, patch: [String: JSONValue]) async throws -> WebhookRecord? {
+        let json = try await sendJSON("PATCH", path: "/local/webhooks/\(urlEscaped(id))", body: .object(patch))
+        return json["webhook"].flatMap(WebhookRecord.init(json:))
+    }
+
+    public func deleteWebhook(id: String) async throws {
+        _ = try await sendJSON("DELETE", path: "/local/webhooks/\(urlEscaped(id))", body: nil)
+    }
+
+    public func testWebhook(id: String) async throws -> WebhookDeliveryLog? {
+        let json = try await sendJSON("POST", path: "/local/webhooks/\(urlEscaped(id))/test", body: .object([:]))
+        return json["delivery"].flatMap(WebhookDeliveryLog.init(json:))
+    }
+
+    public func getWebhookLogs(id: String) async throws -> [WebhookDeliveryLog] {
+        let json = try await getJSON("/local/webhooks/\(urlEscaped(id))/logs")
+        return (json["logs"]?.array ?? []).compactMap(WebhookDeliveryLog.init(json:))
     }
 
     public func getConnectors() async throws -> JSONValue { try await getJSON("/local/connectors") }

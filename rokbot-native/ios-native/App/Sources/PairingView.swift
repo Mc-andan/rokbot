@@ -3,116 +3,14 @@ import RokBotCore
 import SwiftUI
 import UIKit
 
-// MARK: - Multi-Account Local Store (Metadata in UserDefaults, Tokens in SecretStore)
-
-private struct SavedAccountEntry: Codable, Identifiable, Equatable {
-    var id: String
-    var hostUrl: String
-    var username: String
-    var displayName: String
-    var customLabel: String
-    var role: String
-    var deviceId: String
-    var updatedAtMs: Double
-
-    var effectiveTitle: String {
-        let trimmedLabel = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedLabel.isEmpty { return trimmedLabel }
-        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedName.isEmpty { return trimmedName }
-        if !username.isEmpty { return username }
-        return URL(string: hostUrl)?.host ?? hostUrl
-    }
-
-    var metaLine: String {
-        var parts: [String] = []
-        if !username.isEmpty { parts.append("@\(username)") }
-        parts.append(hostUrl)
-        return parts.joined(separator: " · ")
-    }
-}
-
-private enum SavedAccountsStore {
-    private static let defaultsKey = "rokbot.savedAccounts.v1"
-
-    static func tokenKey(for id: String) -> String {
-        "saved-account:\(id)"
-    }
-
-    static func makeId(hostUrl: String, username: String) -> String {
-        let cleanHost = hostUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(cleanUser)@\(cleanHost)"
-    }
-
-    static func load() -> [SavedAccountEntry] {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let list = try? JSONDecoder().decode([SavedAccountEntry].self, from: data) else {
-            return []
-        }
-        return list.sorted { $0.updatedAtMs > $1.updatedAtMs }
-    }
-
-    static func save(_ list: [SavedAccountEntry]) {
-        if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
-        }
-    }
-
-    static func upsert(
-        hostUrl: String,
-        username: String,
-        displayName: String,
-        role: String,
-        deviceId: String,
-        token: String?,
-        secrets: any SecretStore
-    ) -> [SavedAccountEntry] {
-        let id = makeId(hostUrl: hostUrl, username: username)
-        var list = load()
-        let existingLabel = list.first(where: { $0.id == id })?.customLabel ?? ""
-        list.removeAll { $0.id == id }
-        let entry = SavedAccountEntry(
-            id: id,
-            hostUrl: hostUrl,
-            username: username,
-            displayName: displayName,
-            customLabel: existingLabel,
-            role: role,
-            deviceId: deviceId,
-            updatedAtMs: Date().timeIntervalSince1970 * 1000
-        )
-        list.insert(entry, at: 0)
-        save(list)
-        if let token, !token.isEmpty {
-            try? secrets.saveSecret(token, forAccount: tokenKey(for: id))
-        }
-        return list
-    }
-
-    static func rename(id: String, newLabel: String) -> [SavedAccountEntry] {
-        var list = load()
-        if let idx = list.firstIndex(where: { $0.id == id }) {
-            list[idx].customLabel = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            save(list)
-        }
-        return list
-    }
-
-    static func remove(id: String, secrets: any SecretStore) -> [SavedAccountEntry] {
-        var list = load()
-        list.removeAll { $0.id == id }
-        save(list)
-        try? secrets.deleteSecret(forAccount: tokenKey(for: id))
-        return list
-    }
-}
-
-// MARK: - PairingView
+// MARK: - PairingView (Account-Only Login — ZERO Connection Check)
 
 struct PairingView: View {
     @Bindable var session: AppSessionViewModel
     var isModal: Bool = false
+    var startInLoginForm: Bool = false
+    var initialHostUrl: String? = nil
+    var initialUsername: String? = nil
     var onDismissModal: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -127,41 +25,49 @@ struct PairingView: View {
     @State private var showPassword: Bool = false
     @State private var isTailcat: Bool = false
     @State private var isConnecting: Bool = false
-    @State private var isProbing: Bool = false
-    @State private var probeOk: Bool? = nil
-    @State private var probeLabel: String? = nil
     @State private var errorText: String? = nil
     @State private var showDevOptions: Bool = false
     @State private var discoveredHosts: [DiscoveredLanHost] = []
     @State private var logoState: RokBotLogoState = .idle
 
     // Multi-account state
-    @State private var savedAccounts: [SavedAccountEntry] = []
-    @State private var pendingSwitchAccount: SavedAccountEntry? = nil
+    @State private var pendingSwitchAccount: SavedAccount? = nil
     @State private var isSwitchingAccount: Bool = false
-    @State private var renamingAccount: SavedAccountEntry? = nil
+    @State private var renamingAccount: SavedAccount? = nil
     @State private var renameDraft: String = ""
-    @State private var removingAccount: SavedAccountEntry? = nil
+    @State private var removingAccount: SavedAccount? = nil
     @State private var showDisconnectConfirm: Bool = false
     @State private var showChangePassword: Bool = false
 
     @State private var lanScanner = LanHostScanner()
 
-    init(session: AppSessionViewModel, isModal: Bool = false, onDismissModal: (() -> Void)? = nil) {
+    init(
+        session: AppSessionViewModel,
+        isModal: Bool = false,
+        startInLoginForm: Bool = false,
+        initialHostUrl: String? = nil,
+        initialUsername: String? = nil,
+        onDismissModal: (() -> Void)? = nil
+    ) {
         self.session = session
         self.isModal = isModal
+        self.startInLoginForm = startInLoginForm
+        self.initialHostUrl = initialHostUrl
+        self.initialUsername = initialUsername
         self.onDismissModal = onDismissModal
-        _showWelcome = State(initialValue: !session.isPaired && !isModal && session.pendingConnectParams == nil)
-        _showPairingForm = State(initialValue: !session.isPaired)
-        if let existingUrl = session.hostProfile?.gatewayUrl, !existingUrl.isEmpty {
+        _showWelcome = State(initialValue: !session.isPaired && !isModal && !startInLoginForm && session.pendingConnectParams == nil)
+        _showPairingForm = State(initialValue: !session.isPaired || startInLoginForm)
+        _keepPreviousAccount = State(initialValue: session.isPaired && startInLoginForm)
+        if let initialHostUrl, !initialHostUrl.isEmpty {
+            _hostURL = State(initialValue: initialHostUrl)
+        } else if let existingUrl = session.hostProfile?.gatewayUrl, !existingUrl.isEmpty {
             _hostURL = State(initialValue: existingUrl)
         }
-    }
-
-    private func isCurrentAccount(_ entry: SavedAccountEntry) -> Bool {
-        guard session.isPaired, let currentUrl = session.hostProfile?.gatewayUrl else { return false }
-        let currentUser = session.hostProfile?.user?.username ?? ""
-        return SavedAccountsStore.makeId(hostUrl: currentUrl, username: currentUser) == entry.id
+        if let initialUsername {
+            _username = State(initialValue: initialUsername)
+        } else if session.isPaired && startInLoginForm {
+            _username = State(initialValue: "")
+        }
     }
 
     var body: some View {
@@ -243,8 +149,7 @@ struct PairingView: View {
                                 .frame(maxWidth: 460)
                         }
 
-                        // Saved Accounts & Connections Multi-Account Switcher
-                        if !savedAccounts.isEmpty {
+                        if !session.savedAccounts.isEmpty {
                             savedAccountsSection(palette: p)
                                 .frame(maxWidth: 460)
                         }
@@ -271,15 +176,11 @@ struct PairingView: View {
         }
         .onAppear {
             applyPendingDeepLink()
-            savedAccounts = SavedAccountsStore.load()
             if session.isPaired {
-                Task { await syncCurrentAccountToStore() }
+                Task { await session.syncCurrentAccountToStore() }
             }
             lanScanner.start { hosts in
                 discoveredHosts = hosts
-            }
-            if showPairingForm {
-                Task { await probeHost() }
             }
         }
         .onDisappear {
@@ -296,7 +197,6 @@ struct PairingView: View {
         .sheet(isPresented: $showChangePassword) {
             ChangePasswordSheet(session: session)
         }
-        // Switch Account Confirmation Alert
         .alert(
             L10n.t("切换账号？", "Switch account?"),
             isPresented: Binding(get: { pendingSwitchAccount != nil }, set: { if !$0 && !isSwitchingAccount { pendingSwitchAccount = nil } })
@@ -318,7 +218,6 @@ struct PairingView: View {
                 ))
             }
         }
-        // Rename Account Sheet
         .sheet(item: $renamingAccount) { entry in
             NavigationStack {
                 VStack(alignment: .leading, spacing: 12) {
@@ -347,27 +246,32 @@ struct PairingView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L10n.t("保存", "Save")) {
-                            savedAccounts = SavedAccountsStore.rename(id: entry.id, newLabel: renameDraft)
+                            let label = renameDraft
+                            let id = entry.id
                             renamingAccount = nil
-                            RokBotHaptics.confirm()
-                            session.showToast(L10n.t("已更新名称", "Name updated"))
+                            Task {
+                                await session.renameSavedAccount(id: id, label: label)
+                                RokBotHaptics.confirm()
+                                session.showToast(L10n.t("已更新名称", "Name updated"))
+                            }
                         }
                     }
                 }
             }
             .presentationDetents([.height(210)])
         }
-        // Remove Saved Account Confirmation Alert
         .alert(
             L10n.t("移除已保存账号？", "Remove saved account?"),
             isPresented: Binding(get: { removingAccount != nil }, set: { if !$0 { removingAccount = nil } })
         ) {
             Button(L10n.t("移除", "Remove"), role: .destructive) {
                 if let entry = removingAccount {
-                    savedAccounts = SavedAccountsStore.remove(id: entry.id, secrets: session.secrets)
                     removingAccount = nil
-                    RokBotHaptics.confirm()
-                    session.showToast(L10n.t("已移除", "Removed"))
+                    Task {
+                        await session.removeSavedAccount(id: entry.id)
+                        RokBotHaptics.confirm()
+                        session.showToast(L10n.t("已移除", "Removed"))
+                    }
                 }
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {
@@ -381,7 +285,6 @@ struct PairingView: View {
                 ))
             }
         }
-        // Disconnect Current Session Confirmation Alert
         .alert(L10n.t("退出当前设备会话？", "Disconnect this device?"), isPresented: $showDisconnectConfirm) {
             Button(L10n.t("退出连接", "Disconnect"), role: .destructive) {
                 Task {
@@ -575,9 +478,9 @@ struct PairingView: View {
             .padding(.horizontal, 6)
 
             RokBotCardGroup {
-                ForEach(Array(savedAccounts.enumerated()), id: \.element.id) { idx, entry in
+                ForEach(Array(session.savedAccounts.enumerated()), id: \.element.id) { idx, entry in
                     if idx > 0 { RokBotDivider() }
-                    let active = isCurrentAccount(entry)
+                    let active = session.isCurrentAccount(entry)
                     HStack(spacing: 10) {
                         Button {
                             guard !active, !isSwitchingAccount else { return }
@@ -654,7 +557,7 @@ struct PairingView: View {
         }
     }
 
-    // MARK: - Pairing Form Card
+    // MARK: - Pairing Form Card (Pure Host URL + Username + Password)
 
     private func pairingFormCard(palette p: RokBotPalette) -> some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -672,7 +575,6 @@ struct PairingView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
-            // Living brand header
             VStack(spacing: 10) {
                 RokBotLivingLogo(state: logoState, size: 80)
 
@@ -691,15 +593,11 @@ struct PairingView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
 
-            // Host URL + live /health probe badge
+            // Host URL (ZERO /health probe)
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(L10n.t("Host 地址", "Host address"))
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(p.textSecondary)
-                    Spacer()
-                    healthBadge(palette: p)
-                }
+                Text(L10n.t("Host 地址", "Host address"))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(p.textSecondary)
 
                 HStack(spacing: 8) {
                     Image(systemName: "server.rack")
@@ -711,9 +609,6 @@ struct PairingView: View {
                         .keyboardType(.URL)
                         .font(.system(size: 14, design: .monospaced))
                         .foregroundStyle(p.textPrimary)
-                        .onSubmit {
-                            Task { await probeHost() }
-                        }
 
                     Button {
                         pasteMagicLinkOrHost()
@@ -737,26 +632,22 @@ struct PairingView: View {
                         .stroke(p.borderSubtle, lineWidth: 1)
                 )
 
-                // Quick LAN discovery / Link paste chips
+                // Quick LAN discovery / Link paste chips (no /health probe)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         quickChip(icon: "link", title: L10n.t("粘贴链接", "Paste link"), palette: p) {
                             pasteMagicLinkOrHost()
                         }
-                        quickChip(icon: "waveform.path.ecg", title: L10n.t("检测连通性", "Probe /health"), palette: p) {
-                            Task { await probeHost() }
-                        }
                         ForEach(discoveredHosts) { host in
                             quickChip(icon: "bonjour", title: host.displayName, palette: p) {
                                 hostURL = host.urlString
-                                Task { await probeHost() }
                             }
                         }
                     }
                 }
             }
 
-            // Username + Password Credentials (ONLY login mode)
+            // Username + Password Credentials
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.t("账号", "Username"))
                     .font(.system(size: 12, weight: .bold))
@@ -873,7 +764,7 @@ struct PairingView: View {
                             Text("Tailcat Relay")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(p.textPrimary)
-                            Text(L10n.t("优先通过安全隧道探测 Host", "Prefer encrypted tunnel routing"))
+                            Text(L10n.t("优先通过安全隧道路由", "Prefer encrypted tunnel routing"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(p.textSecondary)
                         }
@@ -883,11 +774,9 @@ struct PairingView: View {
                     HStack(spacing: 8) {
                         quickChip(icon: "desktopcomputer", title: "127.0.0.1:18990", palette: p) {
                             hostURL = "http://127.0.0.1:18990"
-                            Task { await probeHost() }
                         }
                         quickChip(icon: "network", title: "127.0.0.1:18991", palette: p) {
                             hostURL = "http://127.0.0.1:18991"
-                            Task { await probeHost() }
                         }
                     }
                 }
@@ -909,30 +798,6 @@ struct PairingView: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(p.border, lineWidth: 1)
         )
-    }
-
-    private func healthBadge(palette p: RokBotPalette) -> some View {
-        Button {
-            Task { await probeHost() }
-        } label: {
-            HStack(spacing: 5) {
-                if isProbing {
-                    ProgressView().scaleEffect(0.65)
-                } else {
-                    Circle()
-                        .fill(probeOk == true ? p.success : (probeOk == false ? p.danger : p.textMuted))
-                        .frame(width: 7, height: 7)
-                }
-                Text(probeLabel ?? L10n.t("点击探测", "Tap to probe"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(probeOk == true ? p.success : (probeOk == false ? p.danger : p.textSecondary))
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(p.bgSurface2)
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     private func quickChip(icon: String, title: String, palette p: RokBotPalette, action: @escaping () -> Void) -> some View {
@@ -973,7 +838,6 @@ struct PairingView: View {
         if let url = params.url, !url.isEmpty {
             hostURL = url
             showPairingForm = true
-            Task { await probeHost() }
         }
         if let user = params.username, !user.isEmpty {
             username = user
@@ -997,65 +861,17 @@ struct PairingView: View {
             return
         }
         hostURL = raw
-        Task { await probeHost() }
     }
 
-    private func probeHost() async {
-        errorText = nil
-        isProbing = true
-        defer { isProbing = false }
-
-        var raw = hostURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.contains("://") { raw = "http://\(raw)" }
-        guard let url = URL(string: raw), url.host != nil else {
-            probeOk = false
-            probeLabel = L10n.t("地址无效", "Invalid URL")
-            return
-        }
-
-        let start = Date()
-        do {
-            let status = try await session.http.checkHealth(hostURL: url)
-            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-            let route = status.route ?? "direct"
-            probeOk = status.ok
-            probeLabel = L10n.t("在线 · \(route) · \(ms)ms", "Online · \(route) · \(ms)ms")
-        } catch {
-            probeOk = false
-            probeLabel = L10n.t("未连接", "Unreachable")
-        }
-    }
-
-    private func syncCurrentAccountToStore() async {
-        guard let profile = session.hostProfile else { return }
-        let token = await session.http.currentToken()
-        let user = profile.user?.username ?? ""
-        let disp = session.profileDisplayName ?? profile.user?.displayName ?? user
-        let role = profile.user?.role ?? ""
-        savedAccounts = SavedAccountsStore.upsert(
-            hostUrl: profile.gatewayUrl,
-            username: user,
-            displayName: disp,
-            role: role,
-            deviceId: profile.deviceId,
-            token: token,
-            secrets: session.secrets
-        )
-    }
-
-    private func switchToAccount(_ entry: SavedAccountEntry) async {
+    private func switchToAccount(_ entry: SavedAccount) async {
         isSwitchingAccount = true
         defer {
             isSwitchingAccount = false
             pendingSwitchAccount = nil
         }
 
-        // Preserve current account before switching
-        await syncCurrentAccountToStore()
-
-        guard let token = try? session.secrets.loadSecret(forAccount: SavedAccountsStore.tokenKey(for: entry.id)),
-              !token.isEmpty else {
-            // Token unavailable — open login form prefilled for this account
+        let ok = await session.switchAccount(entry)
+        if !ok {
             hostURL = entry.hostUrl
             username = entry.username
             password = ""
@@ -1065,15 +881,6 @@ struct PairingView: View {
             return
         }
 
-        await session.performAutoConnect(
-            RokBotConnectUriParams(
-                url: entry.hostUrl,
-                username: entry.username,
-                token: token,
-                auto: true
-            )
-        )
-        await syncCurrentAccountToStore()
         RokBotHaptics.confirm()
         session.showToast(L10n.t("已切换到 \(entry.effectiveTitle)", "Switched to \(entry.effectiveTitle)"))
         showPairingForm = false
@@ -1088,17 +895,12 @@ struct PairingView: View {
         logoState = .connecting
         defer { isConnecting = false }
 
-        if session.isPaired {
-            await syncCurrentAccountToStore()
-        }
-
         do {
             try await session.login(
                 hostURLString: hostURL,
                 username: username,
                 password: password
             )
-            await syncCurrentAccountToStore()
             keepPreviousAccount = false
             showPairingForm = false
             logoState = .success
@@ -1153,8 +955,6 @@ private final class LanHostScanner {
     }
 }
 
-/// Plain press style that does NOT apply the system disabled dimming, so the disabled `登录`
-/// label keeps the crisp contrast chosen in the CTA (the built-in `.plain` fades it to ~35%).
 private struct LoginCTAButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

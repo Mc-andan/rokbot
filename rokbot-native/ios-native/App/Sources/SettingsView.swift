@@ -69,6 +69,7 @@ struct SettingsView: View {
 
     @State private var showSignOutConfirm = false
     @State private var showPairingSheet = false
+    @State private var showAccountSwitcher = false
 
     init(session: AppSessionViewModel) {
         self.session = session
@@ -76,7 +77,7 @@ struct SettingsView: View {
     }
 
     enum SettingsPage: String, Hashable {
-        case account, usage, plugins, connectors, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, updates, about
+        case account, usage, plugins, connectors, webhooks, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, updates, about
     }
 
     private var accountDisplayName: String {
@@ -180,6 +181,17 @@ struct SettingsView: View {
 
                                 RokBotDivider()
 
+                                navRow(
+                                    title: L10n.t("切换 / 管理账号", "Switch / Manage Accounts"),
+                                    icon: "person.2.circle",
+                                    trailing: session.savedAccounts.count > 1 ? "\(session.savedAccounts.count)" : nil,
+                                    palette: p
+                                ) {
+                                    showAccountSwitcher = true
+                                }
+
+                                RokBotDivider()
+
                                 navRow(title: L10n.t("用量", "Usage"), icon: "chart.bar.fill", palette: p) {
                                     path.append(.usage)
                                 }
@@ -203,8 +215,8 @@ struct SettingsView: View {
                                 RokBotDivider()
 
                                 navSubtitleRow(
-                                    title: L10n.t("插件市场", "Plugins Marketplace"),
-                                    subtitle: L10n.t("浏览、安装与管理本地插件", "Browse and manage plugins"),
+                                    title: L10n.t("插件市场与扩展", "Plugins & Marketplace"),
+                                    subtitle: L10n.t("UI 主题、扩展槽位与自定义插件工坊", "UI themes, slot extensions & custom studio"),
                                     icon: "puzzlepiece.extension.fill",
                                     palette: p
                                 ) {
@@ -214,10 +226,15 @@ struct SettingsView: View {
 
                                 RokBotDivider()
 
-                                navRow(title: L10n.t("编程工作台", "Coding workbench"), icon: "chevron.left.forwardslash.chevron.right", palette: p) {
-                                    path.append(.plugins)
+                                navSubtitleRow(
+                                    title: "Webhook",
+                                    subtitle: L10n.t("入站触发器与出站 HMAC 事件推送", "Inbound triggers & outbound HMAC webhooks"),
+                                    icon: "bolt.horizontal.circle",
+                                    palette: p
+                                ) {
+                                    path.append(.webhooks)
                                 }
-                                .id("coding-workbench")
+                                .id("webhooks")
                             }
 
                             // 3. Bot
@@ -623,9 +640,24 @@ struct SettingsView: View {
                 destination(for: page)
             }
             .sheet(isPresented: $showPairingSheet) {
-                PairingView(session: session, isModal: true) {
+                PairingView(session: session, isModal: true, startInLoginForm: true) {
                     showPairingSheet = false
                 }
+            }
+            .sheet(isPresented: $showAccountSwitcher) {
+                AccountSwitcherSheet(
+                    session: session,
+                    onOpenAccountProfile: {
+                        showAccountSwitcher = false
+                        path.append(.account)
+                    },
+                    onAddAccount: {
+                        showAccountSwitcher = false
+                        showPairingSheet = true
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(RokBotRadius.sheet)
             }
             .alert(L10n.t("退出登录？", "Sign out?"), isPresented: $showSignOutConfirm) {
                 Button(L10n.t("退出登录", "Sign out"), role: .destructive) {
@@ -774,15 +806,16 @@ struct SettingsView: View {
                 profileMeta = updated
             }
         case .usage: UsageSettingsView(vm: vm)
-        case .plugins: PluginsSettingsView(vm: vm)
+        case .plugins: PluginMarketplaceView(session: session, embeddedInNavigation: true)
         case .connectors: ConnectorsView(session: session, embeddedInNavigation: true)
+        case .webhooks: WebhookManagerView(session: session, embeddedInNavigation: true)
         case .avatarStyle: AvatarStyleView(session: session)
         case .computers: ComputersSettingsView(vm: vm, session: session)
         case .timezone: TimezoneSettingsView(session: session) { await loadAllMain() }
         case .library: GlobalLibrarySettingsView(session: session)
         case .context: GlobalContextSettingsView(vm: vm, session: session)
         case .migrate: MigrateSettingsView(session: session)
-        case .models: ModelsSettingsView(vm: vm)
+        case .models: ModelsSettingsView(vm: vm, session: session)
         case .suggestions: InputSuggestionsView(session: session)
         case .proactive: ProactiveSettingsView(session: session)
         case .taskProgress: TaskProgressBoardView(session: session)
@@ -797,7 +830,7 @@ struct SettingsView: View {
         case .haptics: HapticsSettingsView(session: session)
         case .connection: ConnectionSettingsView(session: session) { dismiss() }
         case .updates: UpdatesSettingsView(session: session)
-        case .about: AboutSettingsView(session: session)
+        case .about: AboutSettingsView(session: session, onReplayOnboarding: { dismiss() })
         }
     }
 
@@ -1565,6 +1598,7 @@ private struct AccountProfileView: View {
     @State private var pendingCropImage: UIImage? = nil
     @State private var showAdjustPhotoSheet = false
     @State private var showChangePassword = false
+    @State private var showAccountSwitcher = false
 
     private var hasAvatar: Bool {
         avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -1750,6 +1784,34 @@ private struct AccountProfileView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+
+                            RokBotDivider()
+
+                            Button {
+                                RokBotHaptics.lightClick()
+                                showAccountSwitcher = true
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "person.2.circle")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(p.blueAccent)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(L10n.t("切换 / 管理账号", "Switch / Manage Accounts"))
+                                            .font(.system(size: RokBotType.navRowSize))
+                                            .foregroundStyle(p.textPrimary)
+                                        Text(L10n.t("跨 Host 切换或添加新账号", "Switch accounts or add another Host"))
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(p.textSecondary)
+                                    }
+                                    Spacer()
+                                    ChevronGlyph()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1800,6 +1862,11 @@ private struct AccountProfileView: View {
         }
         .sheet(isPresented: $showChangePassword) {
             ChangePasswordSheet(session: session)
+        }
+        .sheet(isPresented: $showAccountSwitcher) {
+            AccountSwitcherSheet(session: session)
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(RokBotRadius.sheet)
         }
     }
 
@@ -2874,13 +2941,58 @@ private struct UsageSettingsView: View {
 
 private struct ModelsSettingsView: View {
     @Bindable var vm: SettingsViewModel
+    let session: AppSessionViewModel
     @State private var adminPassword = ""
     @State private var needsStepUp = false
     @State private var testOutput: String?
     @State private var error: String?
+    @State private var presets: [FreeModelPreset] = []
+    @State private var selectedPreset: FreeModelPreset? = nil
 
     var body: some View {
         List {
+            if !presets.isEmpty {
+                Section(L10n.t("免费 / 本地模型一键接入", "Free / Local Model Quick-Connect")) {
+                    ForEach(presets) { preset in
+                        Button {
+                            selectedPreset = preset
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 6) {
+                                    Text(preset.name)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    if !preset.badge.isEmpty {
+                                        Text(preset.badge)
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(.blue)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.12))
+                                            .clipShape(Capsule())
+                                    }
+                                    Spacer()
+                                    Text(L10n.t("接入", "Connect"))
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(.blue)
+                                }
+                                Text(preset.localizedDescription)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if !preset.models.isEmpty {
+                                    Text(preset.models.prefix(3).joined(separator: " · "))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             if needsStepUp {
                 Section(L10n.t("管理员验证", "Admin step-up")) {
                     SecureField(L10n.t("管理员密码", "Admin password"), text: $adminPassword)
@@ -2967,7 +3079,22 @@ private struct ModelsSettingsView: View {
             }
         }
         .navigationTitle(L10n.t("模型配置", "Models"))
-        .task { await load() }
+        .task {
+            await loadPresets()
+            await load()
+        }
+        .sheet(item: $selectedPreset) { preset in
+            QuickConnectPresetSheet(preset: preset, session: session) {
+                Task {
+                    await load()
+                    await session.refreshAll()
+                }
+            }
+        }
+    }
+
+    private func loadPresets() async {
+        presets = (try? await session.http.getFreeModelPresets()) ?? []
     }
 
     private func load() async {
@@ -2978,6 +3105,106 @@ private struct ModelsSettingsView: View {
         } catch let err as RokBotError where err.statusCode == 403 {
             needsStepUp = true
         } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct QuickConnectPresetSheet: View {
+    let preset: FreeModelPreset
+    let session: AppSessionViewModel
+    let onConnected: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var apiKey: String = ""
+    @State private var baseUrl: String = ""
+    @State private var selectedModel: String = ""
+    @State private var setAsDefault: Bool = true
+    @State private var connecting: Bool = false
+    @State private var error: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(preset.localizedDescription)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if !preset.docsUrl.isEmpty, let docsURL = URL(string: preset.docsUrl) {
+                        Link(L10n.t("获取 API Key / 查看文档", "Get API Key / Docs"), destination: docsURL)
+                    }
+                }
+
+                Section(L10n.t("接入配置", "Connection")) {
+                    if preset.requiresKey {
+                        SecureField(L10n.t("输入 API Key", "Enter API Key"), text: $apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        Text(L10n.t("本地服务免 API Key", "No API Key required for local server"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    TextField("Base URL", text: $baseUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+
+                    if !preset.models.isEmpty {
+                        Picker(L10n.t("模型", "Model"), selection: $selectedModel) {
+                            ForEach(preset.models, id: \.self) { m in
+                                Text(m).tag(m)
+                            }
+                        }
+                    }
+
+                    Toggle(L10n.t("设为默认模型", "Set as default model"), isOn: $setAsDefault)
+                        .toggleStyle(RokBotMonochromeToggleStyle())
+                }
+
+                if let error {
+                    Text(error).foregroundStyle(.red).font(.caption)
+                }
+            }
+            .navigationTitle(preset.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(connecting ? L10n.t("接入中…", "Connecting…") : L10n.t("一键接入", "Connect")) {
+                        Task { await connect() }
+                    }
+                    .disabled(connecting || (preset.requiresKey && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }
+            }
+            .onAppear {
+                baseUrl = preset.baseUrl
+                selectedModel = preset.models.first ?? ""
+            }
+        }
+    }
+
+    private func connect() async {
+        connecting = true
+        error = nil
+        defer { connecting = false }
+        do {
+            _ = try await session.http.quickConnectModelPreset(
+                presetId: preset.id,
+                apiKey: preset.requiresKey ? apiKey : nil,
+                baseUrl: baseUrl,
+                model: selectedModel.isEmpty ? nil : selectedModel,
+                setAsDefault: setAsDefault
+            )
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("已接入 \(preset.name)", "Connected \(preset.name)"))
+            onConnected()
+            dismiss()
+        } catch {
+            RokBotHaptics.reject()
             self.error = error.localizedDescription
         }
     }
@@ -3322,13 +3549,28 @@ private struct UpdatesSettingsView: View {
 
 struct AboutSettingsView: View {
     let session: AppSessionViewModel
+    var onReplayOnboarding: (() -> Void)? = nil
 
     var body: some View {
         Form {
-            LabeledContent(L10n.t("应用", "App"), value: "RokBot Native (iOS)")
-            LabeledContent("Bundle ID", value: "dev.rokbot.app")
-            LabeledContent(L10n.t("版本", "Version"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
-            LabeledContent(L10n.t("架构", "Architecture"), value: "Cleanroom Swift 6 + SwiftUI")
+            Section {
+                LabeledContent(L10n.t("应用", "App"), value: "RokBot Native (iOS)")
+                LabeledContent("Bundle ID", value: "dev.rokbot.app")
+                LabeledContent(L10n.t("版本", "Version"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+                LabeledContent(L10n.t("架构", "Architecture"), value: "Cleanroom Swift 6 + SwiftUI")
+            }
+
+            if session.isPaired {
+                Section {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        onReplayOnboarding?()
+                        session.replayOnboarding()
+                    } label: {
+                        Label(L10n.t("重新查看新手引导", "Replay Onboarding Tour"), systemImage: "sparkles.rectangle.stack")
+                    }
+                }
+            }
         }
         .navigationTitle(L10n.t("关于", "About"))
     }

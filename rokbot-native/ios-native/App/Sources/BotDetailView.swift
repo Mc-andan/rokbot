@@ -134,6 +134,7 @@ struct BotDetailView: View {
     @State private var showMembersSheet = false
     @State private var showToolPermissionsSheet = false
     @State private var showSkillsSheet = false
+    @State private var showWebhooksSheet = false
     @State private var showDeleteConfirm = false
     @State private var showCompactConfirm = false
     @State private var isCompacting = false
@@ -389,7 +390,21 @@ struct BotDetailView: View {
                         ) {
                             showRoutinesSheet = true
                         }
+                        RokBotDivider()
+                        detailRow(
+                            icon: "bolt.horizontal.circle",
+                            title: "Webhook",
+                            palette: p
+                        ) {
+                            showWebhooksSheet = true
+                        }
                     }
+
+                    PluginSlotRenderer(
+                        slot: PluginSlotLocation.botDetailSections,
+                        agentId: agentId,
+                        session: session
+                    )
 
                     // Card 3: Instructions, Skills, Tools & Permissions, Appearance Style (Bots only!)
                     RokBotCardGroup {
@@ -584,7 +599,10 @@ struct BotDetailView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
-        .task { await vm.load() }
+        .task {
+            await vm.load()
+            await session.refreshPluginRuntime(agentId: agentId)
+        }
         .confirmationDialog(
             agent.isGroup ? L10n.t("删除群聊？", "Delete group?") : L10n.t("删除 Bot？", "Delete Bot?"),
             isPresented: $showDeleteConfirm,
@@ -679,6 +697,13 @@ struct BotDetailView: View {
         }
         .sheet(isPresented: $showSkillsSheet) {
             BotSkillsSheet(vm: vm)
+        }
+        .sheet(isPresented: $showWebhooksSheet) {
+            WebhookManagerView(
+                session: session,
+                agentId: agentId,
+                agentName: currentAgent.name
+            )
         }
         .fullScreenCover(item: $vncPayload) { payload in
             VNCWebViewSheet(

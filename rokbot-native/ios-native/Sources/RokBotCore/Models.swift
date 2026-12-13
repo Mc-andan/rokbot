@@ -2655,3 +2655,692 @@ public struct NotificationSettings: Sendable, Hashable, Codable {
         )
     }
 }
+
+// MARK: - Multi-Account DTO (Round 16)
+
+public struct SavedAccount: Sendable, Codable, Identifiable, Equatable {
+    public var id: String
+    public var hostUrl: String
+    public var username: String
+    public var displayName: String
+    public var customLabel: String
+    public var role: String
+    public var deviceId: String
+    public var avatarDataUrl: String?
+    public var updatedAtMs: Double
+
+    public init(
+        id: String? = nil,
+        hostUrl: String,
+        username: String,
+        displayName: String = "",
+        customLabel: String = "",
+        role: String = "",
+        deviceId: String = "",
+        avatarDataUrl: String? = nil,
+        updatedAtMs: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id ?? Self.makeId(hostUrl: hostUrl, username: username)
+        self.hostUrl = hostUrl
+        self.username = username
+        self.displayName = displayName
+        self.customLabel = customLabel
+        self.role = role
+        self.deviceId = deviceId
+        self.avatarDataUrl = avatarDataUrl
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public static func makeId(hostUrl: String, username: String) -> String {
+        let cleanHost = hostUrl
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(cleanUser)@\(cleanHost)"
+    }
+
+    public var effectiveTitle: String {
+        let lbl = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lbl.isEmpty { return lbl }
+        let disp = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !disp.isEmpty { return disp }
+        if !username.isEmpty { return username }
+        return URL(string: hostUrl)?.host ?? hostUrl
+    }
+
+    public var metaLine: String {
+        var parts: [String] = []
+        if !username.isEmpty { parts.append("@\(username)") }
+        parts.append(hostUrl)
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Unified Plugin Platform & Declarative UI Slot DTOs (Round 16)
+
+public struct PluginI18nText: Sendable, Hashable, Codable {
+    public var zh: String
+    public var en: String
+
+    public init(zh: String, en: String) {
+        self.zh = zh
+        self.en = en
+    }
+
+    public init?(json: JSONValue?) {
+        guard let json, !json.isNull else { return nil }
+        if let str = json.string {
+            self.init(zh: str, en: str)
+            return
+        }
+        let zh = json["zh"]?.text ?? json["en"]?.text ?? ""
+        let en = json["en"]?.text ?? json["zh"]?.text ?? ""
+        guard !zh.isEmpty || !en.isEmpty else { return nil }
+        self.init(zh: zh, en: en)
+    }
+
+    public var localized: String {
+        L10n.isChinese ? (zh.isEmpty ? en : zh) : (en.isEmpty ? zh : en)
+    }
+}
+
+public enum PluginSlotLocation {
+    public static let homeBanner = "home.banner"
+    public static let chatBanner = "chat.banner"
+    public static let chatHeaderActions = "chat.header.actions"
+    public static let chatComposerActions = "chat.composer.actions"
+    public static let botDetailSections = "botDetail.sections"
+    public static let settingsPanel = "settings.panel"
+    public static let messageCard = "message.card"
+}
+
+public struct PluginStatItem: Sendable, Hashable {
+    public var label: PluginI18nText
+    public var value: String
+    public var delta: String?
+    public var tone: String
+
+    public init(label: PluginI18nText, value: String, delta: String? = nil, tone: String = "default") {
+        self.label = label
+        self.value = value
+        self.delta = delta
+        self.tone = tone
+    }
+
+    public init?(json: JSONValue) {
+        guard let label = PluginI18nText(json: json["label"]) else { return nil }
+        let val: String = {
+            if let s = json["value"]?.string { return s }
+            if let i = json["value"]?.int { return "\(i)" }
+            if let d = json["value"]?.double { return String(format: "%.1f", d) }
+            return "0"
+        }()
+        self.init(
+            label: label,
+            value: val,
+            delta: json["delta"]?.text,
+            tone: json["tone"]?.text ?? "default"
+        )
+    }
+}
+
+public struct PluginKVItem: Sendable, Hashable {
+    public var key: PluginI18nText
+    public var value: String
+
+    public init(key: PluginI18nText, value: String) {
+        self.key = key
+        self.value = value
+    }
+
+    public init?(json: JSONValue) {
+        guard let key = PluginI18nText(json: json["key"]) else { return nil }
+        self.init(key: key, value: json["value"]?.string ?? "")
+    }
+}
+
+public struct PluginTabItem: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: PluginI18nText
+    public var body: PluginWidgetPayload
+
+    public init(id: String, label: PluginI18nText, body: PluginWidgetPayload) {
+        self.id = id
+        self.label = label
+        self.body = body
+    }
+}
+
+public struct PluginFormField: Sendable, Hashable, Identifiable {
+    public var id: String { key }
+    public var key: String
+    public var label: PluginI18nText
+    public var type: String // "string" | "boolean" | "select" | "number"
+    public var placeholder: String?
+    public var options: [String]
+    public var defaultValue: JSONValue?
+    public var required: Bool
+
+    public init(
+        key: String,
+        label: PluginI18nText,
+        type: String = "string",
+        placeholder: String? = nil,
+        options: [String] = [],
+        defaultValue: JSONValue? = nil,
+        required: Bool = false
+    ) {
+        self.key = key
+        self.label = label
+        self.type = type
+        self.placeholder = placeholder
+        self.options = options
+        self.defaultValue = defaultValue
+        self.required = required
+    }
+
+    public init?(json: JSONValue) {
+        guard let key = json["key"]?.text, !key.isEmpty else { return nil }
+        let label = PluginI18nText(json: json["label"]) ?? PluginI18nText(zh: key, en: key)
+        let options = (json["options"]?.array ?? []).compactMap(\.text)
+        self.init(
+            key: key,
+            label: label,
+            type: json["type"]?.text ?? "string",
+            placeholder: json["placeholder"]?.text,
+            options: options,
+            defaultValue: json["defaultValue"],
+            required: json["required"]?.bool ?? false
+        )
+    }
+}
+
+public struct PluginButtonItem: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var label: PluginI18nText
+    public var actionId: String
+    public var payload: [String: JSONValue]
+    public var style: String // "primary" | "secondary" | "danger"
+    public var insertText: String?
+
+    public init(
+        id: String,
+        label: PluginI18nText,
+        actionId: String,
+        payload: [String: JSONValue] = [:],
+        style: String = "secondary",
+        insertText: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.actionId = actionId
+        self.payload = payload
+        self.style = style
+        self.insertText = insertText
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty,
+              let label = PluginI18nText(json: json["label"]),
+              let actionId = json["actionId"]?.text else { return nil }
+        self.init(
+            id: id,
+            label: label,
+            actionId: actionId,
+            payload: json["payload"]?.object ?? [:],
+            style: json["style"]?.text ?? "secondary",
+            insertText: json["insertText"]?.string
+        )
+    }
+}
+
+public indirect enum PluginWidgetPayload: Sendable, Hashable {
+    case statGrid(title: PluginI18nText?, items: [PluginStatItem])
+    case kvList(title: PluginI18nText?, items: [PluginKVItem])
+    case progress(label: PluginI18nText, value: Double, max: Double, unit: String?, hint: PluginI18nText?)
+    case tabs(activeTabId: String?, tabs: [PluginTabItem])
+    case markdown(title: PluginI18nText?, content: String)
+    case form(title: PluginI18nText?, actionId: String, submitLabel: PluginI18nText?, fields: [PluginFormField])
+    case buttonRow(title: PluginI18nText?, buttons: [PluginButtonItem])
+
+    public init?(json: JSONValue?) {
+        guard let json, let type = json["type"]?.text else { return nil }
+        switch type {
+        case "stat_grid":
+            let items = (json["items"]?.array ?? []).compactMap(PluginStatItem.init(json:))
+            self = .statGrid(title: PluginI18nText(json: json["title"]), items: items)
+        case "kv_list":
+            let items = (json["items"]?.array ?? []).compactMap(PluginKVItem.init(json:))
+            self = .kvList(title: PluginI18nText(json: json["title"]), items: items)
+        case "progress":
+            let label = PluginI18nText(json: json["label"]) ?? PluginI18nText(zh: "进度", en: "Progress")
+            let val = json["value"]?.double ?? 0
+            let maxVal = max(0.0001, json["max"]?.double ?? 100)
+            self = .progress(
+                label: label,
+                value: val,
+                max: maxVal,
+                unit: json["unit"]?.text,
+                hint: PluginI18nText(json: json["hint"])
+            )
+        case "tabs":
+            let tabs: [PluginTabItem] = (json["tabs"]?.array ?? []).compactMap { tab in
+                guard let id = tab["id"]?.text,
+                      let label = PluginI18nText(json: tab["label"]),
+                      let body = PluginWidgetPayload(json: tab["body"]) else { return nil }
+                return PluginTabItem(id: id, label: label, body: body)
+            }
+            self = .tabs(activeTabId: json["activeTabId"]?.text, tabs: tabs)
+        case "markdown":
+            self = .markdown(
+                title: PluginI18nText(json: json["title"]),
+                content: json["content"]?.string ?? ""
+            )
+        case "form":
+            let actionId = json["actionId"]?.text ?? "submit"
+            let fields = (json["fields"]?.array ?? []).compactMap(PluginFormField.init(json:))
+            self = .form(
+                title: PluginI18nText(json: json["title"]),
+                actionId: actionId,
+                submitLabel: PluginI18nText(json: json["submitLabel"]),
+                fields: fields
+            )
+        case "button_row":
+            let buttons = (json["buttons"]?.array ?? []).compactMap(PluginButtonItem.init(json:))
+            self = .buttonRow(title: PluginI18nText(json: json["title"]), buttons: buttons)
+        default:
+            return nil
+        }
+    }
+}
+
+public struct PluginRuntimeSlotItem: Sendable, Hashable, Identifiable {
+    public var id: String { "\(pluginId):\(slotDefId)" }
+    public var pluginId: String
+    public var pluginName: PluginI18nText
+    public var slotDefId: String
+    public var slot: String
+    public var title: PluginI18nText
+    public var kind: String // "widget" | "button" | "badge"
+    public var icon: String?
+    public var badgeText: PluginI18nText?
+    public var widget: PluginWidgetPayload?
+    public var actionId: String?
+
+    public init(
+        pluginId: String,
+        pluginName: PluginI18nText,
+        slotDefId: String,
+        slot: String,
+        title: PluginI18nText,
+        kind: String,
+        icon: String? = nil,
+        badgeText: PluginI18nText? = nil,
+        widget: PluginWidgetPayload? = nil,
+        actionId: String? = nil
+    ) {
+        self.pluginId = pluginId
+        self.pluginName = pluginName
+        self.slotDefId = slotDefId
+        self.slot = slot
+        self.title = title
+        self.kind = kind
+        self.icon = icon
+        self.badgeText = badgeText
+        self.widget = widget
+        self.actionId = actionId
+    }
+
+    public init?(json: JSONValue) {
+        guard let pluginId = json["pluginId"]?.text,
+              let slotDefId = json["slotDefId"]?.text,
+              let slot = json["slot"]?.text else { return nil }
+        let pluginName = PluginI18nText(json: json["pluginName"]) ?? PluginI18nText(zh: pluginId, en: pluginId)
+        let title = PluginI18nText(json: json["title"]) ?? pluginName
+        self.init(
+            pluginId: pluginId,
+            pluginName: pluginName,
+            slotDefId: slotDefId,
+            slot: slot,
+            title: title,
+            kind: json["kind"]?.text ?? "widget",
+            icon: json["icon"]?.text,
+            badgeText: PluginI18nText(json: json["badgeText"]),
+            widget: PluginWidgetPayload(json: json["widget"]),
+            actionId: json["actionId"]?.text
+        )
+    }
+}
+
+public struct PluginSlashCommand: Sendable, Hashable, Identifiable {
+    public var id: String { "\(pluginId):\(command)" }
+    public var pluginId: String
+    public var pluginName: PluginI18nText
+    public var command: String
+    public var title: PluginI18nText
+    public var description: PluginI18nText
+    public var actionId: String?
+    public var insertText: String?
+
+    public init?(json: JSONValue) {
+        guard let pluginId = json["pluginId"]?.text,
+              let command = json["command"]?.text else { return nil }
+        let pluginName = PluginI18nText(json: json["pluginName"]) ?? PluginI18nText(zh: pluginId, en: pluginId)
+        let title = PluginI18nText(json: json["title"]) ?? PluginI18nText(zh: command, en: command)
+        let description = PluginI18nText(json: json["description"]) ?? title
+        self.pluginId = pluginId
+        self.pluginName = pluginName
+        self.command = command
+        self.title = title
+        self.description = description
+        self.actionId = json["actionId"]?.text
+        self.insertText = json["insertText"]?.string
+    }
+}
+
+public struct PluginConfigField: Sendable, Hashable, Identifiable {
+    public var id: String { key }
+    public var key: String
+    public var label: PluginI18nText
+    public var type: String // "string" | "boolean" | "select"
+    public var options: [String]
+    public var defaultValue: JSONValue?
+
+    public init?(json: JSONValue) {
+        guard let key = json["key"]?.text, !key.isEmpty else { return nil }
+        self.key = key
+        self.label = PluginI18nText(json: json["label"]) ?? PluginI18nText(zh: key, en: key)
+        self.type = json["type"]?.text ?? "string"
+        self.options = (json["options"]?.array ?? []).compactMap(\.text)
+        self.defaultValue = json["defaultValue"]
+    }
+}
+
+public struct PluginActionResult: Sendable {
+    public var ok: Bool
+    public var toast: PluginI18nText?
+    public var insertText: String?
+    public var openPanelUrl: String?
+    public var widget: PluginWidgetPayload?
+    public var data: JSONValue?
+
+    public init(json: JSONValue) {
+        self.ok = json["ok"]?.bool ?? true
+        self.toast = PluginI18nText(json: json["toast"])
+        self.insertText = json["insertText"]?.string
+        self.openPanelUrl = json["openPanelUrl"]?.text
+        self.widget = PluginWidgetPayload(json: json["widget"])
+        self.data = json["data"]
+    }
+}
+
+public struct MarketplacePlugin: Sendable, Identifiable, Hashable {
+    public var id: String
+    public var name: PluginI18nText
+    public var description: PluginI18nText
+    public var version: String
+    public var author: String
+    public var icon: String
+    public var category: String
+    public var builtin: Bool
+    public var installed: Bool
+    public var enabled: Bool
+    public var permissions: [String]
+    public var config: [String: JSONValue]
+    public var configSchema: [PluginConfigField]
+    public var hasUi: Bool
+    public var toolsCount: Int
+    public var slashCommandsCount: Int
+    public var slotsCount: Int
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.id = id
+        self.name = PluginI18nText(json: json["name"]) ?? PluginI18nText(zh: id, en: id)
+        self.description = PluginI18nText(json: json["description"]) ?? PluginI18nText(zh: "", en: "")
+        self.version = json["version"]?.text ?? "1.0.0"
+        self.author = json["author"]?.text ?? "RokBot"
+        self.icon = json["icon"]?.text ?? "puzzle"
+        self.category = json["category"]?.text ?? "productivity"
+        self.builtin = json["builtin"]?.bool ?? false
+        self.installed = json["installed"]?.bool ?? false
+        self.enabled = json["enabled"]?.bool ?? false
+        self.permissions = (json["permissions"]?.array ?? []).compactMap(\.text)
+        self.config = json["config"]?.object ?? [:]
+        self.configSchema = (json["configSchema"]?.array ?? []).compactMap(PluginConfigField.init(json:))
+        self.hasUi = json["hasUi"]?.bool ?? false
+        self.toolsCount = (json["tools"]?.array ?? []).count
+        self.slashCommandsCount = (json["slashCommands"]?.array ?? []).count
+        self.slotsCount = (json["slots"]?.array ?? []).count
+    }
+}
+
+public struct InstalledPluginInfo: Sendable, Identifiable, Hashable {
+    public var id: String
+    public var name: PluginI18nText
+    public var description: PluginI18nText
+    public var icon: String
+    public var category: String
+    public var version: String
+    public var author: String
+    public var removable: Bool
+    public var enabled: Bool
+    public var hasUi: Bool
+    public var source: String
+    public var permissions: [String]
+    public var config: [String: JSONValue]
+    public var configSchema: [PluginConfigField]
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.id = id
+        let fallbackName = json["name"]?.text ?? id
+        let fallbackDesc = json["description"]?.text ?? ""
+        self.name = PluginI18nText(json: json["nameI18n"]) ?? PluginI18nText(zh: fallbackName, en: fallbackName)
+        self.description = PluginI18nText(json: json["descriptionI18n"]) ?? PluginI18nText(zh: fallbackDesc, en: fallbackDesc)
+        self.icon = json["icon"]?.text ?? "puzzle"
+        self.category = json["category"]?.text ?? "productivity"
+        self.version = json["version"]?.text ?? "1.0.0"
+        self.author = json["author"]?.text ?? "RokBot"
+        self.removable = json["removable"]?.bool ?? true
+        self.enabled = json["enabled"]?.bool ?? false
+        self.hasUi = json["hasUi"]?.bool ?? false
+        self.source = json["source"]?.text ?? "marketplace"
+        self.permissions = (json["permissions"]?.array ?? []).compactMap(\.text)
+        self.config = json["config"]?.object ?? [:]
+        self.configSchema = (json["manifest"]?["configSchema"]?.array ?? []).compactMap(PluginConfigField.init(json:))
+    }
+}
+
+public struct PluginRuntimePayload: Sendable {
+    public var themeTokens: [String: String]
+    public var slots: [String: [PluginRuntimeSlotItem]]
+    public var slashCommands: [PluginSlashCommand]
+    public var plugins: [InstalledPluginInfo]
+
+    public init(
+        themeTokens: [String: String] = [:],
+        slots: [String: [PluginRuntimeSlotItem]] = [:],
+        slashCommands: [PluginSlashCommand] = [],
+        plugins: [InstalledPluginInfo] = []
+    ) {
+        self.themeTokens = themeTokens
+        self.slots = slots
+        self.slashCommands = slashCommands
+        self.plugins = plugins
+    }
+
+    public init(json: JSONValue) {
+        var tokens: [String: String] = [:]
+        for (k, v) in (json["themeTokens"]?.object ?? [:]) {
+            if let str = v.text { tokens[k] = str }
+        }
+        var parsedSlots: [String: [PluginRuntimeSlotItem]] = [:]
+        for (slotName, arrVal) in (json["slots"]?.object ?? [:]) {
+            parsedSlots[slotName] = (arrVal.array ?? []).compactMap(PluginRuntimeSlotItem.init(json:))
+        }
+        let cmds = (json["slashCommands"]?.array ?? []).compactMap(PluginSlashCommand.init(json:))
+        let plugins = (json["plugins"]?.array ?? []).compactMap(InstalledPluginInfo.init(json:))
+        self.init(themeTokens: tokens, slots: parsedSlots, slashCommands: cmds, plugins: plugins)
+    }
+
+    public var resolvedAccentHex: String? {
+        if let hex = themeTokens["accentHex"], !hex.isEmpty { return hex }
+        if let hex = themeTokens["--rok-blue-accent"], !hex.isEmpty { return hex }
+        return nil
+    }
+}
+
+// MARK: - Free Model Presets DTOs (Round 16)
+
+public struct FreeModelPreset: Sendable, Identifiable, Hashable {
+    public var id: String
+    public var name: String
+    public var apiFormat: String
+    public var baseUrl: String
+    public var requiresKey: Bool
+    public var models: [String]
+    public var badge: String
+    public var description: String
+    public var descriptionZh: String
+    public var docsUrl: String
+
+    public init(
+        id: String,
+        name: String,
+        apiFormat: String = "openai",
+        baseUrl: String,
+        requiresKey: Bool,
+        models: [String],
+        badge: String,
+        description: String,
+        descriptionZh: String,
+        docsUrl: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.apiFormat = apiFormat
+        self.baseUrl = baseUrl
+        self.requiresKey = requiresKey
+        self.models = models
+        self.badge = badge
+        self.description = description
+        self.descriptionZh = descriptionZh
+        self.docsUrl = docsUrl
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty,
+              let name = json["name"]?.text else { return nil }
+        self.init(
+            id: id,
+            name: name,
+            apiFormat: json["apiFormat"]?.text ?? "openai",
+            baseUrl: json["baseUrl"]?.text ?? "",
+            requiresKey: json["requiresKey"]?.bool ?? true,
+            models: (json["models"]?.array ?? []).compactMap(\.text),
+            badge: json["badge"]?.text ?? "",
+            description: json["description"]?.text ?? "",
+            descriptionZh: json["descriptionZh"]?.text ?? json["description"]?.text ?? "",
+            docsUrl: json["docsUrl"]?.text ?? ""
+        )
+    }
+
+    public var localizedDescription: String {
+        L10n.isChinese ? (descriptionZh.isEmpty ? description : descriptionZh) : (description.isEmpty ? descriptionZh : description)
+    }
+}
+
+public struct QuickConnectResponse: Sendable {
+    public var ok: Bool
+    public var presetId: String
+    public var providerId: String
+    public var profileId: String
+    public var profileIds: [String]
+    public var defaultRouteChanged: Bool
+    public var configured: Bool
+    public var config: JSONValue?
+
+    public init(json: JSONValue) {
+        self.ok = json["ok"]?.bool ?? true
+        self.presetId = json["presetId"]?.text ?? ""
+        self.providerId = json["providerId"]?.text ?? ""
+        self.profileId = json["profileId"]?.text ?? ""
+        self.profileIds = (json["profileIds"]?.array ?? []).compactMap(\.text)
+        self.defaultRouteChanged = json["defaultRouteChanged"]?.bool ?? false
+        self.configured = json["configured"]?.bool ?? true
+        self.config = json["config"]
+    }
+}
+
+// MARK: - Webhook Manager DTOs (Round 16)
+
+public struct WebhookRecord: Sendable, Identifiable, Hashable {
+    public var id: String
+    public var agentId: String?
+    public var automationId: String?
+    public var name: String
+    public var direction: String // "inbound" | "outbound" | "both"
+    public var targetUrl: String
+    public var events: [String]
+    public var enabled: Bool
+    public var inboundUrl: String
+    public var lastDeliveryAtMs: Double?
+    public var lastStatus: Int?
+    public var createdAtMs: Double
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.id = id
+        self.agentId = json["agentId"]?.text
+        self.automationId = json["automationId"]?.text
+        self.name = json["name"]?.text ?? id
+        self.direction = json["direction"]?.text ?? "both"
+        self.targetUrl = json["targetUrl"]?.string ?? ""
+        self.events = (json["events"]?.array ?? []).compactMap(\.text)
+        self.enabled = json["enabled"]?.bool ?? true
+        self.inboundUrl = json["inboundUrl"]?.text ?? "/webhooks/trigger/\(id)"
+        self.lastDeliveryAtMs = json["lastDeliveryAtMs"]?.double
+        self.lastStatus = json["lastStatus"]?.int
+        self.createdAtMs = json["createdAtMs"]?.double ?? 0
+    }
+}
+
+public struct WebhookDeliveryLog: Sendable, Identifiable, Hashable {
+    public var id: String
+    public var webhookId: String
+    public var statusCode: Int
+    public var ok: Bool
+    public var sourceIp: String?
+    public var signatureValid: Bool?
+    public var latencyMs: Int?
+    public var error: String?
+    public var payloadJson: String?
+    public var receivedAtMs: Double
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.id = id
+        self.webhookId = json["webhookId"]?.text ?? ""
+        self.statusCode = json["statusCode"]?.int ?? 0
+        self.ok = json["ok"]?.bool ?? false
+        self.sourceIp = json["sourceIp"]?.text
+        self.signatureValid = json["signatureValid"]?.bool
+        self.latencyMs = json["latencyMs"]?.int
+        self.error = json["error"]?.text
+        self.payloadJson = json["payloadJson"]?.string
+        self.receivedAtMs = json["receivedAtMs"]?.double ?? 0
+    }
+}
+
+public struct WebhookCreateResult: Sendable {
+    public var webhook: WebhookRecord
+    public var secret: String?
+
+    public init?(json: JSONValue) {
+        guard let whJson = json["webhook"], let wh = WebhookRecord(json: whJson) else { return nil }
+        self.webhook = wh
+        self.secret = json["secret"]?.text
+    }
+}

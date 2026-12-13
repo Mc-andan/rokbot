@@ -203,6 +203,9 @@ public final class AppSessionViewModel {
     public private(set) var hasUnreadNotification: Bool = false
     public private(set) var unreadNotificationIds: Set<String> = []
     public private(set) var isSnapshotStale: Bool = false
+    public private(set) var savedAccounts: [SavedAccount] = []
+    public private(set) var pluginRuntime: PluginRuntimePayload?
+    public private(set) var pluginAccentHex: String?
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
@@ -215,7 +218,10 @@ public final class AppSessionViewModel {
     public var settingsDeepLinkAnchor: String?
     public var isAboutOnlyPresented: Bool = false
     public var isConnectorsPresented: Bool = false
+    public var isPluginsPresented: Bool = false
     public var isAvatarStylePresented: Bool = false
+    public var isAddAccountPresented: Bool = false
+    public var showOnboarding: Bool = false
     public var avatarStyleTargetAgentId: String?
     public var pendingConnectParams: RokBotConnectUriParams?
     public var isAutoPairing: Bool = false
@@ -269,6 +275,8 @@ public final class AppSessionViewModel {
             }
         }
 
+        self.savedAccounts = await store.loadSavedAccounts()
+
         if let savedHost = await store.loadHostProfile(),
            let token = try? secrets.loadSecret(forAccount: savedHost.hostId),
            !token.isEmpty,
@@ -276,6 +284,8 @@ public final class AppSessionViewModel {
             self.hostProfile = savedHost
             self.isPaired = true
             await http.configure(baseURL: baseURL, token: token)
+            await syncCurrentAccountToStore(token: token)
+            await evaluateOnboardingStatus(for: savedHost)
             await loadCachedHome(hostId: savedHost.hostId)
             await startStreams(profile: savedHost, baseURL: baseURL, token: token)
             await refreshAll()
@@ -357,7 +367,17 @@ public final class AppSessionViewModel {
         agent.explicitAvatarStyle ?? globalAvatarStyle
     }
 
-    // MARK: - Sign In
+    // MARK: - Sign In & Multi-Account
+
+    public static func savedAccountTokenKey(for accountId: String) -> String {
+        "saved-account:\(accountId)"
+    }
+
+    public func isCurrentAccount(_ account: SavedAccount) -> Bool {
+        guard isPaired, let currentUrl = hostProfile?.gatewayUrl else { return false }
+        let currentUser = hostProfile?.user?.username ?? ""
+        return SavedAccount.makeId(hostUrl: currentUrl, username: currentUser) == account.id
+    }
 
     public func login(hostURLString: String, username: String, password: String) async throws {
         var trimmed = hostURLString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -368,8 +388,9 @@ public final class AppSessionViewModel {
             throw RokBotError.invalidURL(L10n.t("请输入有效的 Host 地址", "Enter a valid Host URL"))
         }
 
-        let health = try await http.checkHealth(hostURL: url)
-        self.routeMode = health.route
+        if isPaired {
+            await syncCurrentAccountToStore()
+        }
 
         let clientId = getOrCreateInstallId()
         let deviceName = currentDeviceName()
@@ -388,11 +409,119 @@ public final class AppSessionViewModel {
 
         self.hostProfile = profile
         self.isPaired = true
+        self.profileDisplayName = resp.user?.displayName ?? resp.user?.username
+        self.profileAvatarDataUrl = nil
         await http.configure(baseURL: canonicalOrigin, token: resp.token)
+        await syncCurrentAccountToStore(token: resp.token)
+        await evaluateOnboardingStatus(for: profile)
         await home.configure(hostId: profile.hostId)
         await startStreams(profile: profile, baseURL: canonicalOrigin, token: resp.token)
         await refreshAll()
         startNetworkMonitor()
+    }
+
+    @discardableResult
+    public func switchAccount(_ account: SavedAccount) async -> Bool {
+        await syncCurrentAccountToStore()
+
+        let tokenKey = Self.savedAccountTokenKey(for: account.id)
+        guard let token = try? secrets.loadSecret(forAccount: tokenKey),
+              !token.isEmpty,
+              let baseURL = URL(string: account.hostUrl) else {
+            return false
+        }
+
+        await stopStreams()
+        activeChatAgentId = nil
+        pendingJumpEntryId = nil
+        isSettingsPresented = false
+        isConnectorsPresented = false
+        isPluginsPresented = false
+        isAvatarStylePresented = false
+        home.reset()
+        notifications = []
+        unreadNotificationIds = []
+        hasUnreadNotification = false
+        needsModel = false
+        diskPressureWarning = nil
+        pluginRuntime = nil
+        pluginAccentHex = nil
+
+        let deviceId = account.deviceId.isEmpty ? getOrCreateInstallId() : account.deviceId
+        let user = PairUser(
+            id: nil,
+            username: account.username.isEmpty ? nil : account.username,
+            displayName: account.displayName.isEmpty ? nil : account.displayName,
+            role: account.role.isEmpty ? nil : account.role
+        )
+        let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: deviceId, user: user)
+        try? secrets.saveSecret(token, forAccount: profile.hostId)
+        try? await store.saveHostProfile(profile)
+
+        self.hostProfile = profile
+        self.isPaired = true
+        self.profileDisplayName = account.displayName.isEmpty ? account.username : account.displayName
+        self.profileAvatarDataUrl = account.avatarDataUrl
+
+        await http.configure(baseURL: baseURL, token: token)
+        await loadCachedHome(hostId: profile.hostId)
+        await syncCurrentAccountToStore(token: token)
+        await startStreams(profile: profile, baseURL: baseURL, token: token)
+        await refreshAll()
+        startNetworkMonitor()
+        return true
+    }
+
+    public func syncCurrentAccountToStore(token overrideToken: String? = nil) async {
+        guard let profile = hostProfile else { return }
+        let token: String?
+        if let overrideToken {
+            token = overrideToken
+        } else {
+            token = await http.currentToken()
+        }
+        let user = profile.user?.username ?? ""
+        let disp = profileDisplayName ?? profile.user?.displayName ?? user
+        let role = profile.user?.role ?? ""
+        let accountId = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: user)
+
+        var list = await store.loadSavedAccounts()
+        let existing = list.first(where: { $0.id == accountId })
+        list.removeAll { $0.id == accountId }
+        let entry = SavedAccount(
+            id: accountId,
+            hostUrl: profile.gatewayUrl,
+            username: user,
+            displayName: disp,
+            customLabel: existing?.customLabel ?? "",
+            role: role,
+            deviceId: profile.deviceId,
+            avatarDataUrl: profileAvatarDataUrl ?? existing?.avatarDataUrl,
+            updatedAtMs: Date().timeIntervalSince1970 * 1000
+        )
+        list.insert(entry, at: 0)
+        self.savedAccounts = list
+        try? await store.saveSavedAccounts(list)
+        if let token, !token.isEmpty {
+            try? secrets.saveSecret(token, forAccount: Self.savedAccountTokenKey(for: accountId))
+        }
+    }
+
+    public func renameSavedAccount(id: String, label: String) async {
+        var list = await store.loadSavedAccounts()
+        if let idx = list.firstIndex(where: { $0.id == id }) {
+            list[idx].customLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.savedAccounts = list
+            try? await store.saveSavedAccounts(list)
+        }
+    }
+
+    public func removeSavedAccount(id: String) async {
+        var list = await store.loadSavedAccounts()
+        list.removeAll { $0.id == id }
+        self.savedAccounts = list
+        try? await store.saveSavedAccounts(list)
+        try? secrets.deleteSecret(forAccount: Self.savedAccountTokenKey(for: id))
     }
 
     public func signOut(revokeOnHost: Bool = false) async {
@@ -401,6 +530,10 @@ public final class AppSessionViewModel {
         }
         await stopStreams()
         if let profile = hostProfile {
+            if revokeOnHost {
+                let accountId = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: profile.user?.username ?? "")
+                await removeSavedAccount(id: accountId)
+            }
             try? secrets.deleteSecret(forAccount: profile.hostId)
             await store.purgeHostData(hostId: profile.hostId)
         }
@@ -410,12 +543,77 @@ public final class AppSessionViewModel {
         isPaired = false
         activeChatAgentId = nil
         isSettingsPresented = false
+        isConnectorsPresented = false
+        isPluginsPresented = false
+        showOnboarding = false
+        pluginRuntime = nil
+        pluginAccentHex = nil
         home.reset()
         notifications = []
         unreadNotificationIds = []
         hasUnreadNotification = false
         needsModel = false
         diskPressureWarning = nil
+    }
+
+    // MARK: - Onboarding & Plugin Runtime
+
+    private func evaluateOnboardingStatus(for profile: HostProfile) async {
+        let key = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: profile.user?.username ?? "")
+        let done = await store.hasCompletedOnboarding(accountKey: key)
+        if !done {
+            showOnboarding = true
+        }
+    }
+
+    public func completeOnboarding() {
+        showOnboarding = false
+        let key: String
+        if let profile = hostProfile {
+            key = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: profile.user?.username ?? "")
+        } else {
+            key = "default"
+        }
+        Task {
+            try? await store.setCompletedOnboarding(true, accountKey: key)
+        }
+    }
+
+    public func replayOnboarding() {
+        isSettingsPresented = false
+        isConnectorsPresented = false
+        isPluginsPresented = false
+        showOnboarding = true
+    }
+
+    public func refreshPluginRuntime(agentId: String? = nil) async {
+        guard isPaired else { return }
+        let targetAgent = agentId ?? activeChatAgentId ?? "main"
+        if let runtime = try? await http.getPluginRuntime(agentId: targetAgent) {
+            self.pluginRuntime = runtime
+            self.pluginAccentHex = runtime.resolvedAccentHex
+        }
+    }
+
+    public func executePluginAction(
+        pluginId: String,
+        actionId: String? = nil,
+        slotId: String? = nil,
+        agentId: String? = nil,
+        payload: [String: JSONValue]? = nil
+    ) async throws -> PluginActionResult {
+        let res = try await http.executePluginAction(
+            pluginId: pluginId,
+            actionId: actionId,
+            slotId: slotId,
+            agentId: agentId ?? activeChatAgentId ?? "main",
+            payload: payload
+        )
+        if let toast = res.toast {
+            showToast(toast.localized)
+        }
+        await refreshPluginRuntime(agentId: agentId)
+        return res
     }
 
     private func handleUnauthorized() {
@@ -461,6 +659,8 @@ public final class AppSessionViewModel {
                 try? await store.saveBotColorInChat(hostBotColor)
             }
             await home.applyFreshData(agents: agents, settings: settings)
+            await syncCurrentAccountToStore()
+            await refreshPluginRuntime()
             scheduleSnapshotSave()
             await processOutboxQueue()
         } catch {
@@ -606,9 +806,16 @@ public final class AppSessionViewModel {
                 }
                 return
             }
-            if anchor == "connectors" || anchor == "plugins" {
+            if anchor == "connectors" {
                 isSettingsPresented = false
+                isPluginsPresented = false
                 isConnectorsPresented = true
+                return
+            }
+            if anchor == "plugins" {
+                isSettingsPresented = false
+                isConnectorsPresented = false
+                isPluginsPresented = true
                 return
             }
             if anchor == "avatar-style" {
@@ -645,6 +852,8 @@ public final class AppSessionViewModel {
                 self.isPaired = true
                 await http.configure(baseURL: baseURL, token: token)
                 await home.configure(hostId: profile.hostId)
+                await syncCurrentAccountToStore(token: token)
+                await evaluateOnboardingStatus(for: profile)
                 await startStreams(profile: profile, baseURL: baseURL, token: token)
                 await refreshAll()
                 startNetworkMonitor()

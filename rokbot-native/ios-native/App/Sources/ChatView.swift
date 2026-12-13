@@ -411,6 +411,15 @@ private struct ChatContentView: View {
                             chatHeader(palette: p)
                         }
 
+                        PluginSlotRenderer(
+                            slot: PluginSlotLocation.chatBanner,
+                            agentId: agentId,
+                            session: session,
+                            compact: true,
+                            onInsertText: { insertPluginText($0) }
+                        )
+                        .padding(.top, 2)
+
                         if showFindBar {
                             ChatFindBar(
                                 query: $findQuery,
@@ -472,6 +481,8 @@ private struct ChatContentView: View {
             // Group @ mention popup (1:1 r7-android-group-chat.png)
             if !vm.isMultiSelectMode, let trigger = activeMentionTrigger {
                 mentionPopup(prefix: trigger.prefix, query: trigger.query, palette: p)
+            } else if !vm.isMultiSelectMode, let slashQuery = activeSlashQuery {
+                slashCommandPopup(query: slashQuery, palette: p)
             }
 
             // Focus-gated Suggestions Strip (Quick Phrases + AI Suggestions OR typing Local-Match chips)
@@ -513,6 +524,7 @@ private struct ChatContentView: View {
                 guard !Task.isCancelled, vm.agentId == agentId else { return }
                 suggestionSettings = fetched
             }
+            await session.refreshPluginRuntime(agentId: agentId)
         }
         .onChange(of: composerFocused) { _, focused in
             if focused {
@@ -1050,6 +1062,14 @@ private struct ChatContentView: View {
                 .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
             }
 
+            PluginSlotRenderer(
+                slot: PluginSlotLocation.chatHeaderActions,
+                agentId: agentId,
+                session: session,
+                compact: true,
+                onInsertText: { insertPluginText($0) }
+            )
+
             Menu {
                 Button {
                     showFindBar = true
@@ -1470,6 +1490,87 @@ private struct ChatContentView: View {
         composerFocused = true
     }
 
+    private func insertPluginText(_ text: String) {
+        let trimmed = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("/") {
+            vm.composerText = text
+        } else {
+            vm.composerText = "\(vm.composerText) \(text)"
+        }
+        composerFocused = true
+    }
+
+    private var activeSlashQuery: String? {
+        let trimmed = vm.composerText.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(" "), !trimmed.contains("\n") else { return nil }
+        return String(trimmed.dropFirst()).lowercased()
+    }
+
+    @ViewBuilder
+    private func slashCommandPopup(query: String, palette p: RokBotPalette) -> some View {
+        let cmds = (session.pluginRuntime?.slashCommands ?? []).filter {
+            query.isEmpty
+                || $0.command.lowercased().contains(query)
+                || $0.title.localized.lowercased().contains(query)
+        }
+        if !cmds.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(cmds.prefix(6).enumerated()), id: \.element.id) { idx, cmd in
+                    if idx > 0 {
+                        Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.6).padding(.leading, 14)
+                    }
+                    Button {
+                        RokBotHaptics.tick()
+                        if let insert = cmd.insertText, !insert.isEmpty {
+                            vm.composerText = insert
+                            composerFocused = true
+                        } else if let actionId = cmd.actionId {
+                            vm.composerText = ""
+                            Task {
+                                if let res = try? await session.executePluginAction(
+                                    pluginId: cmd.pluginId,
+                                    actionId: actionId,
+                                    agentId: agentId
+                                ), let insert = res.insertText {
+                                    insertPluginText(insert)
+                                }
+                            }
+                        } else {
+                            vm.composerText = "\(cmd.command) "
+                            composerFocused = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(cmd.command)
+                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(cmd.title.localized)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(p.textPrimary)
+                                Text(cmd.description.localized)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(p.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(p.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 10, y: 4)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
+    }
+
     // MARK: - Focus-Gated Suggestions Strip (Quick Phrases + AI + Local-Match)
 
     private struct ComposerSuggestionChip: Identifiable {
@@ -1812,6 +1913,16 @@ private struct ChatContentView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
+            }
+
+            if editingEntry == nil {
+                PluginSlotRenderer(
+                    slot: PluginSlotLocation.chatComposerActions,
+                    agentId: agentId,
+                    session: session,
+                    compact: true,
+                    onInsertText: { insertPluginText($0) }
+                )
             }
 
             HStack(alignment: .bottom, spacing: 8) {

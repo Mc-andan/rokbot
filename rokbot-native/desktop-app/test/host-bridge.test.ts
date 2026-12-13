@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CredentialStore, type SafeCipher } from '../src/main/credential-store.js';
 import { HostBridge } from '../src/main/host-bridge.js';
+import { IPC } from '../src/shared/ipc-channels.js';
 
 const tempDirs: string[] = [];
 async function makeStore(): Promise<CredentialStore> {
@@ -183,5 +184,42 @@ describe('HostBridge', () => {
     expect((caught as Error).message).toBe('Forbidden tool call');
     expect((caught as { status: number }).status).toBe(403);
     expect((caught as { body: { error: string } }).body).toEqual({ error: 'Forbidden tool call' });
+  });
+
+  it('resolves /vnc/... paths against active gatewayUrl without exposing Bearer token and rejects traversal/non-VNC paths', async () => {
+    expect(IPC.HOST_RESOLVE_VNC_URL).toBe('host:resolveVncUrl');
+    const store = await makeStore();
+    const bridge = new HostBridge({
+      store,
+      platform: 'darwin',
+      clientDeviceId: 'cli-1',
+    });
+
+    await expect(bridge.resolveVncUrl('/vnc/desktop/vnc.html?ticket=t-1')).rejects.toThrow(/Not paired/);
+
+    await store.upsertAccount({
+      gatewayUrl: 'https://host.example.com:8443',
+      deviceId: 'dev-1',
+      clientDeviceId: 'cli-1',
+      token: 'SECRET_BEARER_TOKEN_SHOULD_NEVER_APPEAR',
+      label: 'Cloud Host',
+    });
+
+    const vncPath = '/vnc/desktop/vnc.html?path=vnc%2Fdesktop%2Fwebsockify%3Fticket%3Dt-123&autoconnect=1&resize=remote';
+    const resolved = await bridge.resolveVncUrl(vncPath);
+    expect(resolved).toBe(
+      'https://host.example.com:8443/vnc/desktop/vnc.html?path=vnc%2Fdesktop%2Fwebsockify%3Fticket%3Dt-123&autoconnect=1&resize=remote',
+    );
+    expect(resolved).not.toContain('SECRET_BEARER_TOKEN');
+
+    const forkResolved = await bridge.resolveVncUrl('/vnc/fork/vnc.html?ticket=fork-99');
+    expect(forkResolved).toBe('https://host.example.com:8443/vnc/fork/vnc.html?ticket=fork-99');
+
+    await expect(bridge.resolveVncUrl('/api/listAgents')).rejects.toThrow(/Invalid VNC path/);
+    await expect(bridge.resolveVncUrl('/vnc/desktop/../../etc/passwd')).rejects.toThrow(/Invalid VNC path/);
+    await expect(bridge.resolveVncUrl('/vnc/desktop/%2e%2e/secret')).rejects.toThrow(/Invalid VNC path/);
+    await expect(bridge.resolveVncUrl('/vnc/desktop\\..\\secret')).rejects.toThrow(/Invalid VNC path/);
+    await expect(bridge.resolveVncUrl('//evil.com/vnc/desktop/vnc.html')).rejects.toThrow(/Invalid VNC path/);
+    await expect(bridge.resolveVncUrl('https://evil.com/vnc/desktop/vnc.html')).rejects.toThrow(/Invalid VNC path/);
   });
 });

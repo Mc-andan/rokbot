@@ -323,10 +323,15 @@ export interface RokBotDesktopBridge {
     onConnection(cb: (s: HostConnectionState) => void): Unsub;
     /**
      * A URL the renderer can put in <img>/<iframe>/<audio>/<a download> for a Host-relative path
-     * (`/avatars/<id>?v=N`, `vncUrl`, `/local/files/content?…`). Main may use an auth-injecting custom
+     * (`/avatars/<id>?v=N`, `/local/files/content?…`). Main may use an auth-injecting custom
      * protocol (e.g. `rokbot-host://<accountId>/…`) or return a ticketed absolute URL.
      */
     assetUrl(path: string): string;
+    /**
+     * Resolve a Host-relative noVNC path (`/vnc/...`) against the active account's `gatewayUrl`
+     * without attaching any Bearer token, so `<iframe src>` can upgrade to `ws://`/`wss://` directly.
+     */
+    resolveVncUrl?(path: string): Promise<string>;
   };
 
   notify: {

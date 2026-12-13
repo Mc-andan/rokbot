@@ -537,6 +537,7 @@ async function main(): Promise<void> {
   ipcMain.handle(IPC.HOST_REQUEST, (_event, req: HostRequest) => hostBridge.request(req));
   ipcMain.handle(IPC.HOST_ABORT, (_event, requestId: string) => hostBridge.abortRequest(requestId));
   ipcMain.handle(IPC.HOST_RPC, (_event, method: string, args: unknown) => hostBridge.rpc(method, args));
+  ipcMain.handle(IPC.HOST_RESOLVE_VNC_URL, (_event, vncPath: string) => hostBridge.resolveVncUrl(vncPath));
   ipcMain.handle(IPC.HOST_NETWORK_DIAGNOSTICS, () => hostBridge.runNetworkDiagnostics());
 
   ipcMain.handle(IPC.HOST_STREAM_SUBSCRIBE, (_event, args: { stream: 'events' | 'notifications'; channels?: string[] }) => {
@@ -727,6 +728,41 @@ async function main(): Promise<void> {
   });
 
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
+
+  // Ensure reverse proxies in front of the active Host cannot block embedded /vnc/* noVNC iframes
+  // with X-Frame-Options while keeping framing protection intact for all other origins/paths.
+  mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = details.responseHeaders;
+    if (details.resourceType !== 'subFrame' || !responseHeaders) {
+      callback({ responseHeaders });
+      return;
+    }
+    void credentialStore
+      .getActiveAccount()
+      .then((active) => {
+        if (!active) {
+          callback({ responseHeaders });
+          return;
+        }
+        try {
+          const target = new URL(details.url);
+          const gatewayOrigin = new URL(active.gatewayUrl).origin;
+          if (target.origin !== gatewayOrigin || !target.pathname.startsWith('/vnc/')) {
+            callback({ responseHeaders });
+            return;
+          }
+          const filtered: Record<string, string[]> = {};
+          for (const [k, v] of Object.entries(responseHeaders)) {
+            if (k.toLowerCase() === 'x-frame-options') continue;
+            filtered[k] = v;
+          }
+          callback({ responseHeaders: filtered });
+        } catch {
+          callback({ responseHeaders });
+        }
+      })
+      .catch(() => callback({ responseHeaders }));
+  });
 
   nativeTheme.on('updated', () => {
     applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');

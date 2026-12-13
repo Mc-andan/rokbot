@@ -75,6 +75,10 @@ export interface ComputerNodeInfo {
   label: string;
   connected: boolean;
   platform: string;
+  hostname?: string;
+  arch?: string;
+  cuaEnabled?: boolean;
+  cuaReady?: boolean;
   updatedAtMs?: number;
   capabilities?: string[];
   localToolPermission?: string;

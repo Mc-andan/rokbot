@@ -717,10 +717,20 @@ export const ComputersSettingsPanel: React.FC = () => {
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pushToast = useUiStore((s) => s.pushToast);
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [codexInfo, setCodexInfo] = useState<{ available: boolean; path?: string; version?: string } | null>(null);
 
+  const loadComputers = () => {
+    setRefreshing(true);
+    void api
+      .getComputers()
+      .then((r) => setComputers(r.computers ?? []))
+      .catch(() => undefined)
+      .finally(() => setRefreshing(false));
+  };
+
   useEffect(() => {
-    void api.getComputers().then((r) => setComputers(r.computers ?? [])).catch(() => undefined);
+    loadComputers();
     const bridge = getDesktopBridge();
     if (bridge) {
       void bridge.codex.status().then(setCodexInfo).catch(() => undefined);
@@ -774,28 +784,64 @@ export const ComputersSettingsPanel: React.FC = () => {
       )}
 
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('已连接电脑与执行节点', 'Computers & Execution Nodes', lang)}
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+            {bi('已连接电脑与执行节点', 'Computers & Execution Nodes', lang)}
+          </div>
+          <button
+            type="button"
+            data-testid="computers-refresh-btn"
+            onClick={loadComputers}
+            className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+            aria-label={bi('刷新节点', 'Refresh nodes', lang)}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
         {computers.length === 0 ? (
           <div className="text-xs text-[var(--rok-text-muted)]">
             {bi('暂无已注册节点', 'No execution nodes registered', lang)}
           </div>
         ) : (
-          computers.map((c) => (
-            <div key={c.id} className="py-2 flex items-center justify-between border-b border-[var(--rok-border)] last:border-0">
-              <div className="flex items-center gap-2.5">
-                <HardDrive className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                <div>
-                  <div className="text-sm font-medium">{c.label}</div>
-                  <div className="text-xs text-[var(--rok-text-muted)]">{c.platform}</div>
+          computers.map((c) => {
+            const isBoxd = c.id === 'boxd-primary' || c.id.startsWith('boxd');
+            return (
+              <div
+                key={c.id}
+                data-testid={`computer-node-${c.id}`}
+                className="py-2.5 flex items-center justify-between gap-3 border-b border-[var(--rok-border)] last:border-0"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <HardDrive className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-medium truncate">{c.label}</span>
+                      {isBoxd && (
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                          boxd
+                        </span>
+                      )}
+                      {c.cuaReady ? (
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                          {bi('CUA 就绪', 'CUA Ready', lang)}
+                        </span>
+                      ) : c.cuaEnabled ? (
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-warning)]/15 text-[var(--rok-warning)] font-semibold">
+                          {bi('CUA 已启用', 'CUA Enabled', lang)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-xs text-[var(--rok-text-muted)] truncate">
+                      {[c.platform, c.arch, c.hostname, c.capabilities?.join(' · ')].filter(Boolean).join(' · ')}
+                    </div>
+                  </div>
                 </div>
+                <span className={`text-xs font-semibold shrink-0 ${c.connected ? 'text-[var(--rok-success)]' : 'text-[var(--rok-text-muted)]'}`}>
+                  {c.connected ? bi('在线', 'Online', lang) : bi('离线', 'Offline', lang)}
+                </span>
               </div>
-              <span className={`text-xs font-semibold ${c.connected ? 'text-[var(--rok-success)]' : 'text-[var(--rok-text-muted)]'}`}>
-                {c.connected ? bi('在线', 'Online', lang) : bi('离线', 'Offline', lang)}
-              </span>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

@@ -28,6 +28,7 @@ export const IPC = {
   HOST_REQUEST: 'rokbot:host:request',
   HOST_ABORT: 'rokbot:host:abort',
   HOST_RPC: 'rokbot:host:rpc',
+  HOST_RESOLVE_VNC_URL: 'host:resolveVncUrl',
   HOST_NETWORK_DIAGNOSTICS: 'rokbot:host:network-diagnostics',
   HOST_STREAM_SUBSCRIBE: 'rokbot:host:stream-subscribe',
   HOST_STREAM_UNSUBSCRIBE: 'rokbot:host:stream-unsubscribe',

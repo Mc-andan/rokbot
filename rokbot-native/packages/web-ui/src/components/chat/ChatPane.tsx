@@ -23,7 +23,7 @@ import { bi } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
+import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api, type SearchConversationItem } from '@/transport/api-client';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
@@ -110,6 +110,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     setFindIndex(0);
     setFindError(null);
   }, []);
+
+  const openDetailTab = useCallback(
+    (tab: RightPanelTab) => {
+      setRightPanelTab(tab);
+      if (isCompact) setMobileView('detail');
+    },
+    [isCompact, setMobileView, setRightPanelTab],
+  );
 
   // Cmd/Ctrl+F shortcut opens inline in-chat find bar when chat pane is active
   useEffect(() => {
@@ -503,8 +511,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      setRightPanelTab('computer');
-                      if (isCompact) setMobileView('detail');
+                      openDetailTab('computer');
                     }}
                     className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
                   >
@@ -516,8 +523,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setRightPanelTab('context');
-                    if (isCompact) setMobileView('detail');
+                    openDetailTab('context');
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
                 >
@@ -605,6 +611,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         isGroup={agent.isGroup}
         highlightQuery={findOpen ? findQuery.trim() : ''}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
+        onOpenDetailTab={openDetailTab}
       />
 
       {/* Composer */}

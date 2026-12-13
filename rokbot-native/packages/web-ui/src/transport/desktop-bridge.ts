@@ -186,6 +186,7 @@ export interface RokBotDesktopBridge {
     events(stream: 'events' | 'notifications', cb: (e: HostEvent) => void, opts?: { channels?: string[] }): Unsub;
     onConnection(cb: (s: HostConnectionState) => void): Unsub;
     assetUrl(path: string): string;
+    resolveVncUrl?(path: string): Promise<string>;
   };
 
   notify: {

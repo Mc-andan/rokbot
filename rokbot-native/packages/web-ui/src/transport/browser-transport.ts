@@ -467,6 +467,10 @@ export class BrowserTransport implements RokBotTransport {
     return `${base}${norm}`;
   }
 
+  resolveVncUrl(path: string): Promise<string> {
+    return Promise.resolve(this.assetUrl(path));
+  }
+
   async saveFile(defaultName: string, data: Uint8Array, mimeType = 'application/octet-stream'): Promise<string | null> {
     if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
       return null;

@@ -162,6 +162,7 @@ const bridge: RokBotDesktopBridge = {
       const cleaned = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
       return `rokbot-host://${accountHost}${cleaned}`;
     },
+    resolveVncUrl: (rawPath) => ipcRenderer.invoke(IPC.HOST_RESOLVE_VNC_URL, rawPath),
   },
 
   notify: {

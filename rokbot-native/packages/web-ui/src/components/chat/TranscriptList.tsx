@@ -10,7 +10,7 @@ import { bi, formatChatDividerTime } from '@/lib/i18n';
 import { isEntryRenderable, useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
+import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
@@ -28,6 +28,7 @@ interface TranscriptListProps {
   isGroup: boolean;
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
+  onOpenDetailTab?: (tab: RightPanelTab) => void;
 }
 
 export const TranscriptList: React.FC<TranscriptListProps> = ({
@@ -38,6 +39,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   isGroup,
   highlightQuery = '',
   onOpenToolDrawer,
+  onOpenDetailTab,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -415,6 +417,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   }
                   highlightQuery={highlightQuery}
                   onOpenToolDrawer={onOpenToolDrawer}
+                  onOpenDetailTab={onOpenDetailTab}
                   onJumpToEntry={(targetId) => {
                     const targetIdx = renderItems.findIndex(
                       (r) => r.kind === 'entry' && r.entry.id === targetId,

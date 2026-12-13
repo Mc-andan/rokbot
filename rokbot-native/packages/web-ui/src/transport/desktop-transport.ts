@@ -189,6 +189,15 @@ export class DesktopTransport implements RokBotTransport {
     return this.bridge.host.assetUrl(path);
   }
 
+  async resolveVncUrl(path: string): Promise<string> {
+    if (!path) return '';
+    if (/^(https?:|data:|blob:|rokbot-)/i.test(path)) return path;
+    if (typeof this.bridge.host.resolveVncUrl === 'function') {
+      return this.bridge.host.resolveVncUrl(path);
+    }
+    return this.assetUrl(path);
+  }
+
   async saveFile(defaultName: string, data: Uint8Array): Promise<string | null> {
     const ext = defaultName.includes('.') ? defaultName.split('.').pop()! : '';
     return this.bridge.files.save({

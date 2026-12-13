@@ -818,6 +818,72 @@ export class HostBridge {
       token: creds.token,
     };
   }
+
+  /**
+   * Validates a Host-relative `/vnc/...` path (rejecting traversal or non-VNC paths) and resolves
+   * it directly against the active account's `gatewayUrl` with zero Bearer token so embedded noVNC
+   * iframes can establish `ws://`/`wss://` WebSocket connections using their URL `ticket`.
+   */
+  async resolveVncUrl(rawPath: string): Promise<string> {
+    if (typeof rawPath !== 'string') {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+    const candidate = rawPath.trim();
+    if (
+      !candidate.startsWith('/vnc/') ||
+      candidate.startsWith('//') ||
+      candidate.includes('\\') ||
+      candidate.includes('..')
+    ) {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+
+    const rawPathname = candidate.split(/[?#]/, 1)[0] ?? '';
+    let decodedRawPathname: string;
+    try {
+      decodedRawPathname = decodeURIComponent(rawPathname);
+    } catch {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+    if (
+      !decodedRawPathname.startsWith('/vnc/') ||
+      decodedRawPathname.includes('..') ||
+      decodedRawPathname.includes('\\')
+    ) {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+
+    let parsedCandidate: URL;
+    let decodedPathname: string;
+    try {
+      parsedCandidate = new URL(candidate, 'http://localhost');
+      decodedPathname = decodeURIComponent(parsedCandidate.pathname);
+    } catch {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+
+    if (
+      parsedCandidate.origin !== 'http://localhost' ||
+      !parsedCandidate.pathname.startsWith('/vnc/') ||
+      !decodedPathname.startsWith('/vnc/') ||
+      decodedPathname.includes('..') ||
+      decodedPathname.includes('\\')
+    ) {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+
+    const creds = await this.store.getCredentials();
+    if (!creds) {
+      throw buildRpcError(401, { error: 'Not paired with a RokBot Host' }, 'Not paired with a RokBot Host');
+    }
+
+    const gatewayOrigin = new URL(creds.account.gatewayUrl).origin;
+    const resolved = new URL(candidate, creds.account.gatewayUrl);
+    if (resolved.origin !== gatewayOrigin) {
+      throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+    return resolved.toString();
+  }
 }
 
 export function createClientDeviceId(seedPath?: string): string {

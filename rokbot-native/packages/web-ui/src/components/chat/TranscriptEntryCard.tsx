@@ -46,7 +46,7 @@ import { bi, formatExactClock } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
+import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api, normaliseWidgetResponseValue } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from './MarkdownContent';
@@ -259,6 +259,7 @@ interface EntryCardProps {
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
+  onOpenDetailTab?: (tab: RightPanelTab) => void;
 }
 
 const AttachmentImage: React.FC<{
@@ -886,6 +887,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   highlightQuery = '',
   onOpenToolDrawer,
   onJumpToEntry,
+  onOpenDetailTab,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -1082,31 +1084,47 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
 
   if (entry.kind === 'handoff') {
     const h = entry as HandoffTranscriptEntry;
+    const isResolved = Boolean(h.resolved || h.status === 'resolved');
+    const handleTakeOver = () => {
+      if (onOpenDetailTab) {
+        onOpenDetailTab('computer');
+      } else {
+        setRightPanelTab('computer');
+        setMobileView('detail');
+      }
+    };
     return (
       <div
         data-testid={`handoff-card-${entry.id}`}
         className="my-2 p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-3"
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <Monitor className="w-5 h-5 text-[var(--rok-blue-accent)] shrink-0" />
+          <div className="w-8 h-8 rounded-[10px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+            <Monitor className="w-4 h-4" />
+          </div>
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold">
-              {bi('请求接管电脑', 'Computer takeover requested', lang)}
+            <div className="flex items-center gap-2">
+              <span className="text-[14px] font-semibold">
+                {bi('请求接管电脑', 'Computer takeover requested', lang)}
+              </span>
+              {isResolved && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                  {bi('已结束', 'Resolved', lang)}
+                </span>
+              )}
             </div>
-            <div className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
-              {h.reason}
+            <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
+              {h.reason || bi('点击右侧「接管电脑」即可查看并操作实时桌面', 'Click "Take over" to open the live desktop view', lang)}
             </div>
           </div>
         </div>
         <button
           type="button"
-          onClick={() => {
-            setRightPanelTab('computer');
-            setMobileView('detail');
-          }}
-          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold shrink-0 cursor-pointer"
+          data-testid={`handoff-takeover-${entry.id}`}
+          onClick={handleTakeOver}
+          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold shrink-0 cursor-pointer hover:opacity-90"
         >
-          {bi('接管电脑', 'Take over', lang)}
+          {isResolved ? bi('查看桌面', 'Open VNC', lang) : bi('接管电脑', 'Take over', lang)}
         </button>
       </div>
     );

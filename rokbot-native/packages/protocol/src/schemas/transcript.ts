@@ -41,6 +41,10 @@ const BaseTranscriptFields = {
   author: AgentAuthorSchema.optional(),
   replyTo: z.string().optional(),
   senderName: z.string().optional(),
+  /** emoji -> userIds who reacted with it (persisted by reactToMessage). */
+  reactions: z.record(z.string(), z.array(z.string())).optional(),
+  /** Thumbs vote persisted by voteFeedback. */
+  feedback: z.enum(['up', 'down']).nullable().optional(),
 };
 
 export const AgentPeerRefSchema = z.object({

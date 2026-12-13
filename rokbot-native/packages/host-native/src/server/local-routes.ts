@@ -1140,7 +1140,7 @@ export async function handleLocalRoute(
     }
     const png = makeDemoPng(128, 128);
     const imageBase64 = png.toString('base64');
-    sendJson(res, 200, { imageBase64, dataUrl: `data:image/png;base64,${imageBase64}` });
+    sendJson(res, 200, { ok: true, imageBase64, dataUrl: `data:image/png;base64,${imageBase64}` });
     return true;
   }
 

@@ -482,10 +482,24 @@ export class HostServer {
         return;
       }
 
+      if (pathname === '/notifications' && method === 'DELETE') {
+        const res0 = this.db.db.prepare('DELETE FROM notifications WHERE user_id = ?').run(auth.user.id);
+        sendJson(res, 200, { ok: true, cleared: res0.changes });
+        return;
+      }
+
+      if (pathname === '/notifications/read-all' && method === 'POST') {
+        const readAtMs = Date.now();
+        this.db.setJsonScope(`notifications-read:${auth.user.id}`, { readAtMs });
+        sendJson(res, 200, { ok: true, readAtMs });
+        return;
+      }
+
       if (pathname === '/notifications' && method === 'GET') {
+        const readAtMs = this.db.getJsonScope<{ readAtMs?: number }>(`notifications-read:${auth.user.id}`, {}).readAtMs ?? 0;
         const rows = this.db.db
           .prepare(
-            'SELECT id, type, agent_id, title, body, created_at_iso, deep_link FROM notifications WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
+            'SELECT id, type, agent_id, title, body, created_at_iso, deep_link, created_at_ms FROM notifications WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
           )
           .all(auth.user.id) as Record<string, unknown>[];
         sendJson(
@@ -499,6 +513,7 @@ export class HostServer {
             body: String(r.body),
             createdAt: String(r.created_at_iso),
             deepLink: String(r.deep_link),
+            read: Number(r.created_at_ms) <= readAtMs,
           })),
         );
         return;

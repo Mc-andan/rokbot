@@ -78,7 +78,7 @@ export interface AgentRecord {
 }
 
 export const DEFAULT_HOST_SETTINGS: HostSettings = {
-  notifications: { isEnabled: false },
+  notifications: { isEnabled: true },
   mcpCustomInstructions: {},
   mcpCustomInstructionsByServerId: {},
   mcpDisabledToolsByServerId: {},
@@ -101,6 +101,7 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
   'sidebarSections',
   'userTimeZone',
   'userTimeZoneOverride',
+  'notifications',
 ]);
 
 const OFF_CHAT_PREFIXES = ['voice:', 'meeting:', 'meeting-request:'];

@@ -27,6 +27,27 @@ import { AGENT_ID_RE, uuid } from '../util/ids.js';
 import type { AttachmentService } from './attachments.js';
 import type { VoiceGateway } from './voice.js';
 
+const ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
+const ORGANIC_COLORS = ['#3B82F6', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981', '#06B6D4', '#EF4444'] as const;
+
+function nameHash(name: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function organicShapeFor(name: string): string {
+  return ORGANIC_SHAPES[nameHash(name) % ORGANIC_SHAPES.length]!;
+}
+
+export function organicColorFor(name: string): string {
+  // Different mix so shape and color are not locked to each other.
+  return ORGANIC_COLORS[(nameHash(`color:${name}`) >>> 3) % ORGANIC_COLORS.length]!;
+}
+
 export const HOST_VERSION = '0.1.0-native';
 export const HOST_CAPABILITIES = [
   'orderedReplicasV1',
@@ -150,8 +171,8 @@ export class RpcRouter {
         if (!name) throw badRequest(`${method}: args.name: must be non-empty string`);
         const title = optStr(args, 'title', method) ?? '';
         const description = optStr(args, 'description', method) ?? '';
-        const avatarShape = optStr(args, 'avatarShape', method) ?? 'circle';
-        const avatarColor = optStr(args, 'avatarColor', method) ?? 'blue';
+        const avatarShape = optStr(args, 'avatarShape', method) ?? organicShapeFor(name);
+        const avatarColor = optStr(args, 'avatarColor', method) ?? organicColorFor(name);
         const avatarStyle = normalizeAvatarStyle(optStr(args, 'avatarStyle', method));
         const now = Date.now();
         const id = `bot-${uuid().slice(0, 12)}`;
@@ -503,9 +524,9 @@ export class RpcRouter {
           role: 'assistant',
           avatarPath: null,
           avatarVersion: 1,
-          avatarShape: 'circle',
-          avatarColor: 'purple',
-          avatarStyle: 'orb',
+          avatarShape: optStr(args, 'avatarShape', method) ?? organicShapeFor(name),
+          avatarColor: optStr(args, 'avatarColor', method) ?? organicColorFor(name),
+          avatarStyle: normalizeAvatarStyle(optStr(args, 'avatarStyle', method)),
           isActive: false,
           isRunning: false,
           isComposingMessage: false,
@@ -684,12 +705,72 @@ export class RpcRouter {
       }
 
       case 'sendDraft':
-      case 'discardDraft':
-      case 'reactToMessage':
-      case 'voteFeedback': {
+      case 'discardDraft': {
         const agentId = str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
         return null;
+      }
+
+      case 'reactToMessage': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const entryId = optStr(args, 'entryId', method) ?? str(args, 'messageId', method, { min: 1 });
+        const emoji = str(args, 'emoji', method, { min: 1, max: 32 });
+        const action = optStr(args, 'action', method) ?? 'toggle';
+        if (!['toggle', 'add', 'remove'].includes(action)) {
+          throw badRequest(`${method}: args.action: must be toggle|add|remove`);
+        }
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
+        if (!entry) throw notFound(`entry not found: ${entryId}`);
+        const reactions: Record<string, string[]> = {};
+        const prev = (entry as { reactions?: unknown }).reactions;
+        if (prev && typeof prev === 'object') {
+          for (const [k, v] of Object.entries(prev as Record<string, unknown>)) {
+            if (Array.isArray(v)) reactions[k] = [...new Set(v.filter((x): x is string => typeof x === 'string'))];
+          }
+        }
+        const users = reactions[emoji] ?? [];
+        const has = users.includes(auth.user.id);
+        const reacted = action === 'toggle' ? !has : action === 'add';
+        const next = users.filter((u) => u !== auth.user.id);
+        if (reacted) next.push(auth.user.id);
+        if (next.length > 0) reactions[emoji] = next;
+        else delete reactions[emoji];
+        const updated = this.deps.db.updateTranscriptEntry(agentId, { ...entry, reactions } as TolerantTranscriptEntry);
+        this.deps.bus.publish(
+          'transcript',
+          { type: 'updated', activeAgentId: agentId, entry: updated },
+          { ownerUserId: rec.ownerUserId, agentId },
+        );
+        return {
+          ok: true,
+          agentId,
+          entryId,
+          emoji,
+          reacted,
+          reactions: (updated as { reactions?: Record<string, string[]> }).reactions ?? {},
+        };
+      }
+
+      case 'voteFeedback': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const entryId = optStr(args, 'entryId', method) ?? str(args, 'messageId', method, { min: 1 });
+        const vote = args.vote;
+        if (vote !== null && vote !== 'up' && vote !== 'down') {
+          throw badRequest(`${method}: args.vote: must be 'up'|'down'|null`);
+        }
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
+        if (!entry) throw notFound(`entry not found: ${entryId}`);
+        const current = (entry as { feedback?: 'up' | 'down' | null }).feedback ?? null;
+        const nextVote: 'up' | 'down' | null = vote === current ? null : vote;
+        const updated = this.deps.db.updateTranscriptEntry(agentId, { ...entry, feedback: nextVote } as TolerantTranscriptEntry);
+        this.deps.bus.publish(
+          'transcript',
+          { type: 'updated', activeAgentId: agentId, entry: updated },
+          { ownerUserId: rec.ownerUserId, agentId },
+        );
+        return { ok: true, agentId, entryId, vote: nextVote };
       }
 
       /* ---------------------- Cards: Approvals & Forms ---------------------- */

@@ -113,6 +113,18 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   if (window.__rokbotVncBridgeInstalled) return;
   window.__rokbotVncBridgeInstalled = true;
 
+  // Suppress benign Chromium ResizeObserver loop notifications in capture phase before noVNC error overlay catches them.
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('error', function (evt) {
+      var msg = (evt && typeof evt.message === 'string') ? evt.message : '';
+      if (msg.indexOf('ResizeObserver loop') !== -1) {
+        if (typeof evt.stopImmediatePropagation === 'function') evt.stopImmediatePropagation();
+        if (typeof evt.preventDefault === 'function') evt.preventDefault();
+        return false;
+      }
+    }, true);
+  }
+
   var docEl = document.documentElement;
   var params = new URLSearchParams(window.location.search || '');
   var resizeParam = params.get('resize');
@@ -130,14 +142,16 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var POINTER_MODE_STORAGE_KEY = 'rokbot.vncPointerMode';
   var MIN_ZOOM = 1.0;
   var MAX_ZOOM = 4.0;
-  var MOVE_SENSITIVITY = 1.35;
-  var SCROLL_SENSITIVITY = 1.25;
-  var TAP_SLOP_PX = 10;
-  var DOUBLE_TAP_MS = 280;
-  var DOUBLE_TAP_SLOP_PX = 28;
+  var MOVE_SENSITIVITY = 1.5;
+  var SCROLL_SENSITIVITY = 2;
+  var TAP_SLOP_PX = 8;
+  var DOUBLE_TAP_MS = 300;
+  var DOUBLE_TAP_SLOP_PX = 24;
   var LONG_PRESS_MS = 480;
-  var PINCH_SLOP_PX = 8;
-  var PAN_OVERSCROLL = 48;
+  var PINCH_SLOP_PX = 12;
+  var PINCH_DECISIVE_PX = 40;
+  var PAN_SLOP_PX = 12;
+  var PAN_OVERSCROLL = 0.5;
   var COAST_BRAKE_PER_MS = 0.0042;
   var COAST_REST_SPEED = 0.04;
 
@@ -289,10 +303,14 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         y: Math.max(-max.y, Math.min(max.y, y)),
       };
     }
-    var overX = x > max.x ? max.x + Math.min(PAN_OVERSCROLL, (x - max.x) * 0.35)
-      : x < -max.x ? -max.x - Math.min(PAN_OVERSCROLL, (-max.x - x) * 0.35) : x;
-    var overY = y > max.y ? max.y + Math.min(PAN_OVERSCROLL, (y - max.y) * 0.35)
-      : y < -max.y ? -max.y - Math.min(PAN_OVERSCROLL, (-max.y - y) * 0.35) : y;
+    var viewW = (typeof window.innerWidth === 'number' && window.innerWidth > 0) ? window.innerWidth : m.stageW;
+    var viewH = (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : m.stageH;
+    var maxOverX = Math.max(0, viewW * PAN_OVERSCROLL);
+    var maxOverY = Math.max(0, viewH * PAN_OVERSCROLL);
+    var overX = x > max.x ? max.x + Math.min(maxOverX, (x - max.x) * 0.35)
+      : x < -max.x ? -max.x - Math.min(maxOverX, (-max.x - x) * 0.35) : x;
+    var overY = y > max.y ? max.y + Math.min(maxOverY, (y - max.y) * 0.35)
+      : y < -max.y ? -max.y - Math.min(maxOverY, (-max.y - y) * 0.35) : y;
     return { x: overX, y: overY };
   }
 
@@ -360,16 +378,37 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     el.style.transform = 'translate3d(' + Math.round(pt.x - 4) + 'px, ' + Math.round(pt.y - 2.5) + 'px, 0)';
   }
 
+  var lastStyledCanvas = null;
+  var lastCanvasW = -1;
+  var lastCanvasH = -1;
+  var lastCanvasTransform = '';
+
   function applyViewportTransform() {
     var m = getStageMetrics();
     if (m.canvas && m.canvas.style) {
+      if (m.canvas !== lastStyledCanvas) {
+        lastStyledCanvas = m.canvas;
+        lastCanvasW = -1;
+        lastCanvasH = -1;
+        lastCanvasTransform = '';
+      }
       var baseW = Math.round(m.fbWidth * m.baseScale);
       var baseH = Math.round(m.fbHeight * m.baseScale);
-      m.canvas.style.width = baseW + 'px';
-      m.canvas.style.height = baseH + 'px';
-      m.canvas.style.transformOrigin = '50% 50%';
-      m.canvas.style.transform =
+      if (lastCanvasW !== baseW) {
+        m.canvas.style.width = baseW + 'px';
+        lastCanvasW = baseW;
+      }
+      if (lastCanvasH !== baseH) {
+        m.canvas.style.height = baseH + 'px';
+        lastCanvasH = baseH;
+      }
+      var nextTransform =
         'translate3d(' + panX.toFixed(2) + 'px, ' + panY.toFixed(2) + 'px, 0) scale(' + zoomScale.toFixed(4) + ')';
+      if (lastCanvasTransform !== nextTransform) {
+        m.canvas.style.transformOrigin = '50% 50%';
+        m.canvas.style.transform = nextTransform;
+        lastCanvasTransform = nextTransform;
+      }
     }
     renderCursorOverlay();
   }
@@ -1020,6 +1059,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       twoStartDist: 0,
       twoLastDist: 0,
       twoStartZoom: 1,
+      twoStartMidX: 0,
+      twoStartMidY: 0,
       twoLastMidX: 0,
       twoLastMidY: 0,
       twoStartTime: 0,
@@ -1142,6 +1183,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         g.twoStartDist = pair.dist;
         g.twoLastDist = pair.dist;
         g.twoStartZoom = zoomScale;
+        g.twoStartMidX = pair.midX;
+        g.twoStartMidY = pair.midY;
         g.twoLastMidX = pair.midX;
         g.twoLastMidY = pair.midY;
         g.twoStartTime = now;
@@ -1214,11 +1257,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         var pair = getTouchCenterAndDist(touches[0], touches[1]);
         var dMidX = pair.midX - g.twoLastMidX;
         var dMidY = pair.midY - g.twoLastMidY;
-        if (Math.abs(pair.dist - g.twoStartDist) > PINCH_SLOP_PX) {
+        var spread = Math.abs(pair.dist - g.twoStartDist);
+        var travelled = Math.hypot(pair.midX - g.twoStartMidX, pair.midY - g.twoStartMidY);
+        if (!g.twoPinching && (spread > PINCH_DECISIVE_PX || (spread > PINCH_SLOP_PX && spread > travelled))) {
           g.twoPinching = true;
           g.twoMoved = true;
         }
-        if (Math.hypot(dMidX, dMidY) > 2) {
+        if (travelled > PAN_SLOP_PX) {
           g.twoMoved = true;
         }
 
@@ -1230,18 +1275,20 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           setZoomAt(targetZoom, pair.midX, pair.midY, { allowOverscroll: true, silent: true });
           g.velX = dMidX / dt;
           g.velY = dMidY / dt;
-        } else if (zoomScale > 1.01 || getResizeMode() === 'off' || getViewOnly()) {
-          var nextPan = clampPan(panX + dMidX, panY + dMidY, zoomScale, true);
-          panX = nextPan.x;
-          panY = nextPan.y;
-          g.velX = dMidX / dt;
-          g.velY = dMidY / dt;
-          applyViewportTransform();
-        } else if (!getViewOnly()) {
-          var scrollFb = pointerMode === 'trackpad'
-            ? { x: cursorFbX, y: cursorFbY }
-            : clientToFb(pair.midX, pair.midY);
-          dispatchCanvasWheel(scrollFb.x, scrollFb.y, -dMidX * SCROLL_SENSITIVITY, -dMidY * SCROLL_SENSITIVITY);
+        } else if (g.twoMoved) {
+          if (zoomScale > 1.01 || getResizeMode() === 'off' || getViewOnly()) {
+            var nextPan = clampPan(panX + dMidX, panY + dMidY, zoomScale, true);
+            panX = nextPan.x;
+            panY = nextPan.y;
+            g.velX = dMidX / dt;
+            g.velY = dMidY / dt;
+            applyViewportTransform();
+          } else if (!getViewOnly()) {
+            var scrollFb = pointerMode === 'trackpad'
+              ? { x: cursorFbX, y: cursorFbY }
+              : clientToFb(pair.midX, pair.midY);
+            dispatchCanvasWheel(scrollFb.x, scrollFb.y, -dMidX * SCROLL_SENSITIVITY, -dMidY * SCROLL_SENSITIVITY);
+          }
         }
 
         g.twoLastDist = pair.dist;
@@ -1480,28 +1527,61 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     }
   }
 
-  var observedCanvas = null;
+  var seenCanvas = null;
+  var pendingResizeRaf = 0;
+  var lastStageW = -1;
+  var lastStageH = -1;
+
+  function runStageResizeSync() {
+    pendingResizeRaf = 0;
+    var m = getStageMetrics();
+    var nextW = Math.round(m.stageW);
+    var nextH = Math.round(m.stageH);
+    var nextCanvasW = Math.round(m.fbWidth * m.baseScale);
+    var nextCanvasH = Math.round(m.fbHeight * m.baseScale);
+    if (
+      lastStageW !== nextW ||
+      lastStageH !== nextH ||
+      lastCanvasW !== nextCanvasW ||
+      lastCanvasH !== nextCanvasH
+    ) {
+      lastStageW = nextW;
+      lastStageH = nextH;
+      applyViewportTransform();
+      if (document.readyState !== 'loading' || isConnected()) {
+        emitState();
+      }
+    }
+  }
+
+  function scheduleStageResizeSync() {
+    if (typeof requestAnimationFrame === 'function') {
+      if (pendingResizeRaf) return;
+      pendingResizeRaf = requestAnimationFrame(runStageResizeSync);
+    } else {
+      runStageResizeSync();
+    }
+  }
+
   var resizeObserver = typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver(function () {
-        try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
-        applyViewportTransform();
-        if (document.readyState !== 'loading' || isConnected()) {
-          emitState();
-        }
+        scheduleStageResizeSync();
       })
     : null;
 
-  if (resizeObserver) {
+  // Observe ONLY the stage/document container — never m.canvas — to prevent ResizeObserver layout feedback loops.
+  if (resizeObserver && docEl) {
     resizeObserver.observe(docEl);
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', scheduleStageResizeSync);
   }
 
   function ensureCanvasObserved() {
-    if (!resizeObserver) return;
     var canvas = getCanvas();
-    if (canvas && canvas !== observedCanvas) {
-      observedCanvas = canvas;
-      resizeObserver.observe(canvas);
-      applyViewportTransform();
+    if (canvas && canvas !== seenCanvas) {
+      seenCanvas = canvas;
+      scheduleStageResizeSync();
     }
   }
 

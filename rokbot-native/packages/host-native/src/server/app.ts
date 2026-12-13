@@ -154,7 +154,15 @@ export class HostServer {
     this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });
     this.cuaRelay = new CuaRelay(this.db);
     this.attachments = new AttachmentService(this.db);
-    this.kernel = new AgentKernel(this.db, this.bus, this.router, this.boxManager, this.connectors, this.cuaRelay);
+    this.kernel = new AgentKernel(
+      this.db,
+      this.bus,
+      this.router,
+      this.boxManager,
+      this.connectors,
+      this.cuaRelay,
+      this.attachments,
+    );
     this.scheduler = new AutomationScheduler(this.db, this.bus);
     this.scheduler.setTriggerHandler(async (agentId, prompt) => {
       const ag = this.db.getAgentRecord(agentId);

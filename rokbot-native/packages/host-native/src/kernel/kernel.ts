@@ -3,6 +3,7 @@ import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
+import { mimeForFilename } from '../server/attachments.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -32,6 +33,56 @@ export function isUserVoiceHabitCandidate(text: string): boolean {
   return true;
 }
 
+export interface AttachmentReader {
+  readImageDataUrl(rawPath: string, enforceImageMime?: boolean): { dataUrl: string };
+  readText(agentId: string, rawPath: string, maxBytes?: number): { text: string; truncated: boolean };
+  resolveAttachmentFile(agentId: string, rawPath: string): {
+    absPath: string;
+    size: number;
+    contentType: string;
+    name: string;
+  };
+}
+
+interface RawAttachmentRef {
+  path: string;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+const MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_PROMPT_IMAGES_PER_TURN = 8;
+const MAX_PROMPT_TEXT_EXCERPT_BYTES = 32 * 1024;
+const ESTIMATED_IMAGE_TOKENS = 1000;
+
+const MULTIMODAL_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const TEXT_ATTACHMENT_EXTS = new Set([
+  '.txt',
+  '.md',
+  '.markdown',
+  '.csv',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.html',
+  '.css',
+  '.js',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.py',
+  '.go',
+  '.rs',
+  '.kt',
+  '.swift',
+  '.java',
+  '.sh',
+  '.sql',
+  '.log',
+]);
+
 export class AgentKernel {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly activeAborts = new Map<string, AbortController>();
@@ -45,6 +96,7 @@ export class AgentKernel {
     private readonly boxManager: BoxManager,
     connectors?: ConnectorsManager,
     cuaRelay?: CuaRelay,
+    private readonly attachments?: AttachmentReader,
   ) {
     this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay);
   }
@@ -387,6 +439,164 @@ export class AgentKernel {
     return agg;
   }
 
+  private extractInlineMessageAttachments(entry: Record<string, unknown>): RawAttachmentRef[] {
+    const refs: RawAttachmentRef[] = [];
+    if (Array.isArray(entry.attachments)) {
+      for (const item of entry.attachments) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const p =
+          typeof rec.path === 'string'
+            ? rec.path
+            : typeof rec.file_path === 'string'
+              ? rec.file_path
+              : typeof rec.filePath === 'string'
+                ? rec.filePath
+                : '';
+        if (!p) continue;
+        const name =
+          typeof rec.fileName === 'string'
+            ? rec.fileName
+            : typeof rec.file_name === 'string'
+              ? rec.file_name
+              : typeof rec.name === 'string'
+                ? rec.name
+                : undefined;
+        const mimeType =
+          typeof rec.mimeType === 'string'
+            ? rec.mimeType
+            : typeof rec.mime_type === 'string'
+              ? rec.mime_type
+              : typeof rec.contentType === 'string'
+                ? rec.contentType
+                : undefined;
+        const sizeBytes =
+          typeof rec.sizeBytes === 'number'
+            ? rec.sizeBytes
+            : typeof rec.size === 'number'
+              ? rec.size
+              : undefined;
+        refs.push({ path: p, name, mimeType, sizeBytes });
+      }
+    }
+    if (Array.isArray(entry.attachmentPaths)) {
+      const names = Array.isArray(entry.attachmentNames) ? entry.attachmentNames : [];
+      for (let idx = 0; idx < entry.attachmentPaths.length; idx++) {
+        const p = entry.attachmentPaths[idx];
+        if (typeof p !== 'string' || !p) continue;
+        const name = typeof names[idx] === 'string' ? (names[idx] as string) : undefined;
+        refs.push({ path: p, name });
+      }
+    }
+    return refs;
+  }
+
+  private resolveUserAttachments(
+    conversationAgentId: string,
+    refs: RawAttachmentRef[],
+  ): {
+    notes: string[];
+    images: { mimeType: string; base64: string }[];
+  } {
+    const notes: string[] = [];
+    const images: { mimeType: string; base64: string }[] = [];
+    const seenPaths = new Set<string>();
+
+    for (const ref of refs) {
+      const rawPath = ref.path.trim();
+      if (!rawPath || seenPaths.has(rawPath)) continue;
+      seenPaths.add(rawPath);
+
+      let resolvedAbsPath = rawPath;
+      let resolvedSize = typeof ref.sizeBytes === 'number' ? ref.sizeBytes : 0;
+      let resolvedName = (ref.name && ref.name.trim()) || path.basename(rawPath) || 'attachment';
+      let resolvedMime = (ref.mimeType && ref.mimeType.trim().toLowerCase()) || mimeForFilename(resolvedName);
+      if (resolvedMime === 'image/jpg') resolvedMime = 'image/jpeg';
+
+      if (this.attachments) {
+        try {
+          const meta = this.attachments.resolveAttachmentFile(conversationAgentId, rawPath);
+          resolvedAbsPath = meta.absPath;
+          resolvedSize = meta.size;
+          if (!ref.name) resolvedName = meta.name;
+          if (!ref.mimeType || resolvedMime === 'application/octet-stream') {
+            resolvedMime = meta.contentType.toLowerCase();
+            if (resolvedMime === 'image/jpg') resolvedMime = 'image/jpeg';
+          }
+        } catch {
+          // Fall back to transcript metadata if attachment file is missing or external.
+        }
+      }
+
+      const ext = path.extname(resolvedName || resolvedAbsPath).toLowerCase();
+      const isSupportedImage =
+        MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
+        resolvedSize <= MAX_PROMPT_IMAGE_BYTES &&
+        images.length < MAX_PROMPT_IMAGES_PER_TURN;
+
+      if (isSupportedImage && this.attachments) {
+        try {
+          const { dataUrl } = this.attachments.readImageDataUrl(resolvedAbsPath, false);
+          const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+          if (match) {
+            let mimeType = match[1]!.toLowerCase();
+            if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+            if (MULTIMODAL_IMAGE_MIMES.has(mimeType)) {
+              images.push({ mimeType, base64: match[2]! });
+              notes.push(`[Attached image: "${resolvedName}" (${mimeType}, path: "${resolvedAbsPath}")]`);
+              continue;
+            }
+          }
+        } catch {
+          // Fall back to metadata manifest below.
+        }
+      }
+
+      const isTextLike =
+        TEXT_ATTACHMENT_EXTS.has(ext) ||
+        resolvedMime.startsWith('text/') ||
+        resolvedMime === 'application/json';
+
+      if (isTextLike && this.attachments) {
+        try {
+          const { text, truncated } = this.attachments.readText(
+            conversationAgentId,
+            resolvedAbsPath,
+            MAX_PROMPT_TEXT_EXCERPT_BYTES,
+          );
+          const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
+          const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${resolvedAbsPath}")]`;
+          const body = `\`\`\`\n${text}\n\`\`\``;
+          notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
+          continue;
+        } catch {
+          // Fall back to metadata manifest below.
+        }
+      }
+
+      const streamUrl = `/local/attachments/stream?agentId=${encodeURIComponent(conversationAgentId)}&path=${encodeURIComponent(resolvedAbsPath)}`;
+      notes.push(
+        `[Attached media/file: name="${resolvedName}", mime="${resolvedMime}", sizeBytes=${resolvedSize}, workspacePath="${resolvedAbsPath}", streamUrl="${streamUrl}"]`,
+      );
+    }
+
+    return { notes, images };
+  }
+
+  private buildUserChatMessage(
+    conversationAgentId: string,
+    text: string,
+    refs: RawAttachmentRef[],
+  ): ChatMessage {
+    if (refs.length === 0) {
+      return { role: 'user', content: text };
+    }
+    const { notes, images } = this.resolveUserAttachments(conversationAgentId, refs);
+    const noteText = notes.join('\n\n');
+    const content = text && noteText ? `${text}\n\n${noteText}` : text || noteText;
+    return images.length > 0 ? { role: 'user', content, images } : { role: 'user', content };
+  }
+
   private buildChatHistory(conversationAgentId: string, speaker: AgentRecord): ChatMessage[] {
     const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 40).entries;
     const msgs: ChatMessage[] = [
@@ -409,20 +619,98 @@ export class AgentKernel {
       }
     }
 
+    let pendingRefs: RawAttachmentRef[] = [];
+    let pendingBatchId: string | undefined;
+    let pendingClientNonce: string | undefined;
+
+    const flushPending = () => {
+      if (pendingRefs.length === 0) return;
+      msgs.push(this.buildUserChatMessage(conversationAgentId, '', pendingRefs));
+      pendingRefs = [];
+      pendingBatchId = undefined;
+      pendingClientNonce = undefined;
+    };
+
     for (let i = startIdx; i < tail.length; i++) {
       const e = tail[i]!;
       if ((e as { branched?: boolean }).branched) continue;
+
+      if (e.kind === 'user-attachment') {
+        const att = e as {
+          file_path?: string;
+          path?: string;
+          file_name?: string;
+          fileName?: string;
+          name?: string;
+          mimeType?: string;
+          mime_type?: string;
+          sizeBytes?: number;
+          batchId?: string;
+          clientNonce?: string;
+        };
+        const attPath = att.file_path ?? att.path ?? '';
+        if (!attPath) continue;
+
+        const sameBatch =
+          pendingRefs.length === 0 ||
+          ((!pendingBatchId || !att.batchId || pendingBatchId === att.batchId) &&
+            (!pendingClientNonce || !att.clientNonce || pendingClientNonce === att.clientNonce));
+        if (!sameBatch) {
+          flushPending();
+        }
+        if (!pendingBatchId && att.batchId) pendingBatchId = att.batchId;
+        if (!pendingClientNonce && att.clientNonce) pendingClientNonce = att.clientNonce;
+        pendingRefs.push({
+          path: attPath,
+          name: att.file_name ?? att.fileName ?? att.name,
+          mimeType: att.mimeType ?? att.mime_type,
+          sizeBytes: att.sizeBytes,
+        });
+        continue;
+      }
+
       if (e.kind === 'message') {
-        const m = e as { role: 'user' | 'assistant' | 'system'; content: string };
-        if (m.role === 'user' || m.role === 'assistant') {
+        const m = e as {
+          role: 'user' | 'assistant' | 'system';
+          content: string;
+          batchId?: string;
+          clientNonce?: string;
+        } & Record<string, unknown>;
+        if (m.role === 'user') {
+          const sameBatch =
+            pendingRefs.length > 0 &&
+            (!pendingBatchId || !m.batchId || pendingBatchId === m.batchId) &&
+            (!pendingClientNonce || !m.clientNonce || pendingClientNonce === m.clientNonce);
+          let combinedRefs: RawAttachmentRef[] = [];
+          if (sameBatch) {
+            combinedRefs = [...pendingRefs];
+            pendingRefs = [];
+            pendingBatchId = undefined;
+            pendingClientNonce = undefined;
+          } else {
+            flushPending();
+          }
+          combinedRefs.push(...this.extractInlineMessageAttachments(m));
+          msgs.push(this.buildUserChatMessage(conversationAgentId, m.content, combinedRefs));
+        } else if (m.role === 'assistant') {
+          flushPending();
           msgs.push({ role: m.role, content: m.content });
         }
-      } else if (e.kind === 'send-message') {
+        continue;
+      }
+
+      if (e.kind === 'send-message') {
+        flushPending();
         const sm = e as { message?: { type?: string; content?: string; text?: string } };
         const txt = sm.message?.content ?? sm.message?.text;
         if (txt) msgs.push({ role: 'assistant', content: txt });
+        continue;
       }
+
+      flushPending();
     }
+
+    flushPending();
     return msgs;
   }
 
@@ -598,7 +886,15 @@ export class AgentKernel {
       }
 
       if (!sawUsage && (textAccum.length > 0 || reasoningAccum.length > 0 || toolCalls.length > 0)) {
-        const estInput = Math.max(16, Math.ceil(messages.reduce((s, m) => s + m.content.length, 0) / 4));
+        const estInput = Math.max(
+          16,
+          Math.ceil(
+            messages.reduce((s, m) => {
+              const imgTokens = m.role === 'user' && m.images ? m.images.length * ESTIMATED_IMAGE_TOKENS : 0;
+              return s + m.content.length / 4 + imgTokens;
+            }, 0),
+          ),
+        );
         const estOutput = Math.max(8, Math.ceil((textAccum.length + reasoningAccum.length) / 4));
         agg.input += estInput;
         agg.output += estOutput;

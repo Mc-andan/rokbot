@@ -1145,4 +1145,206 @@ describe('Cloud Computer box_* Tools, VncProxy WS/Assets, BoxManager Port Mappin
     expect(androidStates.length).toBeGreaterThan(0);
     expect(iosStates.length).toBeGreaterThan(0);
   });
+
+  it('guards ResizeObserver loop errors in capture phase, observes only stage (never canvas) with rAF coalescing, and aligns Trackpad/Pinch constants', () => {
+    const html = injectVncEmbedBridge('<html><head></head><body><div id="noVNC_container"></div></body></html>');
+    const scriptMatch = /<script id="rokbot-vnc-embed-bridge">([\s\S]*?)<\/script>/.exec(html);
+    expect(scriptMatch).toBeTruthy();
+    const scriptBody = scriptMatch![1]!;
+
+    // 1. Verify exact aligned Trackpad/Pinch constants & pinch gate
+    expect(scriptBody).toContain('var MIN_ZOOM = 1.0;');
+    expect(scriptBody).toContain('var MAX_ZOOM = 4.0;');
+    expect(scriptBody).toContain('var MOVE_SENSITIVITY = 1.5;');
+    expect(scriptBody).toContain('var SCROLL_SENSITIVITY = 2;');
+    expect(scriptBody).toContain('var TAP_SLOP_PX = 8;');
+    expect(scriptBody).toContain('var DOUBLE_TAP_MS = 300;');
+    expect(scriptBody).toContain('var DOUBLE_TAP_SLOP_PX = 24;');
+    expect(scriptBody).toContain('var PINCH_SLOP_PX = 12;');
+    expect(scriptBody).toContain('var PINCH_DECISIVE_PX = 40;');
+    expect(scriptBody).toContain('var PAN_SLOP_PX = 12;');
+    expect(scriptBody).toContain('var PAN_OVERSCROLL = 0.5;');
+    expect(scriptBody).toContain('spread > PINCH_DECISIVE_PX || (spread > PINCH_SLOP_PX && spread > travelled)');
+
+    // 2. Verify runtime behavior in VM: capture error listener, non-canvas ResizeObserver, rAF + delta checks, pinch gate & overscroll
+    let widthWrites = 0;
+    let heightWrites = 0;
+    let widthVal = '';
+    let heightVal = '';
+    const canvasStyle: Record<string, unknown> = {
+      transform: '',
+      transformOrigin: '',
+      get width() {
+        return widthVal;
+      },
+      set width(v: string) {
+        widthWrites += 1;
+        widthVal = v;
+      },
+      get height() {
+        return heightVal;
+      },
+      set height(v: string) {
+        heightWrites += 1;
+        heightVal = v;
+      },
+    };
+    const canvasEl: Record<string, unknown> = {
+      id: 'canvas',
+      width: 1280,
+      height: 800,
+      style: canvasStyle,
+      parentElement: null as unknown,
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const stageEl = {
+      id: 'noVNC_container',
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 700 }),
+      contains: (t: unknown) => t === canvasEl,
+    };
+    canvasEl.parentElement = stageEl;
+
+    const docEl = {
+      classList: { contains: (c: string) => c === 'noVNC_connected' },
+      setAttribute: () => {},
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 700 }),
+    };
+
+    const observedTargets: unknown[] = [];
+    const roCallbacks: (() => void)[] = [];
+    const mutationCallbacks: (() => void)[] = [];
+    const rafQueue: ((ts: number) => void)[] = [];
+    const errorListeners: { fn: (e: Record<string, unknown>) => unknown; capture: boolean }[] = [];
+    const docListeners: Record<string, ((e: Record<string, unknown>) => void)[]> = {};
+
+    const windowObj: Record<string, unknown> = {
+      innerWidth: 1000,
+      innerHeight: 700,
+      location: { search: '?autoconnect=true&resize=scale&pointer_mode=trackpad' },
+      parent: { postMessage: () => {} },
+      addEventListener: (type: string, fn: (e: Record<string, unknown>) => unknown, opts?: boolean | { capture?: boolean }) => {
+        if (type === 'error') {
+          const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+          errorListeners.push({ fn, capture });
+        }
+      },
+      dispatchEvent: () => true,
+    };
+    windowObj.window = windowObj;
+
+    const sandbox = {
+      window: windowObj,
+      document: {
+        readyState: 'complete',
+        documentElement: docEl,
+        body: { appendChild: () => {} },
+        createElement: () => ({ id: '', style: {}, innerHTML: '', appendChild: () => {} }),
+        getElementById: (id: string) => (id === 'noVNC_container' ? stageEl : null),
+        querySelector: (sel: string) => (sel.includes('canvas') ? canvasEl : null),
+        addEventListener: (type: string, fn: (e: Record<string, unknown>) => void) => {
+          (docListeners[type] ||= []).push(fn);
+        },
+      },
+      URLSearchParams,
+      Event: class MockEvent {
+        constructor(public type: string) {}
+      },
+      MutationObserver: class MockMutationObserver {
+        constructor(cb: () => void) {
+          mutationCallbacks.push(cb);
+        }
+        observe() {}
+      },
+      ResizeObserver: class MockResizeObserver {
+        constructor(cb: () => void) {
+          roCallbacks.push(cb);
+        }
+        observe(target: unknown) {
+          observedTargets.push(target);
+        }
+      },
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+    };
+
+    vm.runInNewContext(scriptBody, sandbox);
+
+    // Must register capture-phase error listener on window
+    expect(errorListeners.length).toBeGreaterThanOrEqual(1);
+    expect(errorListeners[0]!.capture).toBe(true);
+
+    let roStopped = false;
+    let roPrevented = false;
+    errorListeners[0]!.fn({
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+      stopImmediatePropagation: () => {
+        roStopped = true;
+      },
+      preventDefault: () => {
+        roPrevented = true;
+      },
+    });
+    expect(roStopped).toBe(true);
+    expect(roPrevented).toBe(true);
+
+    let otherStopped = false;
+    errorListeners[0]!.fn({
+      message: 'TypeError: unrelated runtime error',
+      stopImmediatePropagation: () => {
+        otherStopped = true;
+      },
+      preventDefault: () => {},
+    });
+    expect(otherStopped).toBe(false);
+
+    // ResizeObserver MUST observe only docEl, NEVER canvasEl (even after DOM mutations)
+    for (const cb of mutationCallbacks) cb();
+    expect(observedTargets).toContain(docEl);
+    expect(observedTargets).not.toContain(canvasEl);
+
+    // Flush initial rAF
+    while (rafQueue.length > 0) rafQueue.shift()!(16);
+    const initialW = widthWrites;
+    const initialH = heightWrites;
+    expect(initialW).toBe(1);
+    expect(initialH).toBe(1);
+
+    // Triggering ResizeObserver callback must NOT write style synchronously; after rAF at same size, delta check skips redundant writes
+    roCallbacks[0]!();
+    roCallbacks[0]!();
+    expect(widthWrites).toBe(initialW);
+    expect(rafQueue.length).toBe(1); // coalesced to single rAF
+    rafQueue.shift()!(32);
+    expect(widthWrites).toBe(initialW);
+    expect(heightWrites).toBe(initialH);
+
+    // Pinch gate: spread > 12 (PINCH_SLOP_PX) with travelled=0 engages pinch zoom (1.0 -> 1.5x)
+    const mkEvt = (touches: { clientX: number; clientY: number }[]) => ({
+      target: canvasEl,
+      touches,
+      preventDefault: () => {},
+      stopImmediatePropagation: () => {},
+    });
+    docListeners.touchstart![0]!(
+      mkEvt([
+        { clientX: 400, clientY: 350 },
+        { clientX: 600, clientY: 350 },
+      ]),
+    );
+    docListeners.touchmove![0]!(
+      mkEvt([
+        { clientX: 350, clientY: 350 },
+        { clientX: 650, clientY: 350 },
+      ]),
+    );
+    const vncApi = windowObj.__rokbotVnc as { getState: () => { zoom: number } };
+    expect(vncApi.getState().zoom).toBeCloseTo(1.5, 2);
+  });
 });

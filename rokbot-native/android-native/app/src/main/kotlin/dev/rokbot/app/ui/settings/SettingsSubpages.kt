@@ -1,39 +1,77 @@
 package dev.rokbot.app.ui.settings
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import dev.rokbot.app.R
+import dev.rokbot.app.data.model.QuickPhrase
+import dev.rokbot.app.data.model.SuggestionSettings
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
+import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.HostProfile
+import dev.rokbot.nativeapp.NotificationService
+import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import kotlinx.serialization.json.add
+import java.io.File
 import java.time.ZoneId
+
+private const val MAX_QUICK_PHRASE_LEN = 120
+internal const val PREF_LANG_VARIANT = "interface_language_variant"
 
 enum class SettingsSubpageRoute(val route: String) {
     APPEARANCE("appearance"),
@@ -42,13 +80,51 @@ enum class SettingsSubpageRoute(val route: String) {
     SOUND_PREVIEW("sound_preview"),
     HAPTICS("haptics"),
     AUTO_REVIEW("auto_review"),
-    CONNECTORS("connectors")
+    CONNECTORS("connectors"),
+    INPUT_SUGGESTIONS("input_suggestions"),
+    ACCOUNT_PROFILE("account_profile")
+}
+
+internal fun friendlySoundLabel(soundKey: String, isZh: Boolean): String {
+    val norm = soundKey.trim().lowercase().replace('-', '_')
+    return when (norm) {
+        "ping_1_open_blip", "1_open_blip" -> if (isZh) "清脆提示音" else "Open Blip"
+        "ping_2_tick", "2_tick" -> if (isZh) "轻柔滴答" else "Soft Tick"
+        "ping_3_double_tick", "3_double_tick" -> if (isZh) "双音滴答" else "Double Tick"
+        "ping_4_chime_a", "4_chime_a" -> if (isZh) "柔和铃音 A" else "Chime A"
+        "ping_5_chime_b", "5_chime_b" -> if (isZh) "清亮铃音 B" else "Chime B"
+        else -> if (isZh) "清脆提示音" else "Open Blip"
+    }
+}
+
+internal fun soundKeyToHostId(soundKey: String): String {
+    val norm = soundKey.trim().lowercase().replace('_', '-')
+    return when {
+        norm.startsWith("ping-") -> norm
+        else -> "ping-1-open-blip"
+    }
+}
+
+internal fun readEffectiveLanguageKey(context: Context, repoLang: String): String {
+    if (repoLang == "zh") {
+        val variant = runCatching { Storage.getStringPref(context, PREF_LANG_VARIANT, "") }.getOrDefault("")
+        if (variant == "zh-TW") return "zh-TW"
+    }
+    return repoLang
+}
+
+internal fun friendlyLanguageLabel(langKey: String, isZh: Boolean): String = when (langKey) {
+    "zh" -> "简体中文"
+    "zh-TW" -> "繁體中文"
+    "en" -> "English"
+    else -> if (isZh) "跟随系统" else "System"
 }
 
 @Composable
 private fun SubpageScaffold(
     title: String,
     onBack: () -> Unit,
+    trailingAction: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = RokBotPalette
@@ -75,8 +151,14 @@ private fun SubpageScaffold(
                     text = title,
                     color = colors.textPrimary,
                     fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (trailingAction != null) {
+                    trailingAction()
+                }
             }
             content()
         }
@@ -106,6 +188,18 @@ fun AppearanceSubpage(
                 )
             }
         }
+        SectionLabel(tr("聊天个性化", "Chat Personalization"))
+        InsetGroup {
+            InsetToggleRow(
+                title = tr("聊天中使用 Bot 主题色", "Bot Color in Chat"),
+                subtitle = tr("使用每个 Bot 的主题色柔和点缀聊天界面", "Tint chat accents subtly with each Bot's color"),
+                checked = state.botColorInChat,
+                leadingIcon = Icons.Rounded.Palette,
+                onCheckedChange = { enabled ->
+                    repository.setBotColorInChat(enabled)
+                }
+            )
+        }
     }
 }
 
@@ -115,9 +209,14 @@ fun LanguageSubpage(
     onBack: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
+    val context = LocalContext.current
+    var selectedKey by remember(state.language) {
+        mutableStateOf(readEffectiveLanguageKey(context, state.language))
+    }
     val options = listOf(
         "auto" to tr("跟随系统", "System"),
         "zh" to "简体中文",
+        "zh-TW" to "繁體中文",
         "en" to "English"
     )
     SubpageScaffold(title = tr("语言", "Language"), onBack = onBack) {
@@ -127,8 +226,17 @@ fun LanguageSubpage(
                 if (idx > 0) InsetDivider()
                 InsetNavRow(
                     title = label,
-                    trailingIcon = if (state.language == key) Icons.Rounded.Check else null,
-                    onClick = { repository.setLanguage(key) }
+                    trailingIcon = if (selectedKey == key) Icons.Rounded.Check else null,
+                    onClick = {
+                        selectedKey = key
+                        if (key == "zh-TW") {
+                            Storage.setStringPref(context, PREF_LANG_VARIANT, "zh-TW")
+                            repository.setLanguage("zh")
+                        } else {
+                            Storage.setStringPref(context, PREF_LANG_VARIANT, "")
+                            repository.setLanguage(key)
+                        }
+                    }
                 )
             }
         }
@@ -141,12 +249,26 @@ fun TimezoneSubpage(
     onBack: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+
     val allZones = remember { ZoneId.getAvailableZoneIds().sorted() }
-    val filteredZones = remember(search) {
-        if (search.isBlank()) allZones.take(60)
-        else allZones.filter { it.contains(search, ignoreCase = true) }.take(60)
+    val currentZone = state.hostSettings.userTimeZone.ifBlank { ZoneId.systemDefault().id }
+    val filteredZones = remember(search, currentZone) {
+        if (search.isBlank()) {
+            // Pin currently selected timezone at top, followed by all IANA timezones (no 60-item cap).
+            if (currentZone in allZones) {
+                listOf(currentZone) + allZones.filterNot { it == currentZone }
+            } else {
+                allZones
+            }
+        } else {
+            allZones.filter { it.contains(search.trim(), ignoreCase = true) }
+        }
     }
 
     SubpageScaffold(title = tr("时区", "Time zone"), onBack = onBack) {
@@ -155,15 +277,27 @@ fun TimezoneSubpage(
                 title = tr("自动设置时区", "Set time zone automatically"),
                 subtitle = tr("Bot 的电脑跟随本设备时区", "Your Bot's computer follows this device's time zone"),
                 checked = !state.hostSettings.userTimeZoneOverride,
+                enabled = !saving,
                 onCheckedChange = { auto ->
                     val tz = ZoneId.systemDefault().id
+                    saving = true
                     scope.launch {
                         runCatching {
                             repository.updateHostSettingsPatch(buildJsonObject {
                                 put("userTimeZoneOverride", !auto)
                                 if (auto) put("userTimeZone", tz)
                             })
+                        }.onSuccess {
+                            haptics.confirm()
+                        }.onFailure { err ->
+                            haptics.reject()
+                            Toast.makeText(
+                                context,
+                                (if (isZh) "更新时区失败：" else "Failed to update time zone: ") + (err.message ?: ""),
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
+                        saving = false
                     }
                 }
             )
@@ -174,6 +308,13 @@ fun TimezoneSubpage(
             onValueChange = { search = it },
             placeholder = { Text(tr("搜索 IANA 时区…", "Search IANA time zone…")) },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (search.isNotEmpty()) {
+                    IconButton(onClick = { search = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
+                    }
+                }
+            },
             singleLine = true,
             enabled = state.hostSettings.userTimeZoneOverride,
             shape = RoundedCornerShape(RokBotRadius.pill),
@@ -181,20 +322,36 @@ fun TimezoneSubpage(
         )
         Spacer(Modifier.height(10.dp))
         LazyColumn(modifier = Modifier.weight(1f)) {
-            items(filteredZones) { zone ->
-                val selected = state.hostSettings.userTimeZone == zone
+            items(filteredZones, key = { it }) { zone ->
+                val selected = currentZone == zone
                 InsetNavRow(
                     title = zone,
                     trailingIcon = if (selected) Icons.Rounded.Check else null,
-                    enabled = state.hostSettings.userTimeZoneOverride,
+                    enabled = state.hostSettings.userTimeZoneOverride && !saving,
                     onClick = {
+                        saving = true
                         scope.launch {
                             runCatching {
                                 repository.updateHostSettingsPatch(buildJsonObject {
                                     put("userTimeZoneOverride", true)
                                     put("userTimeZone", zone)
                                 })
+                            }.onSuccess {
+                                haptics.confirm()
+                                Toast.makeText(
+                                    context,
+                                    if (isZh) "已设置时区：$zone" else "Time zone set to $zone",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }.onFailure { err ->
+                                haptics.reject()
+                                Toast.makeText(
+                                    context,
+                                    (if (isZh) "保存时区失败：" else "Failed to save time zone: ") + (err.message ?: ""),
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
+                            saving = false
                         }
                     }
                 )
@@ -211,24 +368,45 @@ fun SoundPreviewSubpage(
 ) {
     val state by repository.homeState.collectAsState()
     val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { activePlayer?.release() }
     }
 
-    val sounds = remember {
+    val sounds = remember(isZh) {
         listOf(
-            Triple("ping_1_open_blip", R.raw.ping_1_open_blip, "Open Blip (1)"),
-            Triple("ping_2_tick", R.raw.ping_2_tick, "Soft Tick (2)"),
-            Triple("ping_3_double_tick", R.raw.ping_3_double_tick, "Double Tick (3)"),
-            Triple("ping_4_chime_a", R.raw.ping_4_chime_a, "Chime A (4)"),
-            Triple("ping_5_chime_b", R.raw.ping_5_chime_b, "Chime B (5)")
+            Triple("ping_1_open_blip", R.raw.ping_1_open_blip, friendlySoundLabel("ping_1_open_blip", isZh)),
+            Triple("ping_2_tick", R.raw.ping_2_tick, friendlySoundLabel("ping_2_tick", isZh)),
+            Triple("ping_3_double_tick", R.raw.ping_3_double_tick, friendlySoundLabel("ping_3_double_tick", isZh)),
+            Triple("ping_4_chime_a", R.raw.ping_4_chime_a, friendlySoundLabel("ping_4_chime_a", isZh)),
+            Triple("ping_5_chime_b", R.raw.ping_5_chime_b, friendlySoundLabel("ping_5_chime_b", isZh))
         )
     }
 
-    SubpageScaffold(title = tr("提示音预览", "Notification sounds"), onBack = onBack) {
+    SubpageScaffold(title = tr("通知提示音", "Notification sound"), onBack = onBack) {
         Spacer(Modifier.height(8.dp))
+        InsetGroup {
+            InsetToggleRow(
+                title = tr("播放通知提示音", "Play Notification Sound"),
+                subtitle = tr("关闭后新消息通知将以静音方式送达", "Deliver notifications silently when turned off"),
+                checked = state.playNotificationSound,
+                leadingIcon = if (state.playNotificationSound) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                onCheckedChange = { enabled ->
+                    repository.setPlayNotificationSound(enabled)
+                    runCatching { NotificationService.createChannels(context) }
+                    scope.launch {
+                        runCatching {
+                            repository.api.updateNotificationSettings(playSound = enabled)
+                        }
+                    }
+                }
+            )
+        }
+        SectionLabel(tr("提示音", "Sound"))
         InsetGroup {
             sounds.forEachIndexed { idx, (key, resId, label) ->
                 if (idx > 0) InsetDivider()
@@ -238,8 +416,11 @@ fun SoundPreviewSubpage(
                     leadingIcon = Icons.Rounded.MusicNote,
                     trailingText = if (selected) tr("已选", "Selected") else tr("试听", "Play"),
                     trailingIcon = if (selected) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
+                    enabled = state.playNotificationSound,
                     onClick = {
+                        haptics.tick()
                         repository.setSelectedSound(key)
+                        runCatching { NotificationService.createChannels(context) }
                         runCatching {
                             activePlayer?.release()
                             activePlayer = MediaPlayer.create(context, resId)?.apply {
@@ -248,6 +429,11 @@ fun SoundPreviewSubpage(
                                     if (activePlayer === mp) activePlayer = null
                                 }
                                 start()
+                            }
+                        }
+                        scope.launch {
+                            runCatching {
+                                repository.api.updateNotificationSettings(sound = soundKeyToHostId(key))
                             }
                         }
                     }
@@ -263,17 +449,17 @@ fun HapticsSubpage(
     onBack: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRokBotHaptics()
     SubpageScaffold(title = tr("触感反馈", "Haptics"), onBack = onBack) {
         Spacer(Modifier.height(8.dp))
         InsetGroup {
             InsetToggleRow(
                 title = tr("启用触感反馈", "Enable haptic feedback"),
-                subtitle = tr("长按消息和滑动引用时触发震动反馈", "Vibrate on long-press and swipe-to-quote"),
+                subtitle = tr("长按消息、开关切换与滑动引用时触发震动反馈", "Vibrate on long-press, switches, and swipe-to-quote"),
                 checked = state.hapticsEnabled,
                 onCheckedChange = { enabled ->
                     repository.setHapticsEnabled(enabled)
-                    if (enabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (enabled) haptics.heavyClick()
                 }
             )
             InsetDivider()
@@ -281,14 +467,16 @@ fun HapticsSubpage(
                 title = tr("测试长按触感", "Test long-press pulse"),
                 leadingIcon = Icons.Rounded.Vibration,
                 trailingIcon = null,
-                onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+                enabled = state.hapticsEnabled,
+                onClick = { if (state.hapticsEnabled) haptics.heavyClick() }
             )
             InsetDivider()
             InsetNavRow(
                 title = tr("测试滑动阈值触感", "Test quote threshold tick"),
                 leadingIcon = Icons.Rounded.TouchApp,
                 trailingIcon = null,
-                onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                enabled = state.hapticsEnabled,
+                onClick = { if (state.hapticsEnabled) haptics.tick() }
             )
         }
     }
@@ -301,9 +489,14 @@ fun AutoReviewRulesSubpage(
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
     var newAllowRule by remember { mutableStateOf("") }
     var newBlockRule by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var pendingDeleteRule by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // (isAllow, ruleText)
 
     val rules = state.hostSettings.autoReviewInstructions
     val perm = state.hostSettings.localToolPermission
@@ -312,8 +505,11 @@ fun AutoReviewRulesSubpage(
         enabled: Boolean = rules.isEnabled,
         allow: List<String> = rules.allowInstructions,
         block: List<String> = rules.blockInstructions,
-        toolPerm: String = perm
+        toolPerm: String = perm,
+        onError: (() -> Unit)? = null
     ) {
+        if (saving) return
+        saving = true
         scope.launch {
             runCatching {
                 repository.updateHostSettingsPatch(buildJsonObject {
@@ -324,7 +520,18 @@ fun AutoReviewRulesSubpage(
                         putJsonArray("blockInstructions") { block.forEach { add(it) } }
                     }
                 })
+            }.onSuccess {
+                haptics.confirm()
+            }.onFailure { err ->
+                haptics.reject()
+                onError?.invoke()
+                Toast.makeText(
+                    context,
+                    (if (isZh) "保存规则失败：" else "Failed to save rules: ") + (err.message ?: ""),
+                    Toast.LENGTH_LONG
+                ).show()
             }
+            saving = false
         }
     }
 
@@ -335,6 +542,7 @@ fun AutoReviewRulesSubpage(
                 InsetToggleRow(
                     title = tr("启用自动审查", "Enable auto-review"),
                     checked = rules.isEnabled,
+                    enabled = !saving,
                     onCheckedChange = { savePatch(enabled = it) }
                 )
             }
@@ -349,6 +557,7 @@ fun AutoReviewRulesSubpage(
                     InsetNavRow(
                         title = label,
                         trailingIcon = if (perm == key) Icons.Rounded.Check else null,
+                        enabled = !saving,
                         onClick = { savePatch(toolPerm = key) }
                     )
                 }
@@ -358,10 +567,10 @@ fun AutoReviewRulesSubpage(
             InsetGroup {
                 rules.allowInstructions.forEachIndexed { idx, rule ->
                     if (idx > 0) InsetDivider()
-                    InsetNavRow(
-                        title = rule,
-                        trailingIcon = Icons.Rounded.Close,
-                        onClick = { savePatch(allow = rules.allowInstructions - rule) }
+                    RuleDeletableRow(
+                        text = rule,
+                        enabled = !saving,
+                        onRequestDelete = { pendingDeleteRule = true to rule }
                     )
                 }
                 Row(
@@ -373,16 +582,22 @@ fun AutoReviewRulesSubpage(
                         onValueChange = { newAllowRule = it },
                         placeholder = { Text(tr("新增允许规则…", "Add allow rule…")) },
                         singleLine = true,
+                        enabled = !saving,
+                        shape = RoundedCornerShape(RokBotRadius.input),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        enabled = newAllowRule.isNotBlank(),
+                        enabled = !saving && newAllowRule.isNotBlank(),
+                        shape = RoundedCornerShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
                         onClick = {
                             val r = newAllowRule.trim()
                             newAllowRule = ""
-                            savePatch(allow = rules.allowInstructions + r)
+                            savePatch(
+                                allow = rules.allowInstructions + r,
+                                onError = { newAllowRule = r }
+                            )
                         }
                     ) { Text(tr("添加", "Add")) }
                 }
@@ -392,10 +607,10 @@ fun AutoReviewRulesSubpage(
             InsetGroup {
                 rules.blockInstructions.forEachIndexed { idx, rule ->
                     if (idx > 0) InsetDivider()
-                    InsetNavRow(
-                        title = rule,
-                        trailingIcon = Icons.Rounded.Close,
-                        onClick = { savePatch(block = rules.blockInstructions - rule) }
+                    RuleDeletableRow(
+                        text = rule,
+                        enabled = !saving,
+                        onRequestDelete = { pendingDeleteRule = false to rule }
                     )
                 }
                 Row(
@@ -407,22 +622,1197 @@ fun AutoReviewRulesSubpage(
                         onValueChange = { newBlockRule = it },
                         placeholder = { Text(tr("新增拦截规则…", "Add block rule…")) },
                         singleLine = true,
+                        enabled = !saving,
+                        shape = RoundedCornerShape(RokBotRadius.input),
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        enabled = newBlockRule.isNotBlank(),
+                        enabled = !saving && newBlockRule.isNotBlank(),
+                        shape = RoundedCornerShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
                         onClick = {
                             val r = newBlockRule.trim()
                             newBlockRule = ""
-                            savePatch(block = rules.blockInstructions + r)
+                            savePatch(
+                                block = rules.blockInstructions + r,
+                                onError = { newBlockRule = r }
+                            )
                         }
                     ) { Text(tr("添加", "Add")) }
                 }
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    pendingDeleteRule?.let { (isAllow, ruleText) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRule = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("删除此规则？", "Delete this rule?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = ruleText,
+                    color = colors.textSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteRule = null
+                    if (isAllow) {
+                        savePatch(allow = rules.allowInstructions - ruleText)
+                    } else {
+                        savePatch(block = rules.blockInstructions - ruleText)
+                    }
+                }) {
+                    Text(tr("删除", "Delete"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRule = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RuleDeletableRow(
+    text: String,
+    enabled: Boolean,
+    onRequestDelete: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text,
+            color = colors.textPrimary,
+            fontSize = 15.sp,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = onRequestDelete,
+            enabled = enabled,
+            modifier = Modifier.size(44.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = tr("删除规则", "Delete rule"),
+                tint = colors.danger,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Native Compose Input Suggestions subpage (`SettingsSubpageRoute.INPUT_SUGGESTIONS`),
+ * matching `ref-12-input-suggestions.png` 1:1 with unified monochrome [InsetToggleRow] / [RokBotSwitch].
+ */
+@Composable
+fun InputSuggestionsSubpage(
+    repository: ChatRepository,
+    onBack: () -> Unit
+) {
+    val state by repository.homeState.collectAsState()
+    val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val scope = rememberCoroutineScope()
+
+    val settings = state.suggestionSettings
+    var isSyncing by remember { mutableStateOf(false) }
+    var isMutating by remember { mutableStateOf(false) }
+    var offlineError by remember { mutableStateOf<String?>(null) }
+
+    var newPhraseText by remember { mutableStateOf("") }
+    var editingPhrase by remember { mutableStateOf<QuickPhrase?>(null) }
+    var editDraft by remember { mutableStateOf("") }
+    var showClearHabitsConfirm by remember { mutableStateOf(false) }
+
+    fun loadSettings() {
+        if (isSyncing) return
+        isSyncing = true
+        scope.launch {
+            repository.refreshSuggestionSettings()
+                .onSuccess {
+                    offlineError = null
+                }
+                .onFailure { err ->
+                    offlineError = err.message?.takeIf { it.isNotBlank() }
+                        ?: if (isZh) "无法连接 Host，当前显示本地缓存" else "Host unreachable — showing cached settings"
+                }
+            isSyncing = false
+        }
+    }
+
+    LaunchedEffect(Unit) { loadSettings() }
+
+    val writesEnabled = offlineError == null && !isMutating
+
+    fun mutateSettings(
+        optimistic: SuggestionSettings,
+        call: suspend () -> SuggestionSettings
+    ) {
+        val previous = settings
+        isMutating = true
+        repository.updateSuggestionSettingsLocal(optimistic)
+        scope.launch {
+            runCatching { call() }
+                .onSuccess { updated ->
+                    offlineError = null
+                    repository.updateSuggestionSettingsLocal(updated)
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    repository.updateSuggestionSettingsLocal(previous)
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "保存失败：" else "Save failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    fun addQuickPhrase() {
+        val cleaned = newPhraseText.replace(Regex("\\s+"), " ").trim().take(MAX_QUICK_PHRASE_LEN)
+        if (cleaned.isEmpty() || !writesEnabled) return
+        isMutating = true
+        scope.launch {
+            runCatching { repository.api.addQuickPhrase(cleaned) }
+                .onSuccess { res ->
+                    haptics.confirm()
+                    newPhraseText = ""
+                    repository.updateSuggestionSettingsLocal(
+                        settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
+                    )
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "添加失败：" else "Add failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    fun reorderPhrase(index: Int, delta: Int) {
+        val target = index + delta
+        val list = settings.quickPhrases
+        if (!writesEnabled || target !in list.indices) return
+        val reordered = list.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        val previous = settings
+        isMutating = true
+        haptics.tick()
+        repository.updateSuggestionSettingsLocal(settings.copy(quickPhrases = reordered))
+        scope.launch {
+            runCatching { repository.api.reorderQuickPhrases(reordered.map { it.id }) }
+                .onSuccess { res ->
+                    if (res.quickPhrases.isNotEmpty()) {
+                        repository.updateSuggestionSettingsLocal(
+                            settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
+                        )
+                    }
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    repository.updateSuggestionSettingsLocal(previous)
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "排序失败：" else "Reorder failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    fun deletePhrase(phrase: QuickPhrase) {
+        if (!writesEnabled) return
+        val previous = settings
+        isMutating = true
+        repository.updateSuggestionSettingsLocal(
+            settings.copy(quickPhrases = settings.quickPhrases.filterNot { it.id == phrase.id })
+        )
+        scope.launch {
+            runCatching { repository.api.deleteQuickPhrase(phrase.id) }
+                .onSuccess { res ->
+                    haptics.confirm()
+                    val nextList = if (res.quickPhrases.isNotEmpty() || previous.quickPhrases.size <= 1) {
+                        res.quickPhrases
+                    } else {
+                        previous.quickPhrases.filterNot { it.id == phrase.id }
+                    }
+                    repository.updateSuggestionSettingsLocal(
+                        settings.copy(quickPhrases = nextList, updatedAt = res.updatedAt)
+                    )
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    repository.updateSuggestionSettingsLocal(previous)
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "删除失败：" else "Delete failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    SubpageScaffold(
+        title = tr("输入建议", "Input Suggestions"),
+        onBack = onBack,
+        trailingAction = {
+            if (isSyncing) {
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.textPrimary
+                    )
+                }
+            } else {
+                CircleIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = tr("刷新", "Refresh"),
+                    onClick = { loadSettings() }
+                )
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (offlineError != null) {
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.card),
+                    color = colors.danger.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                    border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = colors.danger,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("无法连接 Host（显示缓存）", "Host unreachable (cached)"),
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = offlineError.orEmpty(),
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { loadSettings() },
+                            enabled = !isSyncing,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.accentText
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(tr("重试", "Retry"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Section 1: Switches
+            SectionLabel(tr("开关", "Switches"))
+            InsetGroup {
+                InsetToggleRow(
+                    title = tr("输入建议", "Input Suggestions"),
+                    subtitle = tr(
+                        "输入框聚焦时显示常用语与快捷建议，点击直接发送",
+                        "Show quick phrases and smart replies on focus; tap to send"
+                    ),
+                    checked = settings.enabled,
+                    enabled = writesEnabled,
+                    onCheckedChange = { next ->
+                        mutateSettings(settings.copy(enabled = next)) {
+                            repository.api.updateSuggestionSettings(enabled = next)
+                        }
+                    }
+                )
+                InsetDivider()
+                InsetToggleRow(
+                    title = tr("AI 生成建议", "AI-Generated Suggestions"),
+                    subtitle = tr(
+                        "根据当前对话上下文由模型自动生成回复建议",
+                        "Generate contextual replies from conversation history"
+                    ),
+                    checked = settings.aiEnabled,
+                    enabled = writesEnabled && settings.enabled,
+                    onCheckedChange = { next ->
+                        mutateSettings(settings.copy(aiEnabled = next)) {
+                            repository.api.updateSuggestionSettings(aiEnabled = next)
+                        }
+                    }
+                )
+                InsetDivider()
+                InsetToggleRow(
+                    title = tr("输入补全", "Inline Completion"),
+                    subtitle = tr(
+                        "输入时以灰色文字预测后续内容，点按补全即可采用",
+                        "Predict the rest of your message in gray while typing; tap to accept"
+                    ),
+                    checked = settings.completionEnabled,
+                    enabled = writesEnabled,
+                    onCheckedChange = { next ->
+                        mutateSettings(settings.copy(completionEnabled = next)) {
+                            repository.api.updateSuggestionSettings(completionEnabled = next)
+                        }
+                    }
+                )
+            }
+
+            // Section 2: Personalization (both gated on master settings.enabled!)
+            SectionLabel(tr("个性化", "Personalization"))
+            InsetGroup {
+                InsetToggleRow(
+                    title = tr("根据习惯学习", "Learn From My Habits"),
+                    subtitle = tr(
+                        "参考你常发的话和点选记录，让建议更像你会说的话；仅保存在你的 Host 上",
+                        "Use the messages you often send and the suggestions you pick; stored only on your Host"
+                    ),
+                    checked = settings.learningEnabled,
+                    enabled = writesEnabled && settings.enabled,
+                    onCheckedChange = { next ->
+                        mutateSettings(settings.copy(learningEnabled = next)) {
+                            repository.api.updateSuggestionSettings(learningEnabled = next)
+                        }
+                    }
+                )
+                InsetDivider()
+                InsetToggleRow(
+                    title = tr("本地补全", "Local Completion"),
+                    subtitle = tr(
+                        "输入时匹配常用语和你常发的话，点按填入输入框",
+                        "While typing, match quick phrases and your frequent messages; tap to fill the input"
+                    ),
+                    checked = settings.localCompletionEnabled,
+                    enabled = writesEnabled && settings.enabled,
+                    onCheckedChange = { next ->
+                        mutateSettings(settings.copy(localCompletionEnabled = next)) {
+                            repository.api.updateSuggestionSettings(localCompletionEnabled = next)
+                        }
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { showClearHabitsConfirm = true },
+                enabled = writesEnabled,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                border = BorderStroke(RokBotSize.border, colors.border),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colors.bgCard,
+                    contentColor = colors.textPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = tr("清空学习记录", "Clear Learned Habits"),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            // Section 3: Quick Phrases
+            SectionLabel(tr("自定义常用语", "Quick Phrases"))
+            Text(
+                text = tr(
+                    "常用语显示在 AI 建议之前，在所有设备间同步。空会话仅显示常用语。",
+                    "Shown before AI suggestions and synced across devices. Empty chats only show quick phrases."
+                ),
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newPhraseText,
+                    onValueChange = { if (it.length <= MAX_QUICK_PHRASE_LEN) newPhraseText = it },
+                    placeholder = {
+                        Text(
+                            text = tr("输入常用语，例如：继续、总结一下", "Add a quick phrase, e.g. Continue"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    enabled = writesEnabled,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { addQuickPhrase() }),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { addQuickPhrase() },
+                    enabled = writesEnabled && newPhraseText.trim().isNotEmpty(),
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.accentText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(tr("添加", "Add"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            InsetGroup {
+                if (settings.quickPhrases.isEmpty()) {
+                    Text(
+                        text = tr("暂未添加常用语", "No quick phrases yet"),
+                        color = colors.textMuted,
+                        fontSize = 13.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp, horizontal = 16.dp)
+                    )
+                } else {
+                    settings.quickPhrases.forEachIndexed { idx, phrase ->
+                        if (idx > 0) InsetDivider()
+                        val isFirst = idx == 0
+                        val isLast = idx == settings.quickPhrases.lastIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = colors.blueAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = phrase.text,
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { reorderPhrase(idx, -1) },
+                                enabled = writesEnabled && !isFirst,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = tr("上移", "Move up"),
+                                    tint = colors.textSecondary.copy(alpha = if (!isFirst && writesEnabled) 1f else 0.28f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { reorderPhrase(idx, 1) },
+                                enabled = writesEnabled && !isLast,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = tr("下移", "Move down"),
+                                    tint = colors.textSecondary.copy(alpha = if (!isLast && writesEnabled) 1f else 0.28f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editingPhrase = phrase
+                                    editDraft = phrase.text
+                                },
+                                enabled = writesEnabled,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = tr("编辑", "Edit"),
+                                    tint = colors.textPrimary.copy(alpha = if (writesEnabled) 1f else 0.35f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { deletePhrase(phrase) },
+                                enabled = writesEnabled,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = tr("删除", "Delete"),
+                                    tint = colors.danger.copy(alpha = if (writesEnabled) 1f else 0.35f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (showClearHabitsConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isMutating) showClearHabitsConfirm = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("清空学习记录？", "Clear Learned Habits?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = tr(
+                        "将删除 Host 上为每个 Bot 学到的常用说法和点选记录，常用语不受影响。",
+                        "Deletes the habits and pick history learned for every Bot on your Host. Quick phrases are kept."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = {
+                        isMutating = true
+                        scope.launch {
+                            runCatching { repository.api.clearSuggestionHabits() }
+                                .onSuccess {
+                                    showClearHabitsConfirm = false
+                                    haptics.confirm()
+                                    repository.invalidateSuggestionsAndRefresh()
+                                    Toast.makeText(
+                                        context,
+                                        if (isZh) "已清空学习记录" else "Learned habits cleared",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .onFailure { err ->
+                                    haptics.reject()
+                                    Toast.makeText(
+                                        context,
+                                        (if (isZh) "清空失败：" else "Clear failed: ") + (err.message ?: ""),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            isMutating = false
+                        }
+                    }
+                ) {
+                    Text(tr("清空", "Clear"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isMutating, onClick = { showClearHabitsConfirm = false }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    editingPhrase?.let { phrase ->
+        AlertDialog(
+            onDismissRequest = { if (!isMutating) editingPhrase = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("编辑常用语", "Edit Quick Phrase"), color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { if (it.length <= MAX_QUICK_PHRASE_LEN) editDraft = it },
+                    singleLine = true,
+                    enabled = !isMutating,
+                    shape = RoundedCornerShape(RokBotRadius.input),
+                    supportingText = {
+                        Text(
+                            text = "${editDraft.length}/$MAX_QUICK_PHRASE_LEN",
+                            color = colors.textMuted,
+                            fontSize = 11.sp
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isMutating && editDraft.trim().isNotEmpty(),
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
+                    onClick = {
+                        val cleaned = editDraft.replace(Regex("\\s+"), " ").trim().take(MAX_QUICK_PHRASE_LEN)
+                        if (cleaned.isEmpty() || cleaned == phrase.text) {
+                            editingPhrase = null
+                            return@Button
+                        }
+                        isMutating = true
+                        scope.launch {
+                            runCatching { repository.api.updateQuickPhrase(phrase.id, cleaned) }
+                                .onSuccess { res ->
+                                    haptics.confirm()
+                                    editingPhrase = null
+                                    repository.updateSuggestionSettingsLocal(
+                                        settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
+                                    )
+                                    repository.invalidateSuggestionsAndRefresh()
+                                }
+                                .onFailure { err ->
+                                    haptics.reject()
+                                    Toast.makeText(
+                                        context,
+                                        (if (isZh) "更新失败：" else "Update failed: ") + (err.message ?: ""),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            isMutating = false
+                        }
+                    }
+                ) {
+                    Text(tr("保存", "Save"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isMutating, onClick = { editingPhrase = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Native Compose Account Profile subpage (`SettingsSubpageRoute.ACCOUNT_PROFILE`) with:
+ * - Centered 88dp circular avatar + edit badge + upload spinner
+ * - "Change profile photo" action sheet (Take photo / Choose from Photos / conditional Remove photo / Cancel)
+ * - Shared [AdjustPhotoScreen] interactive cropper -> `PUT /local/profile`
+ * - Display Name editor + Change Password dialog
+ */
+@Composable
+fun AccountProfileSubpage(
+    repository: ChatRepository,
+    onBack: () -> Unit
+) {
+    val state by repository.homeState.collectAsState()
+    val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val scope = rememberCoroutineScope()
+
+    val profile = state.profile
+    val storedName = remember { Storage.getAccountDisplayName(context).orEmpty() }
+    val username = remember(profile.username) {
+        profile.username?.takeIf { it.isNotBlank() } ?: Storage.getAccountUsername(context).orEmpty()
+    }
+    val role = remember(profile.role) {
+        profile.role?.takeIf { it.isNotBlank() } ?: Storage.getAccountRole(context).orEmpty()
+    }
+    val hostLabel = remember(profile.hostName) {
+        profile.hostName?.takeIf { it.isNotBlank() }
+            ?: HostProfile.hostName(context)?.takeIf { it.isNotBlank() }
+            ?: Storage.getGatewayUrl(context).orEmpty()
+    }
+
+    var displayName by remember(profile.displayName) {
+        mutableStateOf(profile.displayName.ifBlank { storedName })
+    }
+    var uploadingAvatar by remember { mutableStateOf(false) }
+    var savingName by remember { mutableStateOf(false) }
+    var showPhotoSheet by remember { mutableStateOf(false) }
+    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var showCameraPermissionRationale by remember { mutableStateOf(false) }
+    var showChangePassword by remember { mutableStateOf(false) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            pendingCropUri = uri
+        } else {
+            pendingCameraUri = null
+        }
+    }
+
+    fun launchCameraCapture() {
+        runCatching {
+            val dir = File(context.cacheDir, "camera_avatars").apply { mkdirs() }
+            val file = File(dir, "profile_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            Toast.makeText(
+                context,
+                (if (isZh) "无法启动相机：" else "Couldn't open camera: ") + (err.message ?: ""),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            showCameraPermissionRationale = true
+        }
+    }
+
+    val visualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pendingCropUri = uri
+    }
+
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) pendingCropUri = uri
+    }
+
+    fun launchPhotoPicker() {
+        runCatching {
+            visualMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            runCatching { getContentLauncher.launch("image/*") }
+                .onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "无法打开相册：" else "Couldn't open photos: ") + (err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+        }
+    }
+
+    fun requestCameraOrLaunch() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // Full-screen AdjustPhotoScreen when user picked/captured an image
+    pendingCropUri?.let { uri ->
+        AdjustPhotoScreen(
+            imageUri = uri,
+            onDismiss = { pendingCropUri = null },
+            onChooseAnother = {
+                pendingCropUri = null
+                launchPhotoPicker()
+            },
+            onConfirm = { pngBase64, _ ->
+                pendingCropUri = null
+                uploadingAvatar = true
+                val dataUrl = "data:image/png;base64,$pngBase64"
+                scope.launch {
+                    runCatching {
+                        repository.updateProfile(
+                            displayName = displayName.trim().takeIf { it.isNotBlank() },
+                            avatarDataUrl = dataUrl
+                        )
+                    }.onSuccess {
+                        haptics.confirm()
+                        Toast.makeText(context, if (isZh) "头像已更新" else "Profile photo updated", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        haptics.reject()
+                        Toast.makeText(
+                            context,
+                            (if (isZh) "上传头像失败：" else "Failed to upload photo: ") + (err.message ?: ""),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    uploadingAvatar = false
+                }
+            }
+        )
+        return
+    }
+
+    val avatarUrl = profile.avatarDataUrl?.takeIf { it.isNotBlank() }
+    val avatarLabel = displayName.ifBlank { profile.displayName.ifBlank { username.ifBlank { "RokBot" } } }
+
+    SubpageScaffold(title = tr("个人资料", "Account Profile"), onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(14.dp))
+
+            // Centered 88dp circular avatar with bottom-right edit badge + upload spinner
+            Box(
+                modifier = Modifier
+                    .size(92.dp)
+                    .semantics { contentDescription = "account_profile_avatar" }
+                    .clickable(enabled = !uploadingAvatar) { showPhotoSheet = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .clip(CircleShape)
+                ) {
+                    SingleAvatarCore(
+                        id = Storage.getDeviceId(context) ?: "user",
+                        name = avatarLabel,
+                        avatarUrl = avatarUrl,
+                        size = 88.dp
+                    )
+                    if (uploadingAvatar) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                        .border(2.dp, colors.bgPaper, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = tr("更换头像", "Change profile photo"),
+                        tint = colors.accentText,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = tr("点击头像更换照片", "Tap avatar to change photo"),
+                color = colors.textSecondary,
+                fontSize = 12.5.sp
+            )
+
+            // Account identity metadata: @username + Admin/Member pill + Host
+            if (username.isNotBlank() || role.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (username.isNotBlank()) {
+                        Text(
+                            text = "@$username",
+                            color = colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (role.isNotBlank()) {
+                        val isAdmin = role.equals("admin", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = if (isAdmin) colors.accent.copy(alpha = 0.12f) else colors.bgSurface2,
+                            border = BorderStroke(RokBotSize.border, colors.border)
+                        ) {
+                            Text(
+                                text = if (isAdmin) tr("管理员", "Admin") else tr("成员", "Member"),
+                                color = colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (hostLabel.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = hostLabel,
+                    color = colors.textMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Display Name Editor Card
+            SectionLabel(tr("显示名称", "Display Name"))
+            InsetGroup {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { if (it.length <= 60) displayName = it },
+                        placeholder = { Text(tr("输入显示名称", "Enter display name")) },
+                        singleLine = true,
+                        enabled = !savingName,
+                        shape = RoundedCornerShape(RokBotRadius.input),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val trimmed = displayName.trim()
+                            if (trimmed.isEmpty()) {
+                                Toast.makeText(context, if (isZh) "名称不能为空" else "Display name cannot be empty", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            savingName = true
+                            scope.launch {
+                                runCatching { repository.updateProfile(displayName = trimmed) }
+                                    .onSuccess {
+                                        haptics.confirm()
+                                        Toast.makeText(context, if (isZh) "资料已保存" else "Profile saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        haptics.reject()
+                                        Toast.makeText(
+                                            context,
+                                            (if (isZh) "保存失败：" else "Save failed: ") + (err.message ?: ""),
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                savingName = false
+                            }
+                        },
+                        enabled = !savingName && displayName.trim().isNotEmpty(),
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = colors.accentText
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        if (savingName) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentText
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = if (savingName) tr("保存中…", "Saving…") else tr("保存资料", "Save Profile"),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp
+                        )
+                    }
+                }
+            }
+
+            // Security / Change Password
+            SectionLabel(tr("账号安全", "Security"))
+            InsetGroup {
+                InsetNavRow(
+                    title = tr("修改密码", "Change Password"),
+                    subtitle = tr("修改当前账号的 Host 登录密码", "Update your Host account password"),
+                    leadingIcon = Icons.Rounded.Key,
+                    onClick = { showChangePassword = true }
+                )
+            }
+
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (showPhotoSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPhotoSheet = false },
+            containerColor = colors.bgHeader,
+            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = tr("更换头像", "Change profile photo"),
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                InsetGroup {
+                    InsetNavRow(
+                        title = tr("拍照", "Take photo"),
+                        leadingIcon = Icons.Rounded.PhotoCamera,
+                        onClick = {
+                            showPhotoSheet = false
+                            requestCameraOrLaunch()
+                        }
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("从相册选择", "Choose from Photos"),
+                        leadingIcon = Icons.Rounded.PhotoLibrary,
+                        onClick = {
+                            showPhotoSheet = false
+                            launchPhotoPicker()
+                        }
+                    )
+                    if (avatarUrl != null) {
+                        InsetDivider()
+                        InsetNavRow(
+                            title = tr("移除头像", "Remove photo"),
+                            leadingIcon = Icons.Rounded.DeleteOutline,
+                            titleColor = colors.danger,
+                            trailingIcon = null,
+                            onClick = {
+                                showPhotoSheet = false
+                                uploadingAvatar = true
+                                scope.launch {
+                                    runCatching { repository.deleteProfileAvatar() }
+                                        .onSuccess {
+                                            haptics.confirm()
+                                            Toast.makeText(context, if (isZh) "已移除头像" else "Profile photo removed", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            haptics.reject()
+                                            Toast.makeText(
+                                                context,
+                                                (if (isZh) "移除失败：" else "Remove failed: ") + (err.message ?: ""),
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    uploadingAvatar = false
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { showPhotoSheet = false },
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    border = BorderStroke(RokBotSize.border, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.bgCard,
+                        contentColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Text(tr("取消", "Cancel"), fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showCameraPermissionRationale) {
+        AlertDialog(
+            onDismissRequest = { showCameraPermissionRationale = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("需要相机权限", "Camera Permission Needed"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = tr("请在系统设置中允许 RokBot 使用相机，以拍摄头像照片。", "Allow Camera permission in system settings to take a profile photo."),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCameraPermissionRationale = false
+                    runCatching {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    }
+                }) {
+                    Text(tr("前往设置", "Open Settings"), color = colors.textPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCameraPermissionRationale = false }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showChangePassword) {
+        ChangePasswordDialog(
+            repository = repository,
+            onDismiss = { showChangePassword = false }
+        )
     }
 }
 

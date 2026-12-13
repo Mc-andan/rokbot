@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.settings.ChangePasswordDialog
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -55,6 +56,7 @@ import dev.rokbot.nativeapp.HostProfile
 import dev.rokbot.nativeapp.LanHostScanner
 import dev.rokbot.nativeapp.Storage
 import dev.rokbot.nativeapp.TailcatManager
+import dev.rokbot.nativeapp.UiChrome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -136,11 +138,13 @@ fun PairingScreen(
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
 
     var showPairingForm by remember(state.isPaired, initialHost, initialUsername) {
         mutableStateOf(!state.isPaired || !initialHost.isNullOrBlank() || !initialUsername.isNullOrBlank())
     }
+    var keepPreviousAccount by remember { mutableStateOf(false) }
     var hostInput by remember {
         mutableStateOf(
             initialHost?.takeIf { it.isNotBlank() }
@@ -166,9 +170,22 @@ fun PairingScreen(
     var discoveredHosts by remember { mutableStateOf<List<LanHostScanner.DiscoveredHost>>(emptyList()) }
     var isScanningLan by remember { mutableStateOf(false) }
     var showUnpairConfirm by remember { mutableStateOf(false) }
+    var showChangePassword by remember { mutableStateOf(false) }
 
-    val savedAccounts = remember(state.isPaired) {
-        runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
+    var accountsReloadTick by remember { mutableIntStateOf(0) }
+    var savedAccounts by remember {
+        mutableStateOf(runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList()))
+    }
+    var pendingSwitchAccount by remember { mutableStateOf<ConnectionHistory.Entry?>(null) }
+    var isSwitchingAccount by remember { mutableStateOf(false) }
+    var renamingAccount by remember { mutableStateOf<ConnectionHistory.Entry?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var removingAccount by remember { mutableStateOf<ConnectionHistory.Entry?>(null) }
+
+    LaunchedEffect(state.isPaired, state.profile.displayName, accountsReloadTick) {
+        savedAccounts = withContext(Dispatchers.IO) {
+            runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
+        }
     }
 
     // Live /health probe as host address settles
@@ -257,11 +274,14 @@ fun PairingScreen(
                 username = cleanUser,
                 password = password,
                 useTailcat = useTailcat,
-                addConnection = state.isPaired
+                addConnection = state.isPaired || keepPreviousAccount
             )
             res.onSuccess { needsModel ->
                 logoState = RokBotLogoState.SUCCESS
                 isPairing = false
+                keepPreviousAccount = false
+                accountsReloadTick++
+                haptics.confirm()
                 Toast.makeText(context, if (isZh) "登录成功" else "Signed in!", Toast.LENGTH_SHORT).show()
                 delay(350L)
                 if (needsModel) {
@@ -271,6 +291,7 @@ fun PairingScreen(
             }.onFailure { err ->
                 isPairing = false
                 logoState = RokBotLogoState.ERROR
+                haptics.reject()
                 errorMessage = err.message ?: (if (isZh) "登录失败" else "Sign in failed")
             }
         }
@@ -359,7 +380,20 @@ fun PairingScreen(
                         context = context,
                         gatewayUrl = Storage.getGatewayUrl(context).orEmpty(),
                         routeLabel = state.routeLabel,
-                        onEditConnection = { showPairingForm = true },
+                        onSignInAnotherAccount = {
+                            keepPreviousAccount = true
+                            username = ""
+                            password = ""
+                            errorMessage = null
+                            logoState = RokBotLogoState.IDLE
+                            showPairingForm = true
+                        },
+                        onChangePassword = { showChangePassword = true },
+                        onEditConnection = {
+                            keepPreviousAccount = false
+                            errorMessage = null
+                            showPairingForm = true
+                        },
                         onOpenFullDiagnostics = { NativeActivityLauncher.launchPairing(context, fromModal = true) },
                         onUnpair = { showUnpairConfirm = true }
                     )
@@ -382,7 +416,9 @@ fun PairingScreen(
                             )
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                text = if (state.isPaired) {
+                                text = if (keepPreviousAccount) {
+                                    tr("登录其他账号", "Sign In Another Account")
+                                } else if (state.isPaired) {
                                     tr("添加或更换 Host", "Connect Another Host")
                                 } else {
                                     tr("连接与登录", "Connect & Sign In")
@@ -693,36 +729,94 @@ fun PairingScreen(
 
                 // Saved Accounts
                 if (savedAccounts.isNotEmpty()) {
-                    SectionLabel(tr("已保存的连接", "Saved Connections"))
+                    SectionLabel(tr("已保存的账号与连接", "Saved Accounts & Connections"))
                     InsetGroup {
                         savedAccounts.forEachIndexed { idx, entry ->
                             if (idx > 0) InsetDivider()
                             val active = ConnectionHistory.isCurrent(context, entry)
-                            InsetNavRow(
-                                title = entry.displayName(),
-                                subtitle = entry.accountMetaLine(context).ifBlank { entry.address },
-                                trailingText = if (active) tr("当前", "Active") else null,
-                                leadingIcon = Icons.Rounded.Dns,
-                                trailingIcon = if (active) Icons.Rounded.Check else null,
-                                onClick = {
-                                    if (!active) {
-                                        scope.launch(Dispatchers.IO) {
-                                            runCatching { ConnectionHistory.switchTo(context, entry.id) }
-                                                .onSuccess {
-                                                    withContext(Dispatchers.Main) {
-                                                        repository.onPairingStateChanged()
-                                                        onPairedSuccess()
-                                                    }
-                                                }
-                                                .onFailure { err ->
-                                                    withContext(Dispatchers.Main) {
-                                                        Toast.makeText(context, err.message ?: "Switch failed", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .clickable(enabled = !active && !isSwitchingAccount) {
+                                        pendingSwitchAccount = entry
+                                    }
+                                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Dns,
+                                    contentDescription = null,
+                                    tint = if (active) colors.textPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.displayName(),
+                                            color = colors.textPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (active) {
+                                            Surface(
+                                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                                color = colors.accent.copy(alpha = 0.12f),
+                                                border = BorderStroke(RokBotSize.border, colors.border)
+                                            ) {
+                                                Text(
+                                                    text = tr("当前", "Active"),
+                                                    color = colors.textPrimary,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                     }
+                                    Text(
+                                        text = entry.accountMetaLine(context).ifBlank { entry.address },
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                            )
+                                IconButton(
+                                    onClick = {
+                                        renamingAccount = entry
+                                        renameDraft = entry.displayName()
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = tr("重命名", "Rename"),
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (!active) {
+                                    IconButton(
+                                        onClick = { removingAccount = entry },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = tr("移除账号", "Remove account"),
+                                            tint = colors.danger,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -736,6 +830,145 @@ fun PairingScreen(
         }
     }
 
+    pendingSwitchAccount?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { if (!isSwitchingAccount) pendingSwitchAccount = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("切换账号？", "Switch account?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = tr(
+                        "将切换到「${entry.displayName()}」（${entry.accountMetaLine(context).ifBlank { entry.address }}）。当前账号凭证将保留在已保存列表中。",
+                        "Switch to \"${entry.displayName()}\" (${entry.accountMetaLine(context).ifBlank { entry.address }})? Your current account stays saved."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSwitchingAccount,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
+                    onClick = {
+                        isSwitchingAccount = true
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { ConnectionHistory.switchTo(context, entry.id) }
+                                .onSuccess {
+                                    withContext(Dispatchers.Main) {
+                                        isSwitchingAccount = false
+                                        pendingSwitchAccount = null
+                                        accountsReloadTick++
+                                        haptics.confirm()
+                                        repository.onPairingStateChanged()
+                                        onPairedSuccess()
+                                    }
+                                }
+                                .onFailure { err ->
+                                    withContext(Dispatchers.Main) {
+                                        isSwitchingAccount = false
+                                        pendingSwitchAccount = null
+                                        haptics.reject()
+                                        Toast.makeText(
+                                            context,
+                                            err.message ?: if (isZh) "切换账号失败" else "Switch failed",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                        }
+                    }
+                ) {
+                    if (isSwitchingAccount) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.accentText)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (isSwitchingAccount) tr("切换中…", "Switching…") else tr("切换", "Switch"))
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isSwitchingAccount, onClick = { pendingSwitchAccount = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    renamingAccount?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { renamingAccount = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("重命名连接", "Rename Account"), color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { if (it.length <= 60) renameDraft = it },
+                    placeholder = { Text(tr("留空则恢复默认名称", "Leave blank to use default name")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(RokBotRadius.input),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
+                    onClick = {
+                        UiChrome.renameSavedConnection(context, entry.id, renameDraft.trim())
+                        renamingAccount = null
+                        accountsReloadTick++
+                        haptics.confirm()
+                        Toast.makeText(context, if (isZh) "已更新名称" else "Name updated", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text(tr("保存", "Save")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingAccount = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    removingAccount?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { removingAccount = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("移除已保存账号？", "Remove saved account?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = tr(
+                        "将从本设备移除「${entry.displayName()}」的本地登录凭证。",
+                        "Removes the locally saved credentials for \"${entry.displayName()}\" from this device."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val removed = UiChrome.deleteSavedConnection(context, entry.id)
+                    removingAccount = null
+                    accountsReloadTick++
+                    if (removed) {
+                        haptics.confirm()
+                        Toast.makeText(context, if (isZh) "已移除" else "Removed", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text(tr("移除", "Remove"), color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { removingAccount = null }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showChangePassword) {
+        ChangePasswordDialog(
+            repository = repository,
+            onDismiss = { showChangePassword = false }
+        )
+    }
+
     if (showUnpairConfirm) {
         AlertDialog(
             onDismissRequest = { showUnpairConfirm = false },
@@ -747,12 +980,13 @@ fun PairingScreen(
                     showUnpairConfirm = false
                     scope.launch {
                         repository.unpairCurrentHost()
+                        accountsReloadTick++
                         showPairingForm = true
                     }
                 }) { Text(tr("退出连接", "Disconnect"), color = colors.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairConfirm = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(onClick = { showUnpairConfirm = false }) { Text(tr("取消", "Cancel"), color = colors.textSecondary) }
             }
         )
     }
@@ -763,12 +997,16 @@ private fun ConnectedDiagnosticsCard(
     context: Context,
     gatewayUrl: String,
     routeLabel: String?,
+    onSignInAnotherAccount: () -> Unit,
+    onChangePassword: () -> Unit,
     onEditConnection: () -> Unit,
     onOpenFullDiagnostics: () -> Unit,
     onUnpair: () -> Unit
 ) {
     val colors = RokBotPalette
     val hostName = remember { HostProfile.hostName(context).orEmpty() }
+    val username = remember { Storage.getAccountUsername(context).orEmpty() }
+    val role = remember { Storage.getAccountRole(context).orEmpty() }
     val accountName = remember {
         HostProfile.displayName(context)?.takeIf { it.isNotBlank() }
             ?: Storage.getAccountDisplayName(context)?.takeIf { it.isNotBlank() }
@@ -781,9 +1019,42 @@ private fun ConnectedDiagnosticsCard(
                 RokBotLivingLogo(state = RokBotLogoState.IDLE, size = 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(accountName, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = accountName,
+                            color = colors.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (role.isNotBlank()) {
+                            val isAdmin = role.equals("admin", ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = if (isAdmin) colors.accent.copy(alpha = 0.12f) else colors.bgSurface2,
+                                border = BorderStroke(RokBotSize.border, colors.border)
+                            ) {
+                                Text(
+                                    text = if (isAdmin) tr("管理员", "Admin") else tr("成员", "Member"),
+                                    color = colors.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = listOfNotNull(gatewayUrl.takeIf { it.isNotBlank() }, routeLabel?.uppercase()).joinToString(" · "),
+                        text = listOfNotNull(
+                            username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                            gatewayUrl.takeIf { it.isNotBlank() },
+                            routeLabel?.uppercase()
+                        ).joinToString(" · "),
                         color = colors.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -800,13 +1071,26 @@ private fun ConnectedDiagnosticsCard(
         }
         InsetDivider()
         InsetNavRow(
+            title = tr("登录其他账号", "Sign in another account"),
+            subtitle = tr("保留当前账号，随时一键切换", "Keep current account saved for quick switching"),
+            leadingIcon = Icons.Rounded.PersonAdd,
+            onClick = onSignInAnotherAccount
+        )
+        InsetDivider()
+        InsetNavRow(
+            title = tr("修改密码", "Change Password"),
+            leadingIcon = Icons.Rounded.Key,
+            onClick = onChangePassword
+        )
+        InsetDivider()
+        InsetNavRow(
             title = tr("网络诊断与测速", "Diagnostics & Speed Test"),
             leadingIcon = Icons.Rounded.Speed,
             onClick = onOpenFullDiagnostics
         )
         InsetDivider()
         InsetNavRow(
-            title = tr("添加或修改 Host 连接", "Add or Edit Host Connection"),
+            title = tr("编辑 Host 连接", "Edit Host Connection"),
             leadingIcon = Icons.Rounded.Edit,
             onClick = onEditConnection
         )

@@ -123,30 +123,55 @@ final class CanvasUi {
         }
     }
 
-    /** The "公开访问" switch: a drawn track and knob with switch semantics for accessibility. */
+    /** The "公开访问" switch: unified monochrome drawn track and knob with switch semantics. */
     static final class Switch extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean checked;
         private float position;
-        private int onColor = 0xFF1A8F5B, offColor = 0x3D1C1C1C;
+        private int onColor;
+        private int offColor;
+        private int thumbOnColor;
+        private int thumbOffColor;
         private ValueAnimator animator;
 
         Switch(Context ctx) {
             super(ctx);
+            UiChrome.Palette p = UiChrome.palette(ctx);
+            this.onColor = p.switchTrackOn;
+            this.offColor = p.switchTrackOff;
+            this.thumbOnColor = p.switchThumbOn;
+            this.thumbOffColor = p.switchThumbOff;
             setClickable(true);
             setFocusable(true);
         }
 
-        void setColors(int on, int off) { onColor = on; offColor = off; invalidate(); }
+        void setColors(int on, int off) {
+            UiChrome.Palette p = UiChrome.palette(getContext());
+            // Keep unified monochrome even when legacy callers pass green okColor.
+            if (on == 0xFF1A8F5B || on == 0xFF3DD68C) {
+                onColor = p.switchTrackOn;
+                offColor = p.switchTrackOff;
+            } else {
+                onColor = on;
+                offColor = off;
+            }
+            thumbOnColor = p.switchThumbOn;
+            thumbOffColor = p.switchThumbOff;
+            invalidate();
+        }
 
         boolean isChecked() { return checked; }
 
         void setChecked(boolean value, boolean animate) {
+            boolean changed = checked != value;
             checked = value;
             float target = value ? 1f : 0f;
             if (animator != null) animator.cancel();
             if (!animate) { position = target; invalidate(); }
             else {
+                if (changed && UiChrome.isHapticsEnabled(getContext())) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                }
                 animator = ValueAnimator.ofFloat(position, target).setDuration(160);
                 animator.addUpdateListener(a -> { position = (float) a.getAnimatedValue(); invalidate(); });
                 animator.start();
@@ -169,7 +194,7 @@ final class CanvasUi {
             float cx = r + (w - 2 * r) * position;
             paint.setColor(0x33000000);
             c.drawCircle(cx, r + UiChrome.dp(getContext(), 0.8f), knob, paint);
-            paint.setColor(0xFFFFFFFF);
+            paint.setColor(blend(thumbOffColor, thumbOnColor, position));
             c.drawCircle(cx, r, knob, paint);
             setAlpha(isEnabled() ? 1f : 0.55f);
         }

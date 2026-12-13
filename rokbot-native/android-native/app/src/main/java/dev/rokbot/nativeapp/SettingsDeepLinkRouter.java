@@ -12,13 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Routes RokBot settings deep links (`grokbot://app/v1/settings?id=<anchor>`,
- * `sand://app/v1/settings?id=<anchor>`, `rokbot-local://settings/<anchor>`)
+ * Routes RokBot settings deep links (`rokbot://settings/<anchor>`, `rokbot-local://settings/<anchor>`)
  * to the corresponding native RokBot Activity.
  *
- * Official React Native settings (appearance, theme, language, timezone, notification-sound,
- * auto-review, permissions, data-sharing, import-memory) return {@code null} from
- * {@link #resolveTargetActivity(String)} so the RN router handles them directly.
+ * Compose-handled settings (appearance, theme, language, timezone, notification-sound,
+ * haptics, auto-review, avatar-style, connectors, connection, account, input-suggestions)
+ * return {@code null} from {@link #resolveTargetActivity(String)} when owned by Compose.
  */
 final class SettingsDeepLinkRouter {
     private static final String TAG = "RokBotSettingsDeepLink";
@@ -45,11 +44,10 @@ final class SettingsDeepLinkRouter {
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
         String path = uri.getPath() == null ? "" : uri.getPath();
 
-        if ("grokbot".equals(lowScheme) || "sand".equals(lowScheme)) {
-            if (!"app".equals(host) || !"/v1/settings".equals(path)) return null;
-            return extractQueryParam(uri.getRawQuery(), "id");
-        }
-        if ("rokbot-local".equals(lowScheme) || "grokbot-local".equals(lowScheme)) {
+        if ("rokbot".equals(lowScheme) || "rokbot-local".equals(lowScheme)) {
+            if ("app".equals(host) && "/v1/settings".equals(path)) {
+                return extractQueryParam(uri.getRawQuery(), "id");
+            }
             if (!"settings".equals(host)) return null;
             String clean = path.startsWith("/") ? path.substring(1) : path;
             int slash = clean.indexOf('/');
@@ -88,20 +86,8 @@ final class SettingsDeepLinkRouter {
         if (key.isEmpty()) return null;
         switch (key) {
             case "usage":
-            case "usage-and-billing":
             case "usage-breakdown":
-            case "grok-bot-usage":
             case "personal-usage":
-            case "plan":
-            case "manage-plan":
-            case "my-plan":
-            case "usage-limits":
-            case "additional-usage":
-            case "usage-resets":
-            case "on-demand":
-            case "billing":
-            case "cancel-trial":
-            case "unified-plan":
                 return UsageActivity.class;
             case "model":
                 return ModelsActivity.class;
@@ -109,20 +95,32 @@ final class SettingsDeepLinkRouter {
                 return SuggestionsSettingsActivity.class;
             case "proactive-interaction":
                 return ProactiveSettingsActivity.class;
+            case "tasks":
+            case "task-progress":
+                return TaskProgressActivity.class;
             case "migrate":
                 return MigrateActivity.class;
             case "updates":
             case "update-status":
             case "rokbot-updates":
-            case "grok-bot-updates":
             case "update-channel":
             case "automatic-updates":
                 return UpdateActivity.class;
             case "about":
             case "rokbot-about":
                 return AboutActivity.class;
+            // Handled directly by Compose MainActivity:
             case "avatar-style":
-                return AvatarStyleActivity.class;
+            case "haptics":
+            case "appearance":
+            case "theme":
+            case "language":
+            case "timezone":
+            case "notification-sound":
+            case "sound":
+            case "auto-review":
+            case "connectors":
+                return null;
             case "computer":
             case "computers":
             case "remote-desktop":

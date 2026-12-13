@@ -790,7 +790,9 @@ public final class UiChrome {
             setFocusable(true);
             setOnClickListener(v -> {
                 if (!isEnabled()) return;
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                if (isHapticsEnabled(getContext())) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                }
                 setChecked(!mChecked, true, true);
             });
         }
@@ -927,5 +929,60 @@ public final class UiChrome {
             int a = Math.max(0, Math.min(255, Math.round(Color.alpha(color) * mul)));
             return (color & 0x00FFFFFF) | (a << 24);
         }
+    }
+
+    /** Returns true iff the user has not disabled haptics in Settings -> Haptics. */
+    public static boolean isHapticsEnabled(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            return !"0".equals(Storage.getStringPref(ctx, "haptics_enabled", "1"));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** Package bridge so Compose PairingScreen can rename saved connections without modifying ConnectionHistory.java. */
+    public static void renameSavedConnection(Context ctx, String id, String newName) {
+        ConnectionHistory.rename(ctx, id, newName);
+    }
+
+    /** Package bridge so Compose PairingScreen can delete non-active saved connections. */
+    public static boolean deleteSavedConnection(Context ctx, String id) {
+        return ConnectionHistory.delete(ctx, id);
+    }
+
+    /** Applies monochrome RokBot button/surface colors to an AlertDialog after show(). */
+    public static void styleAlertDialog(android.app.AlertDialog dialog, Context ctx) {
+        if (dialog == null || ctx == null) return;
+        Palette p = palette(ctx);
+        try {
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setBackgroundDrawable(roundRect(p.bgCard, dp(ctx, 20), p.border, Math.max(1, dp(ctx, 0.8f))));
+            }
+            android.widget.Button pos = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+            if (pos != null) pos.setTextColor(p.textPrimary);
+            android.widget.Button neg = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+            if (neg != null) neg.setTextColor(p.textSecondary);
+            android.widget.Button neu = dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
+            if (neu != null) neu.setTextColor(p.textSecondary);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Unified monochrome error card with an explicit Retry pill CTA. */
+    public static LinearLayout makeErrorRetryCard(Context ctx, String message, String retryLabel,
+                                                  Palette p, View.OnClickListener onRetry) {
+        LinearLayout card = makeCard(ctx, p);
+        TextView tv = new TextView(ctx);
+        tv.setText(message != null ? message : "");
+        tv.setTextColor(p.danger);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        card.addView(tv);
+
+        TextView retryBtn = makePillButton(ctx, retryLabel, true, p, onRetry);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(ctx, 12);
+        card.addView(retryBtn, lp);
+        return card;
     }
 }

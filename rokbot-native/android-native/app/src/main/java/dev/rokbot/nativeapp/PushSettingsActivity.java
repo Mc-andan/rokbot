@@ -12,7 +12,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -24,7 +23,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class PushSettingsActivity extends Activity {
-    private CheckBox mBgSwitch;
+    private UiChrome.RokBotSwitchView mBgSwitch;
     private Spinner mProviderSpinner;
     private Spinner mFrequencySpinner;
     private EditText mPrimaryInput;
@@ -37,7 +36,7 @@ public class PushSettingsActivity extends Activity {
     private final Handler mMain = new Handler(Looper.getMainLooper());
 
     private static final String[] PROVIDERS = { "none", "ntfy", "webhook", "unifiedpush", "fcm" };
-    private static final String[] FREQUENCIES = { "every-reply", "task-complete" };
+    private static final String[] FREQUENCIES = { "every-reply", "task-complete", "attention-only" };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,11 +80,23 @@ public class PushSettingsActivity extends Activity {
 
         LinearLayout card = UiChrome.makeCard(this, p);
 
-        mBgSwitch = new CheckBox(this);
-        mBgSwitch.setText(Localize.t(this, "启用后台 SSE 实时通知服务", "Background SSE Notification Service"));
-        mBgSwitch.setTextColor(p.textPrimary);
+        LinearLayout bgRow = new LinearLayout(this);
+        bgRow.setOrientation(LinearLayout.HORIZONTAL);
+        bgRow.setGravity(Gravity.CENTER_VERTICAL);
+        bgRow.setPadding(0, UiChrome.dp(this, 4), 0, UiChrome.dp(this, 6));
+        TextView bgLabel = new TextView(this);
+        bgLabel.setText(Localize.t(this, "启用后台 SSE 实时通知服务", "Background SSE Notification Service"));
+        bgLabel.setTextColor(p.textPrimary);
+        bgLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        bgRow.addView(bgLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mBgSwitch = UiChrome.makeRokBotSwitch(this, p);
         mBgSwitch.setChecked(Storage.isBackgroundNotificationsEnabled(this));
-        card.addView(mBgSwitch);
+        LinearLayout.LayoutParams bgSwLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bgSwLp.leftMargin = UiChrome.dp(this, 10);
+        bgRow.addView(mBgSwitch, bgSwLp);
+        bgRow.setOnClickListener(v -> mBgSwitch.toggle());
+        card.addView(bgRow);
 
         card.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "推送通道", "Push Transport Provider"), p));
         mProviderSpinner = new Spinner(this);
@@ -138,7 +149,12 @@ public class PushSettingsActivity extends Activity {
 
         card.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "通知频率", "Notification Frequency"), p));
         mFrequencySpinner = new Spinner(this);
-        mFrequencySpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, FREQUENCIES));
+        String[] freqLabels = new String[] {
+                Localize.t(this, "每条回复 (every-reply)", "Every reply (every-reply)"),
+                Localize.t(this, "仅任务完成 (task-complete)", "Task complete only (task-complete)"),
+                Localize.t(this, "仅需处理 (attention-only)", "Needs attention only (attention-only)")
+        };
+        mFrequencySpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, freqLabels));
         card.addView(mFrequencySpinner);
 
         root.addView(card);
@@ -270,7 +286,7 @@ public class PushSettingsActivity extends Activity {
             pkgs[i] = pkg;
             labels[i] = lbl + " (" + pkg + ")";
         }
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(Localize.t(this, "选择 UnifiedPush 分发器", "Choose UnifiedPush Distributor"))
                 .setItems(labels, (d, which) -> {
                     for (int i = 0; i < PROVIDERS.length; i++) {
@@ -287,7 +303,9 @@ public class PushSettingsActivity extends Activity {
                     mPrimaryInput.setText("");
                     mSecondaryInput.setText(pkgs[which]);
                 })
+                .setNegativeButton(Localize.t(this, "取消", "Cancel"), null)
                 .show();
+        UiChrome.styleAlertDialog(dialog, this);
     }
 
     private void loadState() {
@@ -304,8 +322,9 @@ public class PushSettingsActivity extends Activity {
                     mUnifiedPushPickBtn.setText(Localize.t(this,
                             "检测 UnifiedPush 分发器 (" + distCount + " 个可用)",
                             "Pick UnifiedPush Distributor (" + distCount + " found)"));
+                    String normalizedFreq = "action-needed".equals(freq) ? "attention-only" : freq;
                     for (int i = 0; i < FREQUENCIES.length; i++) {
-                        if (FREQUENCIES[i].equals(freq)) mFrequencySpinner.setSelection(i);
+                        if (FREQUENCIES[i].equals(normalizedFreq)) mFrequencySpinner.setSelection(i);
                     }
                     String status = Localize.t(this, "权限: ", "Auth: ") + auth
                             + " | " + Localize.t(this, "通道: ", "Provider: ") + Storage.getPushProvider(this);

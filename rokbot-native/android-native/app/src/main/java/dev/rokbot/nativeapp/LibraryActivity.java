@@ -12,11 +12,15 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,8 +33,13 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class LibraryActivity extends Activity {
     public static final String EXTRA_AGENT_ID = "agentId";
@@ -38,11 +47,28 @@ public class LibraryActivity extends Activity {
     private static final int REQ_PICK_LIB_FILE = 601;
     private static final int REQ_SAVE_LIB_FILE = 602;
 
+    private static final String TAB_ALL = "all";
+    private static final String TAB_CANVASES = "canvases";
+    private static final String TAB_FILES = "files";
+    private static final String TAB_MEDIA = "media";
+    private static final String TAB_PINNED = "pinned";
+
     private String mAgentId;
     private String mAgentName;
+    private EditText mSearchInput;
+    private LinearLayout mTabRow;
     private LinearLayout mListContainer;
+    private TextView mFilesHeading;
     private TextView mStatus;
     private CanvasLibrarySection mCanvases;
+
+    private String mActiveTab = TAB_ALL;
+    private String mSearchQuery = "";
+    private final List<JSONObject> mAllFiles = new ArrayList<>();
+    private long mTotalBytes = 0L;
+    private final Set<String> mPinnedTargetIds = new HashSet<>();
+    private String mLastError = null;
+
     private byte[] mPendingSaveBytes;
     private String mPendingSaveName;
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -94,6 +120,38 @@ public class LibraryActivity extends Activity {
                 Localize.t(this, "资料库: ", "Library: ") + mAgentName,
                 p, v -> finish(), addText, addFile));
 
+        // Search input
+        mSearchInput = new EditText(this);
+        UiChrome.styleEditText(mSearchInput, p, this);
+        mSearchInput.setSingleLine(true);
+        mSearchInput.setHint(Localize.t(this, "搜索文件或类型…", "Search files or types…"));
+        mSearchInput.setContentDescription("library_search_input");
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchLp.topMargin = UiChrome.dp(this, 6);
+        searchLp.bottomMargin = UiChrome.dp(this, 8);
+        mSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                mSearchQuery = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
+                renderFilteredContent();
+            }
+        });
+        root.addView(mSearchInput, searchLp);
+
+        // Filter tabs
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        mTabRow = new LinearLayout(this);
+        mTabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabScroll.addView(mTabRow);
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabLp.bottomMargin = UiChrome.dp(this, 8);
+        root.addView(tabScroll, tabLp);
+        renderTabs(p);
+
         // The Bot's canvases come first (official Library: 页面, then files), then its files.
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
@@ -101,13 +159,13 @@ public class LibraryActivity extends Activity {
         mCanvases = new CanvasLibrarySection(this, mAgentId);
         content.addView(mCanvases.view);
 
-        TextView filesHeading = new TextView(this);
-        filesHeading.setText(Localize.t(this, "文件", "Files"));
-        filesHeading.setTextColor(p.textPrimary);
-        filesHeading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        filesHeading.setTypeface(Typeface.DEFAULT_BOLD);
-        filesHeading.setPadding(UiChrome.dp(this, 4), UiChrome.dp(this, 14), 0, UiChrome.dp(this, 2));
-        content.addView(filesHeading);
+        mFilesHeading = new TextView(this);
+        mFilesHeading.setText(Localize.t(this, "文件", "Files"));
+        mFilesHeading.setTextColor(p.textPrimary);
+        mFilesHeading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        mFilesHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        mFilesHeading.setPadding(UiChrome.dp(this, 4), UiChrome.dp(this, 14), 0, UiChrome.dp(this, 2));
+        content.addView(mFilesHeading);
 
         mStatus = new TextView(this);
         mStatus.setText(Localize.t(this, "正在加载资料库…", "Loading library…"));
@@ -126,7 +184,34 @@ public class LibraryActivity extends Activity {
         UiChrome.applyRootInsets(this, root);
     }
 
-    private TextView makeSmallPill(String label, boolean primary, UiChrome.Palette p, android.view.View.OnClickListener listener) {
+    private void renderTabs(UiChrome.Palette p) {
+        if (mTabRow == null) return;
+        mTabRow.removeAllViews();
+        String[][] tabs = new String[][] {
+                { TAB_ALL, Localize.t(this, "全部", "All") },
+                { TAB_CANVASES, Localize.t(this, "页面", "Canvases") },
+                { TAB_FILES, Localize.t(this, "文件", "Files") },
+                { TAB_MEDIA, Localize.t(this, "媒体", "Media") },
+                { TAB_PINNED, Localize.t(this, "已置顶", "Pinned") }
+        };
+        for (int i = 0; i < tabs.length; i++) {
+            final String key = tabs[i][0];
+            boolean active = key.equals(mActiveTab);
+            TextView chip = makeSmallPill(tabs[i][1], active, p, v -> {
+                if (!key.equals(mActiveTab)) {
+                    mActiveTab = key;
+                    renderTabs(UiChrome.palette(this));
+                    renderFilteredContent();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = UiChrome.dp(this, 8);
+            mTabRow.addView(chip, lp);
+        }
+    }
+
+    private TextView makeSmallPill(String label, boolean primary, UiChrome.Palette p, View.OnClickListener listener) {
         TextView tv = UiChrome.makePillButton(this, label, primary, p, listener);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setPadding(UiChrome.dp(this, 12), UiChrome.dp(this, 7), UiChrome.dp(this, 12), UiChrome.dp(this, 7));
@@ -134,35 +219,198 @@ public class LibraryActivity extends Activity {
     }
 
     private void reload() {
+        mLastError = null;
         mStatus.setText(Localize.t(this, "正在加载…", "Loading…"));
+        if (mCanvases != null) mCanvases.reload();
         new Thread(() -> {
             try {
                 JSONObject res = HostApiClient.listLibraryFiles(this, mAgentId);
                 JSONArray files = res.optJSONArray("files");
                 long totalBytes = res.optLong("totalBytes", 0);
-                mMain.post(() -> {
-                    mListContainer.removeAllViews();
-                    if (files == null || files.length() == 0) {
-                        mStatus.setText(Localize.t(this, "资料库为空 (0 B)", "No files in library (0 B)"));
-                        return;
-                    }
-                    mStatus.setText(Localize.t(this,
-                            files.length() + " 个文件 · " + formatBytes(totalBytes),
-                            files.length() + " file(s) • " + formatBytes(totalBytes)));
+                List<JSONObject> parsed = new ArrayList<>();
+                if (files != null) {
                     for (int i = 0; i < files.length(); i++) {
                         JSONObject f = files.optJSONObject(i);
-                        if (f != null) addFileRow(f);
+                        if (f != null) parsed.add(f);
                     }
+                }
+                Set<String> pins = fetchLibraryPinsSafe();
+                mMain.post(() -> {
+                    if (isFinishing()) return;
+                    mAllFiles.clear();
+                    mAllFiles.addAll(parsed);
+                    mTotalBytes = totalBytes;
+                    mPinnedTargetIds.clear();
+                    mPinnedTargetIds.addAll(pins);
+                    mLastError = null;
+                    renderFilteredContent();
                 });
             } catch (Throwable t) {
                 mMain.post(() -> {
                     if (isFinishing()) return;
                     String msg = Localize.t(this, "加载失败: ", "Couldn't load library: ") + t.getMessage();
+                    mLastError = msg;
                     mStatus.setText(msg);
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                    renderFilteredContent();
                 });
             }
         }).start();
+    }
+
+    private Set<String> fetchLibraryPinsSafe() {
+        Set<String> out = new HashSet<>();
+        try {
+            String server = HostApiClient.resolveServer(this);
+            String token = Storage.getToken(this);
+            if (server == null || server.isEmpty() || token == null || token.isEmpty()) return out;
+            String q = URLEncoder.encode(mAgentId, StandardCharsets.UTF_8.name());
+            HostApiClient.HttpResult hr = HostApiClient.rawRequest(
+                    server + "/local/library/pins?agentId=" + q,
+                    "GET", token, null, null, 8000, 12000, AppContextHolder.isForeground());
+            if (hr.code >= 200 && hr.code < 300) {
+                String body = hr.body != null ? new String(hr.body, StandardCharsets.UTF_8) : "";
+                if (body != null && !body.isEmpty()) {
+                    JSONArray arr = null;
+                    if (body.trim().startsWith("[")) {
+                        arr = new JSONArray(body);
+                    } else {
+                        JSONObject obj = new JSONObject(body);
+                        arr = obj.optJSONArray("pins");
+                        if (arr == null) arr = obj.optJSONArray("items");
+                    }
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject pin = arr.optJSONObject(i);
+                            if (pin == null) continue;
+                            String tid = UiChrome.jsonStr(pin, "targetId");
+                            if (!tid.isEmpty()) out.add(tid);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private void togglePin(String fileName, long sizeBytes) {
+        final boolean nextPinned = !mPinnedTargetIds.contains(fileName);
+        if (nextPinned) mPinnedTargetIds.add(fileName);
+        else mPinnedTargetIds.remove(fileName);
+        renderFilteredContent();
+
+        new Thread(() -> {
+            try {
+                String server = HostApiClient.resolveServer(this);
+                String token = Storage.getToken(this);
+                if (server == null || token == null) {
+                    throw new IllegalStateException(Localize.t(this, "未连接 Host", "Not connected to Host"));
+                }
+                JSONObject payload = new JSONObject();
+                payload.put("agentId", mAgentId);
+                payload.put("targetKind", "file");
+                payload.put("targetId", fileName);
+                payload.put("pinned", nextPinned);
+                payload.put("title", fileName);
+                payload.put("subtitle", formatBytes(sizeBytes));
+                byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                HostApiClient.HttpResult hr = HostApiClient.rawRequest(
+                        server + "/local/library/pins",
+                        "PUT", token, bytes, "application/json", 8000, 12000, AppContextHolder.isForeground());
+                if (hr.code < 200 || hr.code >= 300) {
+                    throw new HostApiClient.ApiException(hr.code, "HTTP " + hr.code);
+                }
+                mMain.post(() -> {
+                    if (isFinishing()) return;
+                    Toast.makeText(this,
+                            nextPinned ? Localize.t(this, "已置顶", "Pinned") : Localize.t(this, "已取消置顶", "Unpinned"),
+                            Toast.LENGTH_SHORT).show();
+                });
+            } catch (Throwable t) {
+                mMain.post(() -> {
+                    if (isFinishing()) return;
+                    // Rollback optimistic pin
+                    if (nextPinned) mPinnedTargetIds.remove(fileName);
+                    else mPinnedTargetIds.add(fileName);
+                    renderFilteredContent();
+                    Toast.makeText(this, Localize.t(this, "置顶更新失败: ", "Pin update failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private boolean isMediaFile(String name, String contentType) {
+        if (contentType != null && (contentType.startsWith("image/") || contentType.startsWith("video/") || contentType.startsWith("audio/"))) {
+            return true;
+        }
+        String low = name != null ? name.toLowerCase(Locale.US) : "";
+        return low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp")
+                || low.endsWith(".gif") || low.endsWith(".mp4") || low.endsWith(".mov") || low.endsWith(".mp3")
+                || low.endsWith(".wav") || low.endsWith(".m4a");
+    }
+
+    private void renderFilteredContent() {
+        UiChrome.Palette p = UiChrome.palette(this);
+        boolean showCanvases = TAB_ALL.equals(mActiveTab) || TAB_CANVASES.equals(mActiveTab);
+        boolean showFiles = !TAB_CANVASES.equals(mActiveTab);
+        if (mCanvases != null && mCanvases.view != null) {
+            mCanvases.view.setVisibility(showCanvases ? View.VISIBLE : View.GONE);
+        }
+        if (mFilesHeading != null) {
+            mFilesHeading.setVisibility(showFiles ? View.VISIBLE : View.GONE);
+        }
+        if (mStatus != null) {
+            mStatus.setVisibility(showFiles ? View.VISIBLE : View.GONE);
+        }
+        mListContainer.removeAllViews();
+        if (!showFiles) return;
+
+        if (mLastError != null && mAllFiles.isEmpty()) {
+            mListContainer.addView(UiChrome.makeErrorRetryCard(
+                    this,
+                    mLastError,
+                    Localize.t(this, "重试", "Retry"),
+                    p,
+                    v -> reload()));
+            return;
+        }
+
+        List<JSONObject> pinnedList = new ArrayList<>();
+        List<JSONObject> normalList = new ArrayList<>();
+        for (JSONObject f : mAllFiles) {
+            String name = UiChrome.jsonStr(f, "name", "file");
+            String ctype = UiChrome.jsonStr(f, "contentType", "application/octet-stream");
+            boolean pinned = mPinnedTargetIds.contains(name);
+
+            if (TAB_MEDIA.equals(mActiveTab) && !isMediaFile(name, ctype)) continue;
+            if (TAB_PINNED.equals(mActiveTab) && !pinned) continue;
+            if (!mSearchQuery.isEmpty()
+                    && !name.toLowerCase(Locale.US).contains(mSearchQuery)
+                    && !ctype.toLowerCase(Locale.US).contains(mSearchQuery)) {
+                continue;
+            }
+            if (pinned) pinnedList.add(f);
+            else normalList.add(f);
+        }
+
+        List<JSONObject> display = new ArrayList<>(pinnedList.size() + normalList.size());
+        display.addAll(pinnedList);
+        display.addAll(normalList);
+
+        if (mAllFiles.isEmpty()) {
+            mStatus.setText(Localize.t(this, "资料库为空 (0 B)", "No files in library (0 B)"));
+            return;
+        }
+        if (display.isEmpty()) {
+            mStatus.setText(Localize.t(this, "当前筛选下无匹配文件", "No files match this filter"));
+            return;
+        }
+        mStatus.setText(Localize.t(this,
+                display.size() + " / " + mAllFiles.size() + " 个文件 · " + formatBytes(mTotalBytes),
+                display.size() + " of " + mAllFiles.size() + " file(s) • " + formatBytes(mTotalBytes)));
+        for (JSONObject f : display) {
+            addFileRow(f);
+        }
     }
 
     private void addFileRow(JSONObject f) {
@@ -170,21 +418,25 @@ public class LibraryActivity extends Activity {
         String name = UiChrome.jsonStr(f, "name", "file");
         long size = f.optLong("sizeBytes", f.optLong("size", 0));
         String ctype = UiChrome.jsonStr(f, "contentType", "application/octet-stream");
+        boolean pinned = mPinnedTargetIds.contains(name);
 
         LinearLayout row = UiChrome.makeCard(this, p);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.bottomMargin = UiChrome.dp(this, 10);
         row.setLayoutParams(rlp);
+
+        LinearLayout topLine = new LinearLayout(this);
+        topLine.setOrientation(LinearLayout.HORIZONTAL);
+        topLine.setGravity(Gravity.CENTER_VERTICAL);
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
         info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView nameTv = new TextView(this);
-        nameTv.setText(name);
+        nameTv.setText(pinned ? ("\u2605 " + name) : name);
         nameTv.setTextColor(p.textPrimary);
         nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -199,14 +451,29 @@ public class LibraryActivity extends Activity {
         metaTv.setPadding(0, UiChrome.dp(this, 2), 0, 0);
         info.addView(metaTv);
 
-        row.addView(info);
+        topLine.addView(info);
+        row.addView(topLine);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = UiChrome.dp(this, 10);
+
+        TextView pinBtn = makeSmallPill(
+                pinned ? Localize.t(this, "取消置顶", "Unpin") : Localize.t(this, "置顶", "Pin"),
+                pinned,
+                p,
+                v -> togglePin(name, size));
+        actions.addView(pinBtn);
 
         TextView openBtn = makeSmallPill(Localize.t(this, "打开", "Open"), false, p, v -> downloadAndPreview(name, ctype));
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        olp.leftMargin = UiChrome.dp(this, 8);
+        olp.leftMargin = UiChrome.dp(this, 6);
         openBtn.setLayoutParams(olp);
-        row.addView(openBtn);
+        actions.addView(openBtn);
 
         TextView delBtn = makeSmallPill(Localize.t(this, "删除", "Del"), false, p, v -> confirmDeleteLibraryFile(name));
         delBtn.setTextColor(p.danger);
@@ -214,8 +481,9 @@ public class LibraryActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dlp.leftMargin = UiChrome.dp(this, 6);
         delBtn.setLayoutParams(dlp);
-        row.addView(delBtn);
+        actions.addView(delBtn);
 
+        row.addView(actions, actLp);
         mListContainer.addView(row);
     }
 
@@ -239,6 +507,7 @@ public class LibraryActivity extends Activity {
     }
 
     private void showPreviewDialog(String name, String contentType, byte[] bytes) {
+        UiChrome.Palette p = UiChrome.palette(this);
         AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(name);
         String lower = name.toLowerCase(Locale.US);
         if (contentType.startsWith("image/") || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
@@ -255,6 +524,8 @@ public class LibraryActivity extends Activity {
             ScrollView sv = new ScrollView(this);
             TextView tv = new TextView(this);
             tv.setText(new String(bytes, StandardCharsets.UTF_8));
+            tv.setTextColor(p.textPrimary);
+            tv.setTextIsSelectable(true);
             tv.setPadding(UiChrome.dp(this, 16), UiChrome.dp(this, 12), UiChrome.dp(this, 16), UiChrome.dp(this, 12));
             sv.addView(tv);
             b.setView(sv);
@@ -276,7 +547,8 @@ public class LibraryActivity extends Activity {
             }
         });
         b.setNegativeButton(Localize.t(this, "关闭", "Close"), null);
-        b.show();
+        AlertDialog dialog = b.show();
+        UiChrome.styleAlertDialog(dialog, this);
     }
 
     private void confirmDeleteLibraryFile(String name) {
@@ -311,20 +583,29 @@ public class LibraryActivity extends Activity {
     }
 
     private void showAddTextDialog() {
+        UiChrome.Palette p = UiChrome.palette(this);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(UiChrome.dp(this, 20), UiChrome.dp(this, 10), UiChrome.dp(this, 20), UiChrome.dp(this, 10));
 
         EditText nameEt = new EditText(this);
+        UiChrome.styleEditText(nameEt, p, this);
+        nameEt.setSingleLine(true);
         nameEt.setHint("notes.txt");
-        form.addView(nameEt);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.bottomMargin = UiChrome.dp(this, 10);
+        form.addView(nameEt, nlp);
 
         EditText bodyEt = new EditText(this);
+        UiChrome.styleEditText(bodyEt, p, this);
         bodyEt.setHint(Localize.t(this, "文本内容...", "Text content..."));
         bodyEt.setMinLines(4);
-        form.addView(bodyEt);
+        bodyEt.setGravity(Gravity.TOP | Gravity.START);
+        form.addView(bodyEt, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(Localize.t(this, "添加文本笔记", "Add Text Note"))
             .setView(form)
             .setPositiveButton(Localize.t(this, "上传", "Upload"), (d, w) -> {
@@ -335,6 +616,7 @@ public class LibraryActivity extends Activity {
             })
             .setNegativeButton(Localize.t(this, "取消", "Cancel"), null)
             .show();
+        UiChrome.styleAlertDialog(dialog, this);
     }
 
     private void uploadBytes(String fileName, String contentType, byte[] data) {

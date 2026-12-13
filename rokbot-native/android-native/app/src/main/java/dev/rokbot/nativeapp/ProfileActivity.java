@@ -137,10 +137,16 @@ public class ProfileActivity extends Activity {
 
         addSpacing(root, 8);
         TextView switchBtn = UiChrome.makePillButton(this, Localize.t(this, "切换账号", "Switch Account"), false, p, v -> {
-            Intent i = new Intent(this, PairingActivity.class);
-            i.putExtra(PairingActivity.EXTRA_SHOW_SETTINGS, true);
-            i.putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, true);
-            startActivity(i);
+            try {
+                Intent deep = new Intent(Intent.ACTION_VIEW, Uri.parse("rokbot-local://settings/connection"));
+                deep.setPackage(getPackageName());
+                startActivity(deep);
+            } catch (Throwable ignored) {
+                Intent i = new Intent(this, PairingActivity.class);
+                i.putExtra(PairingActivity.EXTRA_SHOW_SETTINGS, true);
+                i.putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, true);
+                startActivity(i);
+            }
             finish();
         });
         switchBtn.setContentDescription("switch_account_button");

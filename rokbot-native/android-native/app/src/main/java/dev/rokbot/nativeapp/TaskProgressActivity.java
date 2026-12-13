@@ -131,6 +131,16 @@ public class TaskProgressActivity extends Activity {
                     String msg = Localize.t(this, "加载失败: ", "Load failed: ") + err.getMessage();
                     mStatusLine.setText(msg);
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                    if (mSnapshot == null) {
+                        mBody.removeAllViews();
+                        UiChrome.Palette p = UiChrome.palette(this);
+                        mBody.addView(UiChrome.makeErrorRetryCard(
+                                this,
+                                msg,
+                                Localize.t(this, "重试", "Retry"),
+                                p,
+                                v -> reload()));
+                    }
                 });
             }
         }).start();
@@ -414,17 +424,26 @@ public class TaskProgressActivity extends Activity {
 
     private void showAddTaskDialog() {
         boolean zh = Localize.isChinese(this);
+        UiChrome.Palette p = UiChrome.palette(this);
         EditText input = new EditText(this);
+        UiChrome.styleEditText(input, p, this);
+        input.setSingleLine(true);
         input.setHint(zh ? "输入任务步骤标题" : "Enter step title");
-        new AlertDialog.Builder(this)
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(UiChrome.dp(this, 20), UiChrome.dp(this, 12), UiChrome.dp(this, 20), UiChrome.dp(this, 4));
+        wrap.addView(input);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(zh ? "添加任务步骤" : "Add Task Step")
-                .setView(input)
+                .setView(wrap)
                 .setNegativeButton(zh ? "取消" : "Cancel", null)
                 .setPositiveButton(zh ? "添加" : "Add", (d, w) -> {
                     String title = input.getText() != null ? input.getText().toString().trim() : "";
                     if (!title.isEmpty()) mutateTask("", "create", "queued", title);
                 })
                 .show();
+        UiChrome.styleAlertDialog(dialog, this);
     }
 
     private void mutateTask(String key, String op, String status, String title) {

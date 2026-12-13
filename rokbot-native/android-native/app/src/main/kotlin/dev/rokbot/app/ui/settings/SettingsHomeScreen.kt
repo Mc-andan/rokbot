@@ -1,6 +1,7 @@
 package dev.rokbot.app.ui.settings
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
@@ -26,6 +28,7 @@ import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
@@ -52,13 +55,54 @@ fun SettingsHomeScreen(
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
 
     var notifFreq by remember { mutableStateOf("every-reply") }
     var showNotifFreqSheet by remember { mutableStateOf(false) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
+    var revokeFailureMessage by remember { mutableStateOf<String?>(null) }
+    var revokingDevice by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var highlightedSection by remember(initialAnchor) { mutableStateOf(initialAnchor?.lowercase()) }
+
+    var savingTz by remember { mutableStateOf(false) }
+    var savingAutoReview by remember { mutableStateOf(false) }
+    var savingNotif by remember { mutableStateOf(false) }
+    var savingFreq by remember { mutableStateOf(false) }
+
+    fun toastMutationError(zhPrefix: String, enPrefix: String, err: Throwable) {
+        haptics.reject()
+        val prefix = if (isZh) zhPrefix else enPrefix
+        val detail = err.message?.takeIf { it.isNotBlank() }
+        Toast.makeText(context, if (detail != null) "$prefix: $detail" else prefix, Toast.LENGTH_LONG).show()
+    }
+
+    fun clearLocalSessionAndSignOut() {
+        ConnectionHistory.forgetCurrent(context)
+        Storage.clearCredentials(context)
+        AppContextHolder.onPairingChanged()
+        onSignedOut()
+    }
+
+    fun attemptRevokeDevice() {
+        if (revokingDevice) return
+        revokingDevice = true
+        scope.launch {
+            runCatching { repository.api.revokeDevice() }
+                .onSuccess {
+                    revokingDevice = false
+                    haptics.confirm()
+                    clearLocalSessionAndSignOut()
+                }
+                .onFailure { err ->
+                    revokingDevice = false
+                    haptics.reject()
+                    revokeFailureMessage = err.message?.takeIf { it.isNotBlank() }
+                        ?: if (isZh) "无法连接 Host 撤销设备令牌" else "Could not reach Host to revoke device token"
+                }
+        }
+    }
 
     LaunchedEffect(initialAnchor) {
         if (!initialAnchor.isNullOrBlank()) {
@@ -71,6 +115,14 @@ fun SettingsHomeScreen(
         runCatching { repository.api.getNotificationSettings() }
             .onSuccess { notifFreq = it.frequency }
     }
+
+    val accountUsername = remember(state.profile.username, state.isPaired) {
+        state.profile.username?.takeIf { it.isNotBlank() } ?: Storage.getAccountUsername(context).orEmpty()
+    }
+    val accountRole = remember(state.profile.role, state.isPaired) {
+        state.profile.role?.takeIf { it.isNotBlank() } ?: Storage.getAccountRole(context).orEmpty()
+    }
+    val isMember = accountRole.equals("member", ignoreCase = true)
 
     Scaffold(containerColor = colors.bgPaper) { innerPadding ->
         Column(
@@ -106,31 +158,68 @@ fun SettingsHomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { NativeActivityLauncher.launchProfile(context) }
+                        .clickable { onOpenSubpage(SettingsSubpageRoute.ACCOUNT_PROFILE) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val profileUrl = state.profile.avatarDataUrl?.takeIf { it.isNotBlank() }
+                    val displayLabel = state.profile.displayName.ifBlank {
+                        Storage.getAccountDisplayName(context)?.takeIf { it.isNotBlank() }
+                            ?: accountUsername.ifBlank { "RokBot" }
+                    }
                     Box(modifier = Modifier.size(48.dp).clip(CircleShape)) {
                         SingleAvatarCore(
                             id = Storage.getDeviceId(context) ?: "user",
-                            name = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(context) ?: "RokBot User" },
+                            name = displayLabel,
                             avatarUrl = profileUrl,
                             size = 48.dp
                         )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = displayLabel,
+                                color = colors.textPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (accountRole.isNotBlank()) {
+                                val isAdmin = accountRole.equals("admin", ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = if (isAdmin) colors.accent.copy(alpha = 0.12f) else colors.bgSurface2,
+                                    border = BorderStroke(RokBotSize.border, colors.border)
+                                ) {
+                                    Text(
+                                        text = if (isAdmin) tr("管理员", "Admin") else tr("成员", "Member"),
+                                        color = colors.textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        val subParts = buildList {
+                            if (accountUsername.isNotBlank()) add("@$accountUsername")
+                            val hostText = state.profile.hostName?.takeIf { it.isNotBlank() }
+                                ?: gatewayUrl?.takeIf { it.isNotBlank() }
+                                ?: "RokBot Host"
+                            add(hostText)
+                        }
                         Text(
-                            text = state.profile.displayName.ifBlank { Storage.getAccountDisplayName(context) ?: "RokBot" },
-                            color = colors.textPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = gatewayUrl ?: "RokBot Host",
+                            text = subParts.joinToString(" · "),
                             color = colors.textSecondary,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textMuted)
@@ -175,15 +264,22 @@ fun SettingsHomeScreen(
                     subtitle = tr("Bot 的电脑跟随本设备时区", "Your Bot's computer follows this device's time zone"),
                     checked = !state.hostSettings.userTimeZoneOverride,
                     leadingIcon = Icons.Rounded.Schedule,
+                    enabled = !savingTz,
                     onCheckedChange = { auto ->
                         val tz = ZoneId.systemDefault().id
+                        savingTz = true
                         scope.launch {
                             runCatching {
                                 repository.updateHostSettingsPatch(buildJsonObject {
                                     put("userTimeZoneOverride", !auto)
                                     if (auto) put("userTimeZone", tz)
                                 })
+                            }.onSuccess {
+                                haptics.confirm()
+                            }.onFailure { err ->
+                                toastMutationError("更新时区失败", "Failed to update time zone", err)
                             }
+                            savingTz = false
                         }
                     }
                 )
@@ -212,7 +308,6 @@ fun SettingsHomeScreen(
             // 4. AI
             SectionLabel("AI")
             InsetGroup(highlighted = highlightedSection == "model") {
-                val isMember = Storage.getAccountRole(context).equals("member", ignoreCase = true)
                 InsetNavRow(
                     title = tr("模型", "Model"),
                     leadingIcon = Icons.Rounded.AutoAwesome,
@@ -223,7 +318,7 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("输入建议", "Input suggestions"),
                     leadingIcon = Icons.Rounded.TipsAndUpdates,
-                    onClick = { NativeActivityLauncher.launchSuggestionsSettings(context) }
+                    onClick = { onOpenSubpage(SettingsSubpageRoute.INPUT_SUGGESTIONS) }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -232,11 +327,20 @@ fun SettingsHomeScreen(
                     onClick = { NativeActivityLauncher.launchProactiveSettings(context) }
                 )
                 InsetDivider()
+                InsetNavRow(
+                    title = tr("任务进度看板", "Task Progress Board"),
+                    subtitle = tr("查看并管理所有 Bot 的进行中任务", "Track and manage active tasks across Bots"),
+                    leadingIcon = Icons.Rounded.Checklist,
+                    onClick = { NativeActivityLauncher.launchTaskProgress(context) }
+                )
+                InsetDivider()
                 InsetToggleRow(
                     title = tr("自动审查", "Auto review"),
                     checked = state.hostSettings.autoReviewInstructions.isEnabled,
                     leadingIcon = Icons.Rounded.VerifiedUser,
+                    enabled = !savingAutoReview && !isMember,
                     onCheckedChange = { enabled ->
+                        savingAutoReview = true
                         scope.launch {
                             runCatching {
                                 repository.updateHostSettingsPatch(buildJsonObject {
@@ -244,7 +348,12 @@ fun SettingsHomeScreen(
                                         put("isEnabled", enabled)
                                     }
                                 })
+                            }.onSuccess {
+                                haptics.confirm()
+                            }.onFailure { err ->
+                                toastMutationError("更新自动审查失败", "Failed to update auto review", err)
                             }
+                            savingAutoReview = false
                         }
                     }
                 )
@@ -264,13 +373,20 @@ fun SettingsHomeScreen(
                     title = tr("通知", "Notifications"),
                     checked = state.hostSettings.notifications.isEnabled,
                     leadingIcon = Icons.Rounded.NotificationsNone,
+                    enabled = !savingNotif,
                     onCheckedChange = { enabled ->
+                        savingNotif = true
                         scope.launch {
                             runCatching {
                                 repository.updateHostSettingsPatch(buildJsonObject {
                                     putJsonObject("notifications") { put("isEnabled", enabled) }
                                 })
+                            }.onSuccess {
+                                haptics.confirm()
+                            }.onFailure { err ->
+                                toastMutationError("更新通知开关失败", "Failed to update notifications", err)
                             }
+                            savingNotif = false
                         }
                     }
                 )
@@ -279,16 +395,21 @@ fun SettingsHomeScreen(
                     title = tr("通知频率", "Frequency"),
                     trailingText = when (notifFreq) {
                         "task-complete" -> tr("仅任务完成", "Task complete only")
-                        "attention-only" -> tr("仅需处理", "Needs attention only")
+                        "attention-only", "action-needed" -> tr("仅需处理", "Needs attention only")
                         else -> tr("每条回复", "Every reply")
                     },
                     leadingIcon = Icons.Rounded.FilterList,
+                    enabled = !savingFreq,
                     onClick = { showNotifFreqSheet = true }
                 )
                 InsetDivider()
                 InsetNavRow(
-                    title = tr("提示音预览", "Notification sound"),
-                    trailingText = state.selectedSoundResName.removePrefix("ping_"),
+                    title = tr("通知提示音", "Notification sound"),
+                    trailingText = if (state.playNotificationSound) {
+                        friendlySoundLabel(state.selectedSoundResName, isZh)
+                    } else {
+                        tr("静音", "Off")
+                    },
                     leadingIcon = Icons.Rounded.MusicNote,
                     onClick = { onOpenSubpage(SettingsSubpageRoute.SOUND_PREVIEW) }
                 )
@@ -314,13 +435,10 @@ fun SettingsHomeScreen(
                     onClick = { onOpenSubpage(SettingsSubpageRoute.APPEARANCE) }
                 )
                 InsetDivider()
+                val effLang = readEffectiveLanguageKey(context, state.language)
                 InsetNavRow(
                     title = tr("语言", "Language"),
-                    trailingText = when (state.language) {
-                        "zh" -> "简体中文"
-                        "en" -> "English"
-                        else -> tr("跟随系统", "System")
-                    },
+                    trailingText = friendlyLanguageLabel(effLang, isZh),
                     leadingIcon = Icons.Rounded.Translate,
                     onClick = { onOpenSubpage(SettingsSubpageRoute.LANGUAGE) }
                 )
@@ -356,6 +474,7 @@ fun SettingsHomeScreen(
                     leadingIcon = Icons.Rounded.PhonelinkErase,
                     titleColor = colors.danger,
                     trailingIcon = null,
+                    enabled = !revokingDevice,
                     onClick = { showRevokeConfirm = true }
                 )
                 InsetDivider()
@@ -406,16 +525,27 @@ fun SettingsHomeScreen(
                     )
                     options.forEachIndexed { idx, (key, label, sub) ->
                         if (idx > 0) InsetDivider()
+                        val selected = notifFreq == key || (key == "attention-only" && notifFreq == "action-needed")
                         InsetNavRow(
                             title = label,
                             subtitle = sub,
-                            trailingIcon = if (notifFreq == key) Icons.Rounded.Check else null,
+                            trailingIcon = if (selected) Icons.Rounded.Check else null,
                             onClick = {
                                 showNotifFreqSheet = false
+                                val previous = notifFreq
                                 notifFreq = key
+                                savingFreq = true
                                 scope.launch {
-                                    runCatching { repository.api.updateNotificationSettings(key) }
-                                        .onSuccess { notifFreq = it.frequency }
+                                    runCatching { repository.api.updateNotificationSettings(frequency = key) }
+                                        .onSuccess {
+                                            notifFreq = it.frequency
+                                            haptics.confirm()
+                                        }
+                                        .onFailure { err ->
+                                            notifFreq = previous
+                                            toastMutationError("更新通知频率失败", "Failed to update notification frequency", err)
+                                        }
+                                    savingFreq = false
                                 }
                             }
                         )
@@ -428,25 +558,63 @@ fun SettingsHomeScreen(
 
     if (showRevokeConfirm) {
         AlertDialog(
-            onDismissRequest = { showRevokeConfirm = false },
+            onDismissRequest = { if (!revokingDevice) showRevokeConfirm = false },
             containerColor = colors.bgCard,
             title = { Text(tr("撤销本设备？", "Revoke this device?"), color = colors.textPrimary) },
-            text = { Text(tr("设备令牌将立即失效，需重新配对。", "Token becomes invalid immediately."), color = colors.textSecondary) },
+            text = { Text(tr("将向 Host 申请立即注销设备令牌，注销后需重新配对。", "Requests the Host to invalidate this device token immediately. You'll need to sign in again."), color = colors.textSecondary) },
             confirmButton = {
-                TextButton(onClick = {
-                    showRevokeConfirm = false
-                    scope.launch {
-                        runCatching { repository.api.revokeDevice() }
-                            .onFailure { Toast.makeText(context, it.message ?: "Revoke failed", Toast.LENGTH_SHORT).show() }
-                        ConnectionHistory.forgetCurrent(context)
-                        Storage.clearCredentials(context)
-                        AppContextHolder.onPairingChanged()
-                        onSignedOut()
+                TextButton(
+                    enabled = !revokingDevice,
+                    onClick = {
+                        showRevokeConfirm = false
+                        attemptRevokeDevice()
                     }
-                }) { Text(tr("撤销", "Revoke"), color = colors.danger) }
+                ) {
+                    Text(tr("撤销", "Revoke"), color = colors.danger)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showRevokeConfirm = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !revokingDevice, onClick = { showRevokeConfirm = false }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    revokeFailureMessage?.let { errMsg ->
+        AlertDialog(
+            onDismissRequest = { revokeFailureMessage = null },
+            containerColor = colors.bgCard,
+            title = { Text(tr("无法通知 Host 撤销设备", "Could not revoke on Host"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = tr(
+                        "服务端撤销失败（$errMsg）。你可以重试，或仅强制清除本地凭证（Host 侧令牌将在你下次于管理端移除前保持有效）。",
+                        "Server revoke failed ($errMsg). You can retry, or force-clear only this device's local credentials (the Host token remains active until removed from Host)."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    revokeFailureMessage = null
+                    attemptRevokeDevice()
+                }) {
+                    Text(tr("重试", "Retry"), color = colors.textPrimary)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { revokeFailureMessage = null }) {
+                        Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                    }
+                    TextButton(onClick = {
+                        revokeFailureMessage = null
+                        clearLocalSessionAndSignOut()
+                    }) {
+                        Text(tr("强制清除本地", "Force Clear Local"), color = colors.danger)
+                    }
+                }
             }
         )
     }
@@ -460,14 +628,11 @@ fun SettingsHomeScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showSignOutConfirm = false
-                    ConnectionHistory.forgetCurrent(context)
-                    Storage.clearCredentials(context)
-                    AppContextHolder.onPairingChanged()
-                    onSignedOut()
+                    clearLocalSessionAndSignOut()
                 }) { Text(tr("退出", "Sign out"), color = colors.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(onClick = { showSignOutConfirm = false }) { Text(tr("取消", "Cancel"), color = colors.textSecondary) }
             }
         )
     }

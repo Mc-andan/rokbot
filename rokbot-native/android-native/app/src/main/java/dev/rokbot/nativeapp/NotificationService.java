@@ -17,6 +17,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
@@ -34,6 +35,9 @@ public class NotificationService extends Service {
     public static final String CHANNEL_MESSAGES = "messages";
     public static final String CHANNEL_ATTENTION = "attention";
     public static final String CHANNEL_CONNECTION = "connection";
+    private static final String PREF_PLAY_SOUND = "play_notification_sound";
+    private static final String PREF_SOUND_KEY = "notification_sound_key";
+    private static final String DEFAULT_SOUND_KEY = "ping_1_open_blip";
     public static final int ID_CONNECTION = 9001;
     private static final int ID_EXPIRED = 9002;
     private static final String ACTION_ENSURE = "dev.rokbot.nativeapp.ENSURE_NOTIFICATIONS";
@@ -74,21 +78,92 @@ public class NotificationService extends Service {
         }
     }
 
+    public static String normalizeSoundKey(String raw) {
+        if (raw == null) return DEFAULT_SOUND_KEY;
+        String norm = raw.trim().toLowerCase(java.util.Locale.US).replace('-', '_');
+        switch (norm) {
+            case "ping_1_open_blip":
+            case "1_open_blip":
+                return "ping_1_open_blip";
+            case "ping_2_tick":
+            case "2_tick":
+                return "ping_2_tick";
+            case "ping_3_double_tick":
+            case "3_double_tick":
+                return "ping_3_double_tick";
+            case "ping_4_chime_a":
+            case "4_chime_a":
+                return "ping_4_chime_a";
+            case "ping_5_chime_b":
+            case "5_chime_b":
+                return "ping_5_chime_b";
+            default:
+                return DEFAULT_SOUND_KEY;
+        }
+    }
+
+    public static boolean isNotificationSoundEnabled(Context context) {
+        if (context == null) return true;
+        try {
+            return !"0".equals(Storage.getStringPref(context, PREF_PLAY_SOUND, "1"));
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static String activeChannelId(Context context, boolean attention) {
+        String base = attention ? CHANNEL_ATTENTION : CHANNEL_MESSAGES;
+        if (!isNotificationSoundEnabled(context)) {
+            return base + "_silent";
+        }
+        String key = normalizeSoundKey(Storage.getStringPref(context, PREF_SOUND_KEY, DEFAULT_SOUND_KEY));
+        return base + "_" + key;
+    }
+
+    private static Uri resolveSoundUri(Context context, String soundKey) {
+        if (context == null) return null;
+        String resName = normalizeSoundKey(soundKey);
+        int resId = context.getResources().getIdentifier(resName, "raw", context.getPackageName());
+        if (resId == 0) return null;
+        return Uri.parse("android.resource://" + context.getPackageName() + "/raw/" + resName);
+    }
+
     public static void createChannels(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = context.getSystemService(NotificationManager.class);
             if (nm == null) return;
+
+            boolean playSound = isNotificationSoundEnabled(context);
+            String soundKey = normalizeSoundKey(Storage.getStringPref(context, PREF_SOUND_KEY, DEFAULT_SOUND_KEY));
+            Uri soundUri = playSound ? resolveSoundUri(context, soundKey) : null;
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+
+            String msgChannelId = activeChannelId(context, false);
             NotificationChannel msgChannel = new NotificationChannel(
-                CHANNEL_MESSAGES,
+                msgChannelId,
                 Localize.t(context, "RokBot 消息", "RokBot Messages"),
                 NotificationManager.IMPORTANCE_HIGH);
             msgChannel.setDescription(Localize.t(context, "接收 Bot 回复与任务完成通知", "Incoming Bot messages and task completion notifications"));
+            if (playSound && soundUri != null) {
+                msgChannel.setSound(soundUri, audioAttrs);
+            } else if (!playSound) {
+                msgChannel.setSound(null, null);
+            }
 
+            String attChannelId = activeChannelId(context, true);
             NotificationChannel attentionChannel = new NotificationChannel(
-                CHANNEL_ATTENTION,
+                attChannelId,
                 Localize.t(context, "RokBot 需要确认", "RokBot Attention"),
                 NotificationManager.IMPORTANCE_HIGH);
             attentionChannel.setDescription(Localize.t(context, "需要您立即确认的审批与提醒", "Approvals and alerts requiring immediate attention"));
+            if (playSound && soundUri != null) {
+                attentionChannel.setSound(soundUri, audioAttrs);
+            } else if (!playSound) {
+                attentionChannel.setSound(null, null);
+            }
 
             NotificationChannel svcChannel = new NotificationChannel(
                 CHANNEL_CONNECTION,
@@ -384,10 +459,19 @@ public class NotificationService extends Service {
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
 
-        String channel = attention ? CHANNEL_ATTENTION : CHANNEL_MESSAGES;
+        String channel = activeChannelId(context, attention);
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(context, channel)
             : new Notification.Builder(context);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            boolean playSound = isNotificationSoundEnabled(context);
+            if (playSound) {
+                Uri soundUri = resolveSoundUri(context, Storage.getStringPref(context, PREF_SOUND_KEY, DEFAULT_SOUND_KEY));
+                if (soundUri != null) builder.setSound(soundUri);
+            } else {
+                builder.setSound(null);
+            }
+        }
 
         applySmallIcon(context, builder);
         applyBotLargeIcon(context, builder, agentId);
@@ -413,7 +497,7 @@ public class NotificationService extends Service {
         PendingIntent pi = PendingIntent.getActivity(
             context, 1, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? new Notification.Builder(context, CHANNEL_ATTENTION)
+            ? new Notification.Builder(context, activeChannelId(context, true))
             : new Notification.Builder(context);
         applySmallIcon(context, builder);
         builder.setContentTitle("RokBot")

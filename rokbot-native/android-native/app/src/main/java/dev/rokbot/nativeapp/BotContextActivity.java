@@ -148,13 +148,12 @@ public class BotContextActivity extends Activity {
     private void renderErrorState(String msg) {
         mBody.removeAllViews();
         UiChrome.Palette p = UiChrome.palette(this);
-        LinearLayout card = UiChrome.makeCard(this, p);
-        TextView tv = new TextView(this);
-        tv.setText(msg);
-        tv.setTextColor(p.danger);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        card.addView(tv);
-        mBody.addView(card);
+        mBody.addView(UiChrome.makeErrorRetryCard(
+                this,
+                msg,
+                Localize.t(this, "重试", "Retry"),
+                p,
+                v -> reload()));
     }
 
     private void render() {

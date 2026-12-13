@@ -1,16 +1,24 @@
 package dev.rokbot.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.OvershootInterpolator;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -53,7 +61,7 @@ public class AboutActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.topMargin = UiChrome.dp(this, 10);
         hero.setLayoutParams(hlp);
-        hero.addView(UiChrome.makeRokLogoView(this, 64, p));
+        hero.addView(makeInteractiveLivingLogo(this, 72, p));
 
         TextView name = new TextView(this);
         name.setText("RokBot");
@@ -64,8 +72,9 @@ public class AboutActivity extends Activity {
         name.setPadding(0, UiChrome.dp(this, 10), 0, UiChrome.dp(this, 2));
         hero.addView(name);
 
+        String verLabel = AppUpdater.installedVersionLabel(this);
         TextView version = new TextView(this);
-        version.setText(Localize.t(this, "当前版本 ", "Version ") + AppUpdater.installedVersionLabel(this));
+        version.setText(Localize.t(this, "当前版本 ", "Version ") + verLabel);
         version.setTextColor(p.textSecondary);
         version.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         version.setGravity(Gravity.CENTER);
@@ -81,12 +90,94 @@ public class AboutActivity extends Activity {
         summary.setLineSpacing(0f, 1.2f);
         summary.setPadding(0, UiChrome.dp(this, 10), 0, 0);
         hero.addView(summary);
+
+        TextView copyBtn = UiChrome.makePillButton(this,
+                Localize.t(this, "点击复制版本与诊断摘要", "Tap to Copy Version & Diagnostics"),
+                false, p, v -> copyDiagnosticsSummary(this));
+        copyBtn.setContentDescription("about_copy_summary_button");
+        copyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cLp.topMargin = UiChrome.dp(this, 12);
+        hero.addView(copyBtn, cLp);
         root.addView(hero);
 
         appendAboutSections(this, root, p, false);
 
         setContentView(scroll);
         UiChrome.applyRootInsets(this, scroll);
+    }
+
+    private static ImageView makeInteractiveLivingLogo(Activity activity, int sizeDp, UiChrome.Palette p) {
+        ImageView logo = UiChrome.makeRokLogoView(activity, sizeDp, p);
+        logo.setContentDescription("about_living_logo");
+        logo.setClickable(true);
+        logo.setFocusable(true);
+
+        // Gentle breathing loop mimicking RokBotLivingLogo
+        final ValueAnimator breathe = ValueAnimator.ofFloat(1.0f, 1.045f);
+        breathe.setDuration(1800L);
+        breathe.setRepeatMode(ValueAnimator.REVERSE);
+        breathe.setRepeatCount(ValueAnimator.INFINITE);
+        breathe.addUpdateListener(anim -> {
+            float s = (Float) anim.getAnimatedValue();
+            if (logo.getTag() == null) {
+                logo.setScaleX(s);
+                logo.setScaleY(s);
+            }
+        });
+        logo.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { breathe.start(); }
+            @Override public void onViewDetachedFromWindow(View v) { breathe.cancel(); }
+        });
+
+        final int[] taps = new int[] { 0 };
+        logo.setOnClickListener(v -> {
+            if (UiChrome.isHapticsEnabled(activity)) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+            taps[0]++;
+            v.setTag(Boolean.TRUE);
+            v.animate().cancel();
+            v.animate()
+                    .scaleX(1.16f)
+                    .scaleY(1.16f)
+                    .rotationBy(taps[0] % 3 == 0 ? 360f : 12f)
+                    .setDuration(220L)
+                    .setInterpolator(new OvershootInterpolator(2.2f))
+                    .withEndAction(() -> v.animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .rotation(0f)
+                            .setDuration(260L)
+                            .withEndAction(() -> v.setTag(null))
+                            .start())
+                    .start();
+        });
+        return logo;
+    }
+
+    private static void copyDiagnosticsSummary(Activity activity) {
+        String ver = AppUpdater.installedVersionLabel(activity);
+        String host = Storage.getGatewayUrl(activity);
+        String deviceId = Storage.getDeviceId(activity);
+        String user = Storage.getAccountUsername(activity);
+        String role = Storage.getAccountRole(activity);
+        StringBuilder sb = new StringBuilder();
+        sb.append("RokBot Android ").append(TextUtils.isEmpty(ver) ? "unknown" : ver);
+        sb.append("\nAndroid ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(") · ")
+                .append(Build.MANUFACTURER).append(" ").append(Build.MODEL);
+        if (!TextUtils.isEmpty(host)) sb.append("\nHost: ").append(host);
+        if (!TextUtils.isEmpty(user)) sb.append("\nAccount: @").append(user).append(TextUtils.isEmpty(role) ? "" : " (" + role + ")");
+        if (!TextUtils.isEmpty(deviceId)) sb.append("\nDevice ID: ").append(deviceId);
+        ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("RokBot Diagnostics", sb.toString()));
+            if (UiChrome.isHapticsEnabled(activity) && activity.getWindow() != null) {
+                activity.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
+            Toast.makeText(activity, Localize.t(activity, "已复制版本与诊断信息", "Copied version & diagnostics"), Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** Appends the About & Links card (with summary row) and Disclaimer card to a ScrollView's root LinearLayout. */

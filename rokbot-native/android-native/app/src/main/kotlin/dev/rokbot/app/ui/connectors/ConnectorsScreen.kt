@@ -110,7 +110,9 @@ fun ConnectorsScreen(
     var liveConnectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
     var catalogConnectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
     var cuaStatus by remember { mutableStateOf(CuaDriverStatus()) }
+    var customPermissionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     var activeConnectorDetail by remember { mutableStateOf<ConnectorInfo?>(null) }
     var showCustomMcpSheet by remember { mutableStateOf(false) }
@@ -118,19 +120,32 @@ fun ConnectorsScreen(
     fun reload() {
         scope.launch {
             isLoading = true
-            val live = runCatching { repository.api.listConnectors() }.getOrDefault(emptyList())
+            val liveRes = runCatching { repository.api.listConnectorsStrict(context) }
             val catalog = runCatching { repository.api.listAvailableMcpServers() }.getOrDefault(emptyList())
             val cua = runCatching { repository.api.getCuaDriverStatus() }.getOrDefault(CuaDriverStatus())
-            liveConnectors = live
+            liveRes.onSuccess { live ->
+                liveConnectors = live
+                loadError = null
+            }.onFailure { err ->
+                loadError = err.message?.takeIf { it.isNotBlank() }
+                    ?: if (isZh) "无法从 Host 加载连接器列表" else "Could not load connectors from Host"
+            }
             catalogConnectors = catalog
             cuaStatus = cua
+            if (!initialAgentId.isNullOrBlank()) {
+                val hostCustom = repository.api.listBotCustomPermissionConnectorIds(context, initialAgentId)
+                val toolCustom = liveConnectors
+                    .filter { c -> c.tools.any { t -> t.disabled || (t.permission.isNotBlank() && t.permission != "ask") } }
+                    .map { it.id.lowercase() }
+                customPermissionIds = customPermissionIds + hostCustom + toolCustom
+            }
             isLoading = false
         }
     }
 
     LaunchedEffect(Unit) { reload() }
 
-    val mergedItems = remember(liveConnectors, catalogConnectors, selectedCategory, searchQuery, isZh) {
+    val mergedItems = remember(liveConnectors, catalogConnectors, selectedCategory, searchQuery, isZh, initialAgentId, customPermissionIds) {
         val liveById = liveConnectors.associateBy { it.id.lowercase() }
         val result = mutableListOf<ConnectorInfo>()
         val seenIds = HashSet<String>()
@@ -165,7 +180,7 @@ fun ConnectorsScreen(
             }
         }
 
-        result.filter { item ->
+        val filtered = result.filter { item ->
             val catMatch = when (selectedCategory) {
                 ConnectorCategory.ALL -> true
                 ConnectorCategory.LOCAL_MCP -> item.transport == "stdio" || item.category == "local"
@@ -179,6 +194,19 @@ fun ConnectorsScreen(
                 item.description.contains(searchQuery, ignoreCase = true) ||
                 item.id.contains(searchQuery, ignoreCase = true)
             catMatch && qMatch
+        }
+        if (initialAgentId != null) {
+            filtered.sortedByDescending { item ->
+                val lowId = item.id.lowercase()
+                when {
+                    lowId in customPermissionIds -> 3
+                    item.connected -> 2
+                    item.installed -> 1
+                    else -> 0
+                }
+            }
+        } else {
+            filtered
         }
     }
 
@@ -256,6 +284,58 @@ fun ConnectorsScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
             }
 
+            if (loadError != null) {
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.card),
+                    color = colors.danger.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                    border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = colors.danger,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("无法连接 Host", "Host unreachable"),
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = loadError.orEmpty(),
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { reload() },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.accentText
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(tr("重试", "Retry"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
@@ -325,6 +405,7 @@ fun ConnectorsScreen(
                 items(mergedItems, key = { it.id }) { item ->
                     ConnectorRowCard(
                         connector = item,
+                        hasCustomBotPermissions = initialAgentId != null && item.id.lowercase() in customPermissionIds,
                         onClick = { activeConnectorDetail = item }
                     )
                 }
@@ -339,7 +420,10 @@ fun ConnectorsScreen(
             agents = homeState.agents.filter { !it.isGroup },
             initialAgentId = initialAgentId,
             onDismiss = { activeConnectorDetail = null },
-            onRefresh = { reload() }
+            onRefresh = { reload() },
+            onCustomPermissionSaved = { cid ->
+                customPermissionIds = customPermissionIds + cid.lowercase()
+            }
         )
     }
 
@@ -438,6 +522,7 @@ private fun CuaDriverFeaturedCard(
 @Composable
 private fun ConnectorRowCard(
     connector: ConnectorInfo,
+    hasCustomBotPermissions: Boolean = false,
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -489,6 +574,22 @@ private fun ConnectorRowCard(
                             )
                         }
                     }
+                    if (hasCustomBotPermissions) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.accent.copy(alpha = 0.12f),
+                            border = BorderStroke(RokBotSize.border, colors.border)
+                        ) {
+                            Text(
+                                text = tr("已自定义", "Custom"),
+                                color = colors.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 if (connector.description.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
@@ -527,7 +628,8 @@ private fun ConnectorDetailSheet(
     agents: List<AgentSummary>,
     initialAgentId: String?,
     onDismiss: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onCustomPermissionSaved: (connectorId: String) -> Unit = {}
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -578,11 +680,6 @@ private fun ConnectorDetailSheet(
         val loadedTools = runCatching { repository.api.listConnectorTools(connector.id) }.getOrDefault(emptyList())
         if (loadedTools.isNotEmpty()) {
             tools = loadedTools
-        } else if (tools.isEmpty()) {
-            tools = listOf(
-                ConnectorToolItem(name = "${connector.id}.read", description = if (isZh) "读取资源与元数据" else "Read resources"),
-                ConnectorToolItem(name = "${connector.id}.write", description = if (isZh) "创建或更新内容" else "Create or modify items")
-            )
         }
     }
 
@@ -762,57 +859,67 @@ private fun ConnectorDetailSheet(
                 }
 
                 InsetGroup {
-                    tools.forEachIndexed { idx, tool ->
-                        if (idx > 0) InsetDivider()
-                        val curPerm = permState[tool.name] ?: tool.permission.ifBlank { "ask" }
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(tool.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
-                            if (tool.description.isNotBlank()) {
-                                Text(tool.description, color = colors.textSecondary, fontSize = 12.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    "allow" to tr("允许", "Allow"),
-                                    "ask" to tr("询问", "Ask"),
-                                    "deny" to tr("禁止", "Deny")
-                                ).forEach { (key, label) ->
-                                    val selected = curPerm == key
-                                    Surface(
-                                        onClick = {
-                                            if (selectedBotId.isBlank()) {
-                                                fail(null, "请先选择一个 Bot", "Pick a Bot first")
-                                                return@Surface
-                                            }
-                                            val previous = curPerm
-                                            permState[tool.name] = key
-                                            haptics.tick()
-                                            scope.launch {
-                                                val saved = runCatching {
-                                                    repository.api.setBotConnectorToolPermission(
-                                                        agentId = selectedBotId,
-                                                        connectorId = connector.id,
-                                                        toolName = tool.name,
-                                                        permission = key
-                                                    )
+                    if (tools.isEmpty()) {
+                        Text(
+                            text = tr("该连接器暂未上报可用工具列表，启用并连接后将自动同步。", "No tools reported by this connector yet. Enable and connect to sync available tools."),
+                            color = colors.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+                        )
+                    } else {
+                        tools.forEachIndexed { idx, tool ->
+                            if (idx > 0) InsetDivider()
+                            val curPerm = permState[tool.name] ?: tool.permission.ifBlank { "ask" }
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(tool.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                                if (tool.description.isNotBlank()) {
+                                    Text(tool.description, color = colors.textSecondary, fontSize = 12.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        "allow" to tr("允许", "Allow"),
+                                        "ask" to tr("询问", "Ask"),
+                                        "deny" to tr("禁止", "Deny")
+                                    ).forEach { (key, label) ->
+                                        val selected = curPerm == key
+                                        Surface(
+                                            onClick = {
+                                                if (selectedBotId.isBlank()) {
+                                                    fail(null, "请先选择一个 Bot", "Pick a Bot first")
+                                                    return@Surface
                                                 }
-                                                if (saved.getOrDefault(false)) {
-                                                    ok("$label · ${tool.name}", "$label · ${tool.name}")
-                                                } else {
-                                                    permState[tool.name] = previous
-                                                    fail(saved.exceptionOrNull(), "权限保存失败", "Couldn't save permission")
+                                                val previous = curPerm
+                                                permState[tool.name] = key
+                                                haptics.tick()
+                                                scope.launch {
+                                                    val saved = runCatching {
+                                                        repository.api.setBotConnectorToolPermission(
+                                                            agentId = selectedBotId,
+                                                            connectorId = connector.id,
+                                                            toolName = tool.name,
+                                                            permission = key
+                                                        )
+                                                    }
+                                                    if (saved.getOrDefault(false)) {
+                                                        onCustomPermissionSaved(connector.id)
+                                                        ok("$label · ${tool.name}", "$label · ${tool.name}")
+                                                    } else {
+                                                        permState[tool.name] = previous
+                                                        fail(saved.exceptionOrNull(), "权限保存失败", "Couldn't save permission")
+                                                    }
                                                 }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(RokBotRadius.pill),
-                                        color = if (selected) colors.accent else colors.bgSurface2
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (selected) colors.accentText else colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
+                                            },
+                                            shape = RoundedCornerShape(RokBotRadius.pill),
+                                            color = if (selected) colors.accent else colors.bgSurface2
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (selected) colors.accentText else colors.textSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

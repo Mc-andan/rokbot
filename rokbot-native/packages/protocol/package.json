@@ -1,6 +1,6 @@
 {
   "name": "@rokbot/protocol",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cleanroom TypeScript types, Zod schemas, JSON Schemas, golden fixtures, and HTTP/SSE clients for RokBot",
   "license": "Apache-2.0",
   "type": "module",

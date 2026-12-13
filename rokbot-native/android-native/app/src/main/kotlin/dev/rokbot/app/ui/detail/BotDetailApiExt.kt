@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import dev.rokbot.app.BuildConfig
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SkillItem
@@ -55,7 +56,7 @@ internal suspend fun HostApiService.detailRequest(
     val builder = Request.Builder()
         .url("$base$path")
         .header("Authorization", "Bearer $token")
-        .header("x-rokbot-client", "rokbot-android-native/0.1.0")
+        .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
     val payload = (body ?: JsonObject(emptyMap())).toString().toRequestBody(detailJsonMedia)
     when (method) {
         "GET" -> builder.get()

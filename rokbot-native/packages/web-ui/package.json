@@ -1,6 +1,6 @@
 {
   "name": "@rokbot/web-ui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cleanroom React 19 + TypeScript + Tailwind CSS v4 frontend for RokBot Web and Desktop",
   "license": "Apache-2.0",
   "private": true,

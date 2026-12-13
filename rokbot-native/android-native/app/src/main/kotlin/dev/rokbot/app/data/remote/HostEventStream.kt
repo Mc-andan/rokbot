@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import dev.rokbot.app.BuildConfig
 import dev.rokbot.app.data.model.BoxDiskPressure
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.nativeapp.Storage
@@ -172,7 +173,7 @@ class HostEventStream(
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "text/event-stream")
                 .header("x-sand-slim-avatars", "1")
-                .header("x-rokbot-client", "rokbot-android-native/0.1.0")
+                .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
             lastEventId?.let { reqBuilder.header("Last-Event-ID", it) }
 
             val call = sseClient.newCall(reqBuilder.build())

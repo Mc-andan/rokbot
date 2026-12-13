@@ -222,7 +222,7 @@ export class CuaDriver {
       options.platform ??
       (process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux');
     this.machineId = options.machineId ?? os.hostname() ?? 'desktop-local';
-    this.version = options.version ?? '0.1.0';
+    this.version = options.version ?? '0.1.1';
     this.enabled = options.enabled ?? true;
     this.maxActionLog = Math.max(10, options.maxActionLog ?? 200);
     this.maxTextLength = Math.max(64, options.maxTextLength ?? 10_000);

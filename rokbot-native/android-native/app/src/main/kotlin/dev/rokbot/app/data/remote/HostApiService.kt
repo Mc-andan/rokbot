@@ -2,6 +2,7 @@ package dev.rokbot.app.data.remote
 
 import android.content.Context
 import android.util.Base64
+import dev.rokbot.app.BuildConfig
 import dev.rokbot.app.data.model.*
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Storage
@@ -1607,7 +1608,7 @@ class HostApiService(
                 .url("$base$path")
                 .header("Authorization", "Bearer $token")
                 .header("x-sand-slim-avatars", "1")
-                .header("x-rokbot-client", "rokbot-android-native/0.1.0")
+                .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
             when (method) {
                 "GET" -> reqBuilder.get()
                 "POST" -> reqBuilder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))

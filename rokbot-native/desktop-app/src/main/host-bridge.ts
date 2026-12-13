@@ -338,7 +338,7 @@ export class HostBridge {
     this.platform = options.platform;
     this.clientDeviceId = options.clientDeviceId;
     this.bundleId = options.bundleId ?? 'dev.rokbot.app';
-    this.clientVersion = options.clientVersion ?? '0.1.0';
+    this.clientVersion = options.clientVersion ?? '0.1.1';
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.sleepFn = options.sleepFn ?? defaultSleep;
     this.onConnectionChange = options.onConnectionChange;

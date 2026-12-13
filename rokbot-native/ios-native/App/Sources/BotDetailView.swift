@@ -171,62 +171,11 @@ struct BotDetailView: View {
         let agent = currentAgent
         let resolvedStyle = session.resolvedAvatarStyle(for: agent)
 
-        VStack(spacing: 0) {
-            // Top bar: [ < Back | ... More ]
-            HStack {
-                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back"), action: onBack)
-                Spacer()
-                Menu {
-                    Button {
-                        showEditSheet = true
-                    } label: {
-                        Label(L10n.t("编辑资料", "Edit profile"), systemImage: "pencil")
-                    }
-                    if !agent.isGroup {
-                        Button {
-                            guard !isDuplicating else { return }
-                            isDuplicating = true
-                            Task {
-                                defer { isDuplicating = false }
-                                if let dup = try? await vm.duplicate() {
-                                    RokBotHaptics.confirm()
-                                    onOpenAgent(dup.id)
-                                } else {
-                                    RokBotHaptics.reject()
-                                }
-                            }
-                        } label: {
-                            Label(L10n.t("复制 Bot", "Duplicate"), systemImage: "doc.on.doc")
-                        }
-                        .disabled(isDuplicating)
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label(
-                            agent.isGroup ? L10n.t("删除群聊", "Delete group") : L10n.t("删除 Bot", "Delete"),
-                            systemImage: "trash"
-                        )
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                        .background(p.bgCard)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                        .shadow(color: p.shadowAmbient, radius: 4, y: 2)
-                }
-                .accessibilityLabel(L10n.t("更多", "More"))
-            }
-            .padding(.horizontal, RokBotPad.headerHorizontal)
-            .padding(.vertical, RokBotPad.headerVertical)
-
+        ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Hero Section (1:1 r7-android-bot-detail.png + direct tap-avatar-to-edit)
+                    Color.clear.frame(height: 44)
+                    // Hero Section (1:1 ref-09-bot-detail.png + direct tap-avatar-to-edit)
                     VStack(spacing: 10) {
                         Button {
                             RokBotHaptics.tick()
@@ -551,6 +500,87 @@ struct BotDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 32)
             }
+
+            // Floating frosted top bar over subtle scroll fade (1:1 ref-09-bot-detail.png)
+            ZStack(alignment: .top) {
+                LinearGradient(
+                    colors: [p.bgPaper, p.bgPaper.opacity(0.86), p.bgPaper.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 72)
+                .allowsHitTesting(false)
+
+                HStack {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        onBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                            .background(.ultraThinMaterial)
+                            .background(p.bgGlass.opacity(0.65))
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+                    .accessibilityLabel(L10n.t("返回", "Back"))
+
+                    Spacer()
+
+                    Menu {
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            Label(L10n.t("编辑资料", "Edit profile"), systemImage: "pencil")
+                        }
+                        if !agent.isGroup {
+                            Button {
+                                guard !isDuplicating else { return }
+                                isDuplicating = true
+                                Task {
+                                    defer { isDuplicating = false }
+                                    if let dup = try? await vm.duplicate() {
+                                        RokBotHaptics.confirm()
+                                        onOpenAgent(dup.id)
+                                    } else {
+                                        RokBotHaptics.reject()
+                                    }
+                                }
+                            } label: {
+                                Label(L10n.t("复制 Bot", "Duplicate"), systemImage: "doc.on.doc")
+                            }
+                            .disabled(isDuplicating)
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label(
+                                agent.isGroup ? L10n.t("删除群聊", "Delete group") : L10n.t("删除 Bot", "Delete"),
+                                systemImage: "trash"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                            .background(.ultraThinMaterial)
+                            .background(p.bgGlass.opacity(0.65))
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                    }
+                    .accessibilityLabel(L10n.t("更多", "More"))
+                }
+                .padding(.horizontal, RokBotPad.headerHorizontal)
+                .padding(.vertical, RokBotPad.headerVertical)
+            }
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
@@ -664,10 +694,10 @@ struct BotDetailView: View {
 
     private func detailSectionLabel(_ title: String, palette p: RokBotPalette) -> some View {
         Text(title)
-            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
-            .foregroundStyle(p.textSecondary)
-            .padding(.leading, 6)
-            .padding(.top, 2)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(p.textMuted)
+            .padding(.leading, 8)
+            .padding(.top, 4)
     }
 
     private func detailRow(
@@ -722,7 +752,7 @@ struct BotDetailView: View {
                         .foregroundStyle(p.textPrimary)
                         .frame(width: 24)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: RokBotType.navRowSize))
                         .foregroundStyle(p.textPrimary)
@@ -735,7 +765,7 @@ struct BotDetailView: View {
                 ChevronGlyph()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

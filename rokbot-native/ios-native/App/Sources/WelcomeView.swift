@@ -53,6 +53,25 @@ struct WelcomeView: View {
                     let haloScale = reduceMotion ? 1.0 : (1.0 + 0.06 * sin(t * 1.5))
 
                     ZStack {
+                        // Subtle ambient center breathing halo (strictly behind all floating mascot tiles)
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(rokHex: "#38BDF8").opacity(isDark ? 0.16 : 0.12),
+                                        Color(rokHex: "#38BDF8").opacity(isDark ? 0.04 : 0.03),
+                                        Color.clear,
+                                    ],
+                                    center: .center,
+                                    startRadius: 10,
+                                    endRadius: 165
+                                )
+                            )
+                            .frame(width: 330, height: 330)
+                            .scaleEffect(haloScale)
+                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                            .zIndex(-1)
+
                         ForEach(welcomeMascotSpecs) { spec in
                             let angle = (t / spec.period) * 2.0 * .pi + spec.phase
                             let wave = reduceMotion ? 0.0 : sin(angle)
@@ -66,25 +85,8 @@ struct WelcomeView: View {
                                     y: geo.size.height * spec.yFrac + dy
                                 )
                                 .opacity(appeared ? 1.0 : 0.35)
+                                .zIndex(1)
                         }
-
-                        // Subtle ambient center breathing halo
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        Color(rokHex: "#38BDF8").opacity(isDark ? 0.14 : 0.10),
-                                        canvasBg.opacity(0.90),
-                                        Color.clear,
-                                    ],
-                                    center: .center,
-                                    startRadius: 10,
-                                    endRadius: 165
-                                )
-                            )
-                            .frame(width: 330, height: 330)
-                            .scaleEffect(haloScale)
-                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     }
                 }
             }

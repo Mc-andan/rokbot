@@ -121,23 +121,11 @@ struct SettingsView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                // Header: [ X Close | "Settings" ]
-                HStack(spacing: 12) {
-                    CircleIconButton(systemName: "xmark", accessibilityLabel: L10n.t("关闭", "Close")) {
-                        dismiss()
-                    }
-                    Text(L10n.t("设置", "Settings"))
-                        .font(.system(size: RokBotType.headerTitleSize, weight: RokBotType.headerTitleWeight))
-                        .foregroundStyle(p.textPrimary)
-                    Spacer()
-                }
-                .padding(.horizontal, RokBotPad.headerHorizontal)
-                .padding(.vertical, RokBotPad.headerVertical)
-
+            ZStack(alignment: .top) {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
+                            Color.clear.frame(height: 52)
                             if let mutationError {
                                 errorBanner(mutationError, palette: p) {
                                     self.mutationError = nil
@@ -154,7 +142,7 @@ struct SettingsView: View {
                                         UserProfileAvatarView(
                                             name: accountDisplayName,
                                             dataUrl: accountAvatarDataUrl,
-                                            size: RokBotSize.listAvatar
+                                            size: 48
                                         )
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
@@ -592,6 +580,41 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                // Floating frosted [X] close button over subtle scroll fade (1:1 ref-11-settings.png)
+                ZStack(alignment: .topLeading) {
+                    LinearGradient(
+                        colors: [p.bgPaper, p.bgPaper.opacity(0.86), p.bgPaper.opacity(0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 72)
+                    .allowsHitTesting(false)
+
+                    HStack {
+                        Button {
+                            RokBotHaptics.lightClick()
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                                .background(.ultraThinMaterial)
+                                .background(p.bgGlass.opacity(0.65))
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+                        .accessibilityLabel(L10n.t("关闭", "Close"))
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, RokBotPad.headerHorizontal)
+                    .padding(.vertical, RokBotPad.headerVertical)
+                }
             }
             .background(p.bgPaper.ignoresSafeArea())
             .navigationBarHidden(true)
@@ -808,9 +831,9 @@ struct SettingsView: View {
 
     private func sectionLabel(_ title: String, palette p: RokBotPalette) -> some View {
         Text(title)
-            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
-            .foregroundStyle(p.textSecondary)
-            .padding(.leading, 6)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(p.textMuted)
+            .padding(.leading, 8)
             .padding(.top, 4)
     }
 
@@ -873,7 +896,7 @@ struct SettingsView: View {
                     .font(.system(size: 16))
                     .foregroundStyle(p.textPrimary)
                     .frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: RokBotType.navRowSize))
                         .foregroundStyle(p.textPrimary)
@@ -886,7 +909,7 @@ struct SettingsView: View {
                 ChevronGlyph()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

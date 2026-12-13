@@ -61,7 +61,7 @@ private struct ChatContentView: View {
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningVNC = false
     @State private var showContextSheet = false
-    @State private var lightboxImage: UIImage?
+    @State private var lightboxSession: LightboxSessionState?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var isNearBottom: Bool = true
     @State private var overlayEntryId: String?
@@ -191,46 +191,18 @@ private struct ChatContentView: View {
         VStack(spacing: 0) {
             if vm.isMultiSelectMode {
                 multiSelectHeader(palette: p)
-            } else {
-                chatHeader(palette: p)
             }
 
-            // Inline docked ChatFindBar (keeps transcript 100% visible!)
-            if showFindBar && !vm.isMultiSelectMode {
-                ChatFindBar(
-                    query: $findQuery,
-                    currentIndex: findMatchIndex,
-                    totalMatches: findMatches.count,
-                    isSearchingOlder: isFindingRemote,
-                    onStepPrevious: { stepFind(delta: 1) },  // ↑ older match
-                    onStepNext: { stepFind(delta: -1) },     // ↓ newer match
-                    onClose: {
-                        showFindBar = false
-                        findQuery = ""
-                        findMatchIndex = 0
-                    }
-                )
-            }
-
-            // Floating Voice Call Dock pinned at top above live conversation (messages & composer stay 100% visible!)
-            if showVoiceCall && !vm.isMultiSelectMode {
-                VoiceCallView(
-                    agent: agent,
-                    agentId: agentId,
-                    session: session,
-                    engine: vm.voiceCall,
-                    onEndCall: {
-                        endVoiceCall()
-                    }
-                )
-            }
-
-            // Transcript
-            ZStack(alignment: .bottomTrailing) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            if vm.nextBeforeSeq != nil {
+            // Transcript + Floating Frosted Header over Top Scroll Fade
+            ZStack(alignment: .top) {
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                if !vm.isMultiSelectMode {
+                                    Color.clear.frame(height: 54)
+                                }
+                                if vm.nextBeforeSeq != nil {
                                 HStack {
                                     Spacer()
                                     if vm.isLoadingOlder {
@@ -327,7 +299,9 @@ private struct ChatContentView: View {
                                     onDismissWidget: { Task { await vm.dismissWidget(entry) } },
                                     onSubmitForm: { vals in Task { await vm.submitForm(entry, values: vals) } },
                                     onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
-                                    onOpenImage: { img in lightboxImage = img },
+                                    onOpenImage: { att, img in
+                                        openImageLightbox(entryId: entry.id, attachment: att, tappedImage: img)
+                                    },
                                     onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
                                 )
                                 .authorTintScope(speaker: speakerAgent, enabled: isGroup)
@@ -415,11 +389,57 @@ private struct ChatContentView: View {
                         }
                         .overlay(alignment: .topTrailing) {
                             taskProgressCard(palette: p)
-                                .padding(.top, 4)
+                                .padding(.top, 60)
                                 .padding(.trailing, 14)
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         .zIndex(20)
+                }
+                }
+
+                if !vm.isMultiSelectMode {
+                    VStack(spacing: 0) {
+                        ZStack(alignment: .top) {
+                            LinearGradient(
+                                colors: [p.bgPaper, p.bgPaper.opacity(0.86), p.bgPaper.opacity(0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 76)
+                            .allowsHitTesting(false)
+
+                            chatHeader(palette: p)
+                        }
+
+                        if showFindBar {
+                            ChatFindBar(
+                                query: $findQuery,
+                                currentIndex: findMatchIndex,
+                                totalMatches: findMatches.count,
+                                isSearchingOlder: isFindingRemote,
+                                onStepPrevious: { stepFind(delta: 1) },
+                                onStepNext: { stepFind(delta: -1) },
+                                onClose: {
+                                    showFindBar = false
+                                    findQuery = ""
+                                    findMatchIndex = 0
+                                }
+                            )
+                        }
+
+                        if showVoiceCall {
+                            VoiceCallView(
+                                agent: agent,
+                                agentId: agentId,
+                                session: session,
+                                engine: vm.voiceCall,
+                                onEndCall: {
+                                    endVoiceCall()
+                                }
+                            )
+                        }
+                    }
+                    .zIndex(15)
                 }
             }
 
@@ -643,20 +663,39 @@ private struct ChatContentView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: Binding(get: { lightboxImage != nil }, set: { if !$0 { lightboxImage = nil } })) {
-            if let img = lightboxImage {
-                ZoomableLightboxView(
-                    image: img,
-                    onSaveStatus: { saved in
-                        session.showToast(
-                            saved
-                                ? L10n.t("已保存到相册", "Saved to Photos")
-                                : L10n.t("保存失败，请检查相册权限", "Failed to save to Photos")
-                        )
-                    },
-                    onDismiss: { lightboxImage = nil }
-                )
-            }
+        .fullScreenCover(item: $lightboxSession) { lbSession in
+            ZoomableLightboxView(
+                items: lbSession.items,
+                initialIndex: lbSession.initialIndex,
+                sourceAgentId: agentId,
+                agents: session.home.agents.filter { !$0.isHiddenFromSidebar },
+                globalStyle: session.globalAvatarStyle,
+                http: session.http,
+                memberAvatars: { session.home.memberAvatars(for: $0) },
+                onSaveStatus: { saved in
+                    session.showToast(
+                        saved
+                            ? L10n.t("已保存到相册", "Saved to Photos")
+                            : L10n.t("保存失败，请检查相册权限", "Failed to save to Photos")
+                    )
+                },
+                onForwardImage: { targetAgent, item, image in
+                    Task {
+                        await forwardLightboxImage(image: image, item: item, to: targetAgent)
+                    }
+                },
+                onSendReply: { item, replyText in
+                    lightboxSession = nil
+                    if let targetEntry = vm.entry(withId: item.entryId) {
+                        vm.quoteEntry(targetEntry)
+                        vm.composerText = replyText
+                    } else {
+                        vm.composerText = "[\(item.displayName)] \(replyText)"
+                    }
+                    Task { await vm.sendMessage() }
+                },
+                onDismiss: { lightboxSession = nil }
+            )
         }
         .confirmationDialog(
             L10n.t("开始新对话？", "Start fresh conversation?"),
@@ -705,6 +744,69 @@ private struct ChatContentView: View {
     }
 
     // MARK: - Voice Call, Single Delete & Jump Helpers
+
+    private func openImageLightbox(entryId: String, attachment: AttachmentRef, tappedImage: UIImage) {
+        var collected: [LightboxImageItem] = []
+        var initialIdx = 0
+        for entry in vm.visibleEntries {
+            for att in entry.attachments where attachmentKindResolved(att) == "image" {
+                let itemId = "\(entry.id):\(att.id)"
+                let isTapped = (entry.id == entryId && att.id == attachment.id)
+                if isTapped {
+                    initialIdx = collected.count
+                }
+                collected.append(
+                    LightboxImageItem(
+                        id: itemId,
+                        entryId: entry.id,
+                        attachment: att,
+                        displayName: LightboxImageItem.cleanDisplayName(from: att.name),
+                        initialImage: isTapped ? tappedImage : nil
+                    )
+                )
+            }
+        }
+        if collected.isEmpty {
+            collected.append(
+                LightboxImageItem(
+                    id: "\(entryId):\(attachment.id)",
+                    entryId: entryId,
+                    attachment: attachment,
+                    displayName: LightboxImageItem.cleanDisplayName(from: attachment.name),
+                    initialImage: tappedImage
+                )
+            )
+            initialIdx = 0
+        }
+        lightboxSession = LightboxSessionState(items: collected, initialIndex: initialIdx)
+    }
+
+    private func forwardLightboxImage(image: UIImage, item: LightboxImageItem, to target: AgentSummary) async {
+        guard let data = image.jpegData(compressionQuality: 0.92) ?? image.pngData() else {
+            session.showToast(L10n.t("无法导出图片", "Unable to export image"))
+            return
+        }
+        let filename = item.attachment.name.isEmpty ? "\(item.displayName).jpg" : item.attachment.name
+        do {
+            let committedPath = try await session.http.uploadAttachmentChunked(
+                agentId: target.id,
+                filename: filename,
+                data: data
+            )
+            _ = try await session.http.sendPrompt(
+                agentId: target.id,
+                clientNonce: UUID().uuidString.lowercased(),
+                prompt: "",
+                attachmentPaths: [committedPath],
+                attachmentNames: [filename]
+            )
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("已转发给 \(target.name)", "Forwarded to \(target.name)"))
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
+        }
+    }
 
     private func endVoiceCall() {
         if vm.voiceCall.isCallActive {
@@ -846,7 +948,7 @@ private struct ChatContentView: View {
 
     private func chatHeader(palette p: RokBotPalette) -> some View {
         HStack(spacing: 8) {
-            // Back pill with unread badge count (1:1 r7-android-group-chat.png & r7-android-voice-call.png)
+            // Back pill with unread badge count (floating frosted glass)
             Button {
                 RokBotHaptics.lightClick()
                 onBack()
@@ -867,10 +969,11 @@ private struct ChatContentView: View {
                 }
                 .padding(.horizontal, otherUnreadCount > 0 ? 10 : 0)
                 .frame(minWidth: RokBotSize.circleButton, minHeight: RokBotSize.circleButton)
-                .background(p.bgCard)
+                .background(.ultraThinMaterial)
+                .background(p.bgGlass.opacity(0.65))
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+                .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.t("返回", "Back"))
@@ -906,10 +1009,11 @@ private struct ChatContentView: View {
                 .padding(.leading, 6)
                 .padding(.trailing, 14)
                 .frame(height: RokBotSize.circleButton)
-                .background(p.bgGlass)
+                .background(.ultraThinMaterial)
+                .background(p.bgGlass.opacity(0.65))
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
             .buttonStyle(.plain)
 
@@ -921,17 +1025,27 @@ private struct ChatContentView: View {
             Spacer(minLength: 2)
 
             if agent?.isGroup != true {
-                CircleIconButton(
-                    systemName: showVoiceCall ? "phone.down.fill" : "phone.fill",
-                    accessibilityLabel: showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"),
-                    tint: showVoiceCall ? p.danger : nil
-                ) {
+                Button {
+                    RokBotHaptics.lightClick()
                     if showVoiceCall {
                         endVoiceCall()
                     } else {
                         showVoiceCall = true
                     }
+                } label: {
+                    Image(systemName: showVoiceCall ? "phone.down.fill" : "phone.fill")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(showVoiceCall ? p.danger : p.textPrimary)
+                        .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                        .background(.ultraThinMaterial)
+                        .background(p.bgGlass.opacity(0.65))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                        .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
+                .buttonStyle(.plain)
+                .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+                .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
             }
 
             Menu {
@@ -978,9 +1092,11 @@ private struct ChatContentView: View {
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(p.textPrimary)
                     .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                    .background(p.bgCard)
+                    .background(.ultraThinMaterial)
+                    .background(p.bgGlass.opacity(0.65))
                     .clipShape(Circle())
-                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                    .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                    .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
             .accessibilityLabel(L10n.t("更多", "More"))
         }
@@ -1024,10 +1140,11 @@ private struct ChatContentView: View {
             .padding(.horizontal, 10)
             .frame(height: RokBotSize.circleButton)
             .frame(maxWidth: 148)
-            .background(p.bgCard)
+            .background(.ultraThinMaterial)
+            .background(p.bgGlass.opacity(0.65))
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+            .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.t("任务进度", "Task progress"))
@@ -1630,33 +1747,13 @@ private struct ChatContentView: View {
                 .padding(.horizontal, 12)
             }
 
-            // Attachments tray
+            // Attachments tray with real image & video poster thumbnails
             if !vm.attachments.isEmpty && editingEntry == nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(vm.attachments) { att in
                             ZStack(alignment: .topTrailing) {
-                                VStack(spacing: 4) {
-                                    Image(systemName: att.mimeType.hasPrefix("image/") ? "photo" : "doc")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(p.textPrimary)
-                                    Text(att.name)
-                                        .font(.system(size: 10))
-                                        .lineLimit(1)
-                                        .foregroundStyle(p.textSecondary)
-                                }
-                                .padding(6)
-                                .frame(width: 64, height: 64)
-                                .background(p.bgSurface2)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    Group {
-                                        if !att.isUploaded {
-                                            ProgressView(value: att.progress)
-                                                .progressViewStyle(.circular)
-                                        }
-                                    }
-                                )
+                                QueuedComposerAttachmentThumb(att: att, palette: p)
 
                                 Button {
                                     vm.removeAttachment(id: att.id)
@@ -1671,6 +1768,7 @@ private struct ChatContentView: View {
                         }
                     }
                     .padding(.horizontal, 14)
+                    .padding(.top, 4)
                 }
             }
 
@@ -2521,7 +2619,7 @@ private struct TranscriptRowView: View {
     let onDismissWidget: () -> Void
     let onSubmitForm: ([String: String]) -> Void
     let onTakeOverComputer: () -> Void
-    let onOpenImage: (UIImage) -> Void
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
     let onCopyUrlToast: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -3408,116 +3506,571 @@ private func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPla
     return AVPlayer(playerItem: AVPlayerItem(asset: asset))
 }
 
+private struct QueuedComposerAttachmentThumb: View {
+    let att: ComposerAttachment
+    let palette: RokBotPalette
+
+    @State private var thumb: UIImage?
+
+    private var isImage: Bool {
+        att.mimeType.lowercased().hasPrefix("image/")
+    }
+
+    private var isVideo: Bool {
+        att.mimeType.lowercased().hasPrefix("video/")
+    }
+
+    var body: some View {
+        ZStack {
+            if let thumb {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 64, height: 64)
+                    .clipped()
+                if isVideo {
+                    Circle()
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: 26, height: 26)
+                        .overlay(
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .offset(x: 1)
+                        )
+                }
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: isVideo ? "video.fill" : (isImage ? "photo" : "doc"))
+                        .font(.system(size: 20))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(att.name)
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(6)
+            }
+        }
+        .frame(width: 64, height: 64)
+        .background(palette.bgSurface2)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(palette.borderSubtle, lineWidth: 1)
+        )
+        .overlay(
+            Group {
+                if !att.isUploaded {
+                    ZStack {
+                        Color.black.opacity(0.32)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        ProgressView(value: att.progress)
+                            .progressViewStyle(.circular)
+                            .tint(.white)
+                    }
+                }
+            }
+        )
+        .task(id: att.localPath) {
+            guard !att.localPath.isEmpty else { return }
+            if isImage {
+                if let img = UIImage(contentsOfFile: att.localPath) {
+                    thumb = img
+                }
+            } else if isVideo {
+                let key = "queued|\(att.localPath)"
+                if let cached = VideoThumbnailCache.shared.image(for: key) {
+                    thumb = cached
+                    return
+                }
+                let url = URL(fileURLWithPath: att.localPath)
+                if let poster = await generateVideoPosterThumbnail(url: url, headers: [:]) {
+                    VideoThumbnailCache.shared.setImage(poster, for: key)
+                    thumb = poster
+                }
+            }
+        }
+    }
+}
+
+private struct LightboxImageItem: Identifiable, Equatable {
+    let id: String
+    let entryId: String
+    let attachment: AttachmentRef
+    let displayName: String
+    var initialImage: UIImage?
+
+    static func cleanDisplayName(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Image" }
+        let url = URL(fileURLWithPath: trimmed)
+        let ext = url.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif"].contains(ext) {
+            let base = url.deletingPathExtension().lastPathComponent
+            if !base.isEmpty { return base }
+        }
+        return trimmed
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.entryId == rhs.entryId && lhs.displayName == rhs.displayName
+    }
+}
+
+private struct LightboxSessionState: Identifiable {
+    let id = UUID()
+    let items: [LightboxImageItem]
+    let initialIndex: Int
+}
+
 private struct ZoomableLightboxView: View {
-    let image: UIImage
+    let items: [LightboxImageItem]
+    let initialIndex: Int
+    let sourceAgentId: String
+    let agents: [AgentSummary]
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient
+    let memberAvatars: (AgentSummary) -> [AgentSummary]
     let onSaveStatus: (Bool) -> Void
+    let onForwardImage: (AgentSummary, LightboxImageItem, UIImage) -> Void
+    let onSendReply: (LightboxImageItem, String) -> Void
     let onDismiss: () -> Void
 
-    @State private var scale: CGFloat = 1.0
-    @State private var steadyScale: CGFloat = 1.0
-    @State private var offset: CGSize = .zero
-    @State private var steadyOffset: CGSize = .zero
+    @State private var currentIndex: Int
+    @State private var loadedImages: [String: UIImage] = [:]
     @State private var showChrome = true
+    @State private var showMoreMenu = false
+    @State private var showForwardSheet = false
+    @State private var replyText = ""
+    @State private var isPageZoomed = false
+    @FocusState private var replyFocused: Bool
+
+    init(
+        items: [LightboxImageItem],
+        initialIndex: Int,
+        sourceAgentId: String,
+        agents: [AgentSummary],
+        globalStyle: BotAvatarStyle,
+        http: RokBotHTTPClient,
+        memberAvatars: @escaping (AgentSummary) -> [AgentSummary],
+        onSaveStatus: @escaping (Bool) -> Void,
+        onForwardImage: @escaping (AgentSummary, LightboxImageItem, UIImage) -> Void,
+        onSendReply: @escaping (LightboxImageItem, String) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.items = items
+        self.initialIndex = initialIndex
+        self.sourceAgentId = sourceAgentId
+        self.agents = agents
+        self.globalStyle = globalStyle
+        self.http = http
+        self.memberAvatars = memberAvatars
+        self.onSaveStatus = onSaveStatus
+        self.onForwardImage = onForwardImage
+        self.onSendReply = onSendReply
+        self.onDismiss = onDismiss
+        let clamped = min(max(0, initialIndex), max(0, items.count - 1))
+        _currentIndex = State(initialValue: clamped)
+        var initialMap: [String: UIImage] = [:]
+        for item in items {
+            if let img = item.initialImage {
+                initialMap[item.id] = img
+            }
+        }
+        _loadedImages = State(initialValue: initialMap)
+    }
+
+    private var activeItem: LightboxImageItem? {
+        guard !items.isEmpty else { return nil }
+        let idx = min(max(0, currentIndex), items.count - 1)
+        return items[idx]
+    }
+
+    private var activeImage: UIImage? {
+        guard let activeItem else { return nil }
+        return loadedImages[activeItem.id] ?? activeItem.initialImage
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .scaleEffect(scale)
-                .offset(offset)
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { value in
-                            scale = min(max(steadyScale * value, 1.0), 5.0)
-                        }
-                        .onEnded { _ in
-                            if scale <= 1.02 {
-                                withAnimation(.spring(response: 0.25)) {
-                                    scale = 1.0
-                                    steadyScale = 1.0
-                                    offset = .zero
-                                    steadyOffset = .zero
+            if !items.isEmpty {
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        LightboxZoomablePage(
+                            item: item,
+                            image: loadedImages[item.id] ?? item.initialImage,
+                            agentId: sourceAgentId,
+                            http: http,
+                            onLoaded: { img in
+                                loadedImages[item.id] = img
+                            },
+                            onZoomChanged: { zoomed in
+                                if idx == currentIndex {
+                                    isPageZoomed = zoomed
                                 }
-                            } else {
-                                steadyScale = scale
+                            },
+                            onSingleTap: {
+                                if showMoreMenu {
+                                    withAnimation(.easeOut(duration: 0.14)) {
+                                        showMoreMenu = false
+                                    }
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        showChrome.toggle()
+                                    }
+                                }
                             }
-                        }
-                )
-                .simultaneousGesture(
-                    DragGesture()
-                        .onChanged { value in
-                            guard scale > 1.02 else { return }
-                            offset = CGSize(
-                                width: steadyOffset.width + value.translation.width,
-                                height: steadyOffset.height + value.translation.height
-                            )
-                        }
-                        .onEnded { _ in
-                            steadyOffset = offset
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(.spring(response: 0.25)) {
-                        if scale > 1.05 {
-                            scale = 1.0
-                            steadyScale = 1.0
-                            offset = .zero
-                            steadyOffset = .zero
-                        } else {
-                            scale = 2.5
-                            steadyScale = 2.5
-                        }
+                        )
+                        .tag(idx)
                     }
                 }
-                .onTapGesture(count: 1) {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        showChrome.toggle()
-                    }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .onChange(of: currentIndex) { _, _ in
+                    isPageZoomed = false
+                    showMoreMenu = false
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if showMoreMenu {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showMoreMenu = false
+                        }
+                    }
+                    .zIndex(8)
+            }
 
             if showChrome {
-                VStack {
-                    HStack {
-                        Button(action: onDismiss) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .background(Color.white.opacity(0.18))
-                                .clipShape(Circle())
-                        }
-                        Spacer()
-                        HStack(spacing: 10) {
+                VStack(spacing: 0) {
+                    // Top bar: [X] --- [Pencil] --- [...]
+                    ZStack(alignment: .topTrailing) {
+                        HStack {
+                            Button(action: onDismiss) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color.white.opacity(0.16))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.t("关闭", "Close"))
+
+                            Spacer()
+
                             Button {
-                                saveImageToPhotoLibrary(image)
+                                RokBotHaptics.tick()
+                                replyFocused = true
                             } label: {
-                                Image(systemName: "square.and.arrow.down")
-                                    .font(.system(size: 16, weight: .semibold))
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 16, weight: .medium))
                                     .foregroundStyle(.white)
                                     .frame(width: 42, height: 42)
-                                    .background(Color.white.opacity(0.18))
+                                    .background(Color.white.opacity(0.16))
                                     .clipShape(Circle())
                             }
-                            ShareLink(item: Image(uiImage: image), preview: SharePreview("RokBot Image", image: Image(uiImage: image))) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 16, weight: .semibold))
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.t("讨论此图片", "Message about image"))
+
+                            Spacer()
+
+                            Button {
+                                RokBotHaptics.tick()
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                                    showMoreMenu.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 17, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 42, height: 42)
-                                    .background(Color.white.opacity(0.18))
+                                    .background(Color.white.opacity(0.16))
                                     .clipShape(Circle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.t("更多", "More"))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+
+                        if showMoreMenu {
+                            moreDropdownMenu
+                                .padding(.top, 60)
+                                .padding(.trailing, 16)
+                                .transition(.scale(scale: 0.92, anchor: .topTrailing).combined(with: .opacity))
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+
                     Spacer()
+
+                    // Bottom stack: image title + 48pt thumbnail strip + dark composer pill
+                    if let activeItem {
+                        VStack(spacing: 12) {
+                            Text(activeItem.displayName)
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .padding(.horizontal, 24)
+
+                            if items.count > 1 {
+                                ScrollViewReader { thumbProxy in
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 8) {
+                                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, thumbItem in
+                                                let isSelected = idx == currentIndex
+                                                Button {
+                                                    RokBotHaptics.tick()
+                                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                                        currentIndex = idx
+                                                    }
+                                                } label: {
+                                                    LightboxThumbnailCell(
+                                                        item: thumbItem,
+                                                        image: loadedImages[thumbItem.id] ?? thumbItem.initialImage,
+                                                        isSelected: isSelected,
+                                                        agentId: sourceAgentId,
+                                                        http: http
+                                                    ) { img in
+                                                        loadedImages[thumbItem.id] = img
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+                                                .id(idx)
+                                            }
+                                        }
+                                        .padding(.horizontal, 20)
+                                        .frame(minWidth: UIScreen.main.bounds.width)
+                                    }
+                                    .onChange(of: currentIndex) { _, next in
+                                        withAnimation(.easeOut(duration: 0.2)) {
+                                            thumbProxy.scrollTo(next, anchor: .center)
+                                        }
+                                    }
+                                }
+                            } else if let singleImg = activeImage {
+                                HStack {
+                                    Spacer()
+                                    Image(uiImage: singleImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .stroke(Color.white, lineWidth: 2)
+                                        )
+                                    Spacer()
+                                }
+                            }
+
+                            // Bottom dark composer pill: "Message about \"<name>\"" + [Send ↑]
+                            let trimmedReply = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            HStack(spacing: 8) {
+                                ZStack(alignment: .leading) {
+                                    if replyText.isEmpty {
+                                        Text(L10n.t(
+                                            "关于「\(activeItem.displayName)」发消息",
+                                            "Message about \"\(activeItem.displayName)\""
+                                        ))
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(Color.white.opacity(0.45))
+                                        .lineLimit(1)
+                                        .allowsHitTesting(false)
+                                    }
+                                    TextField("", text: $replyText)
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(.white)
+                                        .tint(.white)
+                                        .focused($replyFocused)
+                                        .submitLabel(.send)
+                                        .onSubmit {
+                                            submitReply(for: activeItem)
+                                        }
+                                }
+                                .padding(.leading, 16)
+
+                                Button {
+                                    submitReply(for: activeItem)
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundStyle(trimmedReply.isEmpty ? Color.white.opacity(0.45) : Color.black)
+                                        .frame(width: 34, height: 34)
+                                        .background(trimmedReply.isEmpty ? Color.white.opacity(0.16) : Color.white)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(trimmedReply.isEmpty)
+                                .padding(.trailing, 5)
+                                .accessibilityLabel(L10n.t("发送", "Send"))
+                            }
+                            .frame(height: 44)
+                            .background(Color(rokHex: "#1C1C1E"))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 12)
+                        }
+                        .padding(.top, 12)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.black.opacity(0), Color.black.opacity(0.82), Color.black],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .allowsHitTesting(false)
+                        )
+                    }
+                }
+                .zIndex(10)
+            }
+        }
+        .sheet(isPresented: $showForwardSheet) {
+            forwardTargetSheet
+        }
+    }
+
+    private var moreDropdownMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                RokBotHaptics.lightClick()
+                showMoreMenu = false
+                if activeImage != nil {
+                    showForwardSheet = true
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrowshape.turn.up.right")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 20)
+                    Text(L10n.t("转发", "Forward"))
+                        .font(.system(size: 16, weight: .regular))
+                    Spacer()
+                }
+                .foregroundStyle(Color(rokHex: "#141414"))
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().opacity(0.35)
+
+            if let currentImg = activeImage, let activeItem {
+                ShareLink(
+                    item: Image(uiImage: currentImg),
+                    preview: SharePreview(activeItem.displayName, image: Image(uiImage: currentImg))
+                ) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 20)
+                        Text(L10n.t("分享", "Share"))
+                            .font(.system(size: 16, weight: .regular))
+                        Spacer()
+                    }
+                    .foregroundStyle(Color(rokHex: "#141414"))
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Rectangle())
+                }
+                .simultaneousGesture(TapGesture().onEnded {
+                    showMoreMenu = false
+                })
+
+                Divider().opacity(0.35)
+            }
+
+            Button {
+                RokBotHaptics.lightClick()
+                showMoreMenu = false
+                if let currentImg = activeImage {
+                    saveImageToPhotoLibrary(currentImg)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 20)
+                    Text(L10n.t("保存", "Save"))
+                        .font(.system(size: 16, weight: .regular))
+                    Spacer()
+                }
+                .foregroundStyle(Color(rokHex: "#141414"))
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: 184)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Color.black.opacity(0.32), radius: 18, y: 8)
+    }
+
+    private var forwardTargetSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(agents) { target in
+                    Button {
+                        showForwardSheet = false
+                        if let activeItem, let img = activeImage {
+                            onForwardImage(target, activeItem, img)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            AgentAvatarView(
+                                agent: target,
+                                members: memberAvatars(target),
+                                size: 40,
+                                globalStyle: globalStyle,
+                                http: http
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(target.name)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                if !target.title.isEmpty {
+                                    Text(target.title)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle(L10n.t("转发图片给…", "Forward image to…"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) {
+                        showForwardSheet = false
+                    }
                 }
             }
         }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func submitReply(for item: LightboxImageItem) {
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        RokBotHaptics.confirm()
+        replyText = ""
+        replyFocused = false
+        onSendReply(item, trimmed)
     }
 
     private func saveImageToPhotoLibrary(_ img: UIImage) {
@@ -3535,6 +4088,158 @@ private struct ZoomableLightboxView: View {
     }
 }
 
+private struct LightboxZoomablePage: View {
+    let item: LightboxImageItem
+    let image: UIImage?
+    let agentId: String
+    let http: RokBotHTTPClient
+    let onLoaded: (UIImage) -> Void
+    let onZoomChanged: (Bool) -> Void
+    let onSingleTap: () -> Void
+
+    @State private var scale: CGFloat = 1.0
+    @State private var steadyScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            if let image {
+                let imageView = Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = min(max(steadyScale * value, 1.0), 5.0)
+                                onZoomChanged(scale > 1.02)
+                            }
+                            .onEnded { _ in
+                                if scale <= 1.02 {
+                                    withAnimation(.spring(response: 0.25)) {
+                                        scale = 1.0
+                                        steadyScale = 1.0
+                                        offset = .zero
+                                        steadyOffset = .zero
+                                    }
+                                    onZoomChanged(false)
+                                } else {
+                                    steadyScale = scale
+                                    onZoomChanged(true)
+                                }
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.25)) {
+                            if scale > 1.05 {
+                                scale = 1.0
+                                steadyScale = 1.0
+                                offset = .zero
+                                steadyOffset = .zero
+                                onZoomChanged(false)
+                            } else {
+                                scale = 2.5
+                                steadyScale = 2.5
+                                onZoomChanged(true)
+                            }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        onSingleTap()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if scale > 1.02 {
+                    imageView.simultaneousGesture(
+                        DragGesture()
+                            .onChanged { value in
+                                offset = CGSize(
+                                    width: steadyOffset.width + value.translation.width,
+                                    height: steadyOffset.height + value.translation.height
+                                )
+                            }
+                            .onEnded { _ in
+                                steadyOffset = offset
+                            }
+                    )
+                } else {
+                    imageView
+                }
+            } else {
+                ProgressView()
+                    .tint(.white)
+            }
+        }
+        .task(id: item.id) {
+            if image != nil { return }
+            if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: agentId, http: http) {
+                onLoaded(decoded)
+            }
+        }
+    }
+}
+
+private struct LightboxThumbnailCell: View {
+    let item: LightboxImageItem
+    let image: UIImage?
+    let isSelected: Bool
+    let agentId: String
+    let http: RokBotHTTPClient
+    let onLoaded: (UIImage) -> Void
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 48, height: 48)
+                    .clipped()
+            } else {
+                Color.white.opacity(0.14)
+                    .overlay(ProgressView().scaleEffect(0.6).tint(.white))
+            }
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isSelected ? Color.white : Color.white.opacity(0.22), lineWidth: isSelected ? 2 : 1)
+        )
+        .task(id: item.id) {
+            if image != nil { return }
+            if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: agentId, http: http) {
+                onLoaded(decoded)
+            }
+        }
+    }
+}
+
+private func loadLightboxAttachmentImage(
+    att: AttachmentRef,
+    agentId: String,
+    http: RokBotHTTPClient
+) async -> UIImage? {
+    if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
+        return img
+    }
+    if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path),
+       let img = DataURLImageDecoder.decode(dataUrl) {
+        return img
+    }
+    if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
+        var req = URLRequest(url: spec.url)
+        spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        if let (data, _) = try? await URLSession.shared.data(for: req),
+           let img = UIImage(data: data) {
+            return img
+        }
+    }
+    return nil
+}
+
 private struct AttachmentBubbleList: View {
     let attachments: [AttachmentRef]
     let agentId: String
@@ -3542,14 +4247,16 @@ private struct AttachmentBubbleList: View {
     let http: RokBotHTTPClient
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
-    let onOpenImage: (UIImage) -> Void
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
 
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
             ForEach(attachments) { att in
                 let kind = attachmentKindResolved(att)
                 if kind == "image" {
-                    RemoteAttachmentImage(att: att, agentId: agentId, http: http, palette: p, onOpenImage: onOpenImage)
+                    RemoteAttachmentImage(att: att, agentId: agentId, http: http, palette: p) { img in
+                        onOpenImage(att, img)
+                    }
                 } else if kind == "video" {
                     VideoAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 } else if kind == "audio" {

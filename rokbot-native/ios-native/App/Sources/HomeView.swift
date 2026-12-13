@@ -48,14 +48,6 @@ struct HomeView: View {
         visibleAgents.filter { HomeArrangement.matchesUnreadFilter($0, filter: .attention) }.count
     }
 
-    private var hostChipTitle: String {
-        if let raw = session.hostProfile?.gatewayUrl, let url = URL(string: raw), let host = url.host, !host.isEmpty {
-            if host == "127.0.0.1" || host == "localhost" { return "RokBot" }
-            return host
-        }
-        return "RokBot"
-    }
-
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let home = session.home
@@ -65,8 +57,8 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 topBar(home: home, palette: p)
 
-                // Unread / Needs attention filter bar (1:1 r7-android-home-grouped.png & r7-android-home-status.png)
-                if !visibleAgents.isEmpty {
+                // Unread / Needs attention filter bar (shown only when filtered or urgent attention alerts exist)
+                if !visibleAgents.isEmpty && (home.unreadFilter != .all || attentionBadgeCount > 0) {
                     UnreadFilterBar(
                         activeFilter: home.unreadFilter,
                         unreadCount: unreadBadgeCount,
@@ -153,71 +145,81 @@ struct HomeView: View {
             .opacity(isSearchActive ? 0 : 1)
             .allowsHitTesting(!isSearchActive)
 
-            // Bottom Floating Bar (Connectors + Search Pill)
+            // Bottom Floating Bar (Connectors + Search Pill) over subtle scroll fade
             if !isSearchActive {
-                HStack(spacing: 12) {
-                    Button {
-                        RokBotHaptics.lightClick()
-                        session.isConnectorsPresented = true
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(p.blueAccent)
-                                .background(p.bgCard.clipShape(Circle()))
-                                .offset(x: 5, y: -4)
-                        }
-                        .frame(width: 48, height: 48)
-                        .background(p.bgCard)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                        .shadow(color: p.shadowAmbient, radius: 6, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
+                ZStack(alignment: .bottom) {
+                    LinearGradient(
+                        colors: [p.bgPaper.opacity(0), p.bgPaper.opacity(0.86), p.bgPaper],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 84)
+                    .allowsHitTesting(false)
+
+                    HStack(spacing: 12) {
                         Button {
+                            RokBotHaptics.lightClick()
                             session.isConnectorsPresented = true
                         } label: {
-                            Label(L10n.t("连接应用与 MCP", "Connectors & Apps"), systemImage: "square.grid.2x2")
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "square.grid.2x2")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(p.blueAccent)
+                                    .background(p.bgCard.clipShape(Circle()))
+                                    .offset(x: 5, y: -4)
+                            }
+                            .frame(width: 48, height: 48)
+                            .background(p.bgCard)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
-                        Button {
-                            showRePairSheet = true
-                        } label: {
-                            Label(L10n.t("切换 Host / 重新登录", "Switch Host / Sign In"), systemImage: "server.rack")
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                session.isConnectorsPresented = true
+                            } label: {
+                                Label(L10n.t("连接应用与 MCP", "Connectors & Apps"), systemImage: "square.grid.2x2")
+                            }
+                            Button {
+                                showRePairSheet = true
+                            } label: {
+                                Label(L10n.t("切换 Host / 重新登录", "Switch Host / Sign In"), systemImage: "server.rack")
+                            }
                         }
-                    }
-                    .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))
+                        .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))
 
-                    Button {
-                        RokBotHaptics.lightClick()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            isSearchActive = true
+                        Button {
+                            RokBotHaptics.lightClick()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                isSearchActive = true
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(p.textSecondary)
+                                Text(L10n.t("搜索", "Search"))
+                                    .font(.system(size: RokBotType.inputSize))
+                                    .foregroundStyle(p.textMuted)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 48)
+                            .background(p.bgCard)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(p.textSecondary)
-                            Text(L10n.t("搜索", "Search"))
-                                .font(.system(size: RokBotType.inputSize))
-                                .foregroundStyle(p.textMuted)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .background(p.bgCard)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-                        .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.t("搜索", "Search"))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("搜索", "Search"))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
                 .transition(.opacity)
             }
 
@@ -467,14 +469,18 @@ struct HomeView: View {
     // MARK: - Top Bar
 
     private func topBar(home: HomeViewModel, palette p: RokBotPalette) -> some View {
-        HStack(spacing: 10) {
-            // Crisp User Avatar with 1pt border ring: tap -> Settings, long-press -> Account Switcher
+        HStack(spacing: 8) {
+            // Crisp 40pt User Avatar: tap -> Settings (with Account/Host), long-press -> Account & Host Switcher sheet
             UserProfileAvatarView(
                 name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
                 dataUrl: session.profileAvatarDataUrl,
-                size: RokBotSize.circleButton
+                size: RokBotSize.circleButton - 4
             )
-            .overlay(Circle().stroke(p.border, lineWidth: 1))
+            .padding(2)
+            .background(p.bgCard)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
             .contentShape(Circle())
             .onTapGesture {
@@ -489,28 +495,6 @@ struct HomeView: View {
             .accessibilityLabel(L10n.t("设置与账号", "Settings and account"))
             .accessibilityHint(L10n.t("轻点打开设置，长按切换账号或 Host", "Tap for Settings, long press to switch account or Host"))
             .accessibilityAddTraits(.isButton)
-
-            // Subtle Host status pill (1:1 r7-android-home-grouped.png)
-            Button {
-                RokBotHaptics.lightClick()
-                showAccountSwitcherSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(session.connectionState == .connected ? p.success : p.warning)
-                        .frame(width: 7, height: 7)
-                    Text(hostChipTitle)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 30)
-                .background(p.bgCard)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-            }
-            .buttonStyle(.plain)
 
             Spacer(minLength: 4)
 
@@ -1055,7 +1039,7 @@ private struct AgentListRow: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             AgentAvatarView(
                 agent: agent,
                 members: members,
@@ -1111,9 +1095,9 @@ private struct AgentListRow: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 72)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .frame(minHeight: 78)
     }
 
     private var rowPreview: String {

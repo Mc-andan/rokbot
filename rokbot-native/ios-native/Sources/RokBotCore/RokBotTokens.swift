@@ -219,7 +219,7 @@ public enum RokBotRadius {
 public enum RokBotSize {
     public static let circleButton: CGFloat = 40
     public static let rowMin: CGFloat = 52
-    public static let listAvatar: CGFloat = 48
+    public static let listAvatar: CGFloat = 56
     public static let detailAvatar: CGFloat = 96
     public static let statusDot: CGFloat = 12
     public static let statusDotRing: CGFloat = 2
@@ -252,7 +252,7 @@ public enum RokBotType {
     public static let sectionLabelSize: CGFloat = 12
     public static let sectionLabelWeight: Font.Weight = .bold
     public static let listTitleSize: CGFloat = 17
-    public static let listTitleWeight: Font.Weight = .medium
+    public static let listTitleWeight: Font.Weight = .semibold
     public static let listPreviewSize: CGFloat = 15
     public static let listPreviewWeight: Font.Weight = .regular
     public static let timestampSize: CGFloat = 13

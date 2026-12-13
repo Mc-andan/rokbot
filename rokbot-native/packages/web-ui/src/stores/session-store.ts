@@ -38,30 +38,75 @@ export interface TrayAlert {
 
 export interface SavedAccount extends TransportAccount {
   lastUsedAt?: number;
+  lastUsedAtMs?: number;
   avatarDataUrl?: string | null;
 }
 
 export const SAVED_ACCOUNTS_STORAGE_KEY = 'rokbot.savedAccounts';
 
-function readSavedAccountsFromStorage(): SavedAccount[] {
+export function normalizeAccountHostUrl(hostUrl: string): string {
+  return (hostUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+export function accountDedupeKey(acc: Pick<TransportAccount, 'gatewayUrl' | 'user'>): string {
+  const normHost = normalizeAccountHostUrl(acc.gatewayUrl);
+  const normUser = (acc.user?.username ?? '').trim().toLowerCase();
+  return `${normHost}::${normUser}`;
+}
+
+function accountRecencyMs(acc: Partial<SavedAccount> & { pairedAt?: number }): number {
+  return acc.lastUsedAtMs ?? acc.lastUsedAt ?? acc.pairedAt ?? 0;
+}
+
+export function dedupeAccountsByHostAndUser<T extends TransportAccount & Partial<SavedAccount>>(
+  accounts: T[],
+  preferId?: string | null,
+): T[] {
+  const sorted = [...accounts].sort((a, b) => {
+    if (preferId) {
+      if (a.id === preferId && b.id !== preferId) return -1;
+      if (b.id === preferId && a.id !== preferId) return 1;
+    }
+    return accountRecencyMs(b) - accountRecencyMs(a);
+  });
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const acc of sorted) {
+    const key = accountDedupeKey(acc);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(acc);
+  }
+  return result;
+}
+
+export function readSavedAccountsFromStorage(): SavedAccount[] {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
     const raw = window.localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedAccount[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const deduped = dedupeAccountsByHostAndUser(parsed as SavedAccount[]);
+    if (deduped.length !== parsed.length) {
+      writeSavedAccountsToStorage(deduped);
+    }
+    return deduped;
   } catch {
     return [];
   }
 }
 
-function writeSavedAccountsToStorage(accounts: SavedAccount[]): void {
+function writeSavedAccountsToStorage(accounts: SavedAccount[], preferId?: string | null): SavedAccount[] {
+  const deduped = dedupeAccountsByHostAndUser(accounts, preferId);
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify(deduped));
+    }
   } catch {
     // ignore storage errors
   }
+  return deduped;
 }
 
 function mergeSavedAccounts(
@@ -70,10 +115,14 @@ function mergeSavedAccounts(
   activeId?: string | null,
   activeProfile?: { displayName?: string; avatarDataUrl?: string | null },
 ): SavedAccount[] {
-  const prevById = new Map(existingSaved.map((a) => [a.id, a]));
+  const dedupedExisting = dedupeAccountsByHostAndUser(existingSaved, activeId);
+  const prevById = new Map(dedupedExisting.map((a) => [a.id, a]));
+  const prevByKey = new Map(dedupedExisting.map((a) => [accountDedupeKey(a), a]));
+  const now = Date.now();
   const merged = transportAccounts.map((acc) => {
-    const prev = prevById.get(acc.id);
+    const prev = prevById.get(acc.id) ?? prevByKey.get(accountDedupeKey(acc));
     const isActive = Boolean(activeId && acc.id === activeId);
+    const ts = isActive ? now : (prev?.lastUsedAtMs ?? prev?.lastUsedAt ?? acc.pairedAt);
     return {
       ...prev,
       ...acc,
@@ -81,11 +130,11 @@ function mergeSavedAccounts(
       avatarDataUrl: isActive && activeProfile?.avatarDataUrl !== undefined
         ? activeProfile.avatarDataUrl
         : prev?.avatarDataUrl ?? null,
-      lastUsedAt: isActive ? Date.now() : (prev?.lastUsedAt ?? acc.pairedAt),
+      lastUsedAt: ts,
+      lastUsedAtMs: ts,
     };
   });
-  writeSavedAccountsToStorage(merged);
-  return merged;
+  return writeSavedAccountsToStorage(merged, activeId);
 }
 
 interface SessionState {
@@ -124,6 +173,7 @@ interface SessionState {
   markNotificationRead: (id: string) => void;
   clearNotifications: () => Promise<void>;
   setNotificationsEnabled: (enabled: boolean) => Promise<void>;
+  hydrateSavedAccounts: () => SavedAccount[];
   initSession: () => Promise<TransportAccount | null>;
   pair: (params: PairParams) => Promise<TransportAccount>;
   login: (params: PairParams) => Promise<TransportAccount>;
@@ -262,11 +312,24 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     markSessionActive: () => set({ hadSession: true }),
 
+    hydrateSavedAccounts: () => {
+      const savedAccounts = readSavedAccountsFromStorage();
+      set({ savedAccounts });
+      return savedAccounts;
+    },
+
     initSession: async () => {
       const active = await api.transport.init();
-      const accounts = await api.transport.listAccounts();
+      const accounts = dedupeAccountsByHostAndUser(
+        await api.transport.listAccounts(),
+        active?.id ?? null,
+      );
+      const existingSaved = dedupeAccountsByHostAndUser(
+        [...get().savedAccounts, ...readSavedAccountsFromStorage()],
+        active?.id ?? null,
+      );
       if (!active) {
-        const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts);
+        const savedAccounts = mergeSavedAccounts(accounts, existingSaved);
         set({
           initialized: true,
           authenticated: false,
@@ -287,7 +350,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
       const snap = cache.readHomeSnapshot();
       const profile = snap?.snapshot.profile ?? {};
-      const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts, active.id, profile);
+      const savedAccounts = mergeSavedAccounts(accounts, existingSaved, active.id, profile);
       set({
         initialized: true,
         authenticated: true,
@@ -311,7 +374,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     pair: async (params) => {
       const prevHostId = get().hostId;
       const account = await api.transport.pair(params);
-      const accounts = await api.transport.listAccounts();
+      const accounts = dedupeAccountsByHostAndUser(await api.transport.listAccounts(), account.id);
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
       const snap = cache.readHomeSnapshot();
@@ -346,7 +409,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     switchAccount: async (id) => {
       const wasSyncing = isRealtimeSyncActive();
       const account = await api.transport.switchAccount(id);
-      const accounts = await api.transport.listAccounts();
+      const accounts = dedupeAccountsByHostAndUser(await api.transport.listAccounts(), account.id);
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
       const snap = cache.readHomeSnapshot();
@@ -373,10 +436,25 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     removeAccount: async (id) => {
       const wasActive = get().activeAccount?.id === id;
+      const target =
+        get().accounts.find((a) => a.id === id) ?? get().savedAccounts.find((a) => a.id === id);
       await api.transport.removeAccount(id);
-      const accounts = await api.transport.listAccounts();
+      let rawAccounts = await api.transport.listAccounts();
+      if (target) {
+        const targetKey = accountDedupeKey(target);
+        const dups = rawAccounts.filter((a) => accountDedupeKey(a) === targetKey);
+        for (const dup of dups) {
+          await api.transport.removeAccount(dup.id);
+        }
+        if (dups.length > 0) {
+          rawAccounts = await api.transport.listAccounts();
+        }
+      }
       const next = await api.transport.getActiveAccount();
-      const filteredSaved = get().savedAccounts.filter((a) => a.id !== id);
+      const accounts = dedupeAccountsByHostAndUser(rawAccounts, next?.id ?? null);
+      const filteredSaved = get().savedAccounts.filter(
+        (a) => a.id !== id && (!target || accountDedupeKey(a) !== accountDedupeKey(target)),
+      );
       const savedAccounts = mergeSavedAccounts(accounts, filteredSaved, next?.id ?? null);
       if (!next) {
         set({

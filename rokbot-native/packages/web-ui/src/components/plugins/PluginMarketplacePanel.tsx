@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Blocks,
   ExternalLink,
@@ -51,6 +51,26 @@ export const PluginMarketplacePanel: React.FC = () => {
   const [configOpenId, setConfigOpenId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, unknown>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const lastToastRef = useRef<{ message: string; at: number } | null>(null);
+
+  const pushDedupedToast = useCallback(
+    (message: string, tone: 'info' | 'success' | 'warning' | 'danger' = 'info') => {
+      const now = Date.now();
+      const existing = useUiStore.getState().toasts;
+      if (
+        existing.some((t) => t.message === message) ||
+        (lastToastRef.current &&
+          lastToastRef.current.message === message &&
+          now - lastToastRef.current.at < 2000)
+      ) {
+        return;
+      }
+      lastToastRef.current = { message, at: now };
+      pushToast(message, tone);
+    },
+    [pushToast],
+  );
 
   const load = useCallback(() => {
     void api
@@ -80,62 +100,74 @@ export const PluginMarketplacePanel: React.FC = () => {
   const installedById = new Map(installedRecords.map((r) => [r.id, r]));
 
   const handleInstall = async (pluginId: string) => {
+    if (inFlightRef.current.has(pluginId)) return;
+    inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
     try {
       await api.installPlugin(pluginId);
       bumpPluginRuntimeRevision();
       load();
-      pushToast(bi('插件已安装并启用', 'Plugin installed & enabled', lang), 'success');
+      pushDedupedToast(bi('插件已安装并启用', 'Plugin installed & enabled', lang), 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('安装失败', 'Install failed', lang), 'danger');
+      pushDedupedToast(err instanceof Error ? err.message : bi('安装失败', 'Install failed', lang), 'danger');
     } finally {
+      inFlightRef.current.delete(pluginId);
       setBusyId(null);
     }
   };
 
   const handleToggle = async (pluginId: string, enabled: boolean) => {
+    if (inFlightRef.current.has(pluginId)) return;
+    inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
     try {
       await api.togglePlugin(pluginId, enabled);
       bumpPluginRuntimeRevision();
       load();
-      pushToast(
+      pushDedupedToast(
         enabled ? bi('插件已启用', 'Plugin enabled', lang) : bi('插件已停用', 'Plugin disabled', lang),
         'info',
       );
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('切换失败', 'Toggle failed', lang), 'danger');
+      pushDedupedToast(err instanceof Error ? err.message : bi('切换失败', 'Toggle failed', lang), 'danger');
     } finally {
+      inFlightRef.current.delete(pluginId);
       setBusyId(null);
     }
   };
 
   const handleUninstall = async (pluginId: string) => {
+    if (inFlightRef.current.has(pluginId)) return;
+    inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
     try {
       await api.uninstallPlugin(pluginId);
       bumpPluginRuntimeRevision();
       if (configOpenId === pluginId) setConfigOpenId(null);
       load();
-      pushToast(bi('插件已卸载', 'Plugin uninstalled', lang), 'info');
+      pushDedupedToast(bi('插件已卸载', 'Plugin uninstalled', lang), 'info');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('卸载失败', 'Uninstall failed', lang), 'danger');
+      pushDedupedToast(err instanceof Error ? err.message : bi('卸载失败', 'Uninstall failed', lang), 'danger');
     } finally {
+      inFlightRef.current.delete(pluginId);
       setBusyId(null);
     }
   };
 
   const handleSaveConfig = async (pluginId: string) => {
+    if (inFlightRef.current.has(pluginId)) return;
+    inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
     try {
       await api.updatePluginConfig(pluginId, configDraft);
       bumpPluginRuntimeRevision();
       load();
       setConfigOpenId(null);
-      pushToast(bi('插件配置已应用', 'Plugin configuration applied', lang), 'success');
+      pushDedupedToast(bi('插件配置已应用', 'Plugin configuration applied', lang), 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('保存失败', 'Save failed', lang), 'danger');
+      pushDedupedToast(err instanceof Error ? err.message : bi('保存失败', 'Save failed', lang), 'danger');
     } finally {
+      inFlightRef.current.delete(pluginId);
       setBusyId(null);
     }
   };
@@ -268,14 +300,16 @@ export const PluginMarketplacePanel: React.FC = () => {
                   <RokBotSwitch
                     size="sm"
                     testId={`plugin-toggle-${rec.id}`}
+                    disabled={busyId === rec.id}
                     checked={rec.enabled}
                     onChange={(checked) => void handleToggle(rec.id, checked)}
                   />
                   <button
                     type="button"
                     data-testid={`plugin-uninstall-${rec.id}`}
+                    disabled={busyId === rec.id}
                     onClick={() => void handleUninstall(rec.id)}
-                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -387,14 +421,16 @@ export const PluginMarketplacePanel: React.FC = () => {
                         <RokBotSwitch
                           size="sm"
                           testId={`plugin-toggle-${item.id}`}
+                          disabled={busyId === item.id}
                           checked={isEnabled}
                           onChange={(checked) => void handleToggle(item.id, checked)}
                         />
                         <button
                           type="button"
                           data-testid={`plugin-uninstall-${item.id}`}
+                          disabled={busyId === item.id}
                           onClick={() => void handleUninstall(item.id)}
-                          className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
                           title={bi('卸载', 'Uninstall', lang)}
                         >
                           <Trash2 className="w-3.5 h-3.5" />

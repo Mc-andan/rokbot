@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -264,16 +264,19 @@ const PluginWidgetRenderer: React.FC<WidgetRendererProps> = ({
   if (widget.type === 'progress') {
     const max = Math.max(1, widget.max ?? 100);
     const pct = Math.min(100, Math.max(0, Math.round((widget.value / max) * 100)));
+    const unitSuffix = widget.unit ? ` ${widget.unit}` : '';
     return (
       <div className="space-y-1.5" data-testid={`plugin-widget-progress-${slotDefId}`}>
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-medium text-[var(--rok-text-secondary)]">
+        <div
+          data-testid={`plugin-widget-progress-header-${slotDefId}`}
+          className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs"
+        >
+          <span className="font-medium text-[var(--rok-text-secondary)] whitespace-nowrap">
             {tI18n(widget.label, lang)}
           </span>
-          <span className="font-mono text-[var(--rok-text-muted)]">
-            {widget.value}
-            {widget.unit ? ` ${widget.unit}` : ''} / {max}
-            {widget.unit ? ` ${widget.unit}` : ''} ({pct}%)
+          <span className="font-mono text-[11px] tabular-nums text-[var(--rok-text-muted)] whitespace-nowrap">
+            {widget.value} / {max}
+            {unitSuffix} ({pct}%)
           </span>
         </div>
         <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
@@ -469,6 +472,26 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
 
   const [overrideWidgets, setOverrideWidgets] = useState<Record<string, PluginWidgetPayload>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const lastToastRef = useRef<{ message: string; at: number } | null>(null);
+
+  const pushDedupedToast = useCallback(
+    (message: string, tone: 'info' | 'success' | 'warning' | 'danger' = 'info') => {
+      const now = Date.now();
+      const existing = useUiStore.getState().toasts;
+      if (
+        existing.some((t) => t.message === message) ||
+        (lastToastRef.current &&
+          lastToastRef.current.message === message &&
+          now - lastToastRef.current.at < 2000)
+      ) {
+        return;
+      }
+      lastToastRef.current = { message, at: now };
+      pushToast(message, tone);
+    },
+    [pushToast],
+  );
 
   const items: PluginRuntimeSlotItem[] = runtime?.slots?.[slot] ?? [];
 
@@ -480,7 +503,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       result: PluginActionResult,
     ) => {
       if (result.toast) {
-        pushToast(tI18n(result.toast, lang), result.ok ? 'success' : 'warning');
+        pushDedupedToast(tI18n(result.toast, lang), result.ok ? 'success' : 'warning');
       }
       if (result.insertText) {
         dispatchInsertText(result.insertText, agentId, onInsertText);
@@ -511,7 +534,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       }
       bumpPluginRuntimeRevision();
     },
-    [agentId, bumpPluginRuntimeRevision, lang, onInsertText, pushToast, setPluginDrawer],
+    [agentId, bumpPluginRuntimeRevision, lang, onInsertText, pushDedupedToast, setPluginDrawer],
   );
 
   const triggerAction = useCallback(
@@ -527,6 +550,8 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       }
       if (!actionId) return;
       const key = `${pluginId}:${slotDefId}:${actionId}`;
+      if (inFlightRef.current.has(key)) return;
+      inFlightRef.current.add(key);
       setBusyKey(key);
       try {
         const res = await api.executePluginAction(pluginId, {
@@ -538,12 +563,13 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
         const item = items.find((i) => i.pluginId === pluginId && i.slotDefId === slotDefId);
         await handleActionResult(pluginId, slotDefId, tI18n(item?.pluginName, lang) || pluginId, res);
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : bi('插件操作失败', 'Plugin action failed', lang), 'danger');
+        pushDedupedToast(err instanceof Error ? err.message : bi('插件操作失败', 'Plugin action failed', lang), 'danger');
       } finally {
+        inFlightRef.current.delete(key);
         setBusyKey(null);
       }
     },
-    [agentId, handleActionResult, items, lang, onInsertText, pushToast],
+    [agentId, handleActionResult, items, lang, onInsertText, pushDedupedToast],
   );
 
   if (items.length === 0) return null;
@@ -647,12 +673,12 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
             data-testid={`plugin-slot-item-${item.pluginId}-${item.slotDefId}`}
             className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--rok-text-secondary)]">
-                <span className="text-[var(--rok-blue-accent)]">{renderSlotIcon(item.icon)}</span>
-                <span>{tI18n(item.title, lang)}</span>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--rok-text-secondary)] min-w-0">
+                <span className="text-[var(--rok-blue-accent)] shrink-0">{renderSlotIcon(item.icon)}</span>
+                <span className="truncate">{tI18n(item.title, lang)}</span>
               </div>
-              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] whitespace-nowrap shrink-0">
                 {tI18n(item.pluginName, lang)}
               </span>
             </div>

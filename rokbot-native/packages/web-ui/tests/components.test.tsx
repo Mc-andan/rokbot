@@ -31,7 +31,12 @@ import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
-import { SAVED_ACCOUNTS_STORAGE_KEY, useSessionStore } from '@/stores/session-store';
+import {
+  dedupeAccountsByHostAndUser,
+  readSavedAccountsFromStorage,
+  SAVED_ACCOUNTS_STORAGE_KEY,
+  useSessionStore,
+} from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 
@@ -1208,6 +1213,190 @@ describe('UI components', () => {
 
     runtimeSpy.mockRestore();
     actionSpy.mockRestore();
+    vi.restoreAllMocks();
+  });
+
+  it('Round 18: deduplicates savedAccounts on hydration/persist and in LoginPage, renders 2-col FreeModelPresets, wraps progress cleanly, and dedupes plugin toasts', async () => {
+    // 1. Saved accounts hydration & normalization deduplication (keeps most recent lastUsedAtMs)
+    const olderAdmin = {
+      id: 'acc-old',
+      gatewayUrl: 'http://localhost:18990/',
+      deviceId: 'dev-old',
+      label: 'Admin Old',
+      user: { id: 'u-admin', username: 'Admin', displayName: 'Admin', role: 'admin' as const },
+      pairedAt: 1000,
+      lastUsedAtMs: 2000,
+    };
+    const newerAdmin = {
+      id: 'acc-new',
+      gatewayUrl: 'HTTP://LOCALHOST:18990 ',
+      deviceId: 'dev-new',
+      label: 'Admin',
+      user: { id: 'u-admin', username: ' admin ', displayName: 'Admin', role: 'admin' as const },
+      pairedAt: 1500,
+      lastUsedAtMs: 5000,
+    };
+    const memberBob = {
+      id: 'acc-bob',
+      gatewayUrl: 'http://localhost:18990',
+      deviceId: 'dev-bob',
+      label: 'Bob',
+      user: { id: 'u-bob', username: 'bob', displayName: 'Bob', role: 'member' as const },
+      pairedAt: 3000,
+      lastUsedAtMs: 3000,
+    };
+    localStorage.setItem(
+      SAVED_ACCOUNTS_STORAGE_KEY,
+      JSON.stringify([olderAdmin, newerAdmin, memberBob]),
+    );
+    const hydrated = readSavedAccountsFromStorage();
+    expect(hydrated.map((a) => a.id)).toEqual(['acc-new', 'acc-bob']);
+    expect(JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY) || '[]')).toHaveLength(2);
+
+    const storeHydrated = useSessionStore.getState().hydrateSavedAccounts();
+    expect(storeHydrated.map((a) => a.id)).toEqual(['acc-new', 'acc-bob']);
+
+    // Dedupe on pair/persist
+    expect(dedupeAccountsByHostAndUser([olderAdmin, newerAdmin]).map((a) => a.id)).toEqual(['acc-new']);
+
+    // LoginPage renders deduplicated saved host accounts (1 instead of 2 for same host + @admin)
+    useSessionStore.setState({ accounts: [olderAdmin, newerAdmin], savedAccounts: [olderAdmin, newerAdmin] });
+    render(<LoginPage />);
+    await userEvent.click(screen.getByTestId('welcome-get-started-btn'));
+    expect(screen.getByTestId('login-account-list')).toHaveTextContent('已保存的 Host 账号 (1)');
+    expect(screen.getByTestId('login-saved-account-acc-new')).toBeInTheDocument();
+    expect(screen.queryByTestId('login-saved-account-acc-old')).not.toBeInTheDocument();
+
+    // 2. FreeModelPresetsStrip 2-column grid without title truncation
+    vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    vi.spyOn(api, 'getModelPresets').mockResolvedValue([
+      {
+        id: 'openrouter-free',
+        name: 'OpenRouter Free',
+        apiFormat: 'openai',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        requiresKey: true,
+        models: ['deepseek/deepseek-r1:free'],
+        badge: 'Free',
+        description: 'Community free models.',
+        descriptionZh: '免费云端模型。',
+        docsUrl: 'https://openrouter.ai/keys',
+      },
+      {
+        id: 'siliconflow-free',
+        name: 'SiliconFlow Free',
+        apiFormat: 'openai',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        requiresKey: true,
+        models: ['Qwen/Qwen2.5-7B-Instruct'],
+        badge: 'Free',
+        description: 'SiliconFlow free tier.',
+        descriptionZh: '硅基流动免费模型。',
+        docsUrl: 'https://cloud.siliconflow.cn',
+      },
+    ]);
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
+    render(<SettingsModal />);
+    const presetsGrid = await waitFor(() => screen.getByTestId('free-model-presets-grid'));
+    expect(presetsGrid.className).toContain('sm:grid-cols-2');
+    expect(presetsGrid.className).not.toContain('grid-cols-3');
+    expect(screen.getByText('OpenRouter Free').className).not.toContain('truncate');
+    expect(screen.getByText('SiliconFlow Free').className).not.toContain('truncate');
+
+    // 3. Narrow progress widget wrap + duplicate install toast dedupe
+    useSessionStore.setState({ authenticated: true });
+    vi.spyOn(api, 'getPluginRuntime').mockResolvedValue({
+      ok: true,
+      themeTokens: {},
+      slots: {
+        'home.banner': [
+          {
+            pluginId: 'workspace-metrics',
+            pluginName: { zh: '工作区实时指标', en: 'Workspace Metrics' },
+            slotDefId: 'metrics-goal',
+            slot: 'home.banner',
+            title: { zh: '消息目标', en: 'Message Goal' },
+            kind: 'widget',
+            widget: {
+              type: 'progress',
+              label: { zh: '对话消息目标', en: 'Message Goal' },
+              value: 50,
+              max: 50,
+              unit: 'msgs',
+            },
+          },
+        ],
+        'chat.banner': [],
+        'chat.header.actions': [],
+        'chat.composer.actions': [],
+        'botDetail.sections': [],
+        'settings.panel': [],
+        'message.card': [],
+      },
+      slashCommands: [],
+      tools: [],
+      plugins: [],
+    });
+
+    render(<PluginSlotRenderer slot="home.banner" />);
+    const progressHeader = await waitFor(() =>
+      screen.getByTestId('plugin-widget-progress-header-metrics-goal'),
+    );
+    expect(progressHeader.className).toContain('flex-wrap');
+    expect(progressHeader.className).toContain('items-baseline');
+    expect(screen.getByText('对话消息目标').className).toContain('whitespace-nowrap');
+
+    // Rapid install of two plugins fires only one "插件已安装并启用" toast
+    useUiStore.setState({ toasts: [] });
+    vi.spyOn(api, 'getPluginMarketplace').mockResolvedValue({
+      ok: true,
+      items: [
+        {
+          id: 'p1',
+          name: { zh: '插件一', en: 'Plugin 1' },
+          description: 'Desc 1',
+          version: '1.0.0',
+          author: 'RokBot',
+          icon: 'sparkles',
+          category: 'ui',
+          installed: false,
+          enabled: false,
+        },
+        {
+          id: 'p2',
+          name: { zh: '插件二', en: 'Plugin 2' },
+          description: 'Desc 2',
+          version: '1.0.0',
+          author: 'RokBot',
+          icon: 'sparkles',
+          category: 'ui',
+          installed: false,
+          enabled: false,
+        },
+      ],
+    });
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    vi.spyOn(api, 'installPlugin').mockResolvedValue(undefined);
+
+    render(<PluginMarketplacePanel />);
+    const btn1 = await waitFor(() => screen.getByTestId('plugin-install-p1'));
+    const btn2 = screen.getByTestId('plugin-install-p2');
+    await userEvent.click(btn1);
+    await userEvent.click(btn2);
+    await waitFor(() => {
+      const installToasts = useUiStore
+        .getState()
+        .toasts.filter((t) => t.message === '插件已安装并启用');
+      expect(installToasts).toHaveLength(1);
+    });
+
     vi.restoreAllMocks();
   });
 });

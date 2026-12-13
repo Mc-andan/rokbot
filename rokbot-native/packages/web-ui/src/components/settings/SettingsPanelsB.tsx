@@ -232,7 +232,10 @@ export const FreeModelPresetsStrip: React.FC<{
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+      <div
+        data-testid="free-model-presets-grid"
+        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+      >
         {presets.map((p) => {
           const isSelected = selectedPreset?.id === p.id;
           return (
@@ -247,8 +250,8 @@ export const FreeModelPresetsStrip: React.FC<{
                   : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] hover:border-[var(--rok-border)]'
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[13px] font-semibold truncate">{p.name}</span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[13px] font-semibold leading-snug">{p.name}</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold shrink-0">
                   {p.badge}
                 </span>

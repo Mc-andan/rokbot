@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,7 +19,7 @@ import type { LogoAnimationState } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
 import type { AppearanceMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { dedupeAccountsByHostAndUser, useSessionStore } from '@/stores/session-store';
 import { navigateUrlForRoute, useUiStore } from '@/stores/ui-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo, RokBotMascotTile } from '@/components/common/LivingLogo';
@@ -92,9 +92,20 @@ export const LoginPage: React.FC = () => {
   const appearance = useSessionStore((s) => s.appearance);
   const setAppearance = useSessionStore((s) => s.setAppearance);
   const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
-  const accounts = useSessionStore((s) => s.accounts);
+  const rawAccounts = useSessionStore((s) => s.accounts);
+  const savedAccounts = useSessionStore((s) => s.savedAccounts);
   const authenticated = useSessionStore((s) => s.authenticated);
   const activeAccount = useSessionStore((s) => s.activeAccount);
+  const accounts = useMemo(() => {
+    const savedById = new Map(savedAccounts.map((s) => [s.id, s]));
+    return dedupeAccountsByHostAndUser(
+      rawAccounts.map((acc) => {
+        const saved = savedById.get(acc.id);
+        return saved ? { ...saved, ...acc } : acc;
+      }),
+      activeAccount?.id ?? null,
+    );
+  }, [rawAccounts, savedAccounts, activeAccount?.id]);
   const pair = useSessionStore((s) => s.pair);
   const switchAccount = useSessionStore((s) => s.switchAccount);
   const removeAccount = useSessionStore((s) => s.removeAccount);

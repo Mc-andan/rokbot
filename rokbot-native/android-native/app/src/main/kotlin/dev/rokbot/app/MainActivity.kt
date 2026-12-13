@@ -297,6 +297,21 @@ class MainActivity : ComponentActivity() {
                     navController.navigate("settings/sub/${SettingsSubpageRoute.AUTO_REVIEW.route}")
                     return
                 }
+                "haptics" -> {
+                    navController.navigate("settings?anchor=$anchor")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.HAPTICS.route}")
+                    return
+                }
+                "input-suggestions", "suggestions" -> {
+                    navController.navigate("settings?anchor=$anchor")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.INPUT_SUGGESTIONS.route}")
+                    return
+                }
+                "account", "profile" -> {
+                    navController.navigate("settings?anchor=$anchor")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.ACCOUNT_PROFILE.route}")
+                    return
+                }
             }
             if (NativeActivityLauncher.launchSettingsDeepLink(this, normalized)) {
                 return
@@ -499,6 +514,8 @@ private fun RokBotNavHost(
                 SettingsSubpageRoute.HAPTICS.route -> HapticsSubpage(repository, back)
                 SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository, back)
                 SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository, back)
+                SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository, back)
+                SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository, back)
             }
         }
     }

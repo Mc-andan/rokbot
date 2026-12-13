@@ -924,7 +924,9 @@ fun ComposerBar(
                         onRemove = { onRemoveAttachment(att.id) },
                         onRetry = { onRetryAttachment(att.id) },
                         onPreview = {
-                            if (att.isImageOrVideo && att.localUri.isNotBlank()) {
+                            val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                                Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
+                            if (isImage && att.localUri.isNotBlank()) {
                                 onPreviewImage(att.localUri)
                             }
                         }

@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -49,7 +51,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -70,6 +75,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -78,6 +84,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -751,8 +758,8 @@ private fun AttachmentImageCard(
     onOpenImage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var resolvedDataUrl by remember(ref.resolvedPath) { mutableStateOf(ref.dataUrl) }
-    LaunchedEffect(ref.resolvedPath) {
+    var resolvedDataUrl by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl) }
+    LaunchedEffect(ref.resolvedPath, ref.dataUrl) {
         if (resolvedDataUrl == null) {
             val p = ref.resolvedPath
             if (!p.isNullOrBlank()) {
@@ -1402,73 +1409,185 @@ fun TurnErrorChipView(
     }
 }
 
+internal fun prepareViewerImageSource(context: Context, imageSource: String): ZoomImageView.Source? {
+    if (imageSource.isBlank()) return null
+    if (imageSource.startsWith("http://", ignoreCase = true) || imageSource.startsWith("https://", ignoreCase = true)) {
+        return null
+    }
+
+    val key = ImageViewerMath.sourceKey(imageSource)
+    var reusedExisting = false
+    val targetFile: File = runCatching {
+        if (imageSource.startsWith("/") || imageSource.startsWith("file://", ignoreCase = true)) {
+            val localPath = if (imageSource.startsWith("file://", ignoreCase = true)) {
+                Uri.parse(imageSource).path
+            } else {
+                imageSource
+            }
+            val file = localPath?.let(::File) ?: return null
+            if (!file.exists() || !file.canRead() || file.length() <= 0L) return null
+            reusedExisting = true
+            return@runCatching file
+        }
+
+        val outFile = File(context.cacheDir, "viewer_$key.img")
+        if (outFile.exists() && outFile.length() > 0L) {
+            reusedExisting = true
+            return@runCatching outFile
+        }
+
+        val tmp = File.createTempFile("viewer_${key}_", ".tmp", context.cacheDir)
+        try {
+            if (imageSource.startsWith("data:", ignoreCase = true)) {
+                val comma = imageSource.indexOf(',')
+                val header = if (comma > 5) imageSource.substring(5, comma).lowercase() else ""
+                if (header.isNotEmpty() && !header.startsWith("image/")) {
+                    return null
+                }
+                val payloadStart = ImageViewerMath.base64PayloadStart(imageSource)
+                if (payloadStart >= 0) {
+                    BufferedOutputStream(FileOutputStream(tmp)).use { out ->
+                        ImageViewerMath.decodeBase64(imageSource, payloadStart, out)
+                    }
+                } else {
+                    val idx = imageSource.indexOf("base64,", ignoreCase = true)
+                    if (idx < 0) return null
+                    val bytes = Base64.decode(imageSource.substring(idx + 7), Base64.DEFAULT)
+                    FileOutputStream(tmp).use { it.write(bytes) }
+                }
+            } else if (imageSource.startsWith("content://", ignoreCase = true)) {
+                val uri = Uri.parse(imageSource)
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                if (mime != null && !mime.startsWith("image/", ignoreCase = true)) {
+                    return null
+                }
+                val copied = context.contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(tmp).use { out -> inp.copyTo(out) > 0L }
+                } ?: false
+                if (!copied) return null
+            } else {
+                return null
+            }
+
+            if (tmp.length() <= 0L) return null
+            if (!tmp.renameTo(outFile)) {
+                tmp.copyTo(outFile, overwrite = true)
+                tmp.delete()
+            }
+            outFile
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete()
+            }
+        }
+    }.getOrNull() ?: return null
+
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(targetFile.absolutePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            if (!reusedExisting) {
+                targetFile.delete()
+            }
+            return null
+        }
+        val exif = runCatching { ExifInterface(targetFile.absolutePath) }.getOrNull()
+        val rot = ImageViewerMath.rotationOf(
+            exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                ?: ExifInterface.ORIENTATION_NORMAL
+        )
+        ZoomImageView.Source(key, targetFile.absolutePath, opts.outWidth, opts.outHeight, rot)
+    }.getOrNull()
+}
+
 @Composable
 fun FullscreenZoomImageDialog(
     imageSource: String,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var zoomSource by remember(imageSource) { mutableStateOf<ZoomImageView.Source?>(null) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    var prepared by remember(imageSource) { mutableStateOf<ZoomImageView.Source?>(null) }
+    var prepareDone by remember(imageSource) { mutableStateOf(false) }
 
     LaunchedEffect(imageSource) {
-        zoomSource = withContext(Dispatchers.IO) {
-            runCatching {
-                val outFile = File(context.cacheDir, "viewer_${imageSource.hashCode()}.img")
-                if (imageSource.startsWith("data:")) {
-                    val b64 = imageSource.substringAfter("base64,", "")
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    FileOutputStream(outFile).use { it.write(bytes) }
-                } else if (imageSource.startsWith("content://")) {
-                    context.contentResolver.openInputStream(Uri.parse(imageSource))?.use { inp ->
-                        FileOutputStream(outFile).use { out -> inp.copyTo(out) }
-                    }
-                } else {
-                    return@runCatching null
-                }
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(outFile.absolutePath, opts)
-                val exif = runCatching { ExifInterface(outFile.absolutePath) }.getOrNull()
-                val rot = when (exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
-                ZoomImageView.Source(outFile.absolutePath, outFile.absolutePath, opts.outWidth.coerceAtLeast(1), opts.outHeight.coerceAtLeast(1), rot)
-            }.getOrNull()
+        prepared = null
+        prepareDone = false
+        prepared = withContext(Dispatchers.IO) {
+            prepareViewerImageSource(context, imageSource)
         }
+        prepareDone = true
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { currentOnDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            runCatching {
+                (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                    w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    w.setDimAmount(1f)
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    val ctrl = WindowInsetsControllerCompat(w, dialogView)
+                    ctrl.isAppearanceLightStatusBars = false
+                    ctrl.isAppearanceLightNavigationBars = false
+                }
+            }
+        }
+
+        BackHandler { currentOnDismiss() }
+
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            if (zoomSource != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        ZoomImageView(ctx).apply {
-                            setListener(object : ZoomImageView.Listener {
-                                override fun onSingleTap() = onDismiss()
-                                override fun onPage(direction: Int) {}
-                            })
-                            setSource(zoomSource)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AsyncImage(
-                    model = imageSource,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onDismiss)
-                )
+            val activeSource = prepared
+            when {
+                activeSource != null -> {
+                    AndroidView(
+                        factory = { ctx ->
+                            ZoomImageView(ctx).apply {
+                                setListener(object : ZoomImageView.Listener {
+                                    override fun onSingleTap() = currentOnDismiss()
+                                    override fun onPage(direction: Int) {}
+                                })
+                                tag = activeSource.key
+                                setSource(activeSource)
+                            }
+                        },
+                        update = { view ->
+                            if (view.tag != activeSource.key) {
+                                view.tag = activeSource.key
+                                view.setSource(activeSource)
+                            }
+                        },
+                        onRelease = { view ->
+                            view.release()
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                !prepareDone -> {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                else -> {
+                    AsyncImage(
+                        model = imageSource,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { currentOnDismiss() }
+                    )
+                }
             }
             IconButton(
-                onClick = onDismiss,
+                onClick = { currentOnDismiss() },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()

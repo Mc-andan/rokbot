@@ -506,12 +506,33 @@ public class LibraryActivity extends Activity {
         }).start();
     }
 
+    private static Bitmap decodeSampledPreview(byte[] bytes, int maxEdge) {
+        if (bytes == null || bytes.length == 0) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            while ((bounds.outWidth / sample > maxEdge || bounds.outHeight / sample > maxEdge)
+                    && (bounds.outWidth / (sample * 2)) >= 1
+                    && (bounds.outHeight / (sample * 2)) >= 1) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private void showPreviewDialog(String name, String contentType, byte[] bytes) {
         UiChrome.Palette p = UiChrome.palette(this);
         AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(name);
         String lower = name.toLowerCase(Locale.US);
         if (contentType.startsWith("image/") || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
-            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            Bitmap bmp = decodeSampledPreview(bytes, 2048);
             if (bmp != null) {
                 ImageView iv = new ImageView(this);
                 iv.setImageBitmap(bmp);

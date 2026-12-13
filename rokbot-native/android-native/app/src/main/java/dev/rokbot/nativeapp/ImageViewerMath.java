@@ -7,7 +7,7 @@ import java.util.List;
  * Plain-Java geometry for the high-resolution chat image viewer (no android.* so it runs on a JVM
  * in tests). Scales are screen pixels per image pixel; image sizes are already EXIF-oriented.
  */
-final class ImageViewerMath {
+public final class ImageViewerMath {
     private ImageViewerMath() {}
 
     /** Source tile edge, in pixels of the decoded (sampled) bitmap. */
@@ -231,7 +231,7 @@ final class ImageViewerMath {
     }
 
     /** EXIF orientation tag (1..8) to a clockwise rotation; mirrored variants keep their rotation part. */
-    static int rotationOf(int exifOrientation) {
+    public static int rotationOf(int exifOrientation) {
         switch (exifOrientation) {
             case 3: case 4: return 180;
             case 5: case 6: return 90;
@@ -241,20 +241,22 @@ final class ImageViewerMath {
     }
 
     /** Stable cache key for a (possibly multi-megabyte) data: or file URI. */
-    static String sourceKey(String uri) {
+    public static String sourceKey(String uri) {
         if (uri == null) return "";
         return Integer.toHexString(uri.hashCode()) + "-" + uri.length();
     }
 
     /**
      * Streams the base64 payload of a data URL (from {@code start}) to {@code out} in 64 KiB pieces, without copying
-     * the multi-megabyte string; whitespace inside the payload is skipped.
+     * the multi-megabyte string; whitespace inside the payload is skipped, URL-safe characters are normalized, and
+     * missing trailing '=' padding is added on the final block.
      */
-    static void decodeBase64(String uri, int start, java.io.OutputStream out) throws java.io.IOException {
+    public static void decodeBase64(String uri, int start, java.io.OutputStream out) throws java.io.IOException {
+        if (uri == null || start < 0 || start >= uri.length()) return;
         final int chunk = 64 * 1024;
         java.util.Base64.Decoder decoder = java.util.Base64.getDecoder();
         char[] chars = new char[chunk];
-        byte[] ascii = new byte[chunk + 4];
+        byte[] ascii = new byte[chunk + 8];
         int carry = 0;
         for (int pos = start; pos < uri.length(); ) {
             int end = Math.min(uri.length(), pos + chunk);
@@ -262,18 +264,28 @@ final class ImageViewerMath {
             int n = carry;
             for (int i = 0; i < end - pos; i++) {
                 char c = chars[i];
-                if (c > ' ' && c < 128) ascii[n++] = (byte) c;
+                if (c > ' ' && c < 128) {
+                    if (c == '-') c = '+';
+                    else if (c == '_') c = '/';
+                    ascii[n++] = (byte) c;
+                }
             }
             pos = end;
             int usable = pos < uri.length() ? n - (n % 4) : n;
+            if (pos >= uri.length() && usable > 0) {
+                int rem = usable % 4;
+                if (rem == 2 || rem == 3) {
+                    while (usable % 4 != 0) ascii[usable++] = '=';
+                }
+            }
             if (usable > 0) out.write(decoder.decode(java.util.Arrays.copyOf(ascii, usable)));
-            carry = n - usable;
-            System.arraycopy(ascii, usable, ascii, 0, carry);
+            carry = pos < uri.length() ? n - usable : 0;
+            if (carry > 0) System.arraycopy(ascii, usable, ascii, 0, carry);
         }
     }
 
     /** Index of the data payload in a base64 data URL, or -1. */
-    static int base64PayloadStart(String uri) {
+    public static int base64PayloadStart(String uri) {
         if (uri == null || !uri.regionMatches(true, 0, "data:", 0, 5)) return -1;
         int comma = uri.indexOf(',');
         if (comma < 0) return -1;

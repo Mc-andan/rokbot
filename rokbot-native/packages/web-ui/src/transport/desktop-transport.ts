@@ -126,8 +126,13 @@ export class DesktopTransport implements RokBotTransport {
       return await this.bridge.host.rpc<T>(method, args ?? {});
     } catch (err) {
       const rpcErr = err as HostRpcError;
+      const rawMessage = rpcErr?.message ?? (err instanceof Error ? err.message : 'RPC failed');
+      const cleanedMessage = rawMessage.replace(
+        /^Error invoking remote method '[^']+': (?:HostBridgeError: |Error: )?/,
+        '',
+      );
       throw new TransportError(
-        rpcErr?.message ?? (err instanceof Error ? err.message : 'RPC failed'),
+        cleanedMessage || 'RPC failed',
         rpcErr?.status ?? 500,
         { body: rpcErr?.body },
       );

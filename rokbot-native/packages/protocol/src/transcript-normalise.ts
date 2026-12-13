@@ -8,6 +8,7 @@ import {
   type FormTranscriptEntry,
   type SendMessageTranscriptEntry,
   type TolerantTranscriptEntry,
+  type WidgetStep,
 } from './schemas/transcript.js';
 
 const APPROVAL_TYPE_SET = new Set<string>(ApprovalTypeSchema.options);
@@ -156,7 +157,9 @@ export function normaliseTranscriptEntry(
 
   if (msgType === 'widget' || msgType === 'user-form') {
     const container =
-      msgType === 'widget' ? readRecord(send.message.widget) : readRecord(send.message.form);
+      msgType === 'widget'
+        ? (readRecord(send.message.widget) ?? readRecord(send.message))
+        : (readRecord(send.message.form) ?? readRecord(send.message));
     const prompt =
       readString(container, 'prompt') ??
       readString(send.message, 'title') ??
@@ -164,6 +167,24 @@ export function normaliseTranscriptEntry(
       '';
     const rawFields = Array.isArray(container?.fields) ? (container.fields as FormField[]) : [];
     const rawOptions = Array.isArray(container?.options) ? container.options : undefined;
+    const rawSteps = Array.isArray(container?.steps)
+      ? container.steps
+          .map((s): WidgetStep | null => {
+            const rec = readRecord(s);
+            const stepPrompt = readString(rec, 'prompt');
+            if (!rec || !stepPrompt) return null;
+            return {
+              ...rec,
+              prompt: stepPrompt,
+              options: Array.isArray(rec.options) ? rec.options : [],
+              ...(rec.multiSelect === true ? { multiSelect: true } : {}),
+              ...(rec.allowCustom === true ? { allowCustom: true } : {}),
+            };
+          })
+          .filter((s): s is WidgetStep => s !== null)
+      : undefined;
+    const multiSelect = container?.multiSelect === true;
+    const allowCustom = container?.allowCustom === true;
     const resolved =
       msgType === 'widget'
         ? send.respondedValue != null || send.widgetDismissed === true
@@ -185,6 +206,9 @@ export function normaliseTranscriptEntry(
         : {}),
       fields: rawFields,
       ...(rawOptions ? { options: rawOptions } : {}),
+      ...(multiSelect ? { multiSelect: true } : {}),
+      ...(allowCustom ? { allowCustom: true } : {}),
+      ...(rawSteps && rawSteps.length > 0 ? { steps: rawSteps } : {}),
       status: send.widgetDismissed ? 'dismissed' : resolved ? 'submitted' : 'pending',
       resolved,
       ...(send.respondedValue !== undefined ? { value: send.respondedValue } : {}),
@@ -262,7 +286,10 @@ export function derivePendingAction(
         settledQuestions = true;
       } else {
         const superseded = latestBotAt !== null && latestBotAt - ts > QUESTION_SUPERSEDED_MS;
-        const hasPrompt = form.formType === 'user-form' || (form.prompt?.trim().length ?? 0) > 0;
+        const hasPrompt =
+          form.formType === 'user-form' ||
+          (form.prompt?.trim().length ?? 0) > 0 ||
+          (form.steps?.length ?? 0) > 0;
         if (!settledQuestions && !superseded && hasPrompt) {
           return { kind: 'question', since: ts, entryId: form.id };
         }

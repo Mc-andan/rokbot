@@ -8,7 +8,7 @@ import {
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
 import type { AgentDraft, DraftAttachment } from '@/storage/local-cache';
-import { api, TransportError } from '@/transport';
+import { api, normaliseWidgetResponseValue, TransportError } from '@/transport';
 import { applyReactionToggle } from '@/lib/reactions';
 import { useOutboxStore } from './outbox-store';
 import { useRosterStore } from './roster-store';
@@ -315,6 +315,50 @@ interface ChatState {
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
+
+async function runFormEntryAction(
+  get: () => ChatState,
+  set: (partial: (s: ChatState) => Partial<ChatState>) => void,
+  agentId: string,
+  entryId: string,
+  patch: Record<string, unknown>,
+  request: () => Promise<{ accepted?: boolean } | null | void>,
+  notAcceptedMessage: string,
+): Promise<void> {
+  const prevEntry = (get().entriesByAgent[agentId] ?? []).find(
+    (e) => e.id === entryId && e.kind === 'form',
+  );
+  set((s) => ({
+    entriesByAgent: {
+      ...s.entriesByAgent,
+      [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
+        e.id === entryId && e.kind === 'form' ? { ...e, ...patch } : e,
+      ),
+    },
+  }));
+  const rollback = () => {
+    if (!prevEntry) return;
+    set((s) => ({
+      entriesByAgent: {
+        ...s.entriesByAgent,
+        [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
+          e.id === entryId && e.kind === 'form' ? prevEntry : e,
+        ),
+      },
+    }));
+  };
+  try {
+    const res = await request();
+    if (res && typeof res === 'object' && 'accepted' in res && res.accepted === false) {
+      rollback();
+      void get().refreshTail(agentId);
+      throw new Error(notAcceptedMessage);
+    }
+  } catch (err) {
+    rollback();
+    throw err;
+  }
+}
 
 export const useChatStore = create<ChatState>((set, get) => ({
   entriesByAgent: {},
@@ -660,53 +704,52 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   respondToWidget: async (agentId, entryId, value) => {
-    set((s) => ({
-      entriesByAgent: {
-        ...s.entriesByAgent,
-        [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
-          e.id === entryId && e.kind === 'form' ? { ...e, resolved: true, status: 'submitted', value } : e,
-        ),
-      },
-    }));
-    await api.respondToWidget(agentId, entryId, value);
+    const resolvedValue = normaliseWidgetResponseValue(value);
+    await runFormEntryAction(
+      get,
+      set,
+      agentId,
+      entryId,
+      { resolved: true, status: 'submitted', value: resolvedValue },
+      () => api.respondToWidget(agentId, entryId, resolvedValue),
+      'Response was not accepted',
+    );
   },
 
   dismissWidget: async (agentId, entryId) => {
-    set((s) => ({
-      entriesByAgent: {
-        ...s.entriesByAgent,
-        [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
-          e.id === entryId && e.kind === 'form' ? { ...e, resolved: true, status: 'dismissed' } : e,
-        ),
-      },
-    }));
-    await api.dismissWidget(agentId, entryId);
+    await runFormEntryAction(
+      get,
+      set,
+      agentId,
+      entryId,
+      { resolved: true, status: 'dismissed' },
+      () => api.dismissWidget(agentId, entryId),
+      'Dismiss was not accepted',
+    );
   },
 
   submitUserForm: async (agentId, entryId, values) => {
-    set((s) => ({
-      entriesByAgent: {
-        ...s.entriesByAgent,
-        [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
-          e.id === entryId && e.kind === 'form'
-            ? { ...e, resolved: true, status: 'submitted', resolution: values }
-            : e,
-        ),
-      },
-    }));
-    await api.submitUserForm(agentId, entryId, values);
+    await runFormEntryAction(
+      get,
+      set,
+      agentId,
+      entryId,
+      { resolved: true, status: 'submitted', resolution: values },
+      () => api.submitUserForm(agentId, entryId, values),
+      'Form submission was not accepted',
+    );
   },
 
   dismissUserForm: async (agentId, entryId) => {
-    set((s) => ({
-      entriesByAgent: {
-        ...s.entriesByAgent,
-        [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
-          e.id === entryId && e.kind === 'form' ? { ...e, resolved: true, status: 'dismissed' } : e,
-        ),
-      },
-    }));
-    await api.dismissUserForm(agentId, entryId);
+    await runFormEntryAction(
+      get,
+      set,
+      agentId,
+      entryId,
+      { resolved: true, status: 'dismissed' },
+      () => api.dismissUserForm(agentId, entryId),
+      'Dismiss was not accepted',
+    );
   },
 
   submitSecret: async (agentId, entryId, value) => {

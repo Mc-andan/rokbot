@@ -219,6 +219,42 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
     expect(isEntryDeletable(GOLDEN_TRANSCRIPT_ENTRIES[4]!)).toBe(false); // tool-call
     expect(isEntryDeletable(wireApproval)).toBe(false); // approval send-message card protected
     expect(isEntryDeletable(wireWidget)).toBe(false); // widget send-message card protected
+
+    const steppedWidget = {
+      kind: 'send-message' as const,
+      id: 'wire-widget-steps',
+      seq: 3,
+      timestampMs: 25_000,
+      message: {
+        type: 'widget',
+        widget: {
+          prompt: 'Trip',
+          multiSelect: true,
+          allowCustom: true,
+          options: [{ label: 'Paris' }],
+          steps: [
+            { prompt: 'Where?', options: [{ label: 'Paris' }, { label: 'Rome' }] },
+            { prompt: 'When?', options: [{ label: 'May' }, { label: 'June' }], multiSelect: true },
+          ],
+        },
+      },
+      respondedValue: null,
+    };
+    const normStepped = normaliseTranscriptEntry(steppedWidget, 30_000);
+    expect(normStepped.kind).toBe('form');
+    if (normStepped.kind === 'form') {
+      expect(normStepped.multiSelect).toBe(true);
+      expect(normStepped.allowCustom).toBe(true);
+      expect(normStepped.options).toEqual([{ label: 'Paris' }]);
+      expect(normStepped.steps).toHaveLength(2);
+      expect(normStepped.steps?.[0]?.prompt).toBe('Where?');
+      expect(normStepped.steps?.[1]?.multiSelect).toBe(true);
+    }
+    expect(derivePendingAction([steppedWidget], 30_000)).toEqual({
+      kind: 'question',
+      since: 25_000,
+      entryId: 'wire-widget-steps',
+    });
   });
 
   it('validates BotAvatarStyleSchema with orb default and avatarStyle on agent/update schemas', () => {

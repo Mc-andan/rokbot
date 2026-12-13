@@ -171,6 +171,30 @@ export function normalizeSuggestionsSettings(
   };
 }
 
+/**
+ * Extracts a string response value for `respondToWidget` so option objects without a `value` field
+ * (e.g. `{ label: 'Yes' }`) never reach the Host RPC as raw objects.
+ */
+export function normaliseWidgetResponseValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    for (const key of ['value', 'label', 'text', 'title', 'id'] as const) {
+      const candidate = obj[key];
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        return candidate;
+      }
+      if (candidate != null && typeof candidate !== 'object') {
+        const str = String(candidate);
+        if (str.trim().length > 0) return str;
+      }
+    }
+    return '';
+  }
+  if (value != null) return String(value);
+  return '';
+}
+
 export class RokBotApi {
   constructor(public transport: RokBotTransport) {}
 
@@ -510,11 +534,12 @@ export class RokBotApi {
     });
   }
 
-  respondToWidget(agentId: string, entryId: string, value: unknown): Promise<null> {
-    return this.transport.rpc('respondToWidget', { agentId, entryId, value });
+  respondToWidget(agentId: string, entryId: string, value: unknown): Promise<{ accepted?: boolean } | null> {
+    const resolvedValue = normaliseWidgetResponseValue(value);
+    return this.transport.rpc('respondToWidget', { agentId, entryId, value: resolvedValue });
   }
 
-  dismissWidget(agentId: string, entryId: string): Promise<null> {
+  dismissWidget(agentId: string, entryId: string): Promise<{ accepted?: boolean } | null> {
     return this.transport.rpc('dismissWidget', { agentId, entryId });
   }
 

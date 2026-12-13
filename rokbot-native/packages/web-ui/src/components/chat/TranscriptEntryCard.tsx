@@ -47,7 +47,7 @@ import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
-import { api } from '@/transport';
+import { api, normaliseWidgetResponseValue } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from './MarkdownContent';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
@@ -488,6 +488,22 @@ const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }
   );
 };
 
+export function resolveWidgetOptionLabel(opt: unknown): string {
+  if (typeof opt === 'string') return opt;
+  if (opt && typeof opt === 'object') {
+    const rec = opt as Record<string, unknown>;
+    for (const key of ['label', 'text', 'title', 'value', 'id'] as const) {
+      const v = rec[key];
+      if (typeof v === 'string' && v.trim().length > 0) return v;
+    }
+  }
+  return normaliseWidgetResponseValue(opt) || JSON.stringify(opt);
+}
+
+export function resolveWidgetOptionValue(opt: unknown): string {
+  return normaliseWidgetResponseValue(opt);
+}
+
 const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ agentId, entry }) => {
   const lang = useSessionStore((s) => s.lang);
   const respondToWidget = useChatStore((s) => s.respondToWidget);
@@ -503,32 +519,128 @@ const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ a
     }
     return init;
   });
+  const [stepIdx, setStepIdx] = useState(0);
+  const [stepSelections, setStepSelections] = useState<Record<number, string[]>>({});
+  const [stepCustomInputs, setStepCustomInputs] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
 
   if (entry.resolved) {
+    const summaryText =
+      entry.status === 'dismissed'
+        ? bi('已跳过', 'Dismissed', lang)
+        : typeof entry.value === 'string' && entry.value.trim()
+          ? entry.value.trim()
+          : null;
     return (
       <div
         data-testid={`form-card-${entry.id}`}
-        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)]"
+        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] max-w-md"
       >
-        <CheckCircle2 className="w-4 h-4 text-[var(--rok-success)]" />
-        <span>{entry.title || entry.prompt || bi('已回答', 'Answered', lang)}</span>
+        <CheckCircle2 className="w-4 h-4 text-[var(--rok-success)] shrink-0" />
+        <span className="truncate">{entry.title || entry.prompt || bi('已回答', 'Answered', lang)}</span>
+        {summaryText && (
+          <span className="text-[12px] text-[var(--rok-text-muted)] truncate max-w-[180px]">
+            · {summaryText}
+          </span>
+        )}
       </div>
     );
   }
 
   const options = Array.isArray(entry.options) ? entry.options : [];
+  const fieldsCount = entry.fields?.length ?? 0;
+  const steps = Array.isArray(entry.steps) && entry.steps.length >= 2 ? entry.steps : null;
+  const isWidgetCard = fieldsCount === 0 && (entry.formType === 'widget' || options.length > 0 || Boolean(steps));
+  const activeStepIndex = steps ? Math.min(stepIdx, steps.length - 1) : 0;
+  const currentStep = steps
+    ? steps[activeStepIndex]!
+    : {
+        prompt: entry.prompt ?? '',
+        options,
+        multiSelect: entry.multiSelect,
+        allowCustom: entry.allowCustom,
+      };
+  const stepOptions = Array.isArray(currentStep.options) ? currentStep.options : [];
+  const isMultiSelect = currentStep.multiSelect === true;
+  const allowsCustom = currentStep.allowCustom === true || (isWidgetCard && stepOptions.length === 0);
+  const currentSelected = stepSelections[activeStepIndex] ?? [];
+  const currentCustom = stepCustomInputs[activeStepIndex] ?? '';
 
-  const handleWidgetOption = async (opt: unknown) => {
+  const showSendError = (err: unknown) => {
+    const msg = err instanceof Error && err.message.trim() ? err.message : bi('发送失败', 'Failed to send', lang);
+    pushToast(msg, 'danger');
+  };
+
+  const sendWidgetValue = async (val: string) => {
+    const trimmed = val.trim();
+    if (!trimmed) return;
     setBusy(true);
     try {
-      const val =
-        opt && typeof opt === 'object' && 'value' in opt
-          ? (opt as { value: unknown }).value
-          : opt;
-      await respondToWidget(agentId, entry.id, val);
+      await respondToWidget(agentId, entry.id, trimmed);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Submit failed', 'danger');
+      showSendError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const commitStepAnswer = async (answerLines: string[]) => {
+    const cleaned = answerLines.map((l) => l.trim()).filter((l) => l.length > 0);
+    if (cleaned.length === 0) return;
+    const nextSelections = { ...stepSelections, [activeStepIndex]: cleaned };
+    setStepSelections(nextSelections);
+    if (!steps) {
+      await sendWidgetValue(cleaned.join('\n'));
+      return;
+    }
+    if (activeStepIndex < steps.length - 1) {
+      setStepIdx(activeStepIndex + 1);
+      return;
+    }
+    const merged = steps
+      .map((s, idx) => {
+        const promptLine = s.prompt.replace(/\s+/g, ' ').trim();
+        const ans = (nextSelections[idx] ?? []).join('\n');
+        return `${promptLine}\n${ans}`;
+      })
+      .join('\n\n');
+    await sendWidgetValue(merged);
+  };
+
+  const handleWidgetOption = async (opt: unknown) => {
+    const val = resolveWidgetOptionValue(opt).trim();
+    if (!val) return;
+    if (isMultiSelect) {
+      setStepSelections((prev) => {
+        const existing = prev[activeStepIndex] ?? [];
+        const next = existing.includes(val)
+          ? existing.filter((x) => x !== val)
+          : [...existing, val];
+        return { ...prev, [activeStepIndex]: next };
+      });
+      return;
+    }
+    await commitStepAnswer([val]);
+  };
+
+  const handleStepSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parts: string[] = isMultiSelect ? [...currentSelected] : [];
+    const customTrimmed = currentCustom.trim();
+    if (customTrimmed) parts.push(customTrimmed);
+    await commitStepAnswer(parts);
+  };
+
+  const handleDismiss = async () => {
+    setBusy(true);
+    try {
+      if (entry.formType === 'widget') {
+        await dismissWidget(agentId, entry.id);
+      } else {
+        await dismissUserForm(agentId, entry.id);
+      }
+    } catch (err) {
+      showSendError(err);
     } finally {
       setBusy(false);
     }
@@ -540,7 +652,7 @@ const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ a
     try {
       await submitUserForm(agentId, entry.id, values);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Submit failed', 'danger');
+      showSendError(err);
     } finally {
       setBusy(false);
     }
@@ -552,36 +664,132 @@ const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ a
       className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
     >
       {entry.title && <div className="text-[16px] font-bold">{entry.title}</div>}
-      {entry.prompt && <div className="text-[14.5px] font-medium">{entry.prompt}</div>}
+      {entry.prompt && (!steps || entry.prompt !== currentStep.prompt) && (
+        <div className="text-[14.5px] font-medium">{entry.prompt}</div>
+      )}
       {entry.description && (
         <p className="text-[13px] text-[var(--rok-text-secondary)]">{entry.description}</p>
       )}
 
-      {options.length > 0 && (entry.fields?.length ?? 0) === 0 && (
-        <div className="space-y-2">
-          {options.map((opt, idx) => {
-            const label =
-              typeof opt === 'string'
-                ? opt
-                : ((opt as { label?: string; text?: string })?.label ??
-                  (opt as { text?: string })?.text ??
-                  JSON.stringify(opt));
-            return (
-              <button
-                key={idx}
-                type="button"
-                disabled={busy}
-                onClick={() => void handleWidgetOption(opt)}
-                className="w-full py-2.5 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[14px] font-medium text-left transition cursor-pointer"
-              >
-                {label}
-              </button>
-            );
-          })}
+      {isWidgetCard && (
+        <div className="space-y-2.5">
+          {steps && (
+            <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--rok-text-muted)]">
+              <span className="font-medium text-[var(--rok-text-primary)] text-[14px]">
+                {currentStep.prompt}
+              </span>
+              <span className="shrink-0 font-mono">
+                {activeStepIndex + 1} / {steps.length}
+              </span>
+            </div>
+          )}
+
+          {stepOptions.length > 0 && (
+            <div className="space-y-2">
+              {stepOptions.map((opt, idx) => {
+                const label = resolveWidgetOptionLabel(opt);
+                const val = resolveWidgetOptionValue(opt).trim();
+                const optObj = opt && typeof opt === 'object' ? (opt as Record<string, unknown>) : null;
+                const desc = typeof optObj?.description === 'string' ? optObj.description : undefined;
+                const style = typeof optObj?.style === 'string' ? optObj.style : 'default';
+                const selectedOpt = isMultiSelect && val.length > 0 && currentSelected.includes(val);
+                const variantClass = selectedOpt
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-[var(--rok-accent)]'
+                  : style === 'primary'
+                    ? 'bg-[var(--rok-accent)]/12 border-[var(--rok-accent)]/40 hover:bg-[var(--rok-accent)]/20 text-[var(--rok-text-primary)]'
+                    : style === 'danger'
+                      ? 'bg-[var(--rok-danger)]/10 border-[var(--rok-danger)]/35 hover:bg-[var(--rok-danger)]/20 text-[var(--rok-danger)]'
+                      : 'bg-[var(--rok-bg-surface-2)] border-transparent hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)]';
+
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={isMultiSelect ? selectedOpt : undefined}
+                    onClick={() => void handleWidgetOption(opt)}
+                    className={`w-full py-2.5 px-4 rounded-full border text-[14px] font-medium text-left transition cursor-pointer disabled:opacity-50 ${variantClass}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{label}</span>
+                      {selectedOpt && <Check className="w-4 h-4 shrink-0" />}
+                    </div>
+                    {desc && (
+                      <div className="text-[12px] opacity-75 font-normal mt-0.5">{desc}</div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {(allowsCustom || isMultiSelect) && (
+            <form onSubmit={handleStepSubmit} className="space-y-2 pt-0.5">
+              {allowsCustom && (
+                <input
+                  type="text"
+                  disabled={busy}
+                  value={currentCustom}
+                  onChange={(e) =>
+                    setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }))
+                  }
+                  placeholder={bi('输入回答…', 'Type your reply…', lang)}
+                  className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
+                />
+              )}
+              <div className="flex items-center justify-end gap-2">
+                {steps && activeStepIndex > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+                    className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium cursor-pointer"
+                  >
+                    {bi('上一步', 'Back', lang)}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    busy ||
+                    ((!isMultiSelect || currentSelected.length === 0) && currentCustom.trim().length === 0)
+                  }
+                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer disabled:opacity-40"
+                >
+                  {steps && activeStepIndex < steps.length - 1
+                    ? bi('下一步', 'Next', lang)
+                    : bi('提交', 'Submit', lang)}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="flex items-center justify-between pt-0.5">
+            <div>
+              {steps && activeStepIndex > 0 && !allowsCustom && !isMultiSelect && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+                  className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                >
+                  {bi('上一步', 'Back', lang)}
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDismiss()}
+              className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              {bi('忽略此问题', 'Dismiss', lang)}
+            </button>
+          </div>
         </div>
       )}
 
-      {(entry.fields?.length ?? 0) > 0 && (
+      {fieldsCount > 0 && (
         <form onSubmit={handleFormSubmit} className="space-y-3">
           {entry.fields.map((field) => (
             <div key={field.id}>
@@ -648,8 +856,8 @@ const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ a
             <button
               type="button"
               disabled={busy}
-              onClick={() => void dismissUserForm(agentId, entry.id)}
-              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium"
+              onClick={() => void handleDismiss()}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium cursor-pointer"
             >
               {bi('忽略', 'Dismiss', lang)}
             </button>
@@ -662,19 +870,6 @@ const FormCard: React.FC<{ agentId: string; entry: FormTranscriptEntry }> = ({ a
             </button>
           </div>
         </form>
-      )}
-
-      {options.length > 0 && (entry.fields?.length ?? 0) === 0 && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void dismissWidget(agentId, entry.id)}
-            className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]"
-          >
-            {bi('忽略此问题', 'Dismiss', lang)}
-          </button>
-        </div>
       )}
     </div>
   );

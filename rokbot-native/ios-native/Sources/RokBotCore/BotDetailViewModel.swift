@@ -135,18 +135,32 @@ public final class BotDetailViewModel {
         }
     }
 
-    public func generateAvatarPreview(prompt: String) async throws -> String {
+    public func generateAvatarDetailed(prompt: String) async throws -> AvatarGenerateResponse {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw RokBotError.validation(L10n.t("请输入头像描述", "Please enter an avatar prompt"))
         }
-        guard let raw = try await http.generateAvatar(prompt: trimmed, agentId: agentId), !raw.isEmpty else {
-            throw RokBotError.invalidResponse(L10n.t("头像生成失败", "Avatar generation failed"))
+        return try await http.generateAvatarResponse(prompt: trimmed, agentId: agentId)
+    }
+
+    public func generateAvatarPreview(prompt: String) async throws -> String {
+        let resp = try await generateAvatarDetailed(prompt: prompt)
+        if let raw = resp.resolvedImageBase64, !raw.isEmpty {
+            if let comma = raw.firstIndex(of: ",") {
+                return String(raw[raw.index(after: comma)...])
+            }
+            return raw
         }
-        if let comma = raw.firstIndex(of: ",") {
-            return String(raw[raw.index(after: comma)...])
+        if resp.isContentSafetyBlocked {
+            throw RokBotError.validation(resp.errorMessage ?? L10n.t("描述未通过安全审核，请换个说法", "Prompt blocked by content safety"))
         }
-        return raw
+        if resp.isModelRestricted {
+            throw RokBotError.validation(resp.errorMessage ?? L10n.t("当前模型不支持生图，请切换支持生图的模型", "Current model does not support image generation"))
+        }
+        if let errMsg = resp.errorMessage, !errMsg.isEmpty {
+            throw RokBotError.httpStatus(resp.parsedError?.providerStatusCode ?? 500, errMsg)
+        }
+        throw RokBotError.invalidResponse(L10n.t("头像生成失败", "Avatar generation failed"))
     }
 
     public func generateAvatar(prompt: String) async throws {
@@ -275,6 +289,35 @@ public final class BotDetailViewModel {
             try await session.setAgentAvatarStyle(agentId: agentId, style: style)
         }
         agent = session.home.agent(for: agentId) ?? agent
+    }
+
+    public func patchAppearance(
+        avatarStyle: BotAvatarStyle? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil
+    ) async {
+        let normalizedShape = avatarShape.map { RokBotAvatarShapeCatalog.normalizeShapeKey($0) }
+        let normalizedColor = avatarColor.flatMap { AvatarHelpers.canonicalColorId($0) ?? $0 }
+        await perform(success: L10n.t("外观已更新", "Appearance updated")) {
+            if let updated = try await http.patchAgentAppearance(
+                id: agentId,
+                avatarStyle: avatarStyle,
+                avatarShape: normalizedShape,
+                avatarColor: normalizedColor
+            ) {
+                agent = updated
+                session.home.upsertAgent(updated)
+            } else if var local = agent ?? session.home.agent(for: agentId) {
+                if let avatarStyle {
+                    local.avatarStyle = avatarStyle
+                    local.explicitAvatarStyle = avatarStyle
+                }
+                if let normalizedShape { local.avatarShape = normalizedShape }
+                if let normalizedColor { local.avatarColor = normalizedColor }
+                agent = local
+                session.home.upsertAgent(local)
+            }
+        }
     }
 
     public func updateToolPermissions(_ updated: BotToolPermissions) async {

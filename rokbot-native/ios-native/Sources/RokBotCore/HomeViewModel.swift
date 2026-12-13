@@ -16,8 +16,17 @@ public final class HomeViewModel {
     public private(set) var listArrangement: String = HomeListArrangement.official.rawValue
     public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
     public private(set) var collapseState: SectionCollapseState = SectionCollapseState()
+    public private(set) var collapsedSectionIds: Set<String> = []
+    public private(set) var unreadFilter: HomeUnreadFilter = .all
     public private(set) var searchResults: [SearchHit] = []
+    public private(set) var searchCoverage: SearchCoverage?
+    public private(set) var searchContinuation: String?
+    public private(set) var searchMatchedBots: [MatchedBotSummary] = []
+    public private(set) var searchMediaResults: [SearchMediaHit] = []
+    public private(set) var searchMediaCoverage: SearchCoverage?
+    public private(set) var searchMediaContinuation: String?
     public private(set) var isSearching: Bool = false
+    public var pendingJumpEntryId: String?
 
     public var isGroupedArrangement: Bool {
         listArrangement == HomeListArrangement.lastMessage.rawValue
@@ -51,7 +60,26 @@ public final class HomeViewModel {
         flatAgents = []
         draftsByAgentId = [:]
         collapseState = SectionCollapseState()
+        collapsedSectionIds = []
+        unreadFilter = .all
         searchResults = []
+        searchCoverage = nil
+        searchContinuation = nil
+        searchMatchedBots = []
+        searchMediaResults = []
+        searchMediaCoverage = nil
+        searchMediaContinuation = nil
+        pendingJumpEntryId = nil
+    }
+
+    public func setUnreadFilter(_ filter: HomeUnreadFilter) {
+        unreadFilter = filter
+        rebuildGroups()
+    }
+
+    public func consumePendingJumpEntryId() -> String? {
+        defer { pendingJumpEntryId = nil }
+        return pendingJumpEntryId
     }
 
     public func setListArrangement(_ value: String) {
@@ -89,6 +117,7 @@ public final class HomeViewModel {
     public func applyFreshData(agents: [AgentSummary], settings: HostSettings) async {
         self.agents = agents
         self.settings = settings
+        self.collapsedSectionIds = Set(settings.collapsedSectionIds)
         if !hostId.isEmpty {
             draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
         }
@@ -117,6 +146,7 @@ public final class HomeViewModel {
 
     public func updateSettings(_ newSettings: HostSettings) {
         settings = newSettings
+        collapsedSectionIds = Set(newSettings.collapsedSectionIds)
         rebuildGroups()
     }
 
@@ -137,46 +167,115 @@ public final class HomeViewModel {
         Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
     }
 
+    public func isSectionCollapsed(_ sectionId: String) -> Bool {
+        collapsedSectionIds.contains(sectionId) || collapseState.isCustomCollapsed(sectionId)
+    }
+
+    /// Optimistically toggles a section ID in `collapsedSectionIds` and persists via `setHostSettings`.
+    public func toggleCollapsedSectionId(_ sectionId: String) {
+        let previous = collapsedSectionIds
+        let willCollapse = !collapsedSectionIds.contains(sectionId)
+        if willCollapse {
+            collapsedSectionIds.insert(sectionId)
+        } else {
+            collapsedSectionIds.remove(sectionId)
+        }
+        collapseState.setCustomCollapsed(sectionId, value: willCollapse)
+        let sortedIds = Array(collapsedSectionIds).sorted()
+        var rawObj = settings.raw.object ?? [:]
+        rawObj["collapsedSectionIds"] = .array(sortedIds.map(JSONValue.string))
+        settings = HostSettings(raw: .object(rawObj))
+
+        if !hostId.isEmpty {
+            let snapshot = collapseState
+            Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await self.http.setHostSettings([
+                    "collapsedSectionIds": .array(sortedIds.map(JSONValue.string)),
+                ])
+                self.settings = updated
+                self.collapsedSectionIds = Set(updated.collapsedSectionIds)
+            } catch {
+                // Roll back optimistic state on failure if no newer mutation overwrote it.
+                if self.collapsedSectionIds == Set(sortedIds) {
+                    self.collapsedSectionIds = previous
+                }
+            }
+        }
+    }
+
     public func toggleOfficialSection(_ sectionId: String) {
-        let next = !collapseState.isCustomCollapsed(sectionId)
-        collapseState.setCustomCollapsed(sectionId, value: next)
-        guard !hostId.isEmpty else { return }
-        let snapshot = collapseState
-        Task { try? await store.saveSectionCollapse(snapshot, hostId: hostId) }
+        toggleCollapsedSectionId(sectionId)
     }
 
     public func sectionForAgent(_ agentId: String) -> SidebarSection? {
         settings.sidebarSections.first(where: { $0.agentIds.contains(agentId) })
     }
 
+    public func canMoveSectionUp(id: String) -> Bool {
+        guard let idx = settings.sidebarSections.firstIndex(where: { $0.id == id }) else { return false }
+        return idx > 0
+    }
+
+    public func canMoveSectionDown(id: String) -> Bool {
+        let secs = settings.sidebarSections
+        guard let idx = secs.firstIndex(where: { $0.id == id }) else { return false }
+        return idx < secs.count - 1
+    }
+
+    public func moveSidebarSectionUp(id: String) async throws {
+        try await reorderSidebarSection(id: id, delta: -1)
+    }
+
+    public func moveSidebarSectionDown(id: String) async throws {
+        try await reorderSidebarSection(id: id, delta: 1)
+    }
+
+    public func reorderSidebarSection(id: String, delta: Int) async throws {
+        var sections = settings.sidebarSections
+        guard let idx = sections.firstIndex(where: { $0.id == id }) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < sections.count && target != idx else { return }
+        let item = sections.remove(at: idx)
+        sections.insert(item, at: target)
+        try await saveSidebarSections(sections)
+    }
+
     public func createSidebarSection(name: String, agentIds: [String]) async throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let normalized = SidebarSection.normalizeTitle(name)
+        guard !normalized.isEmpty else {
             throw RokBotError.validation(L10n.t("请输入分组名称", "Please enter a section name"))
         }
         let selectedSet = Set(agentIds)
         var sections = settings.sidebarSections.map { sec in
             SidebarSection(
                 id: sec.id,
-                name: sec.name,
-                agentIds: sec.agentIds.filter { !selectedSet.contains($0) }
+                name: sec.displayTitle,
+                agentIds: sec.agentIds.filter { !selectedSet.contains($0) },
+                title: sec.displayTitle,
+                collapsed: sec.collapsed
             )
         }
         let newSection = SidebarSection(
             id: "sec-\(UUID().uuidString.prefix(8).lowercased())",
-            name: trimmed,
-            agentIds: agentIds
+            name: normalized,
+            agentIds: agentIds,
+            title: normalized
         )
         sections.append(newSection)
         try await saveSidebarSections(sections)
     }
 
     public func renameSidebarSection(id: String, name: String) async throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let normalized = SidebarSection.normalizeTitle(name)
+        guard !normalized.isEmpty else { return }
         var sections = settings.sidebarSections
         guard let idx = sections.firstIndex(where: { $0.id == id }) else { return }
-        sections[idx].name = trimmed
+        sections[idx].name = normalized
+        sections[idx].title = normalized
         try await saveSidebarSections(sections)
     }
 
@@ -189,8 +288,10 @@ public final class HomeViewModel {
         var sections = settings.sidebarSections.map { sec in
             SidebarSection(
                 id: sec.id,
-                name: sec.name,
-                agentIds: sec.agentIds.filter { $0 != agentId }
+                name: sec.displayTitle,
+                agentIds: sec.agentIds.filter { $0 != agentId },
+                title: sec.displayTitle,
+                collapsed: sec.collapsed
             )
         }
         if let sectionId, let idx = sections.firstIndex(where: { $0.id == sectionId }) {
@@ -201,14 +302,28 @@ public final class HomeViewModel {
 
     private func saveSidebarSections(_ sections: [SidebarSection]) async throws {
         let encoded: [JSONValue] = sections.map { sec in
-            .object([
+            let title = sec.displayTitle
+            return .object([
                 "id": .string(sec.id),
-                "name": .string(sec.name),
+                "name": .string(title),
+                "title": .string(title),
                 "agentIds": .array(sec.agentIds.map(JSONValue.string)),
             ])
         }
-        let updated = try await http.setHostSettings(["sidebarSections": .array(encoded)])
-        updateSettings(updated)
+        // Optimistic update before RPC resolves
+        var optimisticRaw = settings.raw.object ?? [:]
+        optimisticRaw["sidebarSections"] = .array(encoded)
+        let previousSettings = settings
+        settings = HostSettings(raw: .object(optimisticRaw))
+        rebuildGroups()
+        do {
+            let updated = try await http.setHostSettings(["sidebarSections": .array(encoded)])
+            updateSettings(updated)
+        } catch {
+            settings = previousSettings
+            rebuildGroups()
+            throw error
+        }
     }
 
     public func isPinned(_ agentId: String) -> Bool {
@@ -287,17 +402,40 @@ public final class HomeViewModel {
         return created
     }
 
-    public func search(query: String) async {
+    public func search(query: String, continuation: String? = nil) async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             searchResults = []
+            searchCoverage = nil
+            searchContinuation = nil
+            searchMatchedBots = []
             isSearching = false
             return
         }
         isSearching = true
         defer { isSearching = false }
-        if let hits = try? await http.searchAgents(query: q) {
-            searchResults = hits
+        if let resp = try? await http.searchMessages(query: q, continuation: continuation) {
+            if continuation != nil {
+                searchResults = SearchScoring.dedupMessageHits(existing: searchResults, incoming: resp.resolvedMatches)
+            } else {
+                searchResults = resp.resolvedMatches
+                searchMatchedBots = resp.bots
+            }
+            searchCoverage = resp.coverage
+            searchContinuation = resp.effectiveContinuation
+        }
+    }
+
+    public func searchMedia(query: String?, agentId: String? = nil, continuation: String? = nil) async {
+        let q = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let resp = try? await http.searchMedia(query: q, agentId: agentId, continuation: continuation) {
+            if continuation != nil {
+                searchMediaResults = SearchScoring.dedupFileHits(existing: searchMediaResults, incoming: resp.resolvedMatches)
+            } else {
+                searchMediaResults = resp.resolvedMatches
+            }
+            searchMediaCoverage = resp.coverage
+            searchMediaContinuation = resp.effectiveContinuation
         }
     }
 
@@ -314,12 +452,18 @@ public final class HomeViewModel {
     }
 
     private func rebuildGroups() {
-        groups = HomeArrangement.arrange(agents: agents, pinnedIds: settings.pinnedAgentIds)
+        let filteredAgents: [AgentSummary]
+        if unreadFilter == .all {
+            filteredAgents = agents
+        } else {
+            filteredAgents = agents.filter { HomeArrangement.matchesUnreadFilter($0, filter: unreadFilter) }
+        }
+        groups = HomeArrangement.arrange(agents: filteredAgents, pinnedIds: settings.pinnedAgentIds)
         officialSections = HomeArrangement.arrangeOfficial(
-            agents: agents,
+            agents: filteredAgents,
             pinnedIds: settings.pinnedAgentIds,
             sidebarSections: settings.sidebarSections
         )
-        flatAgents = HomeArrangement.arrangeFlat(agents: agents, pinnedIds: settings.pinnedAgentIds)
+        flatAgents = HomeArrangement.arrangeFlat(agents: filteredAgents, pinnedIds: settings.pinnedAgentIds)
     }
 }

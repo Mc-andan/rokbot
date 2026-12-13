@@ -184,9 +184,10 @@ public enum HomeArrangement {
                 placedIds.insert(aid)
             }
             sortAgents(&secAgents, pinOrder: [:])
+            let normalizedTitle = sec.displayTitle
             sections.append(HomeOfficialSection(
                 id: "section:\(sec.id)",
-                title: sec.name,
+                title: normalizedTitle.isEmpty ? sec.id : normalizedTitle,
                 kind: .custom(sec),
                 agents: secAgents
             ))
@@ -224,5 +225,314 @@ public enum HomeArrangement {
             sortAgents(&items, pinOrder: pinOrder)
             return HomeSectionGroup(key: key, agents: items)
         }
+    }
+
+    public static func matchesUnreadFilter(_ agent: AgentSummary, filter: HomeUnreadFilter) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .unread:
+            let g = groupFor(agent)
+            return g == .unread || g == .pending || agent.hasUnread || agent.unreadCount > 0
+        case .attention:
+            return groupFor(agent) == .pending || agent.pendingAction != nil || agent.awaitingUserResponse
+        }
+    }
+}
+
+// MARK: - Home Unread Filter & Search Scoring (Round 7)
+
+public enum HomeUnreadFilter: String, Sendable, CaseIterable, Identifiable, Codable {
+    case all
+    case unread
+    case attention
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .all: return L10n.t("全部", "All")
+        case .unread: return L10n.t("未读", "Unread")
+        case .attention: return L10n.t("待处理", "Needs attention")
+        }
+    }
+}
+
+public enum HomeSearchFilter: String, Sendable, CaseIterable, Identifiable, Codable {
+    case all
+    case messages
+    case bots
+    case groups
+    case files
+    case routines
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .all: return L10n.t("全部", "All")
+        case .messages: return L10n.t("消息", "Messages")
+        case .bots: return "Bots"
+        case .groups: return L10n.t("群聊", "Group chats")
+        case .files: return L10n.t("文件", "Files")
+        case .routines: return L10n.t("定时任务", "Routines")
+        }
+    }
+}
+
+public struct SearchHighlightSpan: Sendable, Hashable, Equatable {
+    public let start: Int
+    public let end: Int // inclusive character index
+
+    public init(start: Int, end: Int) {
+        self.start = start
+        self.end = end
+    }
+}
+
+/// Locale-friendly NFKD/lowercase search normalization, multi-term scoring, highlight-span extraction,
+/// and direction-aware hit titles matching Android `SearchScoring`.
+public enum SearchScoring {
+    public static func normalize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let decomposed = trimmed.decomposedStringWithCompatibilityMapping
+        var stripped = String.UnicodeScalarView()
+        stripped.reserveCapacity(decomposed.unicodeScalars.count)
+        for scalar in decomposed.unicodeScalars {
+            if scalar.properties.generalCategory == .nonspacingMark { continue }
+            stripped.append(scalar)
+        }
+        return String(stripped)
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    public static func tokenize(_ query: String) -> [String] {
+        let norm = normalize(query)
+        guard !norm.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for token in norm.split(separator: " ").map(String.init) where !token.isEmpty {
+            if seen.insert(token).inserted {
+                result.append(token)
+            }
+        }
+        return result
+    }
+
+    public static func isSameQuery(_ a: String?, _ b: String?) -> Bool {
+        normalize(a ?? "") == normalize(b ?? "")
+    }
+
+    /// Scores a target string against query terms (all terms must appear).
+    /// Exact = 1000, prefix = 600, word-boundary = 400, substring = 200.
+    public static func score(_ target: String, terms: [String]) -> Int {
+        guard !terms.isEmpty else { return 1 }
+        let norm = normalize(target)
+        guard !norm.isEmpty else { return 0 }
+        var total = 0
+        for term in terms {
+            guard let range = norm.range(of: term) else { return 0 }
+            if norm == term {
+                total += 1000
+            } else if range.lowerBound == norm.startIndex {
+                total += 600
+            } else {
+                let prevIdx = norm.index(before: range.lowerBound)
+                let prevChar = norm[prevIdx]
+                if !prevChar.isLetter && !prevChar.isNumber {
+                    total += 400
+                } else {
+                    total += 200
+                }
+            }
+        }
+        return total / terms.count
+    }
+
+    /// Weighted field scoring with cross-field combined fallback for multi-term queries.
+    public static func scoreFields(_ fields: [(text: String, weight: Int)], terms: [String]) -> Int {
+        guard !terms.isEmpty else { return 1 }
+        var best = 0
+        for (text, weight) in fields {
+            let s = score(text, terms: terms)
+            if s > 0 {
+                best = max(best, s * weight)
+            }
+        }
+        if best > 0 { return best }
+        let combined = fields.map(\.text).joined(separator: " ")
+        return score(combined, terms: terms)
+    }
+
+    public static func rankAgents(
+        _ agents: [AgentSummary],
+        pinnedIds: [String],
+        query: String,
+        filter: HomeSearchFilter = .all
+    ) -> [AgentSummary] {
+        let scoped: [AgentSummary]
+        switch filter {
+        case .bots: scoped = agents.filter { !$0.isGroup }
+        case .groups: scoped = agents.filter { $0.isGroup }
+        case .all: scoped = agents
+        default: scoped = []
+        }
+        let pinOrder = Dictionary(pinnedIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let terms = tokenize(query)
+        if terms.isEmpty {
+            return scoped.sorted { a, b in
+                if a.isHiddenFromSidebar != b.isHiddenFromSidebar {
+                    return !a.isHiddenFromSidebar
+                }
+                let pa = pinOrder[a.id]
+                let pb = pinOrder[b.id]
+                switch (pa, pb) {
+                case let (.some(ia), .some(ib)): if ia != ib { return ia < ib }
+                case (.some, .none): return true
+                case (.none, .some): return false
+                case (.none, .none): break
+                }
+                return a.sortTimestamp > b.sortTimestamp
+            }
+        }
+        return scoped.compactMap { agent -> (AgentSummary, Int)? in
+            let s = scoreFields(
+                [
+                    (agent.name, 4),
+                    (agent.title, 2),
+                    (agent.description, 1),
+                    (agent.id, 1),
+                ],
+                terms: terms
+            )
+            return s > 0 ? (agent, s) : nil
+        }
+        .sorted { lhs, rhs in
+            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+            let pa = pinOrder[lhs.0.id]
+            let pb = pinOrder[rhs.0.id]
+            switch (pa, pb) {
+            case let (.some(ia), .some(ib)): if ia != ib { return ia < ib }
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): break
+            }
+            return lhs.0.sortTimestamp > rhs.0.sortTimestamp
+        }
+        .map(\.0)
+    }
+
+    /// Finds merged, case- & diacritic-insensitive highlight spans in original `text` (Character indices).
+    public static func findHighlightSpans(in text: String, query: String) -> [SearchHighlightSpan] {
+        let terms = tokenize(query)
+        guard !text.isEmpty, !terms.isEmpty else { return [] }
+
+        let origChars = Array(text)
+        var normScalars: [Character] = []
+        var indexMap: [Int] = []
+        normScalars.reserveCapacity(origChars.count)
+        indexMap.reserveCapacity(origChars.count)
+
+        for (i, ch) in origChars.enumerated() {
+            let piece = String(ch).decomposedStringWithCompatibilityMapping
+            for scalar in piece.unicodeScalars {
+                if scalar.properties.generalCategory == .nonspacingMark { continue }
+                for lowerCh in String(scalar).lowercased() {
+                    normScalars.append(lowerCh)
+                    indexMap.append(i)
+                }
+            }
+        }
+        guard !normScalars.isEmpty else { return [] }
+        let normStr = String(normScalars)
+
+        var rawSpans: [SearchHighlightSpan] = []
+        for term in terms {
+            let termChars = Array(term)
+            guard !termChars.isEmpty, termChars.count <= normScalars.count else { continue }
+            var searchStart = normStr.startIndex
+            while searchStart < normStr.endIndex,
+                  let found = normStr.range(of: term, range: searchStart..<normStr.endIndex) {
+                let startOffset = normStr.distance(from: normStr.startIndex, to: found.lowerBound)
+                let endOffset = min(indexMap.count - 1, normStr.distance(from: normStr.startIndex, to: found.upperBound) - 1)
+                if startOffset < indexMap.count && endOffset >= startOffset {
+                    let origStart = indexMap[startOffset]
+                    let origEnd = indexMap[endOffset]
+                    if origStart >= 0 && origEnd >= origStart && origEnd < origChars.count {
+                        rawSpans.append(SearchHighlightSpan(start: origStart, end: origEnd))
+                    }
+                }
+                searchStart = found.upperBound
+            }
+        }
+        guard !rawSpans.isEmpty else { return [] }
+        rawSpans.sort { a, b in a.start != b.start ? a.start < b.start : a.end < b.end }
+        var merged: [SearchHighlightSpan] = []
+        var current = rawSpans[0]
+        for next in rawSpans.dropFirst() {
+            if next.start <= current.end + 1 {
+                current = SearchHighlightSpan(start: current.start, end: max(current.end, next.end))
+            } else {
+                merged.append(current)
+                current = next
+            }
+        }
+        merged.append(current)
+        return merged
+    }
+
+    /// Convenience converting character highlight spans directly into `Range<String.Index>` on `text`.
+    public static func findHighlightRanges(in text: String, query: String) -> [Range<String.Index>] {
+        let spans = findHighlightSpans(in: text, query: query)
+        return spans.compactMap { span in
+            guard let startIdx = text.index(text.startIndex, offsetBy: span.start, limitedBy: text.endIndex),
+                  let endIdx = text.index(text.startIndex, offsetBy: span.end + 1, limitedBy: text.endIndex),
+                  startIdx < endIdx else { return nil }
+            return startIdx..<endIdx
+        }
+    }
+
+    /// Direction-aware title for search message hits ("You to Bot" / "Bot to you" / "You in Group" / "In Group").
+    public static func formatMessageHitTitle(hit: SearchAgentHit, agent: AgentSummary?, isZh: Bool = L10n.isChinese) -> String {
+        let botName: String = {
+            if let n = agent?.name, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return n }
+            if let n = hit.agentName, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return n }
+            return hit.agentId.isEmpty ? "Bot" : hit.agentId
+        }()
+        let isUser = hit.role?.lowercased() == "user"
+        let isGroup = agent?.isGroup == true
+        switch (isGroup, isUser) {
+        case (true, true): return isZh ? "你在 \(botName) 中" : "You in \(botName)"
+        case (true, false): return isZh ? "在 \(botName) 中" : "In \(botName)"
+        case (false, true): return isZh ? "你发给 \(botName)" : "You to \(botName)"
+        case (false, false): return isZh ? "\(botName) 发给你" : "\(botName) to you"
+        }
+    }
+
+    public static func dedupMessageHits(existing: [SearchAgentHit], incoming: [SearchAgentHit]) -> [SearchAgentHit] {
+        var seen = Set<String>()
+        var out: [SearchAgentHit] = []
+        for hit in existing + incoming {
+            let key = "\(hit.agentId):\(hit.entryId ?? hit.seq.map { String(Int($0)) } ?? String(hit.snippet.hashValue))"
+            if seen.insert(key).inserted {
+                out.append(hit)
+            }
+        }
+        return out
+    }
+
+    public static func dedupFileHits(existing: [SearchMediaHit], incoming: [SearchMediaHit]) -> [SearchMediaHit] {
+        var seen = Set<String>()
+        var out: [SearchMediaHit] = []
+        for hit in existing + incoming {
+            let key = "\(hit.agentId):\(hit.entryId):\(hit.path.isEmpty ? hit.fileName : hit.path)"
+            if seen.insert(key).inserted {
+                out.append(hit)
+            }
+        }
+        return out
     }
 }

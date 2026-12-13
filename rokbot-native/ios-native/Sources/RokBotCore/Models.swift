@@ -296,12 +296,55 @@ extension String {
 public struct SidebarSection: Sendable, Hashable, Codable, Identifiable {
     public var id: String
     public var name: String
+    public var title: String
     public var agentIds: [String]
+    public var collapsed: Bool
 
-    public init(id: String, name: String, agentIds: [String]) {
+    public init(id: String, name: String, agentIds: [String], title: String = "", collapsed: Bool = false) {
         self.id = id
         self.name = name
+        self.title = title
         self.agentIds = agentIds
+        self.collapsed = collapsed
+    }
+
+    public var displayTitle: String {
+        let raw = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? name : title
+        return Self.normalizeTitle(raw)
+    }
+
+    /// Normalizes a section title to single-line trimmed text capped at 32 characters (zero folder-icon metadata).
+    public static func normalizeTitle(_ raw: String) -> String {
+        var cleanedScalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if (v <= 0x1F) || (v >= 0x7F && v <= 0x9F) {
+                cleanedScalars.append(UnicodeScalar(0x20)!)
+            } else {
+                cleanedScalars.append(scalar)
+            }
+        }
+        let collapsed = String(cleanedScalars)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if collapsed.count > 32 {
+            return String(collapsed.prefix(32)).trimmingCharacters(in: .whitespaces)
+        }
+        return collapsed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, title, agentIds, collapsed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        agentIds = try c.decodeIfPresent([String].self, forKey: .agentIds) ?? []
+        collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
     }
 }
 
@@ -319,11 +362,24 @@ public struct HostSettings: Sendable, Hashable {
     public var userTimeZone: String? { raw["userTimeZone"]?.string }
     public var userTimeZoneOverride: Bool { raw["userTimeZoneOverride"]?.bool ?? false }
     public var defaultBotAvatarStyle: BotAvatarStyle { BotAvatarStyle.from(id: raw["defaultBotAvatarStyle"]?.string) }
+    public var collapsedSectionIds: [String] { raw["collapsedSectionIds"]?.array?.compactMap(\.string) ?? [] }
+    public var hapticFeedbackEnabled: Bool { raw["hapticFeedbackEnabled"]?.bool ?? true }
+    public var botColorInChatEnabled: Bool { raw["botColorInChatEnabled"]?.bool ?? false }
+    public var notificationSound: String { raw["notificationSound"]?.text ?? "ping-1-open-blip" }
+    public var playNotificationSound: Bool { raw["playNotificationSound"]?.bool ?? true }
     public var sidebarSections: [SidebarSection] {
         raw["sidebarSections"]?.array?.compactMap { s in
             guard let id = s["id"]?.string else { return nil }
-            return SidebarSection(id: id, name: s["name"]?.string ?? id,
-                                  agentIds: s["agentIds"]?.array?.compactMap(\.string) ?? [])
+            let rawName = s["name"]?.string ?? ""
+            let rawTitle = s["title"]?.string ?? ""
+            let effectiveName = rawName.isEmpty ? (rawTitle.isEmpty ? id : rawTitle) : rawName
+            return SidebarSection(
+                id: id,
+                name: effectiveName,
+                agentIds: s["agentIds"]?.array?.compactMap(\.string) ?? [],
+                title: rawTitle,
+                collapsed: s["collapsed"]?.bool ?? false
+            )
         } ?? []
     }
 }
@@ -417,12 +473,579 @@ public struct ForeverBoxStatus: Sendable, Hashable {
     }
 }
 
-public struct SearchHit: Sendable, Hashable, Identifiable {
+public struct SearchCoverage: Sendable, Hashable, Codable {
+    public var kind: String
+    public var continuation: String?
+    public var scannedUntilMs: Double?
+
+    public init(kind: String = "complete", continuation: String? = nil, scannedUntilMs: Double? = nil) {
+        self.kind = kind
+        self.continuation = continuation
+        self.scannedUntilMs = scannedUntilMs
+    }
+
+    public init?(json: JSONValue) {
+        guard !json.isNull, json.object != nil else { return nil }
+        self.kind = json["kind"]?.string ?? "complete"
+        self.continuation = json["continuation"]?.text
+        self.scannedUntilMs = json["scannedUntilMs"]?.double
+    }
+}
+
+public struct MatchedBotSummary: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { agentId }
+    public var agentId: String
+    public var name: String
+    public var title: String
+    public var description: String
+    public var avatarUrl: String?
+    public var avatarShape: String?
+    public var avatarColor: String?
+    public var avatarStyle: String?
+    public var isGroup: Bool
+    public var updatedAtMs: Double
+
+    public init(
+        agentId: String,
+        name: String = "",
+        title: String = "",
+        description: String = "",
+        avatarUrl: String? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil,
+        avatarStyle: String? = nil,
+        isGroup: Bool = false,
+        updatedAtMs: Double = 0
+    ) {
+        self.agentId = agentId
+        self.name = name
+        self.title = title
+        self.description = description
+        self.avatarUrl = avatarUrl
+        self.avatarShape = avatarShape
+        self.avatarColor = avatarColor
+        self.avatarStyle = avatarStyle
+        self.isGroup = isGroup
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let aid = json["agentId"]?.text ?? json["id"]?.text, !aid.isEmpty else { return nil }
+        self.init(
+            agentId: aid,
+            name: json["name"]?.string ?? aid,
+            title: json["title"]?.string ?? "",
+            description: json["description"]?.string ?? "",
+            avatarUrl: json["avatarUrl"]?.text,
+            avatarShape: json["avatarShape"]?.text,
+            avatarColor: json["avatarColor"]?.text,
+            avatarStyle: json["avatarStyle"]?.text,
+            isGroup: json["isGroup"]?.bool ?? false,
+            updatedAtMs: json["updatedAtMs"]?.double ?? 0
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentId, id, name, title, description, avatarUrl, avatarShape, avatarColor, avatarStyle, isGroup, updatedAtMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? (try c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        avatarShape = try c.decodeIfPresent(String.self, forKey: .avatarShape)
+        avatarColor = try c.decodeIfPresent(String.self, forKey: .avatarColor)
+        avatarStyle = try c.decodeIfPresent(String.self, forKey: .avatarStyle)
+        isGroup = try c.decodeIfPresent(Bool.self, forKey: .isGroup) ?? false
+        updatedAtMs = try c.decodeIfPresent(Double.self, forKey: .updatedAtMs) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(agentId, forKey: .agentId)
+        try c.encode(name, forKey: .name)
+        try c.encode(title, forKey: .title)
+        try c.encode(description, forKey: .description)
+        try c.encodeIfPresent(avatarUrl, forKey: .avatarUrl)
+        try c.encodeIfPresent(avatarShape, forKey: .avatarShape)
+        try c.encodeIfPresent(avatarColor, forKey: .avatarColor)
+        try c.encodeIfPresent(avatarStyle, forKey: .avatarStyle)
+        try c.encode(isGroup, forKey: .isGroup)
+        try c.encode(updatedAtMs, forKey: .updatedAtMs)
+    }
+}
+
+public struct SearchHit: Sendable, Hashable, Identifiable, Codable {
     public var agentId: String
     public var entryId: String?
     public var snippet: String
     public var timestampMs: Double
-    public var id: String { agentId + ":" + (entryId ?? "") }
+    public var timestamp: Double
+    public var role: String?
+    public var seq: Double?
+    public var agentName: String?
+    public var kind: String?
+    public var matchStart: Int?
+    public var matchEnd: Int?
+
+    public var effectiveTimestampMs: Double {
+        timestampMs > 0 ? timestampMs : timestamp
+    }
+
+    public var id: String {
+        agentId + ":" + (entryId ?? seq.map { String(Int($0)) } ?? String(snippet.hashValue))
+    }
+
+    public init(
+        agentId: String,
+        entryId: String? = nil,
+        snippet: String = "",
+        timestampMs: Double = 0,
+        timestamp: Double = 0,
+        role: String? = nil,
+        seq: Double? = nil,
+        agentName: String? = nil,
+        kind: String? = nil,
+        matchStart: Int? = nil,
+        matchEnd: Int? = nil
+    ) {
+        self.agentId = agentId
+        self.entryId = entryId
+        self.snippet = snippet
+        self.timestampMs = timestampMs > 0 ? timestampMs : timestamp
+        self.timestamp = timestamp > 0 ? timestamp : timestampMs
+        self.role = role
+        self.seq = seq
+        self.agentName = agentName
+        self.kind = kind
+        self.matchStart = matchStart
+        self.matchEnd = matchEnd
+    }
+
+    public init?(json: JSONValue, fallbackAgentId: String? = nil) {
+        let aid = json["agentId"]?.text ?? fallbackAgentId ?? ""
+        if aid.isEmpty && json["entryId"]?.text == nil && json["snippet"]?.string == nil { return nil }
+        let tsMs = json["timestampMs"]?.double ?? 0
+        let ts = json["timestamp"]?.double ?? 0
+        self.init(
+            agentId: aid,
+            entryId: json["entryId"]?.text,
+            snippet: json["snippet"]?.string ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            role: json["role"]?.text,
+            seq: json["seq"]?.double,
+            agentName: json["agentName"]?.text,
+            kind: json["kind"]?.text,
+            matchStart: json["matchStart"]?.int,
+            matchEnd: json["matchEnd"]?.int
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentId, entryId, snippet, timestampMs, timestamp, role, seq, agentName, kind, matchStart, matchEnd
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tsMs = try c.decodeIfPresent(Double.self, forKey: .timestampMs) ?? 0
+        let ts = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
+        self.init(
+            agentId: try c.decodeIfPresent(String.self, forKey: .agentId) ?? "",
+            entryId: try c.decodeIfPresent(String.self, forKey: .entryId),
+            snippet: try c.decodeIfPresent(String.self, forKey: .snippet) ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            role: try c.decodeIfPresent(String.self, forKey: .role),
+            seq: try c.decodeIfPresent(Double.self, forKey: .seq),
+            agentName: try c.decodeIfPresent(String.self, forKey: .agentName),
+            kind: try c.decodeIfPresent(String.self, forKey: .kind),
+            matchStart: try c.decodeIfPresent(Int.self, forKey: .matchStart),
+            matchEnd: try c.decodeIfPresent(Int.self, forKey: .matchEnd)
+        )
+    }
+}
+
+public typealias SearchAgentHit = SearchHit
+
+public struct SearchAgentsResponse: Sendable, Hashable, Codable {
+    public var items: [SearchAgentHit]
+    public var matches: [SearchAgentHit]
+    public var bots: [MatchedBotSummary]
+    public var coverage: SearchCoverage?
+    public var continuation: String?
+    public var nextCursor: String?
+
+    public var resolvedMatches: [SearchAgentHit] {
+        matches.isEmpty ? items : matches
+    }
+
+    public var effectiveContinuation: String? {
+        coverage?.continuation ?? continuation ?? nextCursor
+    }
+
+    public init(
+        items: [SearchAgentHit] = [],
+        matches: [SearchAgentHit] = [],
+        bots: [MatchedBotSummary] = [],
+        coverage: SearchCoverage? = nil,
+        continuation: String? = nil,
+        nextCursor: String? = nil
+    ) {
+        self.items = items
+        self.matches = matches
+        self.bots = bots
+        self.coverage = coverage
+        self.continuation = continuation
+        self.nextCursor = nextCursor
+    }
+
+    public func normalized() -> SearchAgentsResponse {
+        let merged = matches.isEmpty ? items : matches
+        return SearchAgentsResponse(
+            items: merged,
+            matches: merged,
+            bots: bots,
+            coverage: coverage,
+            continuation: continuation,
+            nextCursor: nextCursor
+        )
+    }
+
+    public init(json: JSONValue) {
+        let parsedItems = (json["items"]?.array ?? []).compactMap { SearchAgentHit(json: $0) }
+        let parsedMatches = (json["matches"]?.array ?? []).compactMap { SearchAgentHit(json: $0) }
+        let parsedBots = (json["bots"]?.array ?? []).compactMap { MatchedBotSummary(json: $0) }
+        let merged = parsedMatches.isEmpty ? parsedItems : parsedMatches
+        self.init(
+            items: merged,
+            matches: merged,
+            bots: parsedBots,
+            coverage: json["coverage"].flatMap(SearchCoverage.init(json:)),
+            continuation: json["continuation"]?.text,
+            nextCursor: json["nextCursor"]?.text
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items, matches, bots, coverage, continuation, nextCursor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let i = try c.decodeIfPresent([SearchAgentHit].self, forKey: .items) ?? []
+        let m = try c.decodeIfPresent([SearchAgentHit].self, forKey: .matches) ?? []
+        let b = try c.decodeIfPresent([MatchedBotSummary].self, forKey: .bots) ?? []
+        let cov = try c.decodeIfPresent(SearchCoverage.self, forKey: .coverage)
+        let cont = try c.decodeIfPresent(String.self, forKey: .continuation)
+        let cursor = try c.decodeIfPresent(String.self, forKey: .nextCursor)
+        let merged = m.isEmpty ? i : m
+        self.init(items: merged, matches: merged, bots: b, coverage: cov, continuation: cont, nextCursor: cursor)
+    }
+}
+
+public struct SearchMediaHit: Sendable, Hashable, Codable, Identifiable {
+    public var agentId: String
+    public var entryId: String
+    public var path: String
+    public var fileName: String
+    public var mimeType: String
+    public var kind: String
+    public var timestampMs: Double
+    public var timestamp: Double
+    public var agentName: String?
+
+    public var effectiveTimestampMs: Double {
+        timestampMs > 0 ? timestampMs : timestamp
+    }
+
+    public var id: String {
+        "\(agentId):\(entryId):\(path.isEmpty ? fileName : path)"
+    }
+
+    public init(
+        agentId: String = "",
+        entryId: String = "",
+        path: String = "",
+        fileName: String = "",
+        mimeType: String = "",
+        kind: String = "",
+        timestampMs: Double = 0,
+        timestamp: Double = 0,
+        agentName: String? = nil
+    ) {
+        self.agentId = agentId
+        self.entryId = entryId
+        self.path = path
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.kind = kind
+        self.timestampMs = timestampMs > 0 ? timestampMs : timestamp
+        self.timestamp = timestamp > 0 ? timestamp : timestampMs
+        self.agentName = agentName
+    }
+
+    public init?(json: JSONValue) {
+        guard json.object != nil else { return nil }
+        let tsMs = json["timestampMs"]?.double ?? 0
+        let ts = json["timestamp"]?.double ?? 0
+        self.init(
+            agentId: json["agentId"]?.string ?? "",
+            entryId: json["entryId"]?.string ?? "",
+            path: json["path"]?.string ?? "",
+            fileName: json["fileName"]?.string ?? json["file_name"]?.string ?? "",
+            mimeType: json["mimeType"]?.string ?? json["mime_type"]?.string ?? "",
+            kind: json["kind"]?.string ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            agentName: json["agentName"]?.text
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentId, entryId, path, fileName, mimeType, kind, timestampMs, timestamp, agentName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tsMs = try c.decodeIfPresent(Double.self, forKey: .timestampMs) ?? 0
+        let ts = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
+        self.init(
+            agentId: try c.decodeIfPresent(String.self, forKey: .agentId) ?? "",
+            entryId: try c.decodeIfPresent(String.self, forKey: .entryId) ?? "",
+            path: try c.decodeIfPresent(String.self, forKey: .path) ?? "",
+            fileName: try c.decodeIfPresent(String.self, forKey: .fileName) ?? "",
+            mimeType: try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "",
+            kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            agentName: try c.decodeIfPresent(String.self, forKey: .agentName)
+        )
+    }
+}
+
+public struct SearchMediaResponse: Sendable, Hashable, Codable {
+    public var items: [SearchMediaHit]
+    public var matches: [SearchMediaHit]
+    public var nextCursor: String?
+    public var continuation: String?
+    public var coverage: SearchCoverage?
+
+    public var resolvedMatches: [SearchMediaHit] {
+        matches.isEmpty ? items : matches
+    }
+
+    public var effectiveContinuation: String? {
+        coverage?.continuation ?? continuation ?? nextCursor
+    }
+
+    public init(
+        items: [SearchMediaHit] = [],
+        matches: [SearchMediaHit] = [],
+        nextCursor: String? = nil,
+        continuation: String? = nil,
+        coverage: SearchCoverage? = nil
+    ) {
+        self.items = items
+        self.matches = matches
+        self.nextCursor = nextCursor
+        self.continuation = continuation
+        self.coverage = coverage
+    }
+
+    public func normalized() -> SearchMediaResponse {
+        let merged = matches.isEmpty ? items : matches
+        return SearchMediaResponse(items: merged, matches: merged, nextCursor: nextCursor, continuation: continuation, coverage: coverage)
+    }
+
+    public init(json: JSONValue) {
+        let i = (json["items"]?.array ?? []).compactMap(SearchMediaHit.init(json:))
+        let m = (json["matches"]?.array ?? []).compactMap(SearchMediaHit.init(json:))
+        let merged = m.isEmpty ? i : m
+        self.init(
+            items: merged,
+            matches: merged,
+            nextCursor: json["nextCursor"]?.text,
+            continuation: json["continuation"]?.text,
+            coverage: json["coverage"].flatMap(SearchCoverage.init(json:))
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items, matches, nextCursor, continuation, coverage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let i = try c.decodeIfPresent([SearchMediaHit].self, forKey: .items) ?? []
+        let m = try c.decodeIfPresent([SearchMediaHit].self, forKey: .matches) ?? []
+        let merged = m.isEmpty ? i : m
+        self.init(
+            items: merged,
+            matches: merged,
+            nextCursor: try c.decodeIfPresent(String.self, forKey: .nextCursor),
+            continuation: try c.decodeIfPresent(String.self, forKey: .continuation),
+            coverage: try c.decodeIfPresent(SearchCoverage.self, forKey: .coverage)
+        )
+    }
+}
+
+public struct SearchConversationHit: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { entryId.isEmpty ? "\(seq ?? 0):\(snippet.hashValue)" : entryId }
+    public var entryId: String
+    public var snippet: String
+    public var timestampMs: Double
+    public var timestamp: Double
+    public var role: String?
+    public var seq: Double?
+    public var agentName: String?
+    public var matchStart: Int?
+    public var matchEnd: Int?
+
+    public var effectiveTimestampMs: Double {
+        timestampMs > 0 ? timestampMs : timestamp
+    }
+
+    public init(
+        entryId: String = "",
+        snippet: String = "",
+        timestampMs: Double = 0,
+        timestamp: Double = 0,
+        role: String? = nil,
+        seq: Double? = nil,
+        agentName: String? = nil,
+        matchStart: Int? = nil,
+        matchEnd: Int? = nil
+    ) {
+        self.entryId = entryId
+        self.snippet = snippet
+        self.timestampMs = timestampMs > 0 ? timestampMs : timestamp
+        self.timestamp = timestamp > 0 ? timestamp : timestampMs
+        self.role = role
+        self.seq = seq
+        self.agentName = agentName
+        self.matchStart = matchStart
+        self.matchEnd = matchEnd
+    }
+
+    public init?(json: JSONValue) {
+        guard json.object != nil else { return nil }
+        let tsMs = json["timestampMs"]?.double ?? 0
+        let ts = json["timestamp"]?.double ?? 0
+        self.init(
+            entryId: json["entryId"]?.string ?? "",
+            snippet: json["snippet"]?.string ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            role: json["role"]?.text,
+            seq: json["seq"]?.double,
+            agentName: json["agentName"]?.text,
+            matchStart: json["matchStart"]?.int,
+            matchEnd: json["matchEnd"]?.int
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case entryId, snippet, timestampMs, timestamp, role, seq, agentName, matchStart, matchEnd
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tsMs = try c.decodeIfPresent(Double.self, forKey: .timestampMs) ?? 0
+        let ts = try c.decodeIfPresent(Double.self, forKey: .timestamp) ?? 0
+        self.init(
+            entryId: try c.decodeIfPresent(String.self, forKey: .entryId) ?? "",
+            snippet: try c.decodeIfPresent(String.self, forKey: .snippet) ?? "",
+            timestampMs: tsMs,
+            timestamp: ts,
+            role: try c.decodeIfPresent(String.self, forKey: .role),
+            seq: try c.decodeIfPresent(Double.self, forKey: .seq),
+            agentName: try c.decodeIfPresent(String.self, forKey: .agentName),
+            matchStart: try c.decodeIfPresent(Int.self, forKey: .matchStart),
+            matchEnd: try c.decodeIfPresent(Int.self, forKey: .matchEnd)
+        )
+    }
+}
+
+public struct SearchConversationResponse: Sendable, Hashable, Codable {
+    public var items: [SearchConversationHit]
+    public var matches: [SearchConversationHit]
+    public var isComplete: Bool
+    public var nextBeforeSeq: Double?
+    public var continuation: String?
+    public var coverage: SearchCoverage?
+
+    public var resolvedMatches: [SearchConversationHit] {
+        matches.isEmpty ? items : matches
+    }
+
+    public var effectiveContinuation: String? {
+        coverage?.continuation ?? continuation
+    }
+
+    public init(
+        items: [SearchConversationHit] = [],
+        matches: [SearchConversationHit] = [],
+        isComplete: Bool = true,
+        nextBeforeSeq: Double? = nil,
+        continuation: String? = nil,
+        coverage: SearchCoverage? = nil
+    ) {
+        self.items = items
+        self.matches = matches
+        self.isComplete = isComplete
+        self.nextBeforeSeq = nextBeforeSeq
+        self.continuation = continuation
+        self.coverage = coverage
+    }
+
+    public func normalized() -> SearchConversationResponse {
+        let merged = matches.isEmpty ? items : matches
+        return SearchConversationResponse(
+            items: merged,
+            matches: merged,
+            isComplete: isComplete,
+            nextBeforeSeq: nextBeforeSeq,
+            continuation: continuation,
+            coverage: coverage
+        )
+    }
+
+    public init(json: JSONValue) {
+        let i = (json["items"]?.array ?? []).compactMap(SearchConversationHit.init(json:))
+        let m = (json["matches"]?.array ?? []).compactMap(SearchConversationHit.init(json:))
+        let merged = m.isEmpty ? i : m
+        self.init(
+            items: merged,
+            matches: merged,
+            isComplete: json["isComplete"]?.bool ?? true,
+            nextBeforeSeq: json["nextBeforeSeq"]?.double,
+            continuation: json["continuation"]?.text,
+            coverage: json["coverage"].flatMap(SearchCoverage.init(json:))
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items, matches, isComplete, nextBeforeSeq, continuation, coverage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let i = try c.decodeIfPresent([SearchConversationHit].self, forKey: .items) ?? []
+        let m = try c.decodeIfPresent([SearchConversationHit].self, forKey: .matches) ?? []
+        let merged = m.isEmpty ? i : m
+        self.init(
+            items: merged,
+            matches: merged,
+            isComplete: try c.decodeIfPresent(Bool.self, forKey: .isComplete) ?? true,
+            nextBeforeSeq: try c.decodeIfPresent(Double.self, forKey: .nextBeforeSeq),
+            continuation: try c.decodeIfPresent(String.self, forKey: .continuation),
+            coverage: try c.decodeIfPresent(SearchCoverage.self, forKey: .coverage)
+        )
+    }
 }
 
 public struct HostNotification: Sendable, Hashable, Identifiable {
@@ -1001,6 +1624,1034 @@ public struct RegisteredDesktopComputer: Sendable, Hashable, Identifiable, Codab
             capabilities: caps,
             permissions: perms,
             localToolPermission: json["localToolPermission"]?.text
+        )
+    }
+}
+
+// MARK: - Avatar Generation DTOs (Round 7)
+
+public struct AvatarGenerateSuccess: Sendable, Hashable, Codable {
+    public var imageData: String?
+    public var mimeType: String?
+
+    public init(imageData: String? = nil, mimeType: String? = nil) {
+        self.imageData = imageData
+        self.mimeType = mimeType
+    }
+
+    public init?(json: JSONValue) {
+        guard json.object != nil else { return nil }
+        self.init(imageData: json["imageData"]?.text, mimeType: json["mimeType"]?.text)
+    }
+}
+
+public struct AvatarGenerateError: Sendable, Hashable, Codable {
+    public var error: String?
+    public var modelRestricted: Bool
+    public var contentSafetyBlocked: Bool
+    public var providerStatusCode: Int?
+    public var code: String?
+
+    public init(
+        error: String? = nil,
+        modelRestricted: Bool = false,
+        contentSafetyBlocked: Bool = false,
+        providerStatusCode: Int? = nil,
+        code: String? = nil
+    ) {
+        self.error = error
+        self.modelRestricted = modelRestricted
+        self.contentSafetyBlocked = contentSafetyBlocked
+        self.providerStatusCode = providerStatusCode
+        self.code = code
+    }
+}
+
+public struct AvatarGenerateResponse: Sendable, Hashable, Codable {
+    public var imageBase64: String?
+    public var dataUrl: String?
+    public var success: AvatarGenerateSuccess?
+    public var error: JSONValue?
+
+    public init(
+        imageBase64: String? = nil,
+        dataUrl: String? = nil,
+        success: AvatarGenerateSuccess? = nil,
+        error: JSONValue? = nil
+    ) {
+        self.imageBase64 = imageBase64
+        self.dataUrl = dataUrl
+        self.success = success
+        self.error = error
+    }
+
+    public var parsedError: AvatarGenerateError? {
+        guard let err = error, !err.isNull else { return nil }
+        if let str = err.text, !str.isEmpty {
+            return AvatarGenerateError(error: str)
+        }
+        if err.object != nil {
+            return AvatarGenerateError(
+                error: err["error"]?.text ?? err["message"]?.text,
+                modelRestricted: err["modelRestricted"]?.bool ?? false,
+                contentSafetyBlocked: err["contentSafetyBlocked"]?.bool ?? false,
+                providerStatusCode: err["providerStatusCode"]?.int,
+                code: err["code"]?.text
+            )
+        }
+        return nil
+    }
+
+    public var resolvedImageBase64: String? {
+        if let img = success?.imageData, !img.isEmpty { return img }
+        if let b64 = imageBase64, !b64.isEmpty { return b64 }
+        if let du = dataUrl, let range = du.range(of: "base64,") {
+            let tail = String(du[range.upperBound...])
+            if !tail.isEmpty { return tail }
+        }
+        return nil
+    }
+
+    public var resolvedMimeType: String {
+        if let mime = success?.mimeType, !mime.isEmpty { return mime }
+        if let du = dataUrl, du.hasPrefix("data:"),
+           let semi = du.firstIndex(of: ";") {
+            let start = du.index(du.startIndex, offsetBy: 5)
+            if start < semi {
+                let mime = String(du[start..<semi])
+                if !mime.isEmpty { return mime }
+            }
+        }
+        return "image/png"
+    }
+
+    public var errorMessage: String? { parsedError?.error }
+    public var isModelRestricted: Bool { parsedError?.modelRestricted ?? false }
+    public var isContentSafetyBlocked: Bool { parsedError?.contentSafetyBlocked ?? false }
+
+    public func normalized() -> AvatarGenerateResponse {
+        let b64 = resolvedImageBase64
+        if (imageBase64 == nil || imageBase64?.isEmpty == true), let b64, !b64.isEmpty {
+            return AvatarGenerateResponse(imageBase64: b64, dataUrl: dataUrl, success: success, error: error)
+        }
+        return self
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            imageBase64: json["imageBase64"]?.text,
+            dataUrl: json["dataUrl"]?.text,
+            success: json["success"].flatMap(AvatarGenerateSuccess.init(json:)),
+            error: json["error"]
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case imageBase64, dataUrl, success, error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            imageBase64: try c.decodeIfPresent(String.self, forKey: .imageBase64),
+            dataUrl: try c.decodeIfPresent(String.self, forKey: .dataUrl),
+            success: try c.decodeIfPresent(AvatarGenerateSuccess.self, forKey: .success),
+            error: try c.decodeIfPresent(JSONValue.self, forKey: .error)
+        )
+    }
+}
+
+// MARK: - Voice Call Options, Preferences, Replay & Receipts (Round 7)
+
+public struct VoiceSessionResponse: Sendable, Hashable, Codable {
+    public var clientSecret: String
+    public var websocketUrl: String
+    public var model: String
+    public var expiresAtUnixSeconds: Double
+
+    public init(clientSecret: String = "", websocketUrl: String = "", model: String = "", expiresAtUnixSeconds: Double = 0) {
+        self.clientSecret = clientSecret
+        self.websocketUrl = websocketUrl
+        self.model = model
+        self.expiresAtUnixSeconds = expiresAtUnixSeconds
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            clientSecret: json["clientSecret"]?.string ?? "",
+            websocketUrl: json["websocketUrl"]?.string ?? "",
+            model: json["model"]?.string ?? "",
+            expiresAtUnixSeconds: json["expiresAtUnixSeconds"]?.double ?? 0
+        )
+    }
+}
+
+public struct SpeedRange: Sendable, Hashable, Codable {
+    public var min: Double
+    public var max: Double
+    public var `default`: Double
+
+    public init(min: Double = 0.5, max: Double = 2.0, default defaultVal: Double = 1.0) {
+        self.min = min
+        self.max = max
+        self.default = defaultVal
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            min: json["min"]?.double ?? 0.5,
+            max: json["max"]?.double ?? 2.0,
+            default: json["default"]?.double ?? 1.0
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case min, max, `default`
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            min: try c.decodeIfPresent(Double.self, forKey: .min) ?? 0.5,
+            max: try c.decodeIfPresent(Double.self, forKey: .max) ?? 2.0,
+            default: try c.decodeIfPresent(Double.self, forKey: .default) ?? 1.0
+        )
+    }
+}
+
+public struct VoiceOption: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var name: String
+    public var language: String?
+    public var previewText: String?
+
+    public init(id: String, name: String, language: String? = nil, previewText: String? = nil) {
+        self.id = id
+        self.name = name
+        self.language = language
+        self.previewText = previewText
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.init(
+            id: id,
+            name: json["name"]?.text ?? id,
+            language: json["language"]?.text,
+            previewText: json["previewText"]?.text
+        )
+    }
+}
+
+public struct VoiceOptionsResponse: Sendable, Hashable, Codable {
+    public var enabled: Bool
+    public var automatic: Bool
+    public var voices: [VoiceOption]
+    public var speed: SpeedRange
+    public var speeds: [Double]
+
+    public init(
+        enabled: Bool = true,
+        automatic: Bool = true,
+        voices: [VoiceOption] = [],
+        speed: SpeedRange = SpeedRange(),
+        speeds: [Double] = [0.75, 1.0, 1.25, 1.5]
+    ) {
+        self.enabled = enabled
+        self.automatic = automatic
+        self.voices = voices
+        self.speed = speed
+        self.speeds = speeds
+    }
+
+    public init(json: JSONValue) {
+        let speedObj = json["speed"].map(SpeedRange.init(json:)) ?? SpeedRange()
+        let parsedSpeeds = json["speeds"]?.array?.compactMap(\.double) ?? [0.75, 1.0, 1.25, 1.5]
+        let parsedVoices = (json["voices"]?.array ?? []).compactMap(VoiceOption.init(json:))
+        self.init(
+            enabled: json["enabled"]?.bool ?? true,
+            automatic: json["automatic"]?.bool ?? true,
+            voices: parsedVoices,
+            speed: speedObj,
+            speeds: parsedSpeeds
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, automatic, voices, speed, speeds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true,
+            automatic: try c.decodeIfPresent(Bool.self, forKey: .automatic) ?? true,
+            voices: try c.decodeIfPresent([VoiceOption].self, forKey: .voices) ?? [],
+            speed: try c.decodeIfPresent(SpeedRange.self, forKey: .speed) ?? SpeedRange(),
+            speeds: try c.decodeIfPresent([Double].self, forKey: .speeds) ?? [0.75, 1.0, 1.25, 1.5]
+        )
+    }
+}
+
+public struct VoicePreference: Sendable, Hashable, Codable {
+    public var id: String?
+    public var voiceId: String?
+    public var speed: Double?
+
+    public var resolvedId: String? {
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty { return id }
+        if let voiceId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines), !voiceId.isEmpty { return voiceId }
+        return nil
+    }
+
+    public init(id: String? = nil, voiceId: String? = nil, speed: Double? = nil) {
+        self.id = id
+        self.voiceId = voiceId
+        self.speed = speed
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            id: json["id"]?.text,
+            voiceId: json["voiceId"]?.text,
+            speed: json["speed"]?.double
+        )
+    }
+}
+
+public struct VoicePreferenceResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var applied: Bool
+    public var voice: VoicePreference?
+
+    public init(ok: Bool = true, applied: Bool = false, voice: VoicePreference? = nil) {
+        self.ok = ok
+        self.applied = applied
+        self.voice = voice
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            applied: json["applied"]?.bool ?? false,
+            voice: json["voice"].flatMap { $0.object != nil ? VoicePreference(json: $0) : nil }
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, applied, voice
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ok: try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true,
+            applied: try c.decodeIfPresent(Bool.self, forKey: .applied) ?? false,
+            voice: try c.decodeIfPresent(VoicePreference.self, forKey: .voice)
+        )
+    }
+}
+
+public struct VoiceReplayResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var audioBase64: String?
+    public var audio: String?
+    public var mimeType: String
+    public var cache: String?
+    public var source: String?
+    public var durationMs: Double?
+
+    public var resolvedAudioBase64: String? {
+        if let a = audioBase64?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty { return a }
+        if let a = audio?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty { return a }
+        return nil
+    }
+
+    public init(
+        ok: Bool = true,
+        audioBase64: String? = nil,
+        audio: String? = nil,
+        mimeType: String = "audio/wav",
+        cache: String? = nil,
+        source: String? = nil,
+        durationMs: Double? = nil
+    ) {
+        self.ok = ok
+        self.audioBase64 = audioBase64
+        self.audio = audio
+        self.mimeType = mimeType
+        self.cache = cache
+        self.source = source
+        self.durationMs = durationMs
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            audioBase64: json["audioBase64"]?.text,
+            audio: json["audio"]?.text,
+            mimeType: json["mimeType"]?.text ?? "audio/wav",
+            cache: json["cache"]?.text,
+            source: json["source"]?.text,
+            durationMs: json["durationMs"]?.double
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, audioBase64, audio, mimeType, cache, source, durationMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ok: try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true,
+            audioBase64: try c.decodeIfPresent(String.self, forKey: .audioBase64),
+            audio: try c.decodeIfPresent(String.self, forKey: .audio),
+            mimeType: try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "audio/wav",
+            cache: try c.decodeIfPresent(String.self, forKey: .cache),
+            source: try c.decodeIfPresent(String.self, forKey: .source),
+            durationMs: try c.decodeIfPresent(Double.self, forKey: .durationMs)
+        )
+    }
+}
+
+public struct VoiceCallTurn: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var speaker: String
+    public var text: String
+    public var atMs: Double
+    public var timestampMs: Double
+    public var hasCachedAudio: Bool
+
+    public var effectiveTimestampMs: Double {
+        atMs > 0 ? atMs : timestampMs
+    }
+
+    public init(
+        id: String = "",
+        speaker: String = "assistant",
+        text: String = "",
+        atMs: Double = 0,
+        timestampMs: Double = 0,
+        hasCachedAudio: Bool = false
+    ) {
+        self.id = id
+        self.speaker = speaker
+        self.text = text
+        self.atMs = atMs > 0 ? atMs : timestampMs
+        self.timestampMs = timestampMs > 0 ? timestampMs : atMs
+        self.hasCachedAudio = hasCachedAudio
+    }
+
+    public init?(json: JSONValue, fallbackId: String = "") {
+        guard json.object != nil else { return nil }
+        guard let text = json["text"]?.string ?? json["content"]?.string else { return nil }
+        let at = json["atMs"]?.double ?? 0
+        let ts = json["timestampMs"]?.double ?? at
+        self.init(
+            id: json["id"]?.text ?? fallbackId,
+            speaker: json["speaker"]?.text ?? json["role"]?.text ?? "assistant",
+            text: text,
+            atMs: at,
+            timestampMs: ts,
+            hasCachedAudio: json["hasCachedAudio"]?.bool ?? false
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, speaker, text, atMs, timestampMs, hasCachedAudio
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let at = try c.decodeIfPresent(Double.self, forKey: .atMs) ?? 0
+        let ts = try c.decodeIfPresent(Double.self, forKey: .timestampMs) ?? at
+        self.init(
+            id: try c.decodeIfPresent(String.self, forKey: .id) ?? "",
+            speaker: try c.decodeIfPresent(String.self, forKey: .speaker) ?? "assistant",
+            text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
+            atMs: at,
+            timestampMs: ts,
+            hasCachedAudio: try c.decodeIfPresent(Bool.self, forKey: .hasCachedAudio) ?? false
+        )
+    }
+}
+
+public struct VoiceCallRecord: Sendable, Hashable, Codable {
+    public var callId: String
+    public var durationMs: Double
+    public var startedAtMs: Double
+    public var endedAtMs: Double
+    public var ending: String?
+    public var description: String?
+    public var summary: String?
+    public var turns: [VoiceCallTurn]
+
+    public init(
+        callId: String = "",
+        durationMs: Double = 0,
+        startedAtMs: Double = 0,
+        endedAtMs: Double = 0,
+        ending: String? = nil,
+        description: String? = nil,
+        summary: String? = nil,
+        turns: [VoiceCallTurn] = []
+    ) {
+        self.callId = callId
+        self.durationMs = durationMs
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.ending = ending
+        self.description = description
+        self.summary = summary
+        self.turns = turns
+    }
+
+    public init?(json: JSONValue, fallbackId: String = "") {
+        guard json.object != nil else { return nil }
+        let turnsArr = (json["turns"]?.array ?? []).enumerated().compactMap { idx, item in
+            VoiceCallTurn(json: item, fallbackId: "\(fallbackId)-t\(idx)")
+        }
+        self.init(
+            callId: json["callId"]?.text ?? fallbackId,
+            durationMs: json["durationMs"]?.double ?? 0,
+            startedAtMs: json["startedAtMs"]?.double ?? 0,
+            endedAtMs: json["endedAtMs"]?.double ?? 0,
+            ending: json["ending"]?.text,
+            description: json["description"]?.text,
+            summary: json["summary"]?.text,
+            turns: turnsArr
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case callId, durationMs, startedAtMs, endedAtMs, ending, description, summary, turns
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            callId: try c.decodeIfPresent(String.self, forKey: .callId) ?? "",
+            durationMs: try c.decodeIfPresent(Double.self, forKey: .durationMs) ?? 0,
+            startedAtMs: try c.decodeIfPresent(Double.self, forKey: .startedAtMs) ?? 0,
+            endedAtMs: try c.decodeIfPresent(Double.self, forKey: .endedAtMs) ?? 0,
+            ending: try c.decodeIfPresent(String.self, forKey: .ending),
+            description: try c.decodeIfPresent(String.self, forKey: .description),
+            summary: try c.decodeIfPresent(String.self, forKey: .summary),
+            turns: try c.decodeIfPresent([VoiceCallTurn].self, forKey: .turns) ?? []
+        )
+    }
+}
+
+public struct VoiceCallReceipt: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { entryId.isEmpty ? callId : entryId }
+    public var entryId: String
+    public var callId: String
+    public var durationMs: Double
+    public var startedAtMs: Double
+    public var endedAtMs: Double
+    public var ending: String?
+    public var summary: String?
+    public var turns: [VoiceCallTurn]
+
+    public init(
+        entryId: String,
+        callId: String,
+        durationMs: Double,
+        startedAtMs: Double,
+        endedAtMs: Double,
+        ending: String? = nil,
+        summary: String? = nil,
+        turns: [VoiceCallTurn] = []
+    ) {
+        self.entryId = entryId
+        self.callId = callId
+        self.durationMs = durationMs
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.ending = ending
+        self.summary = summary
+        self.turns = turns
+    }
+}
+
+public struct RecordVoiceCallResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var callId: String?
+    public var entryId: String?
+
+    public init(ok: Bool = true, callId: String? = nil, entryId: String? = nil) {
+        self.ok = ok
+        self.callId = callId
+        self.entryId = entryId
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            callId: json["callId"]?.text,
+            entryId: json["entryId"]?.text
+        )
+    }
+}
+
+// MARK: - Account, Devices, Messages, Link Previews, Suggestions & Notifications DTOs (Round 7)
+
+public struct ProfileResponse: Sendable, Hashable, Codable {
+    public var displayName: String
+    public var avatarDataUrl: String?
+    public var updatedAtMs: Double
+    public var id: String?
+    public var username: String?
+    public var role: String?
+    public var hostName: String?
+    public var updatedAt: String?
+
+    public init(
+        displayName: String = "",
+        avatarDataUrl: String? = nil,
+        updatedAtMs: Double = 0,
+        id: String? = nil,
+        username: String? = nil,
+        role: String? = nil,
+        hostName: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.displayName = displayName
+        self.avatarDataUrl = avatarDataUrl
+        self.updatedAtMs = updatedAtMs
+        self.id = id
+        self.username = username
+        self.role = role
+        self.hostName = hostName
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) {
+        let target = json["profile"] ?? json
+        self.init(
+            displayName: target["displayName"]?.string ?? "",
+            avatarDataUrl: target["avatarDataUrl"]?.text,
+            updatedAtMs: target["updatedAtMs"]?.double ?? 0,
+            id: target["id"]?.text,
+            username: target["username"]?.text,
+            role: target["role"]?.text,
+            hostName: target["hostName"]?.text,
+            updatedAt: target["updatedAt"]?.text
+        )
+    }
+}
+
+public struct ChangePasswordResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var revokedDevicesCount: Int
+
+    public init(ok: Bool = true, revokedDevicesCount: Int = 0) {
+        self.ok = ok
+        self.revokedDevicesCount = revokedDevicesCount
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            revokedDevicesCount: json["revokedDevicesCount"]?.int ?? 0
+        )
+    }
+}
+
+public struct DeviceInfo: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var name: String
+    public var platform: String
+    public var lastSeenAt: Double
+    public var lastSeenAtMs: Double
+    public var createdAt: Double
+    public var createdAtMs: Double
+    public var isCurrent: Bool
+
+    public var effectiveLastSeenMs: Double {
+        lastSeenAtMs > 0 ? lastSeenAtMs : lastSeenAt
+    }
+
+    public init(
+        id: String = "",
+        name: String = "",
+        platform: String = "",
+        lastSeenAt: Double = 0,
+        lastSeenAtMs: Double = 0,
+        createdAt: Double = 0,
+        createdAtMs: Double = 0,
+        isCurrent: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.lastSeenAt = lastSeenAt
+        self.lastSeenAtMs = lastSeenAtMs
+        self.createdAt = createdAt
+        self.createdAtMs = createdAtMs
+        self.isCurrent = isCurrent
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.init(
+            id: id,
+            name: json["name"]?.text ?? json["deviceName"]?.text ?? id,
+            platform: json["platform"]?.text ?? "",
+            lastSeenAt: json["lastSeenAt"]?.double ?? 0,
+            lastSeenAtMs: json["lastSeenAtMs"]?.double ?? 0,
+            createdAt: json["createdAt"]?.double ?? 0,
+            createdAtMs: json["createdAtMs"]?.double ?? 0,
+            isCurrent: json["isCurrent"]?.bool ?? false
+        )
+    }
+}
+
+public struct EditMessageResponse: Sendable, Hashable {
+    public var ok: Bool
+    public var agentId: String
+    public var entry: TranscriptEntry?
+    public var rerun: Bool
+    public var branchedIds: [String]
+
+    public init(ok: Bool = true, agentId: String = "", entry: TranscriptEntry? = nil, rerun: Bool = true, branchedIds: [String] = []) {
+        self.ok = ok
+        self.agentId = agentId
+        self.entry = entry
+        self.rerun = rerun
+        self.branchedIds = branchedIds
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            agentId: json["agentId"]?.string ?? "",
+            entry: json["entry"].flatMap { TranscriptNormaliser.normalise($0) },
+            rerun: json["rerun"]?.bool ?? true,
+            branchedIds: json["branchedIds"]?.array?.compactMap(\.string) ?? []
+        )
+    }
+}
+
+public struct RegenerateMessageResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var accepted: Bool
+    public var agentId: String
+    public var branchedIds: [String]
+
+    public init(ok: Bool = true, accepted: Bool = true, agentId: String = "", branchedIds: [String] = []) {
+        self.ok = ok
+        self.accepted = accepted
+        self.agentId = agentId
+        self.branchedIds = branchedIds
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            accepted: json["accepted"]?.bool ?? true,
+            agentId: json["agentId"]?.string ?? "",
+            branchedIds: json["branchedIds"]?.array?.compactMap(\.string) ?? []
+        )
+    }
+}
+
+public struct BranchConversationResponse: Sendable, Hashable {
+    public var ok: Bool
+    public var agent: AgentSummary?
+    public var transcript: [TranscriptEntry]
+
+    public init(ok: Bool = true, agent: AgentSummary? = nil, transcript: [TranscriptEntry] = []) {
+        self.ok = ok
+        self.agent = agent
+        self.transcript = transcript
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            agent: json["agent"].flatMap(AgentSummary.init(json:)),
+            transcript: (json["transcript"]?.array ?? []).compactMap { TranscriptNormaliser.normalise($0) }
+        )
+    }
+}
+
+public struct LinkPreviewData: Sendable, Hashable, Codable {
+    public var url: String
+    public var canonicalUrl: String
+    public var title: String
+    public var description: String
+    public var siteName: String
+    public var hostname: String
+    public var imageDataUrl: String?
+    public var faviconDataUrl: String?
+    public var fetchedAt: Double
+
+    public init(
+        url: String = "",
+        canonicalUrl: String = "",
+        title: String = "",
+        description: String = "",
+        siteName: String = "",
+        hostname: String = "",
+        imageDataUrl: String? = nil,
+        faviconDataUrl: String? = nil,
+        fetchedAt: Double = 0
+    ) {
+        self.url = url
+        self.canonicalUrl = canonicalUrl
+        self.title = title
+        self.description = description
+        self.siteName = siteName
+        self.hostname = hostname
+        self.imageDataUrl = imageDataUrl
+        self.faviconDataUrl = faviconDataUrl
+        self.fetchedAt = fetchedAt
+    }
+
+    public init?(json: JSONValue) {
+        guard json.object != nil else { return nil }
+        self.init(
+            url: json["url"]?.string ?? "",
+            canonicalUrl: json["canonicalUrl"]?.string ?? "",
+            title: json["title"]?.string ?? "",
+            description: json["description"]?.string ?? "",
+            siteName: json["siteName"]?.string ?? "",
+            hostname: json["hostname"]?.string ?? "",
+            imageDataUrl: json["imageDataUrl"]?.text,
+            faviconDataUrl: json["faviconDataUrl"]?.text,
+            fetchedAt: json["fetchedAt"]?.double ?? 0
+        )
+    }
+}
+
+public struct LinkPreviewResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var cached: Bool
+    public var preview: LinkPreviewData?
+
+    public init(ok: Bool = true, cached: Bool = false, preview: LinkPreviewData? = nil) {
+        self.ok = ok
+        self.cached = cached
+        self.preview = preview
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            cached: json["cached"]?.bool ?? false,
+            preview: json["preview"].flatMap(LinkPreviewData.init(json:))
+        )
+    }
+}
+
+public struct QuickPhrase: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.init(id: id, text: json["text"]?.string ?? "")
+    }
+}
+
+/// Accepts BOTH ISO-8601 strings (e.g. `"2026-12-13T09:20:24.071Z"`) AND numeric epoch values (`1734076000000`)
+/// during JSON decoding without ever failing.
+public struct FlexibleTimestamp: Sendable, Hashable, Codable {
+    public var rawString: String
+    public var epochMs: Double?
+
+    public init(rawString: String, epochMs: Double? = nil) {
+        self.rawString = rawString
+        if let epochMs {
+            self.epochMs = epochMs
+        } else {
+            self.epochMs = Self.parseEpochMs(from: rawString)
+        }
+    }
+
+    public init(epochMs: Double) {
+        if epochMs.rounded() == epochMs {
+            self.rawString = String(Int64(epochMs))
+        } else {
+            self.rawString = String(epochMs)
+        }
+        self.epochMs = epochMs
+    }
+
+    public init?(json: JSONValue?) {
+        guard let json, !json.isNull else { return nil }
+        if let str = json.string, !str.isEmpty {
+            self.init(rawString: str)
+        } else if let num = json.double {
+            self.init(epochMs: num)
+        } else {
+            return nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let str = try? c.decode(String.self) {
+            self.init(rawString: str)
+        } else if let intVal = try? c.decode(Int64.self) {
+            self.init(rawString: String(intVal), epochMs: Double(intVal))
+        } else if let dblVal = try? c.decode(Double.self) {
+            self.init(epochMs: dblVal)
+        } else {
+            throw DecodingError.typeMismatch(
+                FlexibleTimestamp.self,
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Expected String or numeric epoch timestamp")
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawString)
+    }
+
+    private static func parseEpochMs(from raw: String) -> Double? {
+        if let numeric = Double(raw) { return numeric }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = isoFrac.date(from: raw) {
+            return date.timeIntervalSince1970 * 1000.0
+        }
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        if let date = isoPlain.date(from: raw) {
+            return date.timeIntervalSince1970 * 1000.0
+        }
+        return nil
+    }
+}
+
+public struct SuggestionSettings: Sendable, Hashable, Codable {
+    public var enabled: Bool
+    public var aiEnabled: Bool
+    public var completionEnabled: Bool
+    public var learningEnabled: Bool
+    public var localCompletionEnabled: Bool
+    public var quickPhrases: [QuickPhrase]
+    public var updatedAt: FlexibleTimestamp?
+
+    public init(
+        enabled: Bool = true,
+        aiEnabled: Bool = true,
+        completionEnabled: Bool = true,
+        learningEnabled: Bool = true,
+        localCompletionEnabled: Bool = true,
+        quickPhrases: [QuickPhrase] = [],
+        updatedAt: FlexibleTimestamp? = nil
+    ) {
+        self.enabled = enabled
+        self.aiEnabled = aiEnabled
+        self.completionEnabled = completionEnabled
+        self.learningEnabled = learningEnabled
+        self.localCompletionEnabled = localCompletionEnabled
+        self.quickPhrases = quickPhrases
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            enabled: json["enabled"]?.bool ?? true,
+            aiEnabled: json["aiEnabled"]?.bool ?? true,
+            completionEnabled: json["completionEnabled"]?.bool ?? true,
+            learningEnabled: json["learningEnabled"]?.bool ?? true,
+            localCompletionEnabled: json["localCompletionEnabled"]?.bool ?? true,
+            quickPhrases: (json["quickPhrases"]?.array ?? []).compactMap(QuickPhrase.init(json:)),
+            updatedAt: FlexibleTimestamp(json: json["updatedAt"])
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, aiEnabled, completionEnabled, learningEnabled, localCompletionEnabled, quickPhrases, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true,
+            aiEnabled: try c.decodeIfPresent(Bool.self, forKey: .aiEnabled) ?? true,
+            completionEnabled: try c.decodeIfPresent(Bool.self, forKey: .completionEnabled) ?? true,
+            learningEnabled: try c.decodeIfPresent(Bool.self, forKey: .learningEnabled) ?? true,
+            localCompletionEnabled: try c.decodeIfPresent(Bool.self, forKey: .localCompletionEnabled) ?? true,
+            quickPhrases: try c.decodeIfPresent([QuickPhrase].self, forKey: .quickPhrases) ?? [],
+            updatedAt: try c.decodeIfPresent(FlexibleTimestamp.self, forKey: .updatedAt)
+        )
+    }
+}
+
+public struct QuickPhrasesResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var quickPhrases: [QuickPhrase]
+    public var updatedAt: FlexibleTimestamp?
+
+    public init(ok: Bool = true, quickPhrases: [QuickPhrase] = [], updatedAt: FlexibleTimestamp? = nil) {
+        self.ok = ok
+        self.quickPhrases = quickPhrases
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            quickPhrases: (json["quickPhrases"]?.array ?? []).compactMap(QuickPhrase.init(json:)),
+            updatedAt: FlexibleTimestamp(json: json["updatedAt"])
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, quickPhrases, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ok: try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true,
+            quickPhrases: try c.decodeIfPresent([QuickPhrase].self, forKey: .quickPhrases) ?? [],
+            updatedAt: try c.decodeIfPresent(FlexibleTimestamp.self, forKey: .updatedAt)
+        )
+    }
+}
+
+public struct NotificationSettings: Sendable, Hashable, Codable {
+    public var frequency: String
+    public var sound: String
+    public var playSound: Bool
+
+    public init(frequency: String = "every-reply", sound: String = "ping-1-open-blip", playSound: Bool = true) {
+        self.frequency = frequency
+        self.sound = sound
+        self.playSound = playSound
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            frequency: json["frequency"]?.text ?? "every-reply",
+            sound: json["sound"]?.text ?? "ping-1-open-blip",
+            playSound: json["playSound"]?.bool ?? true
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case frequency, sound, playSound
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            frequency: try c.decodeIfPresent(String.self, forKey: .frequency) ?? "every-reply",
+            sound: try c.decodeIfPresent(String.self, forKey: .sound) ?? "ping-1-open-blip",
+            playSound: try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? true
         )
     }
 }

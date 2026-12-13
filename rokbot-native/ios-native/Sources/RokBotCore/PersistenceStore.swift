@@ -393,6 +393,37 @@ public actor PersistenceStore {
         getCodable(Double.self, forKey: Self.key(hostId, "suggestionsDismissedAt:\(agentId)"))
     }
 
+    // MARK: Per-Bot Voice Preference & App Preferences (Round 7)
+
+    public func saveVoicePreference(_ pref: VoicePreference?, hostId: String, agentId: String) throws {
+        let k = Self.key(hostId, "voicePref:\(agentId)")
+        if let pref {
+            try setCodable(pref, forKey: k)
+        } else {
+            deleteKey(k)
+        }
+    }
+
+    public func loadVoicePreference(hostId: String, agentId: String) -> VoicePreference? {
+        getCodable(VoicePreference.self, forKey: Self.key(hostId, "voicePref:\(agentId)"))
+    }
+
+    public func saveHapticsEnabled(_ enabled: Bool) throws {
+        try setCodable(enabled, forKey: Self.globalKey("hapticsEnabled"))
+    }
+
+    public func loadHapticsEnabled() -> Bool {
+        getCodable(Bool.self, forKey: Self.globalKey("hapticsEnabled")) ?? true
+    }
+
+    public func saveBotColorInChat(_ enabled: Bool) throws {
+        try setCodable(enabled, forKey: Self.globalKey("botColorInChat"))
+    }
+
+    public func loadBotColorInChat() -> Bool {
+        getCodable(Bool.self, forKey: Self.globalKey("botColorInChat")) ?? false
+    }
+
     public func purgeHostData(hostId: String) {
         let prefix = "rb:\(hostId):"
         let sql1 = "DELETE FROM kv_store WHERE key LIKE ?;"

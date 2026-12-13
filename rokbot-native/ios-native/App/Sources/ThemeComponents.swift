@@ -1,23 +1,27 @@
+import PhotosUI
 import RokBotCore
 import SwiftUI
 import UIKit
 
-// MARK: - Unified RokBot Capsule Toggle Style
+// MARK: - Unified Monochrome RokBot Capsule Toggle Style (Zero Teal, Haptics-Gated)
 
-struct RokBotToggleStyle: ToggleStyle {
+struct RokBotMonochromeToggleStyle: ToggleStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let p = RokBotPalette.forScheme(scheme)
         let isOn = configuration.isOn
-        let trackColor = isOn ? p.switchTrackOn : p.switchTrackOff
-        let thumbColor = isOn ? p.switchThumbOn : p.switchThumbOff
+        // Strictly monochrome: #141414 in light mode, #F5F5F7 in dark mode — zero teal!
+        let trackOn = scheme == .dark ? Color(rokHex: "#F5F5F7") : Color(rokHex: "#141414")
+        let thumbOn = scheme == .dark ? Color(rokHex: "#141414") : Color(rokHex: "#FFFFFF")
+        let trackColor = isOn ? trackOn : p.switchTrackOff
+        let thumbColor = isOn ? thumbOn : p.switchThumbOff
 
         HStack {
             configuration.label
             Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                RokBotHaptics.switchToggle()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
                     configuration.isOn.toggle()
                 }
@@ -47,6 +51,89 @@ struct RokBotToggleStyle: ToggleStyle {
     }
 }
 
+struct RokBotToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        RokBotMonochromeToggleStyle().makeBody(configuration: configuration)
+    }
+}
+
+// MARK: - BotHueTokens SwiftUI Environment Scopes
+
+private struct BotTintEnvironmentKey: EnvironmentKey {
+    static let defaultValue: BotTint = .disabled
+}
+
+private struct AuthorTintEnvironmentKey: EnvironmentKey {
+    static let defaultValue: BotTint? = nil
+}
+
+extension EnvironmentValues {
+    var botTint: BotTint {
+        get { self[BotTintEnvironmentKey.self] }
+        set { self[BotTintEnvironmentKey.self] = newValue }
+    }
+
+    var authorTint: BotTint? {
+        get { self[AuthorTintEnvironmentKey.self] }
+        set { self[AuthorTintEnvironmentKey.self] = newValue }
+    }
+}
+
+private struct BotTintScopeModifier: ViewModifier {
+    let agent: AgentSummary?
+    let enabled: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let isDark = scheme == .dark
+        let effectiveEnabled = enabled && agent != nil && agent?.isGroup != true
+        let pair = BotHueTokens.forAgent(agent, isDark: isDark)
+        let tint = BotTint(
+            hueId: pair.id,
+            strong: pair.strong,
+            onSolid: pair.onSolid,
+            pale: pair.pale,
+            enabled: effectiveEnabled
+        )
+        return content.environment(\.botTint, tint)
+    }
+}
+
+private struct AuthorTintScopeModifier: ViewModifier {
+    let speaker: AgentSummary?
+    let enabled: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let tint: BotTint?
+        if enabled, let speaker {
+            let pair = BotHueTokens.forAgent(speaker, isDark: scheme == .dark)
+            tint = BotTint(
+                hueId: pair.id,
+                strong: pair.strong,
+                onSolid: pair.onSolid,
+                pale: pair.pale,
+                enabled: true
+            )
+        } else {
+            tint = nil
+        }
+        return content.environment(\.authorTint, tint)
+    }
+}
+
+extension View {
+    /// Applies 10-hue `BotHueTokens` for 1:1 chat screens (automatically disabled on Group chats).
+    func botTintScope(agent: AgentSummary?, enabled: Bool) -> some View {
+        modifier(BotTintScopeModifier(agent: agent, enabled: enabled))
+    }
+
+    /// Applies per-speaker `AuthorTint` inside Group chats.
+    func authorTintScope(speaker: AgentSummary?, enabled: Bool = true) -> some View {
+        modifier(AuthorTintScopeModifier(speaker: speaker, enabled: enabled))
+    }
+}
+
 // MARK: - Palette Access
 
 extension View {
@@ -67,7 +154,7 @@ struct CircleIconButton: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            RokBotHaptics.lightClick()
             action()
         } label: {
             Image(systemName: systemName)
@@ -162,14 +249,14 @@ struct AgentAvatarView: View {
     }
 
     private var dataUrlImage: UIImage? {
-        guard !agent.isGroup, let dataUrl = agent.avatarDataUrl, !dataUrl.isEmpty else { return nil }
+        guard let dataUrl = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !dataUrl.isEmpty else { return nil }
         return DataURLImageDecoder.decode(dataUrl)
     }
 
     private var hasCustomAvatarSource: Bool {
-        guard !agent.isGroup else { return false }
-        let hasDataUrl = (agent.avatarDataUrl?.isEmpty == false)
-        let hasUrl = (agent.avatarUrl?.isEmpty == false)
+        let hasDataUrl = (agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let hasUrl = (agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         return hasDataUrl || hasUrl
     }
 
@@ -184,18 +271,27 @@ struct AgentAvatarView: View {
 
         ZStack(alignment: .bottomTrailing) {
             Group {
-                if agent.isGroup && !members.isEmpty {
+                // CRITICAL: Always honor custom avatarDataUrl / avatarUrl FIRST, even on Group chats!
+                if let img = customImage {
+                    if agent.isGroup {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipShape(Circle())
+                    } else {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipShape(clipShape)
+                    }
+                } else if agent.isGroup && !members.isEmpty {
                     GroupLivingMosaicView(
                         members: members,
                         globalStyle: globalStyle,
                         size: size
                     )
-                } else if let img = customImage {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: size, height: size)
-                        .clipShape(clipShape)
                 } else {
                     RokBotLivingAvatar(
                         style: effectiveStyle,
@@ -219,15 +315,13 @@ struct AgentAvatarView: View {
             }
         }
         .task(id: avatarTaskId) {
-            guard !agent.isGroup else {
+            if agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
                 loadedImage = nil
                 return
             }
-            if agent.avatarDataUrl?.isEmpty == false {
-                loadedImage = nil
-                return
-            }
-            guard let rawUrl = agent.avatarUrl, !rawUrl.isEmpty, let http else {
+            guard let rawUrl = agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawUrl.isEmpty,
+                  let http else {
                 loadedImage = nil
                 return
             }
@@ -350,5 +444,391 @@ enum RokBotDateFormatter {
         f.timeZone = timeZone
         f.dateFormat = "HH:mm"
         return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+}
+
+// MARK: - Interactive AdjustPhotoSheet (Circular Crop + Pan/Pinch/Slider 1.0x-5.0x -> 256x256 PNG)
+
+struct AdjustPhotoSheet: View {
+    var title: String = L10n.t("调整头像", "Adjust Photo")
+    var initialImage: UIImage? = nil
+    var onConfirm: (_ pngBase64: String, _ croppedImage: UIImage) -> Void
+    var onCancel: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var sourceImage: UIImage?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var zoom: CGFloat = 1.0
+    @State private var lastMagnification: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var isExporting: Bool = false
+    @State private var errorMessage: String?
+
+    private let viewportSize: CGFloat = 272
+
+    init(
+        title: String = L10n.t("调整头像", "Adjust Photo"),
+        initialImage: UIImage? = nil,
+        onConfirm: @escaping (_ pngBase64: String, _ croppedImage: UIImage) -> Void,
+        onCancel: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.initialImage = initialImage
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        _sourceImage = State(initialValue: initialImage)
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            VStack(spacing: 20) {
+                Spacer(minLength: 8)
+
+                if let image = sourceImage {
+                    cropViewport(image: image, palette: p)
+                    zoomControls(image: image, palette: p)
+                } else {
+                    emptyPickerPlaceholder(palette: p)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(p.danger)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+
+                Spacer(minLength: 8)
+
+                actionBar(palette: p)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) {
+                        onCancel?()
+                        dismiss()
+                    }
+                }
+                if sourceImage != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(L10n.t("重置", "Reset")) {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                zoom = 1.0
+                                offset = .zero
+                                lastOffset = .zero
+                            }
+                        }
+                    }
+                }
+            }
+            .onChange(of: pickerItem) { _, newItem in
+                guard let newItem else { return }
+                Task { await loadPickedPhoto(newItem) }
+            }
+        }
+    }
+
+    private func cropViewport(image: UIImage, palette p: RokBotPalette) -> some View {
+        let normalized = image.normalizedUpOrientation()
+        let imgW = max(1, Int(normalized.size.width * normalized.scale))
+        let imgH = max(1, Int(normalized.size.height * normalized.scale))
+        let minEdge = CGFloat(min(imgW, imgH))
+        let baseScale = viewportSize / minEdge
+        let displayW = CGFloat(imgW) * baseScale
+        let displayH = CGFloat(imgH) * baseScale
+
+        return ZStack {
+            Color.black.opacity(0.9)
+
+            Image(uiImage: normalized)
+                .resizable()
+                .frame(width: displayW, height: displayH)
+                .scaleEffect(zoom)
+                .offset(offset)
+
+            // Dimmed outer mask with crisp circular cutout
+            Canvas { ctx, size in
+                let rect = CGRect(origin: .zero, size: size)
+                var maskPath = Path(rect)
+                let circleRect = CGRect(
+                    x: (size.width - viewportSize) / 2,
+                    y: (size.height - viewportSize) / 2,
+                    width: viewportSize,
+                    height: viewportSize
+                )
+                maskPath.addEllipse(in: circleRect)
+                ctx.fill(maskPath, with: .color(Color.black.opacity(0.55)), style: FillStyle(eoFill: true))
+                ctx.stroke(Path(ellipseIn: circleRect), with: .color(Color.white.opacity(0.9)), lineWidth: 2)
+            }
+            .allowsHitTesting(false)
+        }
+        .frame(width: viewportSize + 36, height: viewportSize + 36)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    let candidateX = lastOffset.width + value.translation.width
+                    let candidateY = lastOffset.height + value.translation.height
+                    let clamped = AvatarCropMath.clampPose(
+                        imageWidth: imgW,
+                        imageHeight: imgH,
+                        zoom: zoom,
+                        offsetX: candidateX,
+                        offsetY: candidateY,
+                        viewportSize: viewportSize
+                    )
+                    offset = CGSize(width: clamped.offsetX, height: clamped.offsetY)
+                }
+                .onEnded { _ in
+                    lastOffset = offset
+                }
+        )
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { scale in
+                    let delta = scale / lastMagnification
+                    lastMagnification = scale
+                    let nextZoom = AvatarCropMath.clampZoom(zoom * delta)
+                    let clamped = AvatarCropMath.clampPose(
+                        imageWidth: imgW,
+                        imageHeight: imgH,
+                        zoom: nextZoom,
+                        offsetX: offset.width,
+                        offsetY: offset.height,
+                        viewportSize: viewportSize
+                    )
+                    zoom = clamped.zoom
+                    offset = CGSize(width: clamped.offsetX, height: clamped.offsetY)
+                }
+                .onEnded { _ in
+                    lastMagnification = 1.0
+                    lastOffset = offset
+                }
+        )
+    }
+
+    private func zoomControls(image: UIImage, palette p: RokBotPalette) -> some View {
+        let normalized = image.normalizedUpOrientation()
+        let imgW = max(1, Int(normalized.size.width * normalized.scale))
+        let imgH = max(1, Int(normalized.size.height * normalized.scale))
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Button {
+                    applyZoom(zoom - 0.25, imgW: imgW, imgH: imgH)
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                        .foregroundStyle(p.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(zoom) },
+                        set: { applyZoom(CGFloat($0), imgW: imgW, imgH: imgH) }
+                    ),
+                    in: Double(AvatarCropMath.minZoom)...Double(AvatarCropMath.maxZoom)
+                )
+                .tint(p.accent)
+
+                Button {
+                    applyZoom(zoom + 0.25, imgW: imgW, imgH: imgH)
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                        .foregroundStyle(p.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+            Text(String(format: "%.1fx", zoom))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func emptyPickerPlaceholder(palette p: RokBotPalette) -> some View {
+        PhotosPicker(selection: $pickerItem, matching: .images) {
+            VStack(spacing: 12) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(p.textSecondary)
+                Text(L10n.t("从相册选择照片", "Choose a Photo"))
+                    .font(.headline)
+                    .foregroundStyle(p.textPrimary)
+                Text(L10n.t("支持拖动与双指缩放（1.0x–5.0x）", "Pan and pinch to zoom (1.0x–5.0x)"))
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
+            }
+            .frame(width: viewportSize, height: viewportSize)
+            .background(p.bgSurface2)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(p.border, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func actionBar(palette p: RokBotPalette) -> some View {
+        HStack(spacing: 12) {
+            PhotosPicker(selection: $pickerItem, matching: .images) {
+                Text(sourceImage == nil ? L10n.t("选择图片", "Choose Photo") : L10n.t("换一张", "Change"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(p.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous)
+                            .stroke(p.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                exportAndConfirm()
+            } label: {
+                Group {
+                    if isExporting {
+                        ProgressView().tint(p.accentText)
+                    } else {
+                        Text(L10n.t("完成", "Use Photo"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(p.accentText)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(sourceImage != nil ? p.accent : p.border)
+                .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(sourceImage == nil || isExporting)
+        }
+    }
+
+    private func applyZoom(_ raw: CGFloat, imgW: Int, imgH: Int) {
+        let clamped = AvatarCropMath.clampPose(
+            imageWidth: imgW,
+            imageHeight: imgH,
+            zoom: raw,
+            offsetX: offset.width,
+            offsetY: offset.height,
+            viewportSize: viewportSize
+        )
+        zoom = clamped.zoom
+        offset = CGSize(width: clamped.offsetX, height: clamped.offsetY)
+        lastOffset = offset
+    }
+
+    private func loadPickedPhoto(_ item: PhotosPickerItem) async {
+        errorMessage = nil
+        guard let data = try? await item.loadTransferable(type: Data.self) else {
+            errorMessage = L10n.t("无法打开此图片，请重新选择", "Couldn't open this photo. Choose another.")
+            return
+        }
+        if data.count > AvatarCropMath.maxSourceBytes {
+            errorMessage = L10n.t("请选择小于 25 MB 的图片", "Choose a photo under 25 MB.")
+            return
+        }
+        guard let decoded = UIImage(data: data) else {
+            errorMessage = L10n.t("无法解析此图片，请重新选择", "Couldn't open this photo. Choose another.")
+            return
+        }
+        sourceImage = decoded.normalizedUpOrientation()
+        zoom = 1.0
+        offset = .zero
+        lastOffset = .zero
+    }
+
+    private func exportAndConfirm() {
+        guard let image = sourceImage else { return }
+        isExporting = true
+        errorMessage = nil
+        let currentZoom = zoom
+        let currentOffset = offset
+        let vp = viewportSize
+
+        Task {
+            let result = Self.renderSquareAvatarPNG(
+                source: image,
+                zoom: currentZoom,
+                offset: currentOffset,
+                viewportSize: vp,
+                outputSize: AvatarCropMath.outputSizePx
+            )
+            isExporting = false
+            switch result {
+            case .success(let (b64, preview)):
+                RokBotHaptics.confirm()
+                onConfirm(b64, preview)
+                dismiss()
+            case .failure(let err):
+                RokBotHaptics.reject()
+                errorMessage = err.localizedDescription
+            }
+        }
+    }
+
+    static func renderSquareAvatarPNG(
+        source: UIImage,
+        zoom: CGFloat,
+        offset: CGSize,
+        viewportSize: CGFloat,
+        outputSize: Int = AvatarCropMath.outputSizePx
+    ) -> Result<(String, UIImage), Error> {
+        let oriented = source.normalizedUpOrientation()
+        guard let cgImage = oriented.cgImage else {
+            return .failure(RokBotError.validation(L10n.t("图片处理失败", "Failed to process image")))
+        }
+        let bounds = AvatarCropMath.computeSourceCropBounds(
+            imageWidth: cgImage.width,
+            imageHeight: cgImage.height,
+            zoom: zoom,
+            offsetX: offset.width,
+            offsetY: offset.height,
+            viewportSize: viewportSize
+        )
+        guard let cropped = cgImage.cropping(to: bounds.cgRect) else {
+            return .failure(RokBotError.validation(L10n.t("图片裁剪失败", "Failed to crop image")))
+        }
+        let targetSize = CGSize(width: outputSize, height: outputSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let finalImg = renderer.image { _ in
+            UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let pngData = finalImg.pngData() else {
+            return .failure(RokBotError.validation(L10n.t("PNG 编码失败", "Failed to encode PNG")))
+        }
+        if pngData.count > AvatarCropMath.maxUploadBytes {
+            return .failure(RokBotError.fileTooLarge(L10n.t("裁剪后的图片超过 5 MB 限制", "Cropped image exceeds the 5 MB upload limit.")))
+        }
+        return .success((pngData.base64EncodedString(), finalImg))
+    }
+}
+
+private extension UIImage {
+    func normalizedUpOrientation() -> UIImage {
+        if imageOrientation == .up { return self }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { _ in
+            draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 }

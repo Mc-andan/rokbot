@@ -41,6 +41,12 @@ public final class VoiceCallEngine {
     public private(set) var outputLevel: Float = 0
     public private(set) var errorMessage: String?
     public private(set) var durationSeconds: Int = 0
+    public private(set) var voiceOptions: VoiceOptionsResponse = VoiceOptionsResponse()
+    public private(set) var selectedVoiceId: String?
+    public private(set) var selectedSpeed: Double = 1.0
+    public private(set) var activeCallId: String?
+    public private(set) var callStartedAtMs: Double?
+    public private(set) var recordedTurns: [VoiceCallTurn] = []
 
     public var isCallActive: Bool {
         state != .idle && state != .ended
@@ -51,6 +57,10 @@ public final class VoiceCallEngine {
     }
 
     private let http: RokBotHTTPClient
+    private let store: PersistenceStore?
+    private let userDefaults: UserDefaults
+    private var hostId: String = ""
+    private var activeAgentId: String?
     private var webSocket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
@@ -60,11 +70,66 @@ public final class VoiceCallEngine {
     private var playerNode: AVAudioPlayerNode?
     private let playbackFloatFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
-    public init(http: RokBotHTTPClient) {
+    public init(http: RokBotHTTPClient, store: PersistenceStore? = nil, userDefaults: UserDefaults = .standard) {
         self.http = http
+        self.store = store
+        self.userDefaults = userDefaults
     }
 
-    public func startCall(agentId: String) async {
+    public func configure(hostId: String) {
+        self.hostId = hostId
+    }
+
+    private func localPrefKey(agentId: String) -> String {
+        let prefix = hostId.isEmpty ? "default" : hostId
+        return "rokbot.voicePref.\(prefix).\(agentId)"
+    }
+
+    public func loadVoiceOptions() async {
+        if let opts = try? await http.fetchVoiceOptions() {
+            voiceOptions = opts
+        }
+    }
+
+    public func loadSavedVoicePreference(agentId: String) async -> VoicePreference? {
+        if let store, !hostId.isEmpty,
+           let saved = await store.loadVoicePreference(hostId: hostId, agentId: agentId) {
+            selectedVoiceId = saved.resolvedId
+            if let s = saved.speed, (0.5...2.0).contains(s) {
+                selectedSpeed = s
+            }
+            return saved
+        }
+        if let data = userDefaults.data(forKey: localPrefKey(agentId: agentId)),
+           let decoded = try? JSONDecoder().decode(VoicePreference.self, from: data) {
+            selectedVoiceId = decoded.resolvedId
+            if let s = decoded.speed, (0.5...2.0).contains(s) {
+                selectedSpeed = s
+            }
+            return decoded
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func saveVoicePreference(agentId: String, voiceId: String?, speed: Double?) async -> VoicePreferenceResponse? {
+        let cleanId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveId = (cleanId?.isEmpty == false) ? cleanId : nil
+        let clampedSpeed = speed.map { min(max($0, voiceOptions.speed.min), voiceOptions.speed.max) }
+        selectedVoiceId = effectiveId
+        if let clampedSpeed { selectedSpeed = clampedSpeed }
+
+        let pref = VoicePreference(id: effectiveId, voiceId: effectiveId, speed: clampedSpeed ?? selectedSpeed)
+        if let data = try? JSONEncoder().encode(pref) {
+            userDefaults.set(data, forKey: localPrefKey(agentId: agentId))
+        }
+        if let store, !hostId.isEmpty {
+            try? await store.saveVoicePreference(pref, hostId: hostId, agentId: agentId)
+        }
+        return try? await http.setVoicePreference(agentId: agentId, voiceId: effectiveId, speed: clampedSpeed ?? selectedSpeed)
+    }
+
+    public func startCall(agentId: String, voiceId: String? = nil, speed: Double? = nil) async {
         stopCall()
         callGeneration += 1
         let generation = callGeneration
@@ -73,9 +138,26 @@ public final class VoiceCallEngine {
         userTranscript = ""
         botTranscript = ""
         durationSeconds = 0
+        activeAgentId = agentId
+        activeCallId = "call-\(UUID().uuidString.prefix(12).lowercased())"
+        callStartedAtMs = Date().timeIntervalSince1970 * 1000
+        recordedTurns = []
+
+        var effectiveVoiceId = voiceId
+        var effectiveSpeed = speed
+        if effectiveVoiceId == nil && effectiveSpeed == nil {
+            if let saved = await loadSavedVoicePreference(agentId: agentId) {
+                effectiveVoiceId = saved.resolvedId
+                effectiveSpeed = saved.speed
+            }
+        }
 
         do {
-            let sessionInfo = try await http.createVoiceSession(agentId: agentId)
+            let sessionInfo = try await http.createVoiceSession(
+                agentId: agentId,
+                voiceId: effectiveVoiceId,
+                speed: effectiveSpeed
+            )
             guard generation == callGeneration else { return }
             guard let secret = sessionInfo["clientSecret"]?.text,
                   let wsString = sessionInfo["websocketUrl"]?.text,
@@ -110,7 +192,13 @@ public final class VoiceCallEngine {
         }
     }
 
-    public func stopCall() {
+    public func stopCall(ending: String = "hung-up", recordReceipt: Bool = false) {
+        let endedAgentId = activeAgentId
+        let endedCallId = activeCallId
+        let startedAt = callStartedAtMs
+        let capturedTurns = recordedTurns
+        let capturedDurationMs = Double(durationSeconds) * 1000
+
         callGeneration += 1
         timerTask?.cancel()
         timerTask = nil
@@ -143,6 +231,40 @@ public final class VoiceCallEngine {
         if state != .idle {
             state = .ended
         }
+
+        if recordReceipt, let endedAgentId, let startedAt, (capturedDurationMs > 0 || !capturedTurns.isEmpty) {
+            let endedAt = Date().timeIntervalSince1970 * 1000
+            let effectiveDuration = max(capturedDurationMs, max(0, endedAt - startedAt))
+            let client = http
+            Task {
+                _ = try? await client.recordVoiceCall(
+                    agentId: endedAgentId,
+                    callId: endedCallId,
+                    startedAtMs: startedAt,
+                    endedAtMs: endedAt,
+                    durationMs: effectiveDuration,
+                    turns: capturedTurns,
+                    summary: nil,
+                    ending: ending
+                )
+            }
+        }
+    }
+
+    public func recordCallReceipt(agentId: String, ending: String? = "hung-up", summary: String? = nil) async -> RecordVoiceCallResponse? {
+        let endedAt = Date().timeIntervalSince1970 * 1000
+        let startedAt = callStartedAtMs ?? (endedAt - Double(durationSeconds) * 1000)
+        let durationMs = max(Double(durationSeconds) * 1000, max(0, endedAt - startedAt))
+        return try? await http.recordVoiceCall(
+            agentId: agentId,
+            callId: activeCallId,
+            startedAtMs: startedAt,
+            endedAtMs: endedAt,
+            durationMs: durationMs,
+            turns: recordedTurns,
+            summary: summary,
+            ending: ending
+        )
     }
 
     public func toggleMute() {
@@ -176,6 +298,8 @@ public final class VoiceCallEngine {
         guard !trimmed.isEmpty else { return }
         userTranscript = trimmed
         botTranscript = ""
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        recordedTurns.append(VoiceCallTurn(id: "u-\(recordedTurns.count)", speaker: "user", text: trimmed, atMs: nowMs))
         let itemPayload: [String: Any] = [
             "type": "conversation.item.create",
             "item": [
@@ -331,6 +455,8 @@ public final class VoiceCallEngine {
         case "conversation.item.input_audio_transcription.completed":
             if let t = json["transcript"]?.text {
                 userTranscript = t
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                recordedTurns.append(VoiceCallTurn(id: "u-\(recordedTurns.count)", speaker: "user", text: t, atMs: nowMs))
             }
         case "response.created":
             botTranscript = ""
@@ -341,6 +467,8 @@ public final class VoiceCallEngine {
         case "response.audio_transcript.done":
             if let t = json["transcript"]?.text, !t.isEmpty {
                 botTranscript = t
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: t, atMs: nowMs))
             }
         case "response.audio.delta":
             if let b64 = json["delta"]?.string, let pcm = Data(base64Encoded: b64) {

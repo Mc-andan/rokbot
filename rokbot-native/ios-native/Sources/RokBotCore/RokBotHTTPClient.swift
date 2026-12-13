@@ -182,27 +182,56 @@ public actor RokBotHTTPClient {
         return AgentSummary(json: json["agent"] ?? json)
     }
 
-    public func updateAgent(id: String, name: String?, title: String?, description: String?, avatarStyle: BotAvatarStyle? = nil) async throws -> AgentSummary? {
+    public func updateAgent(
+        id: String,
+        name: String?,
+        title: String?,
+        description: String?,
+        avatarStyle: BotAvatarStyle? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil
+    ) async throws -> AgentSummary? {
         var profile: [String: JSONValue] = [:]
         if let name { profile["name"] = .string(name) }
         if let title { profile["title"] = .string(title) }
         if let description { profile["description"] = .string(description) }
         if let avatarStyle { profile["avatarStyle"] = .string(avatarStyle.rawValue) }
+        if let avatarShape { profile["avatarShape"] = .string(avatarShape) }
+        if let avatarColor { profile["avatarColor"] = .string(avatarColor) }
         var args: [String: JSONValue] = ["id": .string(id), "profile": .object(profile)]
         if let avatarStyle { args["avatarStyle"] = .string(avatarStyle.rawValue) }
         let json = try await rpc("updateAgent", args: .object(args))
         return AgentSummary(json: json["agent"] ?? json)
     }
 
-    public func patchAgentAvatarStyle(id: String, style: BotAvatarStyle) async throws -> AgentSummary? {
+    public func patchAgentAppearance(
+        id: String,
+        avatarStyle: BotAvatarStyle? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil
+    ) async throws -> AgentSummary? {
+        var patch: [String: JSONValue] = [:]
+        if let avatarStyle { patch["avatarStyle"] = .string(avatarStyle.rawValue) }
+        if let avatarShape { patch["avatarShape"] = .string(avatarShape) }
+        if let avatarColor { patch["avatarColor"] = .string(avatarColor) }
         do {
-            let json = try await sendJSON("PATCH", path: "/local/agents/\(urlEscaped(id))", body: .object([
-                "avatarStyle": .string(style.rawValue)
-            ]))
+            let json = try await sendJSON("PATCH", path: "/local/agents/\(urlEscaped(id))", body: .object(patch), timeout: 15)
             return AgentSummary(json: json["agent"] ?? json)
         } catch {
-            return try await updateAgent(id: id, name: nil, title: nil, description: nil, avatarStyle: style)
+            return try await updateAgent(
+                id: id,
+                name: nil,
+                title: nil,
+                description: nil,
+                avatarStyle: avatarStyle,
+                avatarShape: avatarShape,
+                avatarColor: avatarColor
+            )
         }
+    }
+
+    public func patchAgentAvatarStyle(id: String, style: BotAvatarStyle) async throws -> AgentSummary? {
+        try await patchAgentAppearance(id: id, avatarStyle: style)
     }
 
     public func duplicateAgent(id: String) async throws -> AgentSummary? {
@@ -239,27 +268,108 @@ public actor RokBotHTTPClient {
         _ = try await rpc("setAgentNotifyOnUpdates", args: .object(["id": .string(id), "enabled": .bool(enabled)]))
     }
 
+    public func searchAgentsResponse(
+        query: String,
+        limit: Int = 30,
+        continuation: String? = nil
+    ) async throws -> SearchAgentsResponse {
+        var args: [String: JSONValue] = [
+            "query": .string(query),
+            "limit": .number(Double(limit)),
+        ]
+        if let continuation, !continuation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["continuation"] = .string(continuation)
+            args["cursor"] = .string(continuation)
+        }
+        let json = try await rpc("searchAgents", args: .object(args))
+        return SearchAgentsResponse(json: json).normalized()
+    }
+
     public func searchAgents(query: String, limit: Int = 30) async throws -> [SearchHit] {
-        let json = try await rpc("searchAgents", args: .object(["query": .string(query), "limit": .number(Double(limit))]))
-        return (json["items"]?.array ?? []).compactMap { item in
-            guard let agentId = item["agentId"]?.string else { return nil }
-            return SearchHit(
-                agentId: agentId,
-                entryId: item["entryId"]?.string,
-                snippet: item["snippet"]?.string ?? "",
-                timestampMs: item["timestampMs"]?.double ?? 0
-            )
+        try await searchAgentsResponse(query: query, limit: limit).resolvedMatches
+    }
+
+    public func searchMessages(
+        query: String,
+        agentId: String? = nil,
+        limit: Int = 30,
+        continuation: String? = nil,
+        includeBots: Bool = true
+    ) async throws -> SearchAgentsResponse {
+        var args: [String: JSONValue] = [
+            "query": .string(query),
+            "limit": .number(Double(limit)),
+            "includeBots": .bool(includeBots),
+        ]
+        if let agentId, !agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["agentId"] = .string(agentId)
+        }
+        if let continuation, !continuation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["continuation"] = .string(continuation)
+            args["cursor"] = .string(continuation)
+        }
+        do {
+            let json = try await rpc("searchMessages", args: .object(args))
+            return SearchAgentsResponse(json: json).normalized()
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 501 {
+            let json = try await rpc("searchAgents", args: .object(args))
+            return SearchAgentsResponse(json: json).normalized()
         }
     }
 
+    public func searchMedia(
+        query: String? = nil,
+        agentId: String? = nil,
+        limit: Int = 40,
+        continuation: String? = nil
+    ) async throws -> SearchMediaResponse {
+        var args: [String: JSONValue] = ["limit": .number(Double(limit))]
+        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["query"] = .string(query)
+        }
+        if let agentId, !agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["agentId"] = .string(agentId)
+        }
+        if let continuation, !continuation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["continuation"] = .string(continuation)
+            args["cursor"] = .string(continuation)
+        }
+        let json = try await rpc("searchMedia", args: .object(args))
+        return SearchMediaResponse(json: json).normalized()
+    }
+
+    public func searchConversation(
+        agentId: String,
+        query: String,
+        limit: Int,
+        beforeSeq: Double? = nil
+    ) async throws -> SearchConversationResponse {
+        var args: [String: JSONValue] = [
+            "agentId": .string(agentId),
+            "query": .string(query),
+            "limit": .number(Double(limit)),
+        ]
+        if let beforeSeq {
+            args["beforeSeq"] = .number(beforeSeq)
+        }
+        let json = try await rpc("searchConversation", args: .object(args))
+        return SearchConversationResponse(json: json).normalized()
+    }
+
     public func searchConversation(agentId: String, query: String) async throws -> [SearchHit] {
-        let json = try await rpc("searchConversation", args: .object(["agentId": .string(agentId), "query": .string(query)]))
-        return (json["items"]?.array ?? []).compactMap { item in
+        let resp = try await searchConversation(agentId: agentId, query: query, limit: 50, beforeSeq: nil)
+        return resp.resolvedMatches.map { hit in
             SearchHit(
                 agentId: agentId,
-                entryId: item["entryId"]?.string,
-                snippet: item["snippet"]?.string ?? "",
-                timestampMs: item["timestampMs"]?.double ?? 0
+                entryId: hit.entryId.isEmpty ? nil : hit.entryId,
+                snippet: hit.snippet,
+                timestampMs: hit.effectiveTimestampMs,
+                timestamp: hit.effectiveTimestampMs,
+                role: hit.role,
+                seq: hit.seq,
+                agentName: hit.agentName,
+                matchStart: hit.matchStart,
+                matchEnd: hit.matchEnd
             )
         }
     }
@@ -304,7 +414,8 @@ public actor RokBotHTTPClient {
         clientNonce: String,
         prompt: String,
         attachmentPaths: [String] = [],
-        attachmentNames: [String] = []
+        attachmentNames: [String] = [],
+        replyTo: String? = nil
     ) async throws -> Bool {
         var args: [String: JSONValue] = [
             "agentId": .string(agentId),
@@ -316,6 +427,9 @@ public actor RokBotHTTPClient {
         }
         if !attachmentNames.isEmpty {
             args["attachmentNames"] = .array(attachmentNames.map(JSONValue.string))
+        }
+        if let replyTo, !replyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["replyTo"] = .string(replyTo)
         }
 
         do {
@@ -348,6 +462,82 @@ public actor RokBotHTTPClient {
 
     public func startFreshConversation(id: String) async throws {
         _ = try await rpc("startFreshConversation", args: .object(["id": .string(id)]))
+    }
+
+    public func editMessage(
+        agentId: String,
+        entryId: String,
+        content: String,
+        rerun: Bool = true
+    ) async throws -> EditMessageResponse {
+        let payload: JSONValue = .object([
+            "agentId": .string(agentId),
+            "entryId": .string(entryId),
+            "content": .string(content),
+            "rerun": .bool(rerun),
+        ])
+        do {
+            let json = try await rpc("editMessage", args: payload)
+            return EditMessageResponse(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 501 {
+            let json = try await sendJSON("POST", path: "/local/messages/edit", body: payload)
+            return EditMessageResponse(json: json)
+        }
+    }
+
+    public func regenerateMessage(
+        agentId: String,
+        entryId: String? = nil
+    ) async throws -> RegenerateMessageResponse {
+        var obj: [String: JSONValue] = ["agentId": .string(agentId)]
+        if let entryId, !entryId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            obj["entryId"] = .string(entryId)
+        }
+        let payload: JSONValue = .object(obj)
+        do {
+            let json = try await rpc("regenerateMessage", args: payload)
+            return RegenerateMessageResponse(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 501 {
+            let json = try await sendJSON("POST", path: "/local/messages/regenerate", body: payload)
+            return RegenerateMessageResponse(json: json)
+        }
+    }
+
+    public func branchConversation(
+        agentId: String,
+        toEntryId: String,
+        name: String? = nil
+    ) async throws -> BranchConversationResponse {
+        var obj: [String: JSONValue] = [
+            "id": .string(agentId),
+            "agentId": .string(agentId),
+            "toEntryId": .string(toEntryId),
+        ]
+        if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            obj["name"] = .string(name)
+        }
+        let payload: JSONValue = .object(obj)
+        do {
+            let json = try await rpc("branchConversation", args: payload)
+            return BranchConversationResponse(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 501 {
+            let json = try await sendJSON("POST", path: "/local/conversations/branch", body: payload)
+            return BranchConversationResponse(json: json)
+        }
+    }
+
+    public func rollBackConversation(agentId: String, toEntryId: String) async throws {
+        _ = try await rpc("rollBackConversation", args: .object([
+            "id": .string(agentId),
+            "toEntryId": .string(toEntryId),
+        ]))
+    }
+
+    public func getLinkPreview(url: String, cacheOnly: Bool = false) async throws -> LinkPreviewResponse {
+        var obj: [String: JSONValue] = ["url": .string(url)]
+        if cacheOnly { obj["cacheOnly"] = .bool(true) }
+        let json = try await sendJSON("POST", path: "/local/link-preview", body: .object(obj), timeout: 15)
+        return LinkPreviewResponse(json: json)
     }
 
     public func voteFeedback(agentId: String, entryId: String, vote: String) async throws {
@@ -617,9 +807,47 @@ public actor RokBotHTTPClient {
     }
 
     public func getSuggestionSettings() async throws -> JSONValue { try await getJSON("/local/suggestions/settings") }
+    public func fetchSuggestionSettings() async throws -> SuggestionSettings {
+        SuggestionSettings(json: try await getSuggestionSettings())
+    }
     public func putSuggestionSettings(_ body: JSONValue) async throws -> JSONValue { try await sendJSON("PUT", path: "/local/suggestions/settings", body: body) }
+    public func updateSuggestionSettings(
+        enabled: Bool? = nil,
+        aiEnabled: Bool? = nil,
+        completionEnabled: Bool? = nil,
+        learningEnabled: Bool? = nil,
+        localCompletionEnabled: Bool? = nil
+    ) async throws -> SuggestionSettings {
+        var obj: [String: JSONValue] = [:]
+        if let enabled { obj["enabled"] = .bool(enabled) }
+        if let aiEnabled { obj["aiEnabled"] = .bool(aiEnabled) }
+        if let completionEnabled { obj["completionEnabled"] = .bool(completionEnabled) }
+        if let learningEnabled { obj["learningEnabled"] = .bool(learningEnabled) }
+        if let localCompletionEnabled { obj["localCompletionEnabled"] = .bool(localCompletionEnabled) }
+        let json = try await putSuggestionSettings(.object(obj))
+        return SuggestionSettings(json: json)
+    }
     public func addQuickPhrase(text: String) async throws -> JSONValue { try await sendJSON("POST", path: "/local/suggestions/phrases", body: .object(["text": .string(text)])) }
+    public func addQuickPhraseResponse(text: String) async throws -> QuickPhrasesResponse {
+        QuickPhrasesResponse(json: try await addQuickPhrase(text: text))
+    }
+    public func updateQuickPhrase(id: String, text: String) async throws -> QuickPhrasesResponse {
+        let json = try await sendJSON("PUT", path: "/local/suggestions/phrases/\(urlEscaped(id))", body: .object(["text": .string(text)]))
+        return QuickPhrasesResponse(json: json)
+    }
     public func deleteQuickPhrase(id: String) async throws -> JSONValue { try await sendJSON("DELETE", path: "/local/suggestions/phrases/\(urlEscaped(id))", body: nil) }
+    public func deleteQuickPhraseResponse(id: String) async throws -> QuickPhrasesResponse {
+        QuickPhrasesResponse(json: try await deleteQuickPhrase(id: id))
+    }
+    public func reorderQuickPhrases(ids: [String]) async throws -> QuickPhrasesResponse {
+        let json = try await sendJSON("PUT", path: "/local/suggestions/phrases/reorder", body: .object([
+            "ids": .array(ids.map(JSONValue.string))
+        ]))
+        return QuickPhrasesResponse(json: json)
+    }
+    public func clearSuggestionHabits() async throws {
+        _ = try await sendJSON("DELETE", path: "/local/suggestions/habits", body: nil)
+    }
 
     public func listDeletableMessages(agentId: String, limit: Int = 200) async throws -> [DeletableMessage] {
         let json = try await sendJSON("POST", path: "/local/messages/list", body: .object([
@@ -766,10 +994,60 @@ public actor RokBotHTTPClient {
     }
 
     public func getProfile() async throws -> JSONValue { try await getJSON("/local/profile") }
+    public func fetchProfile() async throws -> ProfileResponse { ProfileResponse(json: try await getProfile()) }
     public func putProfile(displayName: String?, avatarDataUrl: String?) async throws -> JSONValue {
         var body: [String: JSONValue] = ["avatarDataUrl": avatarDataUrl.map(JSONValue.string) ?? .null]
         if let displayName { body["displayName"] = .string(displayName) }
         return try await sendJSON("PUT", path: "/local/profile", body: .object(body))
+    }
+
+    public func updateProfile(
+        displayName: String? = nil,
+        avatarDataUrl: String? = nil,
+        includeAvatarNull: Bool = false
+    ) async throws -> ProfileResponse {
+        var body: [String: JSONValue] = [:]
+        if let displayName { body["displayName"] = .string(displayName) }
+        if let avatarDataUrl {
+            body["avatarDataUrl"] = .string(avatarDataUrl)
+        } else if includeAvatarNull {
+            body["avatarDataUrl"] = .null
+        }
+        let json = try await sendJSON("PUT", path: "/local/profile", body: .object(body))
+        return ProfileResponse(json: json)
+    }
+
+    public func deleteProfileAvatar() async throws -> ProfileResponse {
+        do {
+            let json = try await sendJSON("DELETE", path: "/local/profile/avatar", body: nil, timeout: 20)
+            return ProfileResponse(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            return try await updateProfile(displayName: nil, avatarDataUrl: nil, includeAvatarNull: true)
+        }
+    }
+
+    public func changePassword(
+        currentPassword: String,
+        newPassword: String,
+        revokeOtherDevices: Bool = false
+    ) async throws -> ChangePasswordResponse {
+        var body: [String: JSONValue] = [
+            "currentPassword": .string(currentPassword),
+            "newPassword": .string(newPassword),
+        ]
+        if revokeOtherDevices { body["revokeOtherDevices"] = .bool(true) }
+        let json = try await sendJSON("POST", path: "/local/account/password", body: .object(body))
+        return ChangePasswordResponse(json: json)
+    }
+
+    public func listMyDevices() async throws -> [DeviceInfo] {
+        let json = try await getJSON("/local/devices")
+        let arr = json.array ?? json["devices"]?.array ?? json["items"]?.array ?? []
+        return arr.compactMap(DeviceInfo.init(json:))
+    }
+
+    public func revokeMyDevice(deviceId: String) async throws {
+        _ = try await sendJSON("POST", path: "/local/devices/\(urlEscaped(deviceId))/revoke", body: .object([:]))
     }
 
     public func getUsage(period: String = "today", timeZone: String = TimeZone.current.identifier) async throws -> JSONValue {
@@ -788,8 +1066,23 @@ public actor RokBotHTTPClient {
     }
 
     public func getNotificationSettings() async throws -> JSONValue { try await getJSON("/local/notification-settings") }
+    public func fetchNotificationSettings() async throws -> NotificationSettings {
+        NotificationSettings(json: try await getNotificationSettings())
+    }
     public func putNotificationSettings(frequency: String) async throws -> JSONValue {
         try await sendJSON("PUT", path: "/local/notification-settings", body: .object(["frequency": .string(frequency)]))
+    }
+    public func updateNotificationSettings(
+        frequency: String? = nil,
+        sound: String? = nil,
+        playSound: Bool? = nil
+    ) async throws -> NotificationSettings {
+        var obj: [String: JSONValue] = [:]
+        if let frequency, !frequency.isEmpty { obj["frequency"] = .string(frequency) }
+        if let sound, !sound.isEmpty { obj["sound"] = .string(sound) }
+        if let playSound { obj["playSound"] = .bool(playSound) }
+        let json = try await sendJSON("PUT", path: "/local/notification-settings", body: .object(obj))
+        return NotificationSettings(json: json)
     }
 
     public func getNotifications() async throws -> [HostNotification] {
@@ -824,26 +1117,142 @@ public actor RokBotHTTPClient {
         return (data, ct)
     }
 
-    public func createVoiceSession(agentId: String) async throws -> JSONValue {
-        try await sendJSON("POST", path: "/local/voice/session", body: .object([
+    public func createVoiceSession(
+        agentId: String,
+        voiceId: String? = nil,
+        speed: Double? = nil
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = [
             "agentId": .string(agentId),
             "audioProcessing": .string("native-aec-v1"),
-        ]))
+        ]
+        let cleanVoiceId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validVoiceId = (cleanVoiceId?.isEmpty == false) ? cleanVoiceId : nil
+        let validSpeed = speed.flatMap { (0.5...2.0).contains($0) ? $0 : nil }
+        if validVoiceId != nil || validSpeed != nil {
+            var voiceObj: [String: JSONValue] = [:]
+            if let validVoiceId { voiceObj["id"] = .string(validVoiceId) }
+            if let validSpeed { voiceObj["speed"] = .number(validSpeed) }
+            body["voice"] = .object(voiceObj)
+        }
+        return try await sendJSON("POST", path: "/local/voice/session", body: .object(body))
     }
 
     public func getVoiceOptions() async throws -> JSONValue { try await getJSON("/local/voice/options") }
-    public func putVoicePreference(agentId: String, voiceId: String?, speed: Double?) async throws {
-        var voice: [String: JSONValue] = [:]
-        if let voiceId { voice["voiceId"] = .string(voiceId) }
+
+    public func fetchVoiceOptions() async throws -> VoiceOptionsResponse {
+        VoiceOptionsResponse(json: try await getVoiceOptions())
+    }
+
+    @discardableResult
+    public func setVoicePreference(
+        agentId: String,
+        voiceId: String?,
+        speed: Double?
+    ) async throws -> VoicePreferenceResponse {
+        let cleanId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var voice: [String: JSONValue] = ["id": .string(cleanId)]
         if let speed { voice["speed"] = .number(speed) }
-        _ = try await sendJSON("PUT", path: "/local/voice/preference", body: .object(["agentId": .string(agentId), "voice": .object(voice)]))
+        let json = try await sendJSON(
+            "PUT",
+            path: "/local/voice/preference",
+            body: .object(["agentId": .string(agentId), "voice": .object(voice)]),
+            timeout: 20
+        )
+        return VoicePreferenceResponse(json: json)
+    }
+
+    public func putVoicePreference(agentId: String, voiceId: String?, speed: Double?) async throws {
+        _ = try await setVoicePreference(agentId: agentId, voiceId: voiceId, speed: speed)
+    }
+
+    public func replayVoiceTurn(
+        agentId: String,
+        speaker: String,
+        text: String,
+        voiceId: String? = nil,
+        speed: Double? = nil,
+        callId: String? = nil
+    ) async throws -> VoiceReplayResponse {
+        var body: [String: JSONValue] = [
+            "agentId": .string(agentId),
+            "speaker": .string(speaker),
+            "text": .string(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        ]
+        if let callId, !callId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["callId"] = .string(callId)
+        }
+        let cleanVoiceId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validVoiceId = (cleanVoiceId?.isEmpty == false) ? cleanVoiceId : nil
+        if validVoiceId != nil || speed != nil {
+            var voiceObj: [String: JSONValue] = [:]
+            if let validVoiceId { voiceObj["id"] = .string(validVoiceId) }
+            if let speed { voiceObj["speed"] = .number(speed) }
+            body["voice"] = .object(voiceObj)
+        }
+        let json = try await sendJSON("POST", path: "/local/voice/replay", body: .object(body), timeout: 60)
+        return VoiceReplayResponse(json: json)
+    }
+
+    public func recordVoiceCall(
+        agentId: String,
+        callId: String? = nil,
+        startedAtMs: Double,
+        endedAtMs: Double,
+        durationMs: Double,
+        turns: [VoiceCallTurn] = [],
+        summary: String? = nil,
+        ending: String? = nil
+    ) async throws -> RecordVoiceCallResponse {
+        var args: [String: JSONValue] = [
+            "id": .string(agentId),
+            "agentId": .string(agentId),
+            "startedAtMs": .number(startedAtMs),
+            "endedAtMs": .number(endedAtMs),
+            "durationMs": .number(durationMs),
+        ]
+        if let callId, !callId.isEmpty { args["callId"] = .string(callId) }
+        if let summary, !summary.isEmpty { args["summary"] = .string(summary) }
+        if let ending, !ending.isEmpty { args["ending"] = .string(ending) }
+        if !turns.isEmpty {
+            args["turns"] = .array(turns.map { t in
+                var obj: [String: JSONValue] = [
+                    "speaker": .string(t.speaker),
+                    "text": .string(t.text),
+                    "atMs": .number(t.effectiveTimestampMs),
+                    "timestampMs": .number(t.effectiveTimestampMs),
+                ]
+                if !t.id.isEmpty { obj["id"] = .string(t.id) }
+                return .object(obj)
+            })
+        }
+        let json = try await rpc("recordVoiceCall", args: .object(args))
+        return RecordVoiceCallResponse(json: json)
+    }
+
+    public func generateAvatarResponse(prompt: String, agentId: String? = nil) async throws -> AvatarGenerateResponse {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body: [String: JSONValue] = [
+            "subject": .string(trimmed),
+            "prompt": .string(trimmed),
+            "aspectRatio": .string("1:1"),
+        ]
+        if let agentId, !agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["agentId"] = .string(agentId)
+        }
+        let json = try await sendJSON("POST", path: "/local/avatar/generate", body: .object(body), timeout: 200)
+        return AvatarGenerateResponse(json: json).normalized()
     }
 
     public func generateAvatar(prompt: String, agentId: String?) async throws -> String? {
-        var body: [String: JSONValue] = ["prompt": .string(prompt)]
-        if let agentId { body["agentId"] = .string(agentId) }
-        let json = try await sendJSON("POST", path: "/local/avatar/generate", body: .object(body), timeout: 60)
-        return json["imageBase64"]?.text ?? json["dataUrl"]?.text
+        let resp = try await generateAvatarResponse(prompt: prompt, agentId: agentId)
+        if let img = resp.resolvedImageBase64, !img.isEmpty {
+            return img
+        }
+        if let errMsg = resp.errorMessage, !errMsg.isEmpty {
+            throw RokBotError.httpStatus(resp.parsedError?.providerStatusCode ?? 500, errMsg)
+        }
+        return nil
     }
 
     public func fetchAuthenticatedBytes(pathOrUrl: String) async throws -> Data {

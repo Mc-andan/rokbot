@@ -207,7 +207,10 @@ public final class AppSessionViewModel {
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
     public var globalAvatarStyle: BotAvatarStyle = .orb
+    public var botColorInChat: Bool = false
+    public var hapticsEnabled: Bool = true
     public var activeChatAgentId: String?
+    public var pendingJumpEntryId: String?
     public var isSettingsPresented: Bool = false
     public var settingsDeepLinkAnchor: String?
     public var isAboutOnlyPresented: Bool = false
@@ -255,6 +258,9 @@ public final class AppSessionViewModel {
         appearance = await store.loadAppearance()
         language = await store.loadLanguage()
         globalAvatarStyle = await store.loadGlobalAvatarStyle()
+        hapticsEnabled = await store.loadHapticsEnabled()
+        botColorInChat = await store.loadBotColorInChat()
+        RokBotHaptics.isEnabled = hapticsEnabled
         L10n.language = language
 
         await http.setUnauthorizedHandler { [weak self] in
@@ -294,6 +300,47 @@ public final class AppSessionViewModel {
             try? await store.saveGlobalAvatarStyle(style)
             _ = try? await http.setHostSettings(["defaultBotAvatarStyle": .string(style.rawValue)])
         }
+    }
+
+    public func setHapticsEnabled(_ enabled: Bool) {
+        hapticsEnabled = enabled
+        RokBotHaptics.isEnabled = enabled
+        Task {
+            try? await store.saveHapticsEnabled(enabled)
+            if let updated = try? await http.setHostSettings(["hapticFeedbackEnabled": .bool(enabled)]) {
+                home.updateSettings(updated)
+            }
+        }
+    }
+
+    public func setBotColorInChat(_ enabled: Bool) {
+        botColorInChat = enabled
+        Task {
+            try? await store.saveBotColorInChat(enabled)
+            if let updated = try? await http.setHostSettings(["botColorInChatEnabled": .bool(enabled)]) {
+                home.updateSettings(updated)
+            }
+        }
+    }
+
+    public func openAgent(_ agentId: String, jumpToEntryId: String? = nil) {
+        pendingJumpEntryId = jumpToEntryId
+        home.pendingJumpEntryId = jumpToEntryId
+        isSettingsPresented = false
+        isConnectorsPresented = false
+        isAvatarStylePresented = false
+        activeChatAgentId = agentId
+    }
+
+    public func consumePendingJumpEntryId() -> String? {
+        let id = pendingJumpEntryId ?? home.consumePendingJumpEntryId()
+        pendingJumpEntryId = nil
+        return id
+    }
+
+    public func updateCachedProfile(displayName: String?, avatarDataUrl: String?) {
+        if let displayName { self.profileDisplayName = displayName }
+        self.profileAvatarDataUrl = avatarDataUrl
     }
 
     public func setAgentAvatarStyle(agentId: String, style: BotAvatarStyle) async throws {
@@ -404,6 +451,15 @@ public final class AppSessionViewModel {
             self.isSnapshotStale = false
             self.globalAvatarStyle = settings.defaultBotAvatarStyle
             try? await store.saveGlobalAvatarStyle(settings.defaultBotAvatarStyle)
+            if let hostHaptics = settings.raw["hapticFeedbackEnabled"]?.bool {
+                self.hapticsEnabled = hostHaptics
+                RokBotHaptics.isEnabled = hostHaptics
+                try? await store.saveHapticsEnabled(hostHaptics)
+            }
+            if let hostBotColor = settings.raw["botColorInChatEnabled"]?.bool {
+                self.botColorInChat = hostBotColor
+                try? await store.saveBotColorInChat(hostBotColor)
+            }
             await home.applyFreshData(agents: agents, settings: settings)
             scheduleSnapshotSave()
             await processOutboxQueue()

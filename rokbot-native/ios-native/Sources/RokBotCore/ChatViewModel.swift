@@ -53,9 +53,16 @@ public final class ChatViewModel {
     public var isMultiSelectMode: Bool = false
     public var selectedIds: Set<String> = []
 
-    // Search in chat
+    // Search in chat & jump state
     public var searchQuery: String = ""
     public private(set) var searchHits: [SearchHit] = []
+    public private(set) var searchResponse: SearchConversationResponse?
+    public var pendingJumpEntryId: String?
+
+    // Outbox & link preview & voice replay state
+    public private(set) var failedOutboxItems: [OutboxItem] = []
+    public private(set) var linkPreviewsByUrl: [String: LinkPreviewData] = [:]
+    public private(set) var replayingTurnId: String?
 
     // Tool outputs keyed by toolCallId
     public private(set) var toolResultsByCallId: [String: TranscriptEntry] = [:]
@@ -72,14 +79,31 @@ public final class ChatViewModel {
     private var completionTask: Task<Void, Never>?
     private var suggestionDebounceTask: Task<Void, Never>?
     private var uploadTasks: [String: Task<Void, Never>] = [:]
-    private var outboxEntries: [OutboxItem] = []
+    private var outboxEntries: [OutboxItem] = [] {
+        didSet { failedOutboxItems = outboxEntries }
+    }
 
     public init(agentId: String, session: AppSessionViewModel) {
         self.agentId = agentId
         self.session = session
         self.http = session.http
         self.store = session.store
-        self.voiceCall = VoiceCallEngine(http: session.http)
+        self.voiceCall = VoiceCallEngine(http: session.http, store: session.store)
+    }
+
+    public var failedOutboxCount: Int { failedOutboxItems.count }
+
+    public var hasDraft: Bool {
+        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || quote != nil || !attachments.isEmpty
+    }
+
+    public func jumpToEntry(_ entryId: String) {
+        pendingJumpEntryId = entryId
+    }
+
+    public func consumePendingJumpEntryId() -> String? {
+        defer { pendingJumpEntryId = nil }
+        return pendingJumpEntryId
     }
 
     public var visibleEntries: [TranscriptEntry] {
@@ -95,6 +119,10 @@ public final class ChatViewModel {
 
     public func onAppear() async {
         hostId = session.hostProfile?.hostId ?? ""
+        voiceCall.configure(hostId: hostId)
+        if let pending = session.consumePendingJumpEntryId() {
+            pendingJumpEntryId = pending
+        }
         if let agent = session.home.agent(for: agentId) {
             isRunning = agent.isRunning || agent.isComposingMessage
             lastViewedAtOnOpen = agent.lastViewedAt
@@ -235,7 +263,8 @@ public final class ChatViewModel {
                 clientNonce: nonce,
                 prompt: finalPrompt,
                 attachmentPaths: attPaths,
-                attachmentNames: attNames
+                attachmentNames: attNames,
+                replyTo: prevQuote?.entryId
             )
         } catch {
             // Persist in failed-send outbox (§9.3)
@@ -253,6 +282,7 @@ public final class ChatViewModel {
                 isPermanentFailure: isPerm
             )
             await session.enqueueOutbox(outbox)
+            outboxEntries.append(outbox)
             if let idx = entries.firstIndex(where: { $0.id == optimistic.id }) {
                 entries[idx].localSendStatus = .failed
                 entries[idx].localSendError = error.localizedDescription
@@ -282,12 +312,40 @@ public final class ChatViewModel {
         }
     }
 
+    public func retryAllFailedEntries() async {
+        let failed = entries.filter { $0.localSendStatus == .failed }
+        for entry in failed {
+            await retryFailedEntry(entry)
+        }
+    }
+
+    public func cancelFailedEntry(_ entry: TranscriptEntry) async {
+        await discardFailedEntry(entry)
+    }
+
     public func discardFailedEntry(_ entry: TranscriptEntry) async {
         entries.removeAll { $0.id == entry.id }
-        guard let nonce = entry.clientNonce, !hostId.isEmpty else { return }
+        guard let nonce = entry.clientNonce else { return }
+        outboxEntries.removeAll { $0.clientNonce == nonce }
+        guard !hostId.isEmpty else { return }
         let list = await store.loadOutbox(hostId: hostId)
         for item in list where item.clientNonce == nonce {
             await session.discardOutboxItem(id: item.id)
+        }
+    }
+
+    public func clearDraft() async {
+        composerText = ""
+        quote = nil
+        for att in attachments {
+            uploadTasks[att.id]?.cancel()
+        }
+        uploadTasks.removeAll()
+        attachments = []
+        ghostCompletion = nil
+        if !hostId.isEmpty {
+            await store.deleteDraft(hostId: hostId, agentId: agentId)
+            await session.home.refreshDraftIndicator(for: agentId)
         }
     }
 
@@ -568,9 +626,140 @@ public final class ChatViewModel {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             searchHits = []
+            searchResponse = nil
             return
         }
-        searchHits = (try? await http.searchConversation(agentId: agentId, query: q)) ?? []
+        if let resp = try? await http.searchConversation(agentId: agentId, query: q, limit: 50) {
+            searchResponse = resp
+            searchHits = resp.resolvedMatches.map { hit in
+                SearchHit(
+                    agentId: agentId,
+                    entryId: hit.entryId.isEmpty ? nil : hit.entryId,
+                    snippet: hit.snippet,
+                    timestampMs: hit.effectiveTimestampMs,
+                    timestamp: hit.effectiveTimestampMs,
+                    role: hit.role,
+                    seq: hit.seq,
+                    agentName: hit.agentName,
+                    matchStart: hit.matchStart,
+                    matchEnd: hit.matchEnd
+                )
+            }
+        } else {
+            searchHits = []
+            searchResponse = nil
+        }
+    }
+
+    // MARK: - Edit, Regenerate, Branch, Link Preview & Voice Replay (Round 7)
+
+    @discardableResult
+    public func editMessage(entryId: String, content: String, rerun: Bool = true) async -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        do {
+            let res = try await http.editMessage(agentId: agentId, entryId: entryId, content: trimmed, rerun: rerun)
+            if let updated = res.entry, let idx = entries.firstIndex(where: { $0.id == entryId }) {
+                entries[idx] = updated
+            } else if let idx = entries.firstIndex(where: { $0.id == entryId }) {
+                entries[idx].content = trimmed
+                entries[idx].editedAtMs = Date().timeIntervalSince1970 * 1000
+            }
+            if !res.branchedIds.isEmpty {
+                let branchedSet = Set(res.branchedIds)
+                for idx in entries.indices where branchedSet.contains(entries[idx].id) {
+                    entries[idx].branched = true
+                }
+            }
+            if rerun { isRunning = true }
+            return res.ok
+        } catch {
+            session.showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func regenerateMessage(entryId: String? = nil) async -> Bool {
+        do {
+            let res = try await http.regenerateMessage(agentId: agentId, entryId: entryId)
+            if !res.branchedIds.isEmpty {
+                let branchedSet = Set(res.branchedIds)
+                for idx in entries.indices where branchedSet.contains(entries[idx].id) {
+                    entries[idx].branched = true
+                }
+            }
+            if res.accepted { isRunning = true }
+            return res.ok
+        } catch {
+            session.showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func branchConversation(toEntryId: String, name: String? = nil) async -> AgentSummary? {
+        do {
+            let res = try await http.branchConversation(agentId: agentId, toEntryId: toEntryId, name: name)
+            if let newAgent = res.agent {
+                session.home.upsertAgent(newAgent)
+                session.showToast(L10n.t("已创建分支对话", "Conversation branched"))
+            }
+            return res.agent
+        } catch {
+            session.showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func fetchLinkPreview(url: String, cacheOnly: Bool = false) async -> LinkPreviewData? {
+        if let cached = linkPreviewsByUrl[url] {
+            return cached
+        }
+        guard let res = try? await http.getLinkPreview(url: url, cacheOnly: cacheOnly),
+              let preview = res.preview else {
+            return nil
+        }
+        linkPreviewsByUrl[url] = preview
+        return preview
+    }
+
+    public func replayVoiceTurn(
+        speaker: String,
+        text: String,
+        turnId: String,
+        callId: String? = nil,
+        voiceId: String? = nil,
+        speed: Double? = nil
+    ) async {
+        if replayingTurnId == turnId {
+            audioHelper.stopPlayback()
+            replayingTurnId = nil
+            return
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        replayingTurnId = turnId
+        do {
+            let resp = try await http.replayVoiceTurn(
+                agentId: agentId,
+                speaker: speaker,
+                text: trimmed,
+                voiceId: voiceId ?? voiceCall.selectedVoiceId,
+                speed: speed ?? voiceCall.selectedSpeed,
+                callId: callId
+            )
+            guard let b64 = resp.resolvedAudioBase64, let data = Data(base64Encoded: b64) else {
+                replayingTurnId = nil
+                session.showToast(L10n.t("无法回放此语音片段", "Unable to replay voice turn"))
+                return
+            }
+            try audioHelper.playAudioData(data)
+        } catch {
+            replayingTurnId = nil
+            session.showToast(error.localizedDescription)
+        }
     }
 
     // MARK: - Suggestions & Ghost Completion (§4.3, §4.4)

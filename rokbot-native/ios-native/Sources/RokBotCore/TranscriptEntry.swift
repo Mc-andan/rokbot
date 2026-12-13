@@ -128,6 +128,11 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
     public var turnStatus: String?
     public var turnError: String?
     public var compactionSummary: String?
+    public var call: VoiceCallRecord?
+    public var voiceCallReceipt: VoiceCallReceipt?
+    public var editedAtMs: Double?
+    public var regeneratedFromEntryId: String?
+    public var replyCount: Int?
 
     // Local optimistic / outbox metadata
     public var localSendStatus: LocalSendStatus?
@@ -139,6 +144,8 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
                 role: String? = nil, content: String? = nil, isStreaming: Bool = false,
                 clientNonce: String? = nil, replyTo: String? = nil,
                 attachments: [AttachmentRef] = [],
+                call: VoiceCallRecord? = nil,
+                voiceCallReceipt: VoiceCallReceipt? = nil,
                 localSendStatus: LocalSendStatus? = nil, localSendError: String? = nil,
                 raw: JSONValue = .object([:])) {
         self.id = id
@@ -177,6 +184,11 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
         self.turnStatus = nil
         self.turnError = nil
         self.compactionSummary = nil
+        self.call = call
+        self.voiceCallReceipt = voiceCallReceipt
+        self.editedAtMs = nil
+        self.regeneratedFromEntryId = nil
+        self.replyCount = nil
         self.localSendStatus = localSendStatus
         self.localSendError = localSendError
         self.raw = raw
@@ -289,6 +301,7 @@ public enum TranscriptNormaliser {
         "status", "context-compaction", "memory-extraction",
         "introduction-pending", "runner-event", "turn-started", "turn-ended",
         "approval", "form", "handoff", "subagent",
+        "voice-call", "voice-call-receipt",
     ]
 
     public static let hiddenWireKinds: Set<String> = [
@@ -317,11 +330,34 @@ public enum TranscriptNormaliser {
         entry.branched = json["branched"]?.bool ?? false
         entry.replyTo = json["replyTo"]?.text
         entry.senderName = json["senderName"]?.text
+        entry.editedAtMs = json["editedAtMs"]?.double
+        entry.regeneratedFromEntryId = json["regeneratedFromEntryId"]?.text
+        entry.replyCount = json["replyCount"]?.int
+        if let callJson = json["call"], let record = VoiceCallRecord(json: callJson, fallbackId: id) {
+            entry.call = record
+        }
         if let a = json["author"], let aid = a["id"]?.text {
             entry.author = TranscriptAuthor(id: aid, name: a["name"]?.text ?? aid, kind: a["kind"]?.text)
         }
 
         switch kind {
+        case "voice-call", "voice-call-receipt":
+            entry.kind = "voice-call"
+            let receipt = normaliseVoiceCallReceipt(entry: entry, json: json, msg: json["message"])
+            entry.voiceCallReceipt = receipt
+            if entry.call == nil {
+                entry.call = VoiceCallRecord(
+                    callId: receipt.callId,
+                    durationMs: receipt.durationMs,
+                    startedAtMs: receipt.startedAtMs,
+                    endedAtMs: receipt.endedAtMs,
+                    ending: receipt.ending,
+                    description: receipt.summary,
+                    summary: receipt.summary,
+                    turns: receipt.turns
+                )
+            }
+
         case "message":
             entry.role = json["role"]?.string ?? "assistant"
             entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
@@ -400,7 +436,23 @@ public enum TranscriptNormaliser {
                 entry.attachments = parseAttachments(from: json)
             }
 
-            if approvalTypes.contains(msgType) {
+            if msgType == "voice-call-receipt" || msgType == "voice-call" {
+                entry.kind = "voice-call"
+                let receipt = normaliseVoiceCallReceipt(entry: entry, json: json, msg: msg)
+                entry.voiceCallReceipt = receipt
+                if entry.call == nil {
+                    entry.call = VoiceCallRecord(
+                        callId: receipt.callId,
+                        durationMs: receipt.durationMs,
+                        startedAtMs: receipt.startedAtMs,
+                        endedAtMs: receipt.endedAtMs,
+                        ending: receipt.ending,
+                        description: receipt.summary,
+                        summary: receipt.summary,
+                        turns: receipt.turns
+                    )
+                }
+            } else if approvalTypes.contains(msgType) {
                 entry.kind = "approval"
                 entry.approval = normaliseApproval(from: json, msg: msg, approvalType: msgType, id: id, nowMs: nowMs)
             } else if msgType == "widget" || msgType == "user-form" {
@@ -411,6 +463,9 @@ public enum TranscriptNormaliser {
             }
 
         default:
+            if entry.call != nil {
+                entry.voiceCallReceipt = normaliseVoiceCallReceipt(entry: entry, json: json, msg: json["message"])
+            }
             break
         }
 
@@ -421,10 +476,109 @@ public enum TranscriptNormaliser {
         if entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         if entry.localSendStatus != nil { return true }
         if nonDeletableKinds.contains(entry.kind) { return false }
+        if entry.voiceCallReceipt != nil { return false }
         if entry.kind == "message" {
             return entry.role == "user" || entry.role == "assistant"
         }
         return entry.kind == "send-message" || entry.kind == "agent-message" || entry.kind == "user-attachment"
+    }
+
+    /// Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets.
+    public static func stripMarkdownForPreview(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var out = trimmed
+        let replacements: [(String, String)] = [
+            (#"```[a-zA-Z0-9_-]*\s*"#, " "),
+            (#"```"#, " "),
+            (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
+            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
+            (#"(?m)^\s{0,3}#{1,6}\s+"#, ""),
+            (#"(?m)^\s{0,3}>\s?"#, ""),
+            (#"(?m)^\s{0,3}[-*+]\s+"#, ""),
+            (#"`([^`]+)`"#, "$1"),
+            (#"\*\*([^*]+)\*\*"#, "$1"),
+            (#"__([^_]+)__"#, "$1"),
+            (#"~~([^~]+)~~"#, "$1"),
+            (#"(?<!\w)\*([^*\n]+)\*(?!\w)"#, "$1"),
+            (#"(?<!\w)_([^_\n]+)_(?!\w)"#, "$1"),
+            (#"\s+"#, " "),
+        ]
+        for (pattern, template) in replacements {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(out.startIndex..., in: out)
+                out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: template)
+            }
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normaliseVoiceCallReceipt(
+        entry: TranscriptEntry,
+        json: JSONValue,
+        msg: JSONValue?
+    ) -> VoiceCallReceipt {
+        let callObj = entry.call
+        let nestedCall = msg?["call"]
+        let src: JSONValue? = (nestedCall?.object != nil) ? nestedCall : msg
+
+        let turns: [VoiceCallTurn]
+        if let callObj, !callObj.turns.isEmpty {
+            turns = callObj.turns
+        } else if let arr = src?["turns"]?.array {
+            turns = arr.enumerated().compactMap { idx, item in
+                VoiceCallTurn(json: item, fallbackId: "\(entry.id)-t\(idx)")
+            }
+        } else {
+            turns = []
+        }
+
+        let callId: String = {
+            if let c = callObj?.callId, !c.isEmpty { return c }
+            if let c = src?["callId"]?.text, !c.isEmpty { return c }
+            return entry.id
+        }()
+        let startedAt: Double = {
+            if let s = callObj?.startedAtMs, s > 0 { return s }
+            if let s = src?["startedAtMs"]?.double, s > 0 { return s }
+            return entry.timestampMs
+        }()
+        let endedAt: Double = {
+            if let e = callObj?.endedAtMs, e > 0 { return e }
+            if let e = src?["endedAtMs"]?.double, e > 0 { return e }
+            return entry.timestampMs
+        }()
+        let durationMs: Double = {
+            if let d = callObj?.durationMs, d > 0 { return d }
+            if let d = src?["durationMs"]?.double, d > 0 { return d }
+            if let d = json["durationMs"]?.double, d > 0 { return d }
+            return max(0, endedAt - startedAt)
+        }()
+        let ending = callObj?.ending ?? src?["ending"]?.text
+        let summaryCandidates: [String?] = [
+            callObj?.description,
+            callObj?.summary,
+            src?["description"]?.text,
+            src?["summary"]?.text,
+            json["summary"]?.text,
+            json["content"]?.text,
+            turns.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.text
+        ]
+        let summary = summaryCandidates.compactMap { s -> String? in
+            guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return t
+        }.first
+
+        return VoiceCallReceipt(
+            entryId: entry.id,
+            callId: callId,
+            durationMs: durationMs,
+            startedAtMs: startedAt,
+            endedAtMs: endedAt,
+            ending: ending,
+            summary: summary,
+            turns: turns
+        )
     }
 
     public static func isVisibleInChat(_ entry: TranscriptEntry) -> Bool {

@@ -14,6 +14,8 @@ public final class SettingsViewModel {
     public private(set) var profileName: String = ""
     public private(set) var profileAvatarDataUrl: String?
     public private(set) var notificationFrequency: String = "every-reply"
+    public private(set) var notificationSettings: NotificationSettings = NotificationSettings()
+    public private(set) var devices: [DeviceInfo] = []
     public private(set) var canConfigureModel: Bool = true
     public private(set) var modelConfig: JSONValue?
     public private(set) var usageSummary: JSONValue?
@@ -23,10 +25,15 @@ public final class SettingsViewModel {
     public private(set) var marketplaceItems: [JSONValue] = []
     public private(set) var connectors: [JSONValue] = []
     public private(set) var suggestionSettings: JSONValue?
+    public private(set) var parsedSuggestionSettings: SuggestionSettings = SuggestionSettings()
     public private(set) var quickPhrases: [JSONValue] = []
+    public private(set) var quickPhraseItems: [QuickPhrase] = []
     public private(set) var contextOverview: [JSONValue] = []
     public private(set) var localStatus: JSONValue?
     public private(set) var isLoading: Bool = false
+
+    public var botColorInChat: Bool { session.botColorInChat }
+    public var hapticsEnabled: Bool { session.hapticsEnabled }
 
     private let session: AppSessionViewModel
     private let http: RokBotHTTPClient
@@ -61,7 +68,9 @@ public final class SettingsViewModel {
             profileAvatarDataUrl = profile["avatarDataUrl"]?.text
         }
         if let notif {
-            notificationFrequency = notif["frequency"]?.text ?? "every-reply"
+            let parsed = NotificationSettings(json: notif)
+            notificationSettings = parsed
+            notificationFrequency = parsed.frequency
         }
     }
 
@@ -108,14 +117,85 @@ public final class SettingsViewModel {
     }
 
     public func setNotificationFrequency(_ freq: String) async {
-        if let res = try? await http.putNotificationSettings(frequency: freq) {
-            notificationFrequency = res["frequency"]?.text ?? freq
+        await updateNotificationSettings(frequency: freq)
+    }
+
+    public func updateNotificationSettings(
+        frequency: String? = nil,
+        sound: String? = nil,
+        playSound: Bool? = nil
+    ) async {
+        if let updated = try? await http.updateNotificationSettings(
+            frequency: frequency,
+            sound: sound,
+            playSound: playSound
+        ) {
+            notificationSettings = updated
+            notificationFrequency = updated.frequency
         }
     }
 
+    public func setBotColorInChat(_ enabled: Bool) {
+        session.setBotColorInChat(enabled)
+    }
+
+    public func setHapticsEnabled(_ enabled: Bool) {
+        session.setHapticsEnabled(enabled)
+    }
+
     public func saveProfile(displayName: String) async throws {
-        let res = try await http.putProfile(displayName: displayName, avatarDataUrl: profileAvatarDataUrl)
-        profileName = res["displayName"]?.text ?? displayName
+        try await updateProfile(displayName: displayName, avatarDataUrl: profileAvatarDataUrl, includeAvatarNull: false)
+    }
+
+    public func updateProfile(
+        displayName: String? = nil,
+        avatarDataUrl: String? = nil,
+        includeAvatarNull: Bool = false
+    ) async throws {
+        let res = try await http.updateProfile(
+            displayName: displayName,
+            avatarDataUrl: avatarDataUrl,
+            includeAvatarNull: includeAvatarNull
+        )
+        if !res.displayName.isEmpty {
+            profileName = res.displayName
+        } else if let displayName {
+            profileName = displayName
+        }
+        profileAvatarDataUrl = includeAvatarNull ? nil : (res.avatarDataUrl ?? avatarDataUrl ?? profileAvatarDataUrl)
+        session.updateCachedProfile(displayName: profileName, avatarDataUrl: profileAvatarDataUrl)
+    }
+
+    public func deleteProfileAvatar() async throws {
+        let res = try await http.deleteProfileAvatar()
+        if !res.displayName.isEmpty {
+            profileName = res.displayName
+        }
+        profileAvatarDataUrl = nil
+        session.updateCachedProfile(displayName: profileName, avatarDataUrl: nil)
+    }
+
+    public func changePassword(
+        currentPassword: String,
+        newPassword: String,
+        revokeOtherDevices: Bool = false
+    ) async throws -> ChangePasswordResponse {
+        try await http.changePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            revokeOtherDevices: revokeOtherDevices
+        )
+    }
+
+    public func loadMyDevices() async {
+        if let list = try? await http.listMyDevices() {
+            devices = list
+        }
+    }
+
+    public func revokeMyDevice(id: String) async throws {
+        try await http.revokeMyDevice(deviceId: id)
+        devices.removeAll { $0.id == id }
     }
 
     public func loadUsage(period: String) async {
@@ -183,22 +263,80 @@ public final class SettingsViewModel {
     }
 
     public func loadSuggestionsConfig() async {
-        let resp = try? await http.getSuggestionSettings()
-        suggestionSettings = resp
-        quickPhrases = resp?["quickPhrases"]?.array ?? []
+        if let resp = try? await http.getSuggestionSettings() {
+            suggestionSettings = resp
+            let parsed = SuggestionSettings(json: resp)
+            parsedSuggestionSettings = parsed
+            quickPhrases = resp["quickPhrases"]?.array ?? []
+            quickPhraseItems = parsed.quickPhrases
+        }
+    }
+
+    public func updateSuggestionSettings(
+        enabled: Bool? = nil,
+        aiEnabled: Bool? = nil,
+        completionEnabled: Bool? = nil,
+        learningEnabled: Bool? = nil,
+        localCompletionEnabled: Bool? = nil
+    ) async {
+        if let updated = try? await http.updateSuggestionSettings(
+            enabled: enabled,
+            aiEnabled: aiEnabled,
+            completionEnabled: completionEnabled,
+            learningEnabled: learningEnabled,
+            localCompletionEnabled: localCompletionEnabled
+        ) {
+            parsedSuggestionSettings = updated
+            quickPhraseItems = updated.quickPhrases
+            if let freshRaw = try? await http.getSuggestionSettings() {
+                suggestionSettings = freshRaw
+                quickPhrases = freshRaw["quickPhrases"]?.array ?? []
+            }
+        }
     }
 
     public func addPhrase(_ text: String) async {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if let res = try? await http.addQuickPhrase(text: text) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let res = try? await http.addQuickPhrase(text: trimmed) {
             quickPhrases = res["quickPhrases"]?.array ?? quickPhrases
+            let parsed = QuickPhrasesResponse(json: res)
+            if !parsed.quickPhrases.isEmpty {
+                quickPhraseItems = parsed.quickPhrases
+                parsedSuggestionSettings.quickPhrases = parsed.quickPhrases
+            }
+        }
+    }
+
+    public func updatePhrase(id: String, text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let res = try? await http.updateQuickPhrase(id: id, text: trimmed) {
+            quickPhraseItems = res.quickPhrases
+            parsedSuggestionSettings.quickPhrases = res.quickPhrases
+            quickPhrases = res.quickPhrases.map { .object(["id": .string($0.id), "text": .string($0.text)]) }
         }
     }
 
     public func deletePhrase(id: String) async {
         if let res = try? await http.deleteQuickPhrase(id: id) {
             quickPhrases = res["quickPhrases"]?.array ?? quickPhrases
+            let parsed = QuickPhrasesResponse(json: res)
+            quickPhraseItems = parsed.quickPhrases
+            parsedSuggestionSettings.quickPhrases = parsed.quickPhrases
         }
+    }
+
+    public func reorderPhrases(ids: [String]) async {
+        if let res = try? await http.reorderQuickPhrases(ids: ids) {
+            quickPhraseItems = res.quickPhrases
+            parsedSuggestionSettings.quickPhrases = res.quickPhrases
+            quickPhrases = res.quickPhrases.map { .object(["id": .string($0.id), "text": .string($0.text)]) }
+        }
+    }
+
+    public func clearSuggestionHabits() async throws {
+        try await http.clearSuggestionHabits()
     }
 
     public func loadContextOverview() async {

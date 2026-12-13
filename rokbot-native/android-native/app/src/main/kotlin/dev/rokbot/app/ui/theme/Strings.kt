@@ -24,8 +24,39 @@ fun trCtx(context: Context, zh: String, en: String): String {
     return if (Localize.isChinese(context)) zh else en
 }
 
+data class AvatarColorSwatch(
+    val id: String,
+    val labelZh: String,
+    val labelEn: String,
+    val color: Color,
+    val darkColor: Color = color,
+    val legacyHexAliases: List<String> = emptyList()
+)
+
 object AvatarHelpers {
-    private val namedColors: Map<String, Color> = mapOf(
+    /** Canonical 7 core RokBot avatar swatches with exact reference hexes + Tailwind aliases. */
+    val corePalette: List<AvatarColorSwatch> = listOf(
+        AvatarColorSwatch("blue", "海蓝", "Blue", Color(0xFF1084FE), Color(0xFF2A92FE), listOf("#1084FE", "#2A92FE", "#3B82F6", "#2563EB")),
+        AvatarColorSwatch("violet", "星紫", "Violet", Color(0xFF9159FE), Color(0xFF9159FE), listOf("#9159FE", "#8B5CF6", "#7C3AED")),
+        AvatarColorSwatch("magenta", "玫红", "Magenta", Color(0xFFFF309B), Color(0xFFFF47A6), listOf("#FF309B", "#FF47A6", "#EC4899", "#DB2777")),
+        AvatarColorSwatch("orange", "暖橙", "Orange", Color(0xFFFF6700), Color(0xFFFF781C), listOf("#FF6700", "#FF781C", "#F59E0B", "#EA580C")),
+        AvatarColorSwatch("green", "翠绿", "Green", Color(0xFF00C972), Color(0xFF00C972), listOf("#00C972", "#10B981", "#059669")),
+        AvatarColorSwatch("cyan", "青碧", "Cyan", Color(0xFF00BCA6), Color(0xFF1CC3B0), listOf("#00BCA6", "#1CC3B0", "#06B6D4", "#0891B2")),
+        AvatarColorSwatch("red", "绯红", "Red", Color(0xFFFF263C), Color(0xFFFF3E51), listOf("#FF263C", "#FF3E51", "#EF4444", "#DC2626"))
+    )
+
+    /** Extended 5 canonical swatches (12-color reference set). */
+    val extendedPalette: List<AvatarColorSwatch> = listOf(
+        AvatarColorSwatch("yellow", "琥珀黄", "Yellow", Color(0xFFFF9800), Color(0xFFFFA31C), listOf("#FF9800", "#FFA31C", "#EAB308")),
+        AvatarColorSwatch("lemon", "柠檬黄", "Lemon", Color(0xFFFFD400), Color(0xFFFFD91C), listOf("#FFD400", "#FFD91C", "#FACC15")),
+        AvatarColorSwatch("brown", "暖棕", "Brown", Color(0xFF936439), Color(0xFFA27952), listOf("#936439", "#A27952", "#92400E")),
+        AvatarColorSwatch("black", "曜黑", "Black", Color(0xFF141414), Color(0xFFFFFFFF), listOf("#141414", "#000000", "#111827")),
+        AvatarColorSwatch("gray", "岩灰", "Gray", Color(0xFF777777), Color(0xFFB7B7B7), listOf("#777777", "#B7B7B7", "#6B7280", "#64748B"))
+    )
+
+    val allPalette: List<AvatarColorSwatch> = corePalette + extendedPalette
+
+    val namedColors: Map<String, Color> = mapOf(
         "blue" to Color(0xFF1084FE),
         "violet" to Color(0xFF9159FE),
         "purple" to Color(0xFF9159FE),
@@ -38,11 +69,55 @@ object AvatarHelpers {
         "emerald" to Color(0xFF00C972),
         "red" to Color(0xFFFF263C),
         "yellow" to Color(0xFFFF9800),
+        "lemon" to Color(0xFFFFD400),
         "black" to Color(0xFF141414),
         "gray" to Color(0xFF777777),
         "grey" to Color(0xFF777777),
         "brown" to Color(0xFF936439)
     )
+
+    private val nameAliases: Map<String, String> = mapOf(
+        "purple" to "violet",
+        "pink" to "magenta",
+        "teal" to "cyan",
+        "emerald" to "green",
+        "grey" to "gray"
+    )
+
+    private val hexToCanonicalId: Map<String, String> = buildMap {
+        for (swatch in allPalette) {
+            for (hex in swatch.legacyHexAliases) {
+                put(hex.uppercase(Locale.US), swatch.id)
+            }
+        }
+    }
+
+    /**
+     * Resolves any named color, canonical hex, or legacy Tailwind hex to its canonical swatch ID
+     * (`blue`, `violet`, `magenta`, `orange`, `green`, `cyan`, `red`, `yellow`, `lemon`, `brown`,
+     * `black`, `gray`) so swatch selection rings always stay in sync.
+     */
+    fun canonicalColorId(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val lower = cleaned.lowercase(Locale.US)
+        if (allPalette.any { it.id == lower }) return lower
+        nameAliases[lower]?.let { return it }
+        if (cleaned.startsWith("#")) {
+            val upperHex = cleaned.uppercase(Locale.US)
+            hexToCanonicalId[upperHex]?.let { return it }
+            // Also normalize 8-digit #FFRRGGBB to #RRGGBB
+            if (upperHex.length == 9 && upperHex.startsWith("#FF")) {
+                hexToCanonicalId["#" + upperHex.substring(3)]?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun swatchFor(raw: String?): AvatarColorSwatch? {
+        val id = canonicalColorId(raw) ?: return null
+        return allPalette.find { it.id == id }
+    }
 
     fun parseColor(raw: String?): Color? {
         val cleaned = raw?.trim().orEmpty()

@@ -6,6 +6,8 @@ import dev.rokbot.app.data.model.EntryAuthor
 import dev.rokbot.app.data.model.PendingAction
 import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.data.model.TranscriptEntry
+import dev.rokbot.app.data.model.VoiceCallRecord
+import dev.rokbot.app.data.model.VoiceCallTurn
 import dev.rokbot.app.data.model.boolVal
 import dev.rokbot.app.data.model.intVal
 import dev.rokbot.app.data.model.longVal
@@ -53,7 +55,7 @@ data class FormFieldSpec(
     val required: Boolean = false
 )
 
-sealed interface NormalizedChatItem {
+interface NormalizedChatItem {
     val key: String
     val entryId: String
     val seq: Long
@@ -76,7 +78,10 @@ sealed interface NormalizedChatItem {
         val clientNonce: String?,
         override val isDeletable: Boolean = true,
         val reactions: Map<String, List<String>> = emptyMap(),
-        val feedback: String? = null
+        val feedback: String? = null,
+        val branched: Boolean = false,
+        val replyCount: Int = 0,
+        val editedAtMs: Long? = null
     ) : NormalizedChatItem {
         override val key: String get() = "msg:$entryId"
     }
@@ -205,6 +210,22 @@ sealed interface NormalizedChatItem {
     ) : NormalizedChatItem {
         override val key: String get() = "turnerr:$entryId"
     }
+
+    data class VoiceCallReceipt(
+        override val entryId: String,
+        override val seq: Long,
+        override val timestampMs: Long,
+        val callId: String,
+        val durationMs: Long,
+        val startedAtMs: Long,
+        val endedAtMs: Long,
+        val ending: String?,
+        val summary: String?,
+        val turns: List<VoiceCallTurn>,
+        override val isDeletable: Boolean = false
+    ) : NormalizedChatItem {
+        override val key: String get() = "vcall:$entryId"
+    }
 }
 
 object TranscriptNormalizer {
@@ -258,7 +279,76 @@ object TranscriptNormalizer {
     fun isDeletable(entry: TranscriptEntry): Boolean {
         if (entry.kind !in DELETABLE_KINDS) return false
         if (entry.kind == "message" && entry.role == "system") return false
+        if (entry.kind == "send-message") {
+            val msgType = entry.message?.get("type")?.str.orEmpty()
+            if (msgType in APPROVAL_TYPES || msgType == "widget" || msgType == "user-form" ||
+                msgType == "voice-call-receipt" || msgType == "voice-call"
+            ) {
+                return false
+            }
+        }
         return true
+    }
+
+    /** Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets. */
+    fun stripMarkdownForPreview(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(Regex("```[a-zA-Z0-9_-]*\\s*"), " ")
+            .replace("```", " ")
+            .replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+            .replace(Regex("(?m)^\\s{0,3}>\\s?"), "")
+            .replace(Regex("(?m)^\\s{0,3}[-*+]\\s+"), "")
+            .replace(Regex("`([^`]+)`"), "$1")
+            .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+            .replace(Regex("__([^_]+)__"), "$1")
+            .replace(Regex("~~([^~]+)~~"), "$1")
+            .replace(Regex("(?<!\\w)\\*([^*\\n]+)\\*(?!\\w)"), "$1")
+            .replace(Regex("(?<!\\w)_([^_\\n]+)_(?!\\w)"), "$1")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    /** Builds a clean single-line agent preview with Markdown stripped. */
+    fun buildAgentPreview(
+        agent: AgentSummary,
+        groupKey: HomeGroupKey,
+        allAgents: List<AgentSummary>,
+        isZh: Boolean
+    ): String {
+        if (groupKey == HomeGroupKey.PENDING || agent.pendingAction != null || agent.awaitingUserResponse != null) {
+            return if (isZh) "等待你的确认或回复" else "Needs your attention"
+        }
+        val activeStep = agent.activeProgress?.currentStep?.takeIf { it.isNotBlank() }
+            ?: agent.activeProgress?.summary?.takeIf { it.isNotBlank() }
+        if ((agent.isRunning || agent.isComposingMessage) && !activeStep.isNullOrBlank()) {
+            return stripMarkdownForPreview(activeStep)
+        }
+        val rawText = agent.lastMessagePreview?.takeIf { it.isNotBlank() }
+            ?: agent.lastEntry?.text?.takeIf { it.isNotBlank() }
+            ?: ""
+        val clean = stripMarkdownForPreview(rawText)
+        if (clean.isNotEmpty()) {
+            val authorId = agent.lastMessageAuthorId
+            if (agent.isGroup && !authorId.isNullOrBlank()) {
+                val authorName = allAgents.find { it.id == authorId }?.name?.takeIf { it.isNotBlank() }
+                if (authorName != null) return "$authorName: $clean"
+            }
+            return clean
+        }
+        val lastEntry = agent.lastEntry
+        if (lastEntry != null && lastEntry.kind != "text") {
+            return when (lastEntry.kind) {
+                "image" -> if (isZh) "[图片]" else "[Photo]"
+                "video" -> if (isZh) "[视频]" else "[Video]"
+                "audio" -> if (isZh) "[语音]" else "[Audio]"
+                "voice-call" -> if (isZh) "[语音通话]" else "[Voice call]"
+                else -> if (isZh) "[文件]" else "[File]"
+            }
+        }
+        return agent.title.ifBlank { agent.description }.let { stripMarkdownForPreview(it) }
     }
 
     fun groupAgents(agents: List<AgentSummary>, pinnedIds: List<String>): GroupedAgents {
@@ -366,7 +456,7 @@ object TranscriptNormalizer {
             groups.add(
                 BotSectionGroup(
                     id = "sec_${sec.id}",
-                    name = sec.name.ifBlank { sec.id },
+                    name = sec.displayTitle.ifBlank { sec.id },
                     agents = secAgents,
                     section = sec
                 )
@@ -461,7 +551,12 @@ object TranscriptNormalizer {
         return null
     }
 
-    fun normalizeTranscript(entries: List<TranscriptEntry>, nowMs: Long = System.currentTimeMillis()): List<NormalizedChatItem> {
+    fun normalizeTranscript(
+        entries: List<TranscriptEntry>,
+        nowMs: Long = System.currentTimeMillis(),
+        threadCounts: Map<String, Int> = emptyMap(),
+        includeBranched: Boolean = false
+    ): List<NormalizedChatItem> {
         val resultMap = mutableMapOf<String, TranscriptEntry>()
         for (entry in entries) {
             if (entry.kind == "tool-result" && !entry.toolCallId.isNullOrBlank()) {
@@ -489,7 +584,7 @@ object TranscriptNormalizer {
         }
 
         for (entry in entries) {
-            if (entry.branched == true) continue
+            if (entry.branched == true && !includeBranched) continue
             val ch = entry.channel
             if (!ch.isNullOrBlank() && OFF_CHAT_CHANNEL_PREFIXES.any { ch.startsWith(it) }) continue
             if (entry.kind in INVISIBLE_KINDS) continue
@@ -521,7 +616,12 @@ object TranscriptNormalizer {
 
             flushToolBatch()
 
+            val resolvedReplyCount = maxOf(entry.replyCount, threadCounts[entry.id] ?: 0)
+
             when (entry.kind) {
+                "voice-call", "voice-call-receipt" -> {
+                    out.add(normalizeVoiceCallReceipt(entry, entry.message))
+                }
                 "message" -> {
                     if (entry.role == "system") continue
                     if (entry.fromAgent != null && entry.toAgent == null) continue
@@ -543,7 +643,10 @@ object TranscriptNormalizer {
                             clientNonce = entry.clientNonce,
                             isDeletable = isDeletable(entry),
                             reactions = normalizeReactions(entry.reactions),
-                            feedback = entry.feedback
+                            feedback = entry.feedback,
+                            branched = entry.branched == true,
+                            replyCount = resolvedReplyCount,
+                            editedAtMs = entry.editedAtMs
                         )
                     )
                 }
@@ -566,7 +669,10 @@ object TranscriptNormalizer {
                             clientNonce = entry.clientNonce,
                             isDeletable = true,
                             reactions = normalizeReactions(entry.reactions),
-                            feedback = entry.feedback
+                            feedback = entry.feedback,
+                            branched = entry.branched == true,
+                            replyCount = resolvedReplyCount,
+                            editedAtMs = entry.editedAtMs
                         )
                     )
                 }
@@ -578,6 +684,9 @@ object TranscriptNormalizer {
                         continue
                     }
                     when {
+                        msgType == "voice-call-receipt" || msgType == "voice-call" -> {
+                            out.add(normalizeVoiceCallReceipt(entry, msg))
+                        }
                         msgType in APPROVAL_TYPES -> {
                             out.add(normalizeApprovalFromWire(entry, msg, msgType, nowMs))
                         }
@@ -607,7 +716,10 @@ object TranscriptNormalizer {
                                     clientNonce = entry.clientNonce,
                                     isDeletable = true,
                                     reactions = normalizeReactions(entry.reactions),
-                                    feedback = entry.feedback
+                                    feedback = entry.feedback,
+                                    branched = entry.branched == true,
+                                    replyCount = resolvedReplyCount,
+                                    editedAtMs = entry.editedAtMs
                                 )
                             )
                         }
@@ -724,12 +836,73 @@ object TranscriptNormalizer {
                     }
                 }
                 else -> {
+                    if (entry.call != null) {
+                        out.add(normalizeVoiceCallReceipt(entry, entry.message))
+                    }
                     // Unknown kinds must be preserved in state and rendered as nothing (API_CONTRACT §6.1).
                 }
             }
         }
         flushToolBatch()
         return out
+    }
+
+    private fun normalizeVoiceCallReceipt(
+        entry: TranscriptEntry,
+        msg: JsonObject?
+    ): NormalizedChatItem.VoiceCallReceipt {
+        val callObj = entry.call
+        val nestedCall = msg?.get("call") as? JsonObject
+        val src = nestedCall ?: msg
+        val turns: List<VoiceCallTurn> = when {
+            callObj != null && callObj.turns.isNotEmpty() -> callObj.turns
+            src != null -> (src["turns"] as? JsonArray)?.mapIndexedNotNull { idx, elem ->
+                val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+                val text = obj["text"]?.str ?: obj["content"]?.str ?: return@mapIndexedNotNull null
+                VoiceCallTurn(
+                    id = obj["id"]?.str ?: "${entry.id}-t$idx",
+                    speaker = obj["speaker"]?.str ?: obj["role"]?.str ?: "assistant",
+                    text = text,
+                    atMs = obj["atMs"]?.longVal ?: 0L,
+                    timestampMs = obj["timestampMs"]?.longVal ?: obj["atMs"]?.longVal ?: 0L,
+                    hasCachedAudio = obj["hasCachedAudio"]?.boolVal == true
+                )
+            } ?: emptyList()
+            else -> emptyList()
+        }
+        val callId = callObj?.callId?.takeIf { it.isNotBlank() }
+            ?: src?.get("callId")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.id
+        val startedAt = callObj?.startedAtMs?.takeIf { it > 0L }
+            ?: src?.get("startedAtMs")?.longVal
+            ?: entry.effectiveTimestampMs
+        val endedAt = callObj?.endedAtMs?.takeIf { it > 0L }
+            ?: src?.get("endedAtMs")?.longVal
+            ?: entry.effectiveTimestampMs
+        val durationMs = callObj?.durationMs?.takeIf { it > 0L }
+            ?: src?.get("durationMs")?.longVal
+            ?: entry.durationMs
+            ?: (endedAt - startedAt).coerceAtLeast(0L)
+        val ending = callObj?.ending ?: src?.get("ending")?.str
+        val summary = callObj?.description?.takeIf { it.isNotBlank() }
+            ?: callObj?.summary?.takeIf { it.isNotBlank() }
+            ?: src?.get("description")?.str?.takeIf { it.isNotBlank() }
+            ?: src?.get("summary")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.summary?.takeIf { it.isNotBlank() }
+            ?: entry.content?.takeIf { it.isNotBlank() }
+            ?: turns.firstOrNull { it.text.isNotBlank() }?.text
+        return NormalizedChatItem.VoiceCallReceipt(
+            entryId = entry.id,
+            seq = entry.seq,
+            timestampMs = entry.effectiveTimestampMs,
+            callId = callId,
+            durationMs = durationMs,
+            startedAtMs = startedAt,
+            endedAtMs = endedAt,
+            ending = ending,
+            summary = summary,
+            turns = turns
+        )
     }
 
     private fun extractApprovalStateObject(msg: JsonObject?, type: String): JsonObject? {

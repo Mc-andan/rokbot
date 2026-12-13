@@ -35,7 +35,9 @@ class HostHttpException(
 
 class HostApiService(
     private val context: Context,
-    val okHttpClient: OkHttpClient
+    val okHttpClient: OkHttpClient,
+    private val gatewayUrlProvider: (() -> String?)? = null,
+    private val tokenProvider: (() -> String?)? = null
 ) {
     private val json = HostEventDecoder.json
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -49,6 +51,7 @@ class HostApiService(
     private var cachedResolvedAtMs: Long = 0L
 
     suspend fun resolveGatewayUrl(forceRefresh: Boolean = false): String? = withContext(Dispatchers.IO) {
+        gatewayUrlProvider?.let { return@withContext it()?.trimEnd('/')?.takeIf { u -> u.isNotBlank() } }
         if (!Storage.isPaired(context)) return@withContext null
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedResolvedGateway != null && now - cachedResolvedAtMs < 15_000L) {
@@ -249,26 +252,78 @@ class HostApiService(
         rpcUnit("markAgentViewed", buildJsonObject { put("id", id) })
     }
 
-    suspend fun searchAgents(query: String, limit: Int = 30): SearchAgentsResponse {
-        return rpc("searchAgents", buildJsonObject {
+    suspend fun searchAgents(
+        query: String,
+        limit: Int = 30,
+        continuation: String? = null
+    ): SearchAgentsResponse {
+        return rpc<SearchAgentsResponse>("searchAgents", buildJsonObject {
             put("query", query)
             put("limit", limit)
-        })
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+                put("cursor", continuation)
+            }
+        }).normalized()
     }
 
-    suspend fun searchMedia(query: String? = null, agentId: String? = null, limit: Int = 40): SearchMediaResponse {
-        return rpc("searchMedia", buildJsonObject {
+    suspend fun searchMessages(
+        query: String,
+        agentId: String? = null,
+        limit: Int = 30,
+        continuation: String? = null,
+        includeBots: Boolean = true
+    ): SearchAgentsResponse {
+        val payload = buildJsonObject {
+            put("query", query)
+            put("limit", limit)
+            put("includeBots", includeBots)
+            if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+                put("cursor", continuation)
+            }
+        }
+        return try {
+            rpc<SearchAgentsResponse>("searchMessages", payload).normalized()
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                rpc<SearchAgentsResponse>("searchAgents", payload).normalized()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun searchMedia(
+        query: String? = null,
+        agentId: String? = null,
+        limit: Int = 40,
+        continuation: String? = null
+    ): SearchMediaResponse {
+        return rpc<SearchMediaResponse>("searchMedia", buildJsonObject {
             if (!query.isNullOrBlank()) put("query", query)
             if (!agentId.isNullOrBlank()) put("agentId", agentId)
             put("limit", limit)
-        })
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+                put("cursor", continuation)
+            }
+        }).normalized()
     }
 
-    suspend fun searchConversation(agentId: String, query: String): SearchConversationResponse {
-        return rpc("searchConversation", buildJsonObject {
+    suspend fun searchConversation(
+        agentId: String,
+        query: String,
+        limit: Int = 50,
+        beforeSeq: Long? = null
+    ): SearchConversationResponse {
+        return rpc<SearchConversationResponse>("searchConversation", buildJsonObject {
             put("agentId", agentId)
             put("query", query)
-        })
+            put("limit", limit)
+            if (beforeSeq != null) put("beforeSeq", beforeSeq)
+        }).normalized()
     }
 
     // ---- Transcript ----
@@ -304,7 +359,8 @@ class HostApiService(
         clientNonce: String,
         prompt: String,
         attachmentPaths: List<String> = emptyList(),
-        attachmentNames: List<String> = emptyList()
+        attachmentNames: List<String> = emptyList(),
+        replyTo: String? = null
     ): SendPromptResponse {
         return rpc("sendPrompt", buildJsonObject {
             put("agentId", agentId)
@@ -315,6 +371,9 @@ class HostApiService(
             }
             if (attachmentNames.isNotEmpty()) {
                 putJsonArray("attachmentNames") { attachmentNames.forEach { add(it) } }
+            }
+            if (!replyTo.isNullOrBlank()) {
+                put("replyTo", replyTo)
             }
             put("directAddressedAcceptance", true)
         })
@@ -337,6 +396,88 @@ class HostApiService(
 
     suspend fun startFreshConversation(id: String) {
         rpcUnit("startFreshConversation", buildJsonObject { put("id", id) })
+    }
+
+    suspend fun editMessage(
+        agentId: String,
+        entryId: String,
+        content: String,
+        rerun: Boolean = true
+    ): EditMessageResponse {
+        val payload = buildJsonObject {
+            put("agentId", agentId)
+            put("entryId", entryId)
+            put("content", content)
+            put("rerun", rerun)
+        }
+        return try {
+            rpc("editMessage", payload)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                postJson("/local/messages/edit", payload)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun regenerateMessage(
+        agentId: String,
+        entryId: String? = null
+    ): RegenerateMessageResponse {
+        val payload = buildJsonObject {
+            put("agentId", agentId)
+            if (!entryId.isNullOrBlank()) put("entryId", entryId)
+        }
+        return try {
+            rpc("regenerateMessage", payload)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                postJson("/local/messages/regenerate", payload)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun branchConversation(
+        agentId: String,
+        toEntryId: String,
+        name: String? = null
+    ): BranchConversationResponse {
+        val payload = buildJsonObject {
+            put("id", agentId)
+            put("agentId", agentId)
+            put("toEntryId", toEntryId)
+            if (!name.isNullOrBlank()) put("name", name)
+        }
+        return try {
+            rpc("branchConversation", payload)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                postJson("/local/conversations/branch", payload)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun rollBackConversation(agentId: String, toEntryId: String) {
+        rpcUnit("rollBackConversation", buildJsonObject {
+            put("id", agentId)
+            put("toEntryId", toEntryId)
+        })
+    }
+
+    suspend fun getLinkPreview(url: String, cacheOnly: Boolean = false): LinkPreviewResponse {
+        return postJson(
+            "/local/link-preview",
+            buildJsonObject {
+                put("url", url)
+                if (cacheOnly) put("cacheOnly", true)
+            },
+            timeoutSeconds = 15L
+        )
     }
 
     /**
@@ -556,7 +697,8 @@ class HostApiService(
         agentId: String,
         lastEntryId: String? = null,
         locale: String? = null,
-        prefetch: Boolean = false
+        prefetch: Boolean = false,
+        quotes: List<Pair<String, String>> = emptyList()
     ): SuggestionsResponse {
         return postJson(
             "/local/suggestions",
@@ -565,8 +707,59 @@ class HostApiService(
                 if (!lastEntryId.isNullOrBlank()) put("lastEntryId", lastEntryId)
                 if (!locale.isNullOrBlank()) put("locale", locale)
                 if (prefetch) put("prefetch", true)
+                if (quotes.isNotEmpty()) {
+                    putJsonArray("quotes") {
+                        quotes.forEach { (id, text) ->
+                            addJsonObject {
+                                put("id", id)
+                                put("text", text)
+                            }
+                        }
+                    }
+                }
             }
         )
+    }
+
+    suspend fun getSuggestionSettings(): SuggestionSettings = getJson("/local/suggestions/settings")
+
+    suspend fun updateSuggestionSettings(
+        enabled: Boolean? = null,
+        aiEnabled: Boolean? = null,
+        completionEnabled: Boolean? = null,
+        learningEnabled: Boolean? = null,
+        localCompletionEnabled: Boolean? = null
+    ): SuggestionSettings {
+        return putJson("/local/suggestions/settings", buildJsonObject {
+            if (enabled != null) put("enabled", enabled)
+            if (aiEnabled != null) put("aiEnabled", aiEnabled)
+            if (completionEnabled != null) put("completionEnabled", completionEnabled)
+            if (learningEnabled != null) put("learningEnabled", learningEnabled)
+            if (localCompletionEnabled != null) put("localCompletionEnabled", localCompletionEnabled)
+        })
+    }
+
+    suspend fun addQuickPhrase(text: String): QuickPhrasesResponse {
+        return postJson("/local/suggestions/phrases", buildJsonObject { put("text", text) })
+    }
+
+    suspend fun updateQuickPhrase(id: String, text: String): QuickPhrasesResponse {
+        return putJson("/local/suggestions/phrases/${encodeSegment(id)}", buildJsonObject { put("text", text) })
+    }
+
+    suspend fun deleteQuickPhrase(id: String): QuickPhrasesResponse {
+        val raw = requestRaw("DELETE", "/local/suggestions/phrases/${encodeSegment(id)}", null, 20L)
+        return runCatching { json.decodeFromString<QuickPhrasesResponse>(raw) }.getOrDefault(QuickPhrasesResponse())
+    }
+
+    suspend fun reorderQuickPhrases(ids: List<String>): QuickPhrasesResponse {
+        return putJson("/local/suggestions/phrases/reorder", buildJsonObject {
+            putJsonArray("ids") { ids.forEach { add(it) } }
+        })
+    }
+
+    suspend fun clearSuggestionHabits() {
+        requestRaw("DELETE", "/local/suggestions/habits", null, 20L)
     }
 
     suspend fun postSuggestionFeedback(agentId: String, action: String, text: String, shown: List<String>) {
@@ -586,7 +779,7 @@ class HostApiService(
     suspend fun fetchInlineCompletion(agentId: String, text: String, locale: String? = null): InlineCompletionResponse =
         withContext(Dispatchers.IO) {
             val base = resolveGatewayUrl()?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
-            val token = Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
+            val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
             val payload = buildJsonObject {
                 put("agentId", agentId)
                 put("text", text)
@@ -647,12 +840,49 @@ class HostApiService(
 
     suspend fun getNotificationSettings(): NotificationSettingsResponse = getJson("/local/notification-settings")
 
-    suspend fun updateNotificationSettings(frequency: String): NotificationSettingsResponse {
-        return putJson("/local/notification-settings", buildJsonObject { put("frequency", frequency) })
+    suspend fun updateNotificationSettings(
+        frequency: String? = null,
+        sound: String? = null,
+        playSound: Boolean? = null
+    ): NotificationSettingsResponse {
+        return putJson("/local/notification-settings", buildJsonObject {
+            if (!frequency.isNullOrBlank()) put("frequency", frequency)
+            if (!sound.isNullOrBlank()) put("sound", sound)
+            if (playSound != null) put("playSound", playSound)
+        })
     }
 
     suspend fun revokeDevice() {
         postJsonRaw("/local/device/revoke", JsonObject(emptyMap()))
+    }
+
+    suspend fun listMyDevices(): List<DeviceInfo> {
+        val raw = getRaw("/local/devices")
+        val elem = json.parseToJsonElement(raw)
+        return when (elem) {
+            is JsonArray -> json.decodeFromJsonElement<List<DeviceInfo>>(elem)
+            is JsonObject -> {
+                val arr = elem["devices"] as? JsonArray ?: elem["items"] as? JsonArray ?: JsonArray(emptyList())
+                arr.mapNotNull { runCatching { json.decodeFromJsonElement<DeviceInfo>(it) }.getOrNull() }
+            }
+            else -> emptyList()
+        }
+    }
+
+    suspend fun revokeMyDevice(deviceId: String) {
+        postJsonRaw("/local/devices/${encodeSegment(deviceId)}/revoke", JsonObject(emptyMap()))
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        revokeOtherDevices: Boolean = false
+    ): ChangePasswordResponse {
+        return postJson("/local/account/password", buildJsonObject {
+            put("currentPassword", currentPassword)
+            put("newPassword", newPassword)
+            if (revokeOtherDevices) put("revokeOtherDevices", true)
+        })
     }
 
     // ---- Bot detail, Automations, Context, Forever Box, Avatar ----
@@ -831,11 +1061,135 @@ class HostApiService(
 
     suspend fun getProfile(): ProfileResponse = getJson("/local/profile")
 
+    suspend fun updateProfile(
+        displayName: String? = null,
+        avatarDataUrl: String? = null,
+        includeAvatarNull: Boolean = false
+    ): ProfileResponse {
+        val raw = requestRaw("PUT", "/local/profile", buildJsonObject {
+            if (displayName != null) put("displayName", displayName)
+            if (avatarDataUrl != null) {
+                put("avatarDataUrl", avatarDataUrl)
+            } else if (includeAvatarNull) {
+                put("avatarDataUrl", JsonNull)
+            }
+        }.toString(), 30L)
+        val elem = json.parseToJsonElement(raw)
+        val target = (elem as? JsonObject)?.get("profile") ?: elem
+        return json.decodeFromJsonElement(target)
+    }
+
+    suspend fun deleteProfileAvatar(): ProfileResponse {
+        return try {
+            val raw = requestRaw("DELETE", "/local/profile/avatar", null, 20L)
+            val elem = json.parseToJsonElement(raw)
+            val target = (elem as? JsonObject)?.get("profile") ?: elem
+            json.decodeFromJsonElement(target)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
+                updateProfile(displayName = null, avatarDataUrl = null, includeAvatarNull = true)
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun generateAvatar(prompt: String, agentId: String? = null): AvatarGenerateResponse {
-        return postJson("/local/avatar/generate", buildJsonObject {
-            put("prompt", prompt)
-            if (!agentId.isNullOrBlank()) put("agentId", agentId)
-        }, timeoutSeconds = 90L)
+        val trimmed = prompt.trim()
+        return postJson<AvatarGenerateResponse>(
+            "/local/avatar/generate",
+            buildJsonObject {
+                put("subject", trimmed)
+                put("prompt", trimmed)
+                put("aspectRatio", "1:1")
+                if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            },
+            timeoutSeconds = 200L
+        ).normalized()
+    }
+
+    // ---- Library Pins & Docs ----
+
+    suspend fun listLibraryPins(agentId: String): List<LibraryPin> {
+        val raw = getRaw("/local/library/pins?agentId=${encodeSegment(agentId)}")
+        val elem = json.parseToJsonElement(raw)
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> elem["pins"] as? JsonArray ?: elem["items"] as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<LibraryPin>(it) }.getOrNull() }
+    }
+
+    suspend fun setLibraryPin(
+        agentId: String,
+        targetKind: String,
+        targetId: String,
+        pinned: Boolean,
+        title: String? = null,
+        subtitle: String? = null
+    ): LibraryPinsResponse {
+        return putJson("/local/library/pins", buildJsonObject {
+            put("agentId", agentId)
+            put("targetKind", targetKind)
+            put("targetId", targetId)
+            put("pinned", pinned)
+            if (!title.isNullOrBlank()) put("title", title)
+            if (!subtitle.isNullOrBlank()) put("subtitle", subtitle)
+        })
+    }
+
+    suspend fun deleteLibraryPin(pinId: String) {
+        requestRaw("DELETE", "/local/library/pins/${encodeSegment(pinId)}", null, 20L)
+    }
+
+    suspend fun listLibraryDocs(agentId: String): List<LibraryDoc> {
+        val raw = getRaw("/local/docs?agentId=${encodeSegment(agentId)}")
+        val elem = json.parseToJsonElement(raw)
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> elem["docs"] as? JsonArray ?: elem["items"] as? JsonArray ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<LibraryDoc>(it) }.getOrNull() }
+    }
+
+    suspend fun getLibraryDoc(docId: String): LibraryDoc? {
+        val raw = getRaw("/local/docs/${encodeSegment(docId)}")
+        val elem = json.parseToJsonElement(raw)
+        val target = (elem as? JsonObject)?.get("doc") ?: elem
+        return runCatching { json.decodeFromJsonElement<LibraryDoc>(target) }.getOrNull()
+    }
+
+    suspend fun createLibraryDoc(
+        agentId: String,
+        title: String,
+        content: String,
+        format: String = "markdown"
+    ): LibraryDoc? {
+        val res = postJson<LibraryDocResponse>("/local/docs", buildJsonObject {
+            put("agentId", agentId)
+            put("title", title)
+            put("content", content)
+            put("format", format)
+        })
+        return res.doc
+    }
+
+    suspend fun updateLibraryDoc(
+        docId: String,
+        title: String? = null,
+        content: String? = null
+    ): LibraryDoc? {
+        val res = putJson<LibraryDocResponse>("/local/docs/${encodeSegment(docId)}", buildJsonObject {
+            if (title != null) put("title", title)
+            if (content != null) put("content", content)
+        })
+        return res.doc
+    }
+
+    suspend fun deleteLibraryDoc(docId: String) {
+        requestRaw("DELETE", "/local/docs/${encodeSegment(docId)}", null, 20L)
     }
 
     // ---- Audio & Realtime Voice ----
@@ -856,7 +1210,7 @@ class HostApiService(
     suspend fun synthesizeSpeech(text: String, voiceId: String? = null, agentId: String? = null): Pair<ByteArray, String> =
         withContext(Dispatchers.IO) {
             val base = resolveGatewayUrl()?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
-            val token = Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
+            val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
             val payload = buildJsonObject {
                 put("text", text)
                 if (!voiceId.isNullOrBlank()) put("voiceId", voiceId)
@@ -883,21 +1237,98 @@ class HostApiService(
             }
         }
 
-    suspend fun createVoiceSession(agentId: String): VoiceSessionResponse {
+    suspend fun createVoiceSession(
+        agentId: String,
+        voiceId: String? = null,
+        speed: Float? = null
+    ): VoiceSessionResponse {
+        val cleanVoiceId = voiceId?.trim()?.takeIf { it.isNotEmpty() }
+        val nonDefaultSpeed = speed?.takeIf { it in 0.5f..2.0f }
         return postJson("/local/voice/session", buildJsonObject {
             put("agentId", agentId)
             put("audioProcessing", "native-aec-v1")
+            if (cleanVoiceId != null || nonDefaultSpeed != null) {
+                putJsonObject("voice") {
+                    if (cleanVoiceId != null) put("id", cleanVoiceId)
+                    if (nonDefaultSpeed != null) put("speed", nonDefaultSpeed)
+                }
+            }
         })
     }
 
     suspend fun getVoiceOptions(): VoiceOptionsResponse = getJson("/local/voice/options")
 
-    suspend fun setVoicePreference(agentId: String, voiceId: String?, speed: Float?) {
-        putJson<JsonElement>("/local/voice/preference", buildJsonObject {
+    suspend fun setVoicePreference(
+        agentId: String,
+        voiceId: String?,
+        speed: Float?
+    ): VoicePreferenceResponse {
+        val cleanVoiceId = voiceId?.trim()?.takeIf { it.isNotEmpty() }
+        val raw = requestRaw("PUT", "/local/voice/preference", buildJsonObject {
             put("agentId", agentId)
             putJsonObject("voice") {
-                if (!voiceId.isNullOrBlank()) put("voiceId", voiceId)
+                if (cleanVoiceId != null) put("id", cleanVoiceId) else put("id", "")
                 if (speed != null) put("speed", speed)
+            }
+        }.toString(), 20L)
+        return runCatching { json.decodeFromString<VoicePreferenceResponse>(raw) }
+            .getOrDefault(VoicePreferenceResponse(ok = true, applied = false))
+    }
+
+    suspend fun replayVoiceTurn(
+        agentId: String,
+        speaker: String,
+        text: String,
+        voiceId: String? = null,
+        speed: Float? = null,
+        callId: String? = null
+    ): VoiceReplayResponse {
+        val cleanVoiceId = voiceId?.trim()?.takeIf { it.isNotEmpty() }
+        return postJson("/local/voice/replay", buildJsonObject {
+            put("agentId", agentId)
+            put("speaker", speaker)
+            put("text", text.trim())
+            if (!callId.isNullOrBlank()) put("callId", callId)
+            if (cleanVoiceId != null || speed != null) {
+                putJsonObject("voice") {
+                    if (cleanVoiceId != null) put("id", cleanVoiceId)
+                    if (speed != null) put("speed", speed)
+                }
+            }
+        }, timeoutSeconds = 60L)
+    }
+
+    suspend fun recordVoiceCall(
+        agentId: String,
+        callId: String? = null,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        durationMs: Long,
+        turns: List<VoiceCallTurn> = emptyList(),
+        summary: String? = null,
+        ending: String? = null
+    ): RecordVoiceCallResponse {
+        return rpc("recordVoiceCall", buildJsonObject {
+            put("id", agentId)
+            put("agentId", agentId)
+            if (!callId.isNullOrBlank()) put("callId", callId)
+            put("startedAtMs", startedAtMs)
+            put("endedAtMs", endedAtMs)
+            put("durationMs", durationMs)
+            if (!summary.isNullOrBlank()) put("summary", summary)
+            if (!ending.isNullOrBlank()) put("ending", ending)
+            if (turns.isNotEmpty()) {
+                putJsonArray("turns") {
+                    turns.forEach { t ->
+                        addJsonObject {
+                            if (t.id.isNotBlank()) put("id", t.id)
+                            put("speaker", t.speaker)
+                            put("text", t.text)
+                            put("atMs", t.effectiveTimestampMs)
+                            put("timestampMs", t.effectiveTimestampMs)
+                        }
+                    }
+                }
             }
         })
     }
@@ -1171,7 +1602,7 @@ class HostApiService(
     private suspend fun requestRaw(method: String, path: String, jsonBody: String?, timeoutSeconds: Long): String =
         withContext(Dispatchers.IO) {
             val base = resolveGatewayUrl()?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
-            val token = Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
+            val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
             val reqBuilder = Request.Builder()
                 .url("$base$path")
                 .header("Authorization", "Bearer $token")

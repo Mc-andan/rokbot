@@ -48,9 +48,13 @@ data class HomeUiState(
     val appearance: String = "auto",
     val language: String = "auto",
     val selectedSoundResName: String = "ping_1_open_blip",
+    val playNotificationSound: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val botColorInChat: Boolean = false,
     val avatarStyle: String = BotAvatarStyle.defaultStyle.id,
-    val listArrangement: String = "official"
+    val listArrangement: String = "official",
+    val unreadFilter: String = "all", // "all" | "unread" | "attention"
+    val suggestionSettings: SuggestionSettings = SuggestionSettings()
 )
 
 data class ChatSessionState(
@@ -58,6 +62,7 @@ data class ChatSessionState(
     val entries: List<TranscriptEntry> = emptyList(),
     val normalizedItems: List<NormalizedChatItem> = emptyList(),
     val nextBeforeSeq: Long? = null,
+    val threadCounts: Map<String, Int> = emptyMap(),
     val isLoadingInitial: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val initialLastViewedAt: Long = 0L,
@@ -112,33 +117,69 @@ class ChatRepository(
         val appearance = Storage.getThemePreference(context) ?: "auto"
         val language = Localize.getPreferredLanguage(context) ?: "auto"
         val sound = Storage.getStringPref(context, "notification_sound_key", "ping_1_open_blip")
+        val playSound = Storage.getStringPref(context, "play_notification_sound", "1") != "0"
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
+        val botColorInChat = Storage.getStringPref(context, "bot_color_in_chat", "0") == "1"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
+        val initialHostId = HostKeyHelper.hostId(Storage.getGatewayUrl(context), Storage.getDeviceId(context))
+        currentHostId = initialHostId
+        val initialCollapsed = loadCollapsedMirror(initialHostId)
+        val cachedSuggestions = loadSuggestionSettingsCache(initialHostId)
         return HomeUiState(
             isPaired = Storage.isPaired(context),
             appearance = appearance,
             language = language,
             selectedSoundResName = sound,
+            playNotificationSound = playSound,
             hapticsEnabled = haptics,
+            botColorInChat = botColorInChat,
             avatarStyle = avatarStyle,
-            listArrangement = listArrangement
+            listArrangement = listArrangement,
+            sectionCollapsed = initialCollapsed,
+            suggestionSettings = cachedSuggestions
         )
     }
 
     fun refreshPreferencesFromStorage() {
         val appearance = Storage.getThemePreference(context) ?: "auto"
         val language = Localize.getPreferredLanguage(context) ?: "auto"
+        val sound = Storage.getStringPref(context, "notification_sound_key", "ping_1_open_blip")
+        val playSound = Storage.getStringPref(context, "play_notification_sound", "1") != "0"
+        val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
+        val botColorInChat = Storage.getStringPref(context, "bot_color_in_chat", "0") == "1"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         _homeState.update {
             it.copy(
                 appearance = appearance,
                 language = language,
+                selectedSoundResName = sound,
+                playNotificationSound = playSound,
+                hapticsEnabled = haptics,
+                botColorInChat = botColorInChat,
                 avatarStyle = avatarStyle,
                 listArrangement = listArrangement
             )
         }
+    }
+
+    fun setUnreadFilter(filter: String) {
+        val normalized = when (filter.lowercase()) {
+            "unread", "attention" -> filter.lowercase()
+            else -> "all"
+        }
+        _homeState.update { it.copy(unreadFilter = normalized) }
+    }
+
+    fun setBotColorInChat(enabled: Boolean) {
+        Storage.setStringPref(context, "bot_color_in_chat", if (enabled) "1" else "0")
+        _homeState.update { it.copy(botColorInChat = enabled) }
+    }
+
+    fun setPlayNotificationSound(enabled: Boolean) {
+        Storage.setStringPref(context, "play_notification_sound", if (enabled) "1" else "0")
+        _homeState.update { it.copy(playNotificationSound = enabled) }
     }
 
     private fun normalizeListArrangement(raw: String?): String =
@@ -218,7 +259,37 @@ class ChatRepository(
         agentId: String,
         avatarStyle: String? = null,
         avatarShape: String? = null,
-        avatarColor: String? = null
+        avatarColor: String? = null,
+        clearCustomAvatar: Boolean = false,
+        skipNetwork: Boolean = false
+    ) {
+        updateAgentAppearanceLocal(
+            agentId = agentId,
+            avatarStyle = avatarStyle,
+            avatarShape = avatarShape,
+            avatarColor = avatarColor,
+            clearCustomAvatar = clearCustomAvatar
+        )
+        if (!skipNetwork) {
+            api.patchAgentAppearance(
+                id = agentId,
+                avatarStyle = avatarStyle,
+                avatarShape = avatarShape,
+                avatarColor = avatarColor
+            )
+            if (clearCustomAvatar) {
+                runCatching { api.setAgentAvatarBytes(agentId, "") }
+            }
+        }
+        scheduleHomeSnapshotSave()
+    }
+
+    fun updateAgentAppearanceLocal(
+        agentId: String,
+        avatarStyle: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null,
+        clearCustomAvatar: Boolean = false
     ) {
         _homeState.update { st ->
             st.copy(
@@ -227,19 +298,52 @@ class ChatRepository(
                         a.copy(
                             avatarStyle = avatarStyle ?: a.avatarStyle,
                             avatarShape = avatarShape ?: a.avatarShape,
-                            avatarColor = avatarColor ?: a.avatarColor
+                            avatarColor = avatarColor ?: a.avatarColor,
+                            avatarUrl = if (clearCustomAvatar) null else a.avatarUrl,
+                            avatarDataUrl = if (clearCustomAvatar) null else a.avatarDataUrl,
+                            avatarVersion = if (clearCustomAvatar) null else a.avatarVersion
                         )
                     } else a
                 }
             )
         }
-        api.patchAgentAppearance(
-            id = agentId,
-            avatarStyle = avatarStyle,
-            avatarShape = avatarShape,
-            avatarColor = avatarColor
-        )
+    }
+
+    suspend fun clearAgentCustomAvatar(agentId: String) {
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { a ->
+                    if (a.id == agentId) a.copy(avatarUrl = null, avatarDataUrl = null, avatarVersion = null) else a
+                }
+            )
+        }
+        api.setAgentAvatarBytes(agentId, "")
         scheduleHomeSnapshotSave()
+    }
+
+    suspend fun updateProfile(
+        displayName: String? = null,
+        avatarDataUrl: String? = null,
+        includeAvatarNull: Boolean = false
+    ): ProfileResponse {
+        val updated = api.updateProfile(
+            displayName = displayName,
+            avatarDataUrl = avatarDataUrl,
+            includeAvatarNull = includeAvatarNull
+        )
+        _homeState.update { it.copy(profile = updated) }
+        scheduleHomeSnapshotSave()
+        runCatching { HostProfile.refresh(context, true) }
+        return updated
+    }
+
+    suspend fun deleteProfileAvatar(): ProfileResponse {
+        val updated = api.deleteProfileAvatar()
+        val cleared = updated.copy(avatarDataUrl = null)
+        _homeState.update { it.copy(profile = cleared) }
+        scheduleHomeSnapshotSave()
+        runCatching { HostProfile.refresh(context, true) }
+        return cleared
     }
 
     suspend fun pairWithHost(
@@ -385,7 +489,11 @@ class ChatRepository(
             }
             launch {
                 db.sectionCollapseDao().observeSections(hostId).collect { list ->
-                    _homeState.update { it.copy(sectionCollapsed = list.associate { s -> s.sectionKey to s.collapsed }) }
+                    val fromDb = list.associate { s -> s.sectionKey to s.collapsed }
+                    if (fromDb.isNotEmpty()) {
+                        saveCollapsedMirror(hostId, fromDb)
+                        _homeState.update { it.copy(sectionCollapsed = fromDb) }
+                    }
                 }
             }
         }
@@ -455,6 +563,18 @@ class ChatRepository(
 
     // ---- Section Collapse ----
 
+    private fun collapsedMirrorKey(hostId: String): String = "section_collapsed_mirror_$hostId"
+
+    private fun loadCollapsedMirror(hostId: String): Map<String, Boolean> {
+        val raw = runCatching { Storage.getStringPref(context, collapsedMirrorKey(hostId), "") }.getOrDefault("")
+        if (raw.isBlank()) return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Boolean>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun saveCollapsedMirror(hostId: String, map: Map<String, Boolean>) {
+        runCatching { Storage.setStringPref(context, collapsedMirrorKey(hostId), json.encodeToString(map)) }
+    }
+
     fun isSectionCollapsed(key: HomeGroupKey, count: Int): Boolean {
         val stored = _homeState.value.sectionCollapsed[key.name.lowercase()]
         if (stored != null) return stored
@@ -471,11 +591,18 @@ class ChatRepository(
 
     fun toggleCustomSectionCollapsed(sectionKey: String, currentCollapsed: Boolean) {
         val next = !currentCollapsed
+        val hostId = currentHostId
+        var nextMap: Map<String, Boolean> = emptyMap()
+        _homeState.update { st ->
+            nextMap = st.sectionCollapsed + (sectionKey to next)
+            st.copy(sectionCollapsed = nextMap)
+        }
+        saveCollapsedMirror(hostId, nextMap)
         scope.launch {
             db.sectionCollapseDao().upsertSection(
                 SectionCollapseEntity(
-                    collapseKey = HostKeyHelper.scopedKey(currentHostId, sectionKey),
-                    hostId = currentHostId,
+                    collapseKey = HostKeyHelper.scopedKey(hostId, sectionKey),
+                    hostId = hostId,
                     sectionKey = sectionKey,
                     collapsed = next
                 )
@@ -486,14 +613,20 @@ class ChatRepository(
     // ---- Sidebar Custom BOT Sections ----
 
     suspend fun saveSidebarSections(sections: List<SidebarSection>): HostSettings {
+        val normalized = sections.mapNotNull { sec ->
+            val cleanTitle = SidebarSection.normalizeTitle(sec.title.ifBlank { sec.name })
+            if (cleanTitle.isEmpty()) return@mapNotNull null
+            sec.copy(name = cleanTitle, title = cleanTitle, agentIds = sec.agentIds.distinct())
+        }
         val before = _homeState.value.hostSettings
-        _homeState.update { it.copy(hostSettings = it.hostSettings.copy(sidebarSections = sections)) }
+        _homeState.update { it.copy(hostSettings = it.hostSettings.copy(sidebarSections = normalized)) }
         val patch = buildJsonObject {
             putJsonArray("sidebarSections") {
-                sections.forEach { sec ->
+                normalized.forEach { sec ->
                     addJsonObject {
                         put("id", sec.id)
-                        put("name", sec.name)
+                        put("name", sec.displayTitle)
+                        put("title", sec.displayTitle)
                         putJsonArray("agentIds") { sec.agentIds.forEach { add(it) } }
                         put("collapsed", sec.collapsed)
                     }
@@ -503,8 +636,8 @@ class ChatRepository(
         return try {
             val updated = api.setHostSettings(patch)
             val reconciled = when {
-                sections.isEmpty() -> updated.copy(sidebarSections = emptyList())
-                updated.sidebarSections.isEmpty() -> updated.copy(sidebarSections = sections)
+                normalized.isEmpty() -> updated.copy(sidebarSections = emptyList())
+                updated.sidebarSections.isEmpty() -> updated.copy(sidebarSections = normalized)
                 else -> updated
             }
             _homeState.update { it.copy(hostSettings = reconciled) }
@@ -517,9 +650,15 @@ class ChatRepository(
     }
 
     suspend fun createSidebarSection(name: String, agentIds: List<String>): SidebarSection {
-        val trimmed = name.trim()
+        val cleanTitle = SidebarSection.normalizeTitle(name)
         val id = "sec-${UUID.randomUUID().toString().take(8)}"
-        val newSec = SidebarSection(id = id, name = trimmed, agentIds = agentIds.distinct(), collapsed = false)
+        val newSec = SidebarSection(
+            id = id,
+            name = cleanTitle,
+            title = cleanTitle,
+            agentIds = agentIds.distinct(),
+            collapsed = false
+        )
         val current = _homeState.value.hostSettings.sidebarSections
         // Remove newly-assigned agents from previous sections so each Bot belongs to one custom group
         val cleaned = current.map { sec ->
@@ -530,10 +669,10 @@ class ChatRepository(
     }
 
     suspend fun renameSidebarSection(sectionId: String, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
+        val cleanTitle = SidebarSection.normalizeTitle(newName)
+        if (cleanTitle.isEmpty()) return
         val updated = _homeState.value.hostSettings.sidebarSections.map { sec ->
-            if (sec.id == sectionId) sec.copy(name = trimmed) else sec
+            if (sec.id == sectionId) sec.copy(name = cleanTitle, title = cleanTitle) else sec
         }
         saveSidebarSections(updated)
     }
@@ -553,6 +692,18 @@ class ChatRepository(
     suspend fun deleteSidebarSection(sectionId: String) {
         val updated = _homeState.value.hostSettings.sidebarSections.filterNot { it.id == sectionId }
         saveSidebarSections(updated)
+        val hostId = currentHostId
+        val pruneKeys = setOf("bot_sec_$sectionId", "sec_$sectionId", "sec:$sectionId", sectionId)
+        var nextMap: Map<String, Boolean> = emptyMap()
+        _homeState.update { st ->
+            nextMap = st.sectionCollapsed.filterKeys { it !in pruneKeys }
+            st.copy(sectionCollapsed = nextMap)
+        }
+        saveCollapsedMirror(hostId, nextMap)
+        for (k in pruneKeys) {
+            db.sectionCollapseDao().deleteSectionByKey(hostId, k)
+            db.sectionCollapseDao().deleteSection(HostKeyHelper.scopedKey(hostId, k))
+        }
     }
 
     suspend fun moveAgentToSection(agentId: String, targetSectionId: String?) {
@@ -837,8 +988,9 @@ class ChatRepository(
             _chatState.update {
                 it.copy(
                     entries = merged,
-                    normalizedItems = TranscriptNormalizer.normalizeTranscript(merged),
+                    normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = window.threadCounts),
                     nextBeforeSeq = window.nextBeforeSeq,
+                    threadCounts = window.threadCounts,
                     isLoadingInitial = false
                 )
             }
@@ -883,11 +1035,13 @@ class ChatRepository(
                 pendingTranscriptMap.clear()
                 combined.forEach { pendingTranscriptMap[it.id] = it }
                 val list = pendingTranscriptMap.values.toList()
+                val nextCounts = _chatState.value.threadCounts + res.threadCounts
                 _chatState.update {
                     it.copy(
                         entries = list,
-                        normalizedItems = TranscriptNormalizer.normalizeTranscript(list),
+                        normalizedItems = TranscriptNormalizer.normalizeTranscript(list, threadCounts = nextCounts),
                         nextBeforeSeq = res.nextBeforeSeq,
+                        threadCounts = nextCounts,
                         isLoadingOlder = false
                     )
                 }
@@ -895,6 +1049,35 @@ class ChatRepository(
         } catch (_: Throwable) {
             _chatState.update { it.copy(isLoadingOlder = false) }
         }
+    }
+
+    private fun buildOutboxAttachments(item: OutboxItemEntity): List<AttachmentRef> {
+        val committed = runCatching { json.decodeFromString<List<String>>(item.attachmentPathsJson) }.getOrDefault(emptyList())
+        val names = runCatching { json.decodeFromString<List<String>>(item.attachmentNamesJson) }.getOrDefault(emptyList())
+        val pending = runCatching { json.decodeFromString<List<PendingUploadItem>>(item.pendingUploadsJson) }.getOrDefault(emptyList())
+        val out = mutableListOf<AttachmentRef>()
+        committed.forEachIndexed { idx, path ->
+            out.add(
+                AttachmentRef(
+                    path = path,
+                    fileName = names.getOrNull(idx) ?: path.substringAfterLast('/')
+                )
+            )
+        }
+        pending.forEach { p ->
+            if (p.committedPath == null) {
+                out.add(
+                    AttachmentRef(
+                        path = p.localUri,
+                        url = p.localUri,
+                        fileName = p.name,
+                        mimeType = p.mimeType,
+                        sizeBytes = p.size
+                    )
+                )
+            }
+        }
+        return out
     }
 
     private suspend fun mergeOutboxEntries(agentId: String, hostEntries: List<TranscriptEntry>): List<TranscriptEntry> {
@@ -907,6 +1090,7 @@ class ChatRepository(
                 db.outboxDao().deleteItem(item.id)
                 continue
             }
+            val atts = buildOutboxAttachments(item).takeIf { it.isNotEmpty() }
             extra.add(
                 TranscriptEntry(
                     kind = "message",
@@ -916,6 +1100,7 @@ class ChatRepository(
                     clientNonce = item.clientNonce,
                     role = "user",
                     content = item.prompt,
+                    attachments = atts,
                     localStatus = if (item.attempts == 0 && !item.permanentFailure) "sending" else "failed",
                     localError = item.lastError
                 )
@@ -956,6 +1141,24 @@ class ChatRepository(
         )
     }
 
+    /**
+     * Non-cancellable draft save launched on [ChatRepository]'s application scope so calling it from
+     * Compose `DisposableEffect.onDispose` or `Lifecycle.Event.ON_STOP` never drops typed text.
+     */
+    fun saveDraftAsync(
+        agentId: String,
+        text: String,
+        quoteEntryId: String?,
+        quoteExcerpt: String?,
+        attachments: List<DraftAttachment>
+    ) {
+        scope.launch {
+            withContext(NonCancellable) {
+                runCatching { saveDraft(agentId, text, quoteEntryId, quoteExcerpt, attachments) }
+            }
+        }
+    }
+
     suspend fun clearDraft(agentId: String) {
         db.draftDao().deleteDraft(HostKeyHelper.scopedKey(currentHostId, agentId))
     }
@@ -965,13 +1168,26 @@ class ChatRepository(
     suspend fun sendMessage(
         agentId: String,
         promptText: String,
-        attachments: List<DraftAttachment>
+        attachments: List<DraftAttachment>,
+        replyTo: String? = null
     ) {
         val nonce = UUID.randomUUID().toString()
         val outboxId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val committedPaths = attachments.mapNotNull { it.committedPath }
-        val names = attachments.map { it.name }
+        val committedPaths = attachments.mapNotNull { it.committedPath }.toMutableList()
+        val names = attachments.map { it.name }.toMutableList()
+        val pendingItems = attachments.filter { it.committedPath == null }.map {
+            PendingUploadItem(it.uploadId, it.localUri, it.name, it.size, null, it.mimeType)
+        }
+        val optimisticAttachments = attachments.map { att ->
+            AttachmentRef(
+                path = att.committedPath ?: att.localUri,
+                url = att.localUri.takeIf { it.isNotBlank() },
+                fileName = att.name,
+                mimeType = att.mimeType,
+                sizeBytes = att.size
+            )
+        }.takeIf { it.isNotEmpty() }
 
         val optimistic = TranscriptEntry(
             kind = "message",
@@ -981,11 +1197,13 @@ class ChatRepository(
             clientNonce = nonce,
             role = "user",
             content = promptText,
+            replyTo = replyTo,
+            attachments = optimisticAttachments,
             localStatus = "sending"
         )
         upsertLocalEntry(optimistic)
 
-        val item = OutboxItemEntity(
+        var item = OutboxItemEntity(
             id = outboxId,
             hostId = currentHostId,
             agentId = agentId,
@@ -993,11 +1211,7 @@ class ChatRepository(
             prompt = promptText,
             attachmentPathsJson = json.encodeToString(committedPaths),
             attachmentNamesJson = json.encodeToString(names),
-            pendingUploadsJson = json.encodeToString(
-                attachments.filter { it.committedPath == null }.map {
-                    PendingUploadItem(it.uploadId, it.localUri, it.name, it.size, null)
-                }
-            ),
+            pendingUploadsJson = json.encodeToString(pendingItems),
             attempts = 0,
             nextAttemptAt = now,
             lastError = null,
@@ -1007,16 +1221,32 @@ class ChatRepository(
         db.outboxDao().upsertItem(item)
 
         try {
-            val pending = json.decodeFromString<List<PendingUploadItem>>(item.pendingUploadsJson)
-            if (pending.isNotEmpty()) {
-                throw HostHttpException(400, "Attachments still uploading")
+            if (pendingItems.isNotEmpty()) {
+                val uploadedPaths = mutableListOf<String>()
+                val remainingPending = mutableListOf<PendingUploadItem>()
+                for (p in pendingItems) {
+                    val uri = Uri.parse(p.localUri)
+                    val (committed, displayName, _) = uploadUriAttachment(agentId, uri) {}
+                    uploadedPaths.add(committed)
+                    if (displayName.isNotBlank() && displayName !in names) {
+                        names.add(displayName)
+                    }
+                }
+                committedPaths.addAll(uploadedPaths)
+                item = item.copy(
+                    attachmentPathsJson = json.encodeToString(committedPaths),
+                    attachmentNamesJson = json.encodeToString(names),
+                    pendingUploadsJson = json.encodeToString(remainingPending)
+                )
+                db.outboxDao().upsertItem(item)
             }
             api.sendPrompt(
                 agentId = agentId,
                 clientNonce = nonce,
                 prompt = promptText,
                 attachmentPaths = committedPaths,
-                attachmentNames = names
+                attachmentNames = names,
+                replyTo = replyTo
             )
             db.outboxDao().deleteItem(outboxId)
             clearDraft(agentId)
@@ -1055,6 +1285,7 @@ class ChatRepository(
                 clientNonce = item.clientNonce,
                 role = "user",
                 content = item.prompt,
+                attachments = buildOutboxAttachments(item).takeIf { it.isNotEmpty() },
                 localStatus = "sending",
                 localError = null
             )
@@ -1066,6 +1297,15 @@ class ChatRepository(
         val outboxId = entryId.removePrefix("local-")
         db.outboxDao().deleteItem(outboxId)
         removeEntriesLocally(listOf(entryId))
+    }
+
+    /** Cancels a pending/sending/failed outbox entry, removes its local bubble, and returns the cancelled item. */
+    suspend fun cancelOutboxItem(entryId: String): OutboxItemEntity? {
+        val outboxId = entryId.removePrefix("local-")
+        val existing = db.outboxDao().getOutbox(currentHostId).find { it.id == outboxId }
+        db.outboxDao().deleteItem(outboxId)
+        removeEntriesLocally(listOf(entryId))
+        return existing
     }
 
     private fun scheduleOutboxRetrySweep(delayMs: Long = 500L) {
@@ -1086,39 +1326,73 @@ class ChatRepository(
     }
 
     private suspend fun processOutboxItem(item: OutboxItemEntity) {
+        var current = item
         try {
-            val accepted = api.promptAcceptanceStatus(item.agentId, item.clientNonce)
+            val accepted = api.promptAcceptanceStatus(current.agentId, current.clientNonce)
             if (accepted != null && accepted.accepted) {
-                db.outboxDao().deleteItem(item.id)
-                clearDraft(item.agentId)
+                db.outboxDao().deleteItem(current.id)
+                clearDraft(current.agentId)
                 return
             }
-            val paths = json.decodeFromString<List<String>>(item.attachmentPathsJson)
-            val names = json.decodeFromString<List<String>>(item.attachmentNamesJson)
-            api.sendPrompt(item.agentId, item.clientNonce, item.prompt, paths, names)
-            db.outboxDao().deleteItem(item.id)
-            clearDraft(item.agentId)
+            val paths = runCatching { json.decodeFromString<List<String>>(current.attachmentPathsJson) }
+                .getOrDefault(emptyList()).toMutableList()
+            val names = runCatching { json.decodeFromString<List<String>>(current.attachmentNamesJson) }
+                .getOrDefault(emptyList()).toMutableList()
+            val pending = runCatching { json.decodeFromString<List<PendingUploadItem>>(current.pendingUploadsJson) }
+                .getOrDefault(emptyList())
+            if (pending.isNotEmpty()) {
+                val remaining = pending.toMutableList()
+                val iter = remaining.iterator()
+                while (iter.hasNext()) {
+                    val p = iter.next()
+                    if (!p.committedPath.isNullOrBlank()) {
+                        if (p.committedPath !in paths) paths.add(p.committedPath)
+                        iter.remove()
+                        continue
+                    }
+                    if (p.localUri.isBlank()) {
+                        iter.remove()
+                        continue
+                    }
+                    val (committed, displayName, _) = uploadUriAttachment(current.agentId, Uri.parse(p.localUri)) {}
+                    paths.add(committed)
+                    if (displayName.isNotBlank() && displayName !in names) {
+                        names.add(displayName)
+                    }
+                    iter.remove()
+                    current = current.copy(
+                        attachmentPathsJson = json.encodeToString(paths),
+                        attachmentNamesJson = json.encodeToString(names),
+                        pendingUploadsJson = json.encodeToString(remaining)
+                    )
+                    db.outboxDao().upsertItem(current)
+                }
+            }
+            api.sendPrompt(current.agentId, current.clientNonce, current.prompt, paths, names)
+            db.outboxDao().deleteItem(current.id)
+            clearDraft(current.agentId)
         } catch (e: Throwable) {
             val isPerm = (e as? HostHttpException)?.isPermanentClientError == true
-            val attempts = item.attempts + 1
+            val attempts = current.attempts + 1
             val backoff = min(60_000L, 2000L * (1L shl min(attempts - 1, 5)))
-            val updated = item.copy(
+            val updated = current.copy(
                 attempts = attempts,
                 nextAttemptAt = System.currentTimeMillis() + backoff,
                 lastError = e.message ?: "Send failed",
                 permanentFailure = isPerm
             )
             db.outboxDao().upsertItem(updated)
-            if (activeAgentId == item.agentId) {
+            if (activeAgentId == current.agentId) {
                 upsertLocalEntry(
                     TranscriptEntry(
                         kind = "message",
-                        id = "local-${item.id}",
-                        seq = pendingTranscriptMap["local-${item.id}"]?.seq ?: 0L,
-                        timestampMs = item.createdAt,
-                        clientNonce = item.clientNonce,
+                        id = "local-${current.id}",
+                        seq = pendingTranscriptMap["local-${current.id}"]?.seq ?: 0L,
+                        timestampMs = current.createdAt,
+                        clientNonce = current.clientNonce,
                         role = "user",
-                        content = item.prompt,
+                        content = current.prompt,
+                        attachments = buildOutboxAttachments(updated).takeIf { it.isNotEmpty() },
                         localStatus = "failed",
                         localError = updated.lastError
                     )
@@ -1157,15 +1431,95 @@ class ChatRepository(
         }
     }
 
-    // ---- Suggestions ----
+    // ---- Suggestions & Offline Settings Cache ----
 
-    suspend fun loadSuggestions(agentId: String) {
+    private fun suggestionSettingsCacheKey(hostId: String): String = "suggestion_settings_cache_$hostId"
+
+    private fun loadSuggestionSettingsCache(hostId: String): SuggestionSettings {
+        val raw = runCatching { Storage.getStringPref(context, suggestionSettingsCacheKey(hostId), "") }.getOrDefault("")
+        if (raw.isBlank()) return SuggestionSettings()
+        return runCatching { json.decodeFromString<SuggestionSettings>(raw) }.getOrDefault(SuggestionSettings())
+    }
+
+    private fun saveSuggestionSettingsCache(hostId: String, settings: SuggestionSettings) {
+        runCatching { Storage.setStringPref(context, suggestionSettingsCacheKey(hostId), json.encodeToString(settings)) }
+    }
+
+    fun updateSuggestionSettingsLocal(settings: SuggestionSettings) {
+        saveSuggestionSettingsCache(currentHostId, settings)
+        _homeState.update { it.copy(suggestionSettings = settings) }
+    }
+
+    suspend fun refreshSuggestionSettings(): Result<SuggestionSettings> = runCatching {
+        val fresh = api.getSuggestionSettings()
+        updateSuggestionSettingsLocal(fresh)
+        fresh
+    }
+
+    /** Invalidates suggestion caches and refreshes both settings and active chat suggestions. */
+    fun invalidateSuggestionsAndRefresh() {
+        val agent = activeAgentId
+        if (!agent.isNullOrBlank()) {
+            clearSuggestionsDismissed(agent)
+            _chatState.update { it.copy(suggestions = null, inlineCompletion = "") }
+        }
+        scope.launch {
+            runCatching { refreshSuggestionSettings() }
+            if (!agent.isNullOrBlank() && activeAgentId == agent) {
+                loadSuggestions(agent)
+            }
+        }
+    }
+
+    // ---- Per-Bot Voice Preferences (LRU 100) ----
+
+    private fun voicePrefsKey(hostId: String): String = "voice_prefs_lru_$hostId"
+
+    private fun loadVoicePrefsMap(hostId: String): LinkedHashMap<String, VoicePreference> {
+        val raw = runCatching { Storage.getStringPref(context, voicePrefsKey(hostId), "") }.getOrDefault("")
+        if (raw.isBlank()) return LinkedHashMap()
+        return runCatching {
+            val decoded = json.decodeFromString<Map<String, VoicePreference>>(raw)
+            LinkedHashMap(decoded)
+        }.getOrDefault(LinkedHashMap())
+    }
+
+    fun getBotVoicePreference(agentId: String): VoicePreference? {
+        return loadVoicePrefsMap(currentHostId)[agentId]
+    }
+
+    fun saveBotVoicePreference(agentId: String, voiceId: String?, speed: Float?) {
+        val hostId = currentHostId
+        val map = loadVoicePrefsMap(hostId)
+        val cleanId = voiceId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanSpeed = speed?.takeIf { it in 0.5f..2.0f }
+        map.remove(agentId)
+        if (cleanId != null || cleanSpeed != null) {
+            map[agentId] = VoicePreference(id = cleanId, speed = cleanSpeed)
+            while (map.size > 100) {
+                val oldestKey = map.entries.firstOrNull()?.key ?: break
+                map.remove(oldestKey)
+            }
+        }
+        runCatching { Storage.setStringPref(context, voicePrefsKey(hostId), json.encodeToString<Map<String, VoicePreference>>(map)) }
+    }
+
+    suspend fun createVoiceSessionWithPreference(agentId: String): VoiceSessionResponse {
+        val pref = getBotVoicePreference(agentId)
+        return api.createVoiceSession(
+            agentId = agentId,
+            voiceId = pref?.resolvedId,
+            speed = pref?.speed
+        )
+    }
+
+    suspend fun loadSuggestions(agentId: String, quotes: List<Pair<String, String>> = emptyList()) {
         if (isSuggestionsDismissed(agentId)) return
         _chatState.update { it.copy(isSuggestionsLoading = true) }
         try {
             val locale = if (Localize.isChinese(context)) "zh" else "en"
             val lastId = _chatState.value.entries.lastOrNull()?.id
-            val res = api.fetchSuggestions(agentId, lastEntryId = lastId, locale = locale)
+            val res = api.fetchSuggestions(agentId, lastEntryId = lastId, locale = locale, quotes = quotes)
             if (activeAgentId == agentId) {
                 _chatState.update { it.copy(suggestions = res, isSuggestionsLoading = false) }
             }
@@ -1410,10 +1764,11 @@ class ChatRepository(
             list = pendingTranscriptMap.values.sortedBy { it.seq }
         }
         agentTranscriptCache[agentId] = list.filterNot { it.id.startsWith("local-") }.takeLast(80)
+        val counts = _chatState.value.threadCounts
         _chatState.update {
             it.copy(
                 entries = list,
-                normalizedItems = TranscriptNormalizer.normalizeTranscript(list)
+                normalizedItems = TranscriptNormalizer.normalizeTranscript(list, threadCounts = counts)
             )
         }
     }

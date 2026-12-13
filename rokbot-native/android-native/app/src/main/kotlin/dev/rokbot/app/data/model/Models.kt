@@ -19,6 +19,14 @@ data class HealthResponse(
 )
 
 @Serializable
+data class AccountUserInfo(
+    val id: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val role: String = "member"
+)
+
+@Serializable
 data class ConnectStatusResponse(
     val deviceId: String = "",
     val deviceName: String = "",
@@ -26,7 +34,9 @@ data class ConnectStatusResponse(
     val connected: Boolean = true,
     val needsModel: Boolean = false,
     val brand: String = "RokBot",
-    val lastSeenAt: Long = 0L
+    val lastSeenAt: Long = 0L,
+    val hostName: String? = null,
+    val user: AccountUserInfo? = null
 )
 
 @Serializable
@@ -237,8 +247,14 @@ data class TranscriptEntry(
     // reactions (emoji -> userIds) & thumbs feedback ('up' | 'down' | null)
     val reactions: Map<String, List<String>>? = null,
     val feedback: String? = null,
+    // voice call receipt record (kind == "voice-call" or send-message voice-call-receipt)
+    val call: VoiceCallRecord? = null,
+    // edit / regenerate / thread metadata
+    val editedAtMs: Long? = null,
+    val regeneratedFromEntryId: String? = null,
+    val replyCount: Int = 0,
     // local-only optimistic state
-    val localStatus: String? = null, // "sending" | "failed" | null
+    val localStatus: String? = null, // "sending" | "queued" | "failed" | null
     val localError: String? = null
 ) {
     val effectiveTimestampMs: Long
@@ -327,8 +343,25 @@ data class SidebarSection(
     val id: String = "",
     val name: String = "",
     val agentIds: List<String> = emptyList(),
-    val collapsed: Boolean = false
-)
+    val collapsed: Boolean = false,
+    val title: String = ""
+) {
+    val displayTitle: String
+        get() = normalizeTitle(title.ifBlank { name })
+
+    companion object {
+        private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F-\\u009F]")
+        private val MULTI_SPACE = Regex("\\s+")
+
+        fun normalizeTitle(raw: String): String {
+            val cleaned = raw
+                .replace(CONTROL_CHARS, " ")
+                .replace(MULTI_SPACE, " ")
+                .trim()
+            return if (cleaned.length > 32) cleaned.take(32).trimEnd() else cleaned
+        }
+    }
+}
 
 @Serializable
 data class HostSettings(
@@ -338,9 +371,14 @@ data class HostSettings(
     val webauthnProxyEnabled: Boolean = true,
     val pinnedAgentIds: List<String> = emptyList(),
     val sidebarSections: List<SidebarSection> = emptyList(),
+    val collapsedSectionIds: List<String> = emptyList(),
     val userTimeZone: String = "",
     val userTimeZoneOverride: Boolean = false,
-    val hasSeenOnboarding: Boolean = true
+    val hasSeenOnboarding: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val botColorInChatEnabled: Boolean = false,
+    val notificationSound: String = "ping-1-open-blip",
+    val playNotificationSound: Boolean = true
 )
 
 @Serializable
@@ -381,6 +419,24 @@ data class SuggestionItem(
     val type: String = "ai",
     val id: String? = null,
     val text: String = ""
+)
+
+@Serializable
+data class SuggestionSettings(
+    val enabled: Boolean = true,
+    val aiEnabled: Boolean = true,
+    val completionEnabled: Boolean = true,
+    val learningEnabled: Boolean = true,
+    val localCompletionEnabled: Boolean = true,
+    val quickPhrases: List<QuickPhrase> = emptyList(),
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class QuickPhrasesResponse(
+    val ok: Boolean = true,
+    val quickPhrases: List<QuickPhrase> = emptyList(),
+    val updatedAt: Long = 0L
 )
 
 @Serializable
@@ -490,17 +546,64 @@ data class NotificationItem(
 )
 
 @Serializable
+data class SearchCoverage(
+    val kind: String = "complete",
+    val continuation: String? = null,
+    val scannedUntilMs: Long? = null
+)
+
+@Serializable
+data class MatchedBotSummary(
+    val agentId: String = "",
+    val name: String = "",
+    val title: String = "",
+    val description: String = "",
+    val avatarUrl: String? = null,
+    val avatarShape: String? = null,
+    val avatarColor: String? = null,
+    val avatarStyle: String? = null,
+    val isGroup: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class SearchAgentHit(
     val agentId: String = "",
     val entryId: String? = null,
     val snippet: String = "",
-    val timestampMs: Long = 0L
-)
+    val timestampMs: Long = 0L,
+    val timestamp: Long = 0L,
+    val role: String? = null,
+    val seq: Long? = null,
+    val agentName: String? = null,
+    val kind: String? = null,
+    val matchStart: Int? = null,
+    val matchEnd: Int? = null
+) {
+    val effectiveTimestampMs: Long
+        get() = if (timestampMs > 0L) timestampMs else timestamp
+}
 
 @Serializable
 data class SearchAgentsResponse(
-    val items: List<SearchAgentHit> = emptyList()
-)
+    val items: List<SearchAgentHit> = emptyList(),
+    val matches: List<SearchAgentHit> = emptyList(),
+    val bots: List<MatchedBotSummary> = emptyList(),
+    val coverage: SearchCoverage? = null,
+    val continuation: String? = null,
+    val nextCursor: String? = null
+) {
+    val resolvedMatches: List<SearchAgentHit>
+        get() = matches.ifEmpty { items }
+
+    val effectiveContinuation: String?
+        get() = coverage?.continuation ?: continuation ?: nextCursor
+
+    fun normalized(): SearchAgentsResponse {
+        val merged = matches.ifEmpty { items }
+        return copy(items = merged, matches = merged)
+    }
+}
 
 @Serializable
 data class SearchMediaHit(
@@ -510,26 +613,70 @@ data class SearchMediaHit(
     val fileName: String = "",
     val mimeType: String = "",
     val kind: String = "",
-    val timestampMs: Long = 0L
-)
+    val timestampMs: Long = 0L,
+    val timestamp: Long = 0L,
+    val agentName: String? = null
+) {
+    val effectiveTimestampMs: Long
+        get() = if (timestampMs > 0L) timestampMs else timestamp
+}
 
 @Serializable
 data class SearchMediaResponse(
     val items: List<SearchMediaHit> = emptyList(),
-    val nextCursor: String? = null
-)
+    val matches: List<SearchMediaHit> = emptyList(),
+    val nextCursor: String? = null,
+    val continuation: String? = null,
+    val coverage: SearchCoverage? = null
+) {
+    val resolvedMatches: List<SearchMediaHit>
+        get() = matches.ifEmpty { items }
+
+    val effectiveContinuation: String?
+        get() = coverage?.continuation ?: continuation ?: nextCursor
+
+    fun normalized(): SearchMediaResponse {
+        val merged = matches.ifEmpty { items }
+        return copy(items = merged, matches = merged)
+    }
+}
 
 @Serializable
 data class SearchConversationHit(
     val entryId: String = "",
     val snippet: String = "",
-    val timestampMs: Long = 0L
-)
+    val timestampMs: Long = 0L,
+    val timestamp: Long = 0L,
+    val role: String? = null,
+    val seq: Long? = null,
+    val agentName: String? = null,
+    val matchStart: Int? = null,
+    val matchEnd: Int? = null
+) {
+    val effectiveTimestampMs: Long
+        get() = if (timestampMs > 0L) timestampMs else timestamp
+}
 
 @Serializable
 data class SearchConversationResponse(
-    val items: List<SearchConversationHit> = emptyList()
-)
+    val items: List<SearchConversationHit> = emptyList(),
+    val matches: List<SearchConversationHit> = emptyList(),
+    val isComplete: Boolean = true,
+    val nextBeforeSeq: Long? = null,
+    val continuation: String? = null,
+    val coverage: SearchCoverage? = null
+) {
+    val resolvedMatches: List<SearchConversationHit>
+        get() = matches.ifEmpty { items }
+
+    val effectiveContinuation: String?
+        get() = coverage?.continuation ?: continuation
+
+    fun normalized(): SearchConversationResponse {
+        val merged = matches.ifEmpty { items }
+        return copy(items = merged, matches = merged)
+    }
+}
 
 @Serializable
 data class AutomationItem(
@@ -568,16 +715,90 @@ data class VoiceSessionResponse(
 )
 
 @Serializable
+data class SpeedRange(
+    val min: Float = 0.5f,
+    val max: Float = 2.0f,
+    val default: Float = 1.0f
+)
+
+@Serializable
 data class VoiceOption(
     val id: String = "",
     val name: String = "",
-    val language: String? = null
+    val language: String? = null,
+    val previewText: String? = null
 )
 
 @Serializable
 data class VoiceOptionsResponse(
+    val enabled: Boolean = true,
+    val automatic: Boolean = true,
     val voices: List<VoiceOption> = emptyList(),
-    val speeds: List<Float> = listOf(0.85f, 1.0f, 1.15f, 1.3f)
+    val speed: SpeedRange = SpeedRange(),
+    val speeds: List<Float> = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+)
+
+@Serializable
+data class VoicePreference(
+    val id: String? = null,
+    val voiceId: String? = null,
+    val speed: Float? = null
+) {
+    val resolvedId: String?
+        get() = id?.takeIf { it.isNotBlank() } ?: voiceId?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class VoicePreferenceResponse(
+    val ok: Boolean = true,
+    val applied: Boolean = false,
+    val voice: VoicePreference? = null
+)
+
+@Serializable
+data class VoiceReplayResponse(
+    val ok: Boolean = true,
+    val audioBase64: String? = null,
+    val audio: String? = null,
+    val mimeType: String = "audio/wav",
+    val cache: String? = null,
+    val source: String? = null,
+    val durationMs: Long? = null
+) {
+    val resolvedAudioBase64: String?
+        get() = audioBase64?.takeIf { it.isNotBlank() } ?: audio?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class VoiceCallTurn(
+    val id: String = "",
+    val speaker: String = "assistant",
+    val text: String = "",
+    val atMs: Long = 0L,
+    val timestampMs: Long = 0L,
+    val hasCachedAudio: Boolean = false
+) {
+    val effectiveTimestampMs: Long
+        get() = if (atMs > 0L) atMs else timestampMs
+}
+
+@Serializable
+data class VoiceCallRecord(
+    val callId: String = "",
+    val durationMs: Long = 0L,
+    val startedAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
+    val ending: String? = null,
+    val description: String? = null,
+    val summary: String? = null,
+    val turns: List<VoiceCallTurn> = emptyList()
+)
+
+@Serializable
+data class RecordVoiceCallResponse(
+    val ok: Boolean = true,
+    val callId: String? = null,
+    val entryId: String? = null
 )
 
 @Serializable
@@ -594,10 +815,68 @@ data class AudioSpeechJsonResponse(
 )
 
 @Serializable
+data class AvatarGenerateSuccess(
+    val imageData: String? = null,
+    val mimeType: String? = null
+)
+
+@Serializable
+data class AvatarGenerateError(
+    val error: String? = null,
+    val modelRestricted: Boolean = false,
+    val contentSafetyBlocked: Boolean = false,
+    val providerStatusCode: Int? = null,
+    val code: String? = null
+)
+
+@Serializable
 data class AvatarGenerateResponse(
     val imageBase64: String? = null,
-    val dataUrl: String? = null
-)
+    val dataUrl: String? = null,
+    val success: AvatarGenerateSuccess? = null,
+    val error: JsonElement? = null
+) {
+    val parsedError: AvatarGenerateError?
+        get() = when (val err = error) {
+            is JsonPrimitive -> err.contentOrNull?.takeIf { it.isNotBlank() }?.let { AvatarGenerateError(error = it) }
+            is JsonObject -> AvatarGenerateError(
+                error = err["error"]?.str ?: err["message"]?.str,
+                modelRestricted = err["modelRestricted"]?.boolVal == true,
+                contentSafetyBlocked = err["contentSafetyBlocked"]?.boolVal == true,
+                providerStatusCode = err["providerStatusCode"]?.intVal,
+                code = err["code"]?.str
+            )
+            else -> null
+        }
+
+    val resolvedImageBase64: String?
+        get() = success?.imageData?.takeIf { it.isNotBlank() }
+            ?: imageBase64?.takeIf { it.isNotBlank() }
+            ?: dataUrl?.substringAfter("base64,", "")?.takeIf { it.isNotBlank() }
+
+    val resolvedMimeType: String
+        get() = success?.mimeType?.takeIf { it.isNotBlank() }
+            ?: dataUrl?.substringAfter("data:", "")?.substringBefore(";", "")?.takeIf { it.isNotBlank() }
+            ?: "image/png"
+
+    val errorMessage: String?
+        get() = parsedError?.error
+
+    val isModelRestricted: Boolean
+        get() = parsedError?.modelRestricted == true
+
+    val isContentSafetyBlocked: Boolean
+        get() = parsedError?.contentSafetyBlocked == true
+
+    fun normalized(): AvatarGenerateResponse {
+        val b64 = resolvedImageBase64
+        return if (imageBase64.isNullOrBlank() && !b64.isNullOrBlank()) {
+            copy(imageBase64 = b64)
+        } else {
+            this
+        }
+    }
+}
 
 @Serializable
 data class BoxDiskPressure(
@@ -613,7 +892,9 @@ data class LocalStatusResponse(
     val needsModel: Boolean = false,
     val canConfigureModel: Boolean = false,
     val hostVersion: String = "",
-    val defaultMachineId: String = ""
+    val defaultMachineId: String = "",
+    val role: String? = null,
+    val user: AccountUserInfo? = null
 )
 
 @Serializable
@@ -651,7 +932,12 @@ data class ModelGetResponse(
 data class ProfileResponse(
     val displayName: String = "",
     val avatarDataUrl: String? = null,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val id: String? = null,
+    val username: String? = null,
+    val role: String? = null,
+    val hostName: String? = null,
+    val updatedAt: String? = null
 )
 
 @Serializable
@@ -746,5 +1032,120 @@ data class ConnectorAccountResponse(
 
 @Serializable
 data class NotificationSettingsResponse(
-    val frequency: String = "every-reply"
+    val frequency: String = "every-reply",
+    val sound: String = "ping-1-open-blip",
+    val playSound: Boolean = true
+)
+
+@Serializable
+data class ChangePasswordResponse(
+    val ok: Boolean = true,
+    val revokedDevicesCount: Int = 0
+)
+
+@Serializable
+data class DeviceInfo(
+    val id: String = "",
+    val name: String = "",
+    val platform: String = "",
+    val lastSeenAt: Long = 0L,
+    val lastSeenAtMs: Long = 0L,
+    val createdAt: Long = 0L,
+    val createdAtMs: Long = 0L,
+    val isCurrent: Boolean = false
+) {
+    val effectiveLastSeenMs: Long
+        get() = if (lastSeenAtMs > 0L) lastSeenAtMs else lastSeenAt
+}
+
+@Serializable
+data class DeviceListResponse(
+    val ok: Boolean = true,
+    val devices: List<DeviceInfo> = emptyList()
+)
+
+@Serializable
+data class EditMessageResponse(
+    val ok: Boolean = true,
+    val agentId: String = "",
+    val entry: TranscriptEntry? = null,
+    val rerun: Boolean = true,
+    val branchedIds: List<String> = emptyList()
+)
+
+@Serializable
+data class RegenerateMessageResponse(
+    val ok: Boolean = true,
+    val accepted: Boolean = true,
+    val agentId: String = "",
+    val branchedIds: List<String> = emptyList()
+)
+
+@Serializable
+data class BranchConversationResponse(
+    val ok: Boolean = true,
+    val agent: AgentSummary? = null,
+    val transcript: List<TranscriptEntry> = emptyList()
+)
+
+@Serializable
+data class LinkPreviewData(
+    val url: String = "",
+    val canonicalUrl: String = "",
+    val title: String = "",
+    val description: String = "",
+    val siteName: String = "",
+    val hostname: String = "",
+    val imageDataUrl: String? = null,
+    val faviconDataUrl: String? = null,
+    val fetchedAt: Long = 0L
+)
+
+@Serializable
+data class LinkPreviewResponse(
+    val ok: Boolean = true,
+    val cached: Boolean = false,
+    val preview: LinkPreviewData? = null
+)
+
+@Serializable
+data class LibraryPin(
+    val id: String = "",
+    val agentId: String = "",
+    val targetKind: String = "file",
+    val targetId: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val metadata: JsonObject? = null,
+    val pinnedAtMs: Long = 0L
+)
+
+@Serializable
+data class LibraryPinsResponse(
+    val ok: Boolean = true,
+    val pins: List<LibraryPin> = emptyList()
+)
+
+@Serializable
+data class LibraryDoc(
+    val id: String = "",
+    val agentId: String = "",
+    val title: String = "",
+    val content: String = "",
+    val format: String = "markdown",
+    val version: Int = 1,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class LibraryDocsResponse(
+    val ok: Boolean = true,
+    val docs: List<LibraryDoc> = emptyList()
+)
+
+@Serializable
+data class LibraryDocResponse(
+    val ok: Boolean = true,
+    val doc: LibraryDoc? = null
 )

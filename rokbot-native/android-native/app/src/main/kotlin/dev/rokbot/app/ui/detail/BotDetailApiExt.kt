@@ -3,13 +3,19 @@ package dev.rokbot.app.ui.detail
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import dev.rokbot.app.NativeActivityLauncher
+import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SkillItem
 import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.data.remote.HostHttpException
 import dev.rokbot.nativeapp.LibraryActivity
 import dev.rokbot.nativeapp.Storage
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -117,4 +123,56 @@ internal fun launchLibraryFor(context: Context, agentId: String, agentName: Stri
         if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     context.startActivity(intent)
+}
+
+/** Opens per-Bot Proactive Interaction settings directly from Bot Detail. */
+internal fun launchProactiveSettingsFor(context: Context, agentId: String, agentName: String?) {
+    NativeActivityLauncher.launchProactiveSettings(context, agentId, agentName)
+}
+
+/** Opens per-Bot Task Progress board directly from Bot Detail. */
+internal fun launchTaskProgressFor(context: Context, agentId: String, agentName: String?) {
+    NativeActivityLauncher.launchTaskProgress(context, agentId, agentName)
+}
+
+/**
+ * Creates a temporary JPEG destination inside `cacheDir/camera_avatars/` and exposes it via
+ * [FileProvider] for `ActivityResultContracts.TakePicture()`.
+ */
+internal fun createAvatarCameraUri(context: Context): Pair<Uri, File> {
+    val dir = File(context.cacheDir, "camera_avatars").apply { mkdirs() }
+    val file = File(dir, "capture-${UUID.randomUUID()}.jpg")
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    return uri to file
+}
+
+/**
+ * Single-write Bot profile save helper that avoids duplicate `updateAgent` + `patchAgentAppearance`
+ * network requests, and optionally clears a custom uploaded/AI avatar when switching to an organic look.
+ */
+internal suspend fun HostApiService.saveBotProfileSingleWrite(
+    agentId: String,
+    name: String? = null,
+    title: String? = null,
+    description: String? = null,
+    avatarStyle: String? = null,
+    avatarShape: String? = null,
+    avatarColor: String? = null,
+    clearCustomAvatar: Boolean = false
+): AgentSummary {
+    val updated = updateAgent(
+        id = agentId,
+        name = name,
+        title = title,
+        description = description,
+        avatarStyle = avatarStyle,
+        avatarShape = avatarShape,
+        avatarColor = avatarColor
+    )
+    return if (clearCustomAvatar) {
+        runCatching { setAgentAvatarBytes(agentId, "") }
+            .getOrElse { updated.copy(avatarUrl = null, avatarDataUrl = null, avatarVersion = null) }
+    } else {
+        updated
+    }
 }

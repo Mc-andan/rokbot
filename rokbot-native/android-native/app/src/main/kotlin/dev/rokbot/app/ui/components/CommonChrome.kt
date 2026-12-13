@@ -37,10 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -143,6 +141,9 @@ fun AgentAvatar(
     val isActive = showRunningDot || agent.isRunning || agent.isComposingMessage
 
     Box(modifier = modifier.size(size)) {
+        val customAvatarUrl = remember(agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, gatewayUrl) {
+            resolveAvatarUrl(agent, gatewayUrl)
+        }
         val isGroupMosaic = agent.isGroup && agent.memberIds.isNotEmpty()
         val members = remember(agent.isGroup, agent.memberIds, allAgents) {
             if (isGroupMosaic) agent.memberIds.take(4).mapNotNull { id -> allAgents.find { it.id == id } }
@@ -152,9 +153,38 @@ fun AgentAvatar(
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(alpha)
-                .then(if (members.size >= 2) Modifier.clip(CircleShape) else Modifier)
+                .then(if (agent.isGroup && (members.size >= 2 || !customAvatarUrl.isNullOrBlank())) Modifier.clip(CircleShape) else Modifier)
         ) {
-            if (members.size >= 2) {
+            if (agent.isGroup && !customAvatarUrl.isNullOrBlank()) {
+                val coilModel = rememberAvatarCoilModel(customAvatarUrl)
+                if (members.size >= 2) {
+                    GroupAvatarMosaic(
+                        members = members,
+                        gatewayUrl = gatewayUrl,
+                        fallbackStyle = effectiveStyle,
+                        size = size
+                    )
+                } else {
+                    SingleAvatarCore(
+                        id = agent.id,
+                        name = agent.name,
+                        avatarUrl = null,
+                        size = size
+                    )
+                }
+                if (coilModel != null) {
+                    key(customAvatarUrl) {
+                        AsyncImage(
+                            model = coilModel,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+            } else if (members.size >= 2) {
                 GroupAvatarMosaic(
                     members = members,
                     gatewayUrl = gatewayUrl,
@@ -164,7 +194,7 @@ fun AgentAvatar(
             } else {
                 BotAvatarLeaf(
                     agent = agent,
-                    avatarUrl = resolveAvatarUrl(agent, gatewayUrl),
+                    avatarUrl = customAvatarUrl,
                     style = effectiveStyle,
                     size = size,
                     isActive = isActive
@@ -292,9 +322,9 @@ private fun BotAvatarLeaf(
 private fun parseAgentColor(raw: String?): Color? = AvatarHelpers.parseColor(raw)
 
 private fun resolveShapeKey(id: String, rawShape: String?): String {
-    val clean = rawShape?.trim()?.lowercase().orEmpty().let { if (it == "tile") "square" else it }
-    if (clean in setOf("blob", "cloud", "hex", "hexagon", "heart", "star", "square")) {
-        return clean
+    val clean = rawShape?.trim()?.lowercase().orEmpty()
+    if (clean.isNotEmpty()) {
+        return normalizeShapeKey(clean)
     }
     val shapes = listOf("blob", "cloud", "hex", "heart")
     return shapes[kotlin.math.abs(id.hashCode()) % shapes.size]
@@ -602,11 +632,15 @@ fun InsetToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = RokBotSize.rowMin)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) {
+                haptics.switchToggle()
+                onCheckedChange(!checked)
+            }
             .padding(
                 start = RokBotPad.rowLeft,
                 top = RokBotPad.rowTop,
@@ -658,7 +692,7 @@ fun RokBotSwitch(
     enabled: Boolean = true
 ) {
     val colors = RokBotPalette
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRokBotHaptics()
     val trackColor by animateColorAsState(
         targetValue = if (checked) colors.switchTrackOn else colors.switchTrackOff,
         animationSpec = tween(RokBotMotion.durBaseMs),
@@ -693,7 +727,7 @@ fun RokBotSwitch(
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { next ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.switchToggle()
                     onCheckedChange(next)
                 }
             ),

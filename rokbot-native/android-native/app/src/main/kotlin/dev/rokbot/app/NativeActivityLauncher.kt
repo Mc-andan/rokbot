@@ -47,9 +47,10 @@ object NativeActivityLauncher {
         context.startActivity(intent)
     }
 
-    fun launchLibrary(context: Context, agentId: String? = null) {
+    fun launchLibrary(context: Context, agentId: String? = null, agentName: String? = null) {
         val intent = Intent(context, LibraryActivity::class.java).apply {
-            if (!agentId.isNullOrBlank()) putExtra("agentId", agentId)
+            if (!agentId.isNullOrBlank()) putExtra(LibraryActivity.EXTRA_AGENT_ID, agentId)
+            if (!agentName.isNullOrBlank()) putExtra(LibraryActivity.EXTRA_AGENT_NAME, agentName)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
@@ -85,7 +86,18 @@ object NativeActivityLauncher {
     fun launchAvatarStyle(context: Context) = startSimple(context, AvatarStyleActivity::class.java)
     fun launchPushSettings(context: Context) = startSimple(context, PushSettingsActivity::class.java)
     fun launchSuggestionsSettings(context: Context) = startSimple(context, SuggestionsSettingsActivity::class.java)
-    fun launchProactiveSettings(context: Context) = startSimple(context, ProactiveSettingsActivity::class.java)
+    fun launchProactiveSettings(
+        context: Context,
+        agentId: String? = null,
+        agentName: String? = null
+    ) {
+        val intent = Intent(context, ProactiveSettingsActivity::class.java).apply {
+            if (!agentId.isNullOrBlank()) putExtra(ProactiveSettingsActivity.EXTRA_AGENT_ID, agentId)
+            if (!agentName.isNullOrBlank()) putExtra(ProactiveSettingsActivity.EXTRA_AGENT_NAME, agentName)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
     fun launchMigrate(context: Context) = startSimple(context, MigrateActivity::class.java)
     fun launchUpdates(context: Context) = startSimple(context, UpdateActivity::class.java)
     fun launchAbout(context: Context) = startSimple(context, AboutActivity::class.java)

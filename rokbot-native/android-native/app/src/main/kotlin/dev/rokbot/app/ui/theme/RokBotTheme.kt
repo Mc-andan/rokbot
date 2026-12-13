@@ -19,6 +19,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import dev.rokbot.app.ui.components.BotHues
+import dev.rokbot.app.ui.components.BotTint
+import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.design.tokens.DarkRokBotColors
 import dev.rokbot.design.tokens.LightRokBotColors
 import dev.rokbot.design.tokens.LocalRokBotColors
@@ -127,9 +130,21 @@ fun RokBotTheme(
         }
     }
 
+    val defaultTint = remember(isDark) {
+        val pair = BotHues.forHue("blue", isDark)
+        BotTint(
+            hueId = pair.id,
+            strong = pair.strong,
+            onSolid = pair.onSolid,
+            pale = pair.pale,
+            enabled = false
+        )
+    }
+
     CompositionLocalProvider(
         LocalRokBotColors provides colors,
-        LocalReducedMotion provides reducedMotion
+        LocalReducedMotion provides reducedMotion,
+        LocalBotTint provides defaultTint
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,

@@ -29,16 +29,20 @@ object RokBotHaptics {
         runCatching { Storage.getStringPref(context, PREF_KEY, "1") != "0" }.getOrDefault(true)
 
     /** Heavy click when a long-press is recognised (message overlay lift). */
-    fun longPressTrigger(view: View) =
+    fun heavyClick(view: View) =
         play(view, predefined = EFFECT_HEAVY_CLICK, fallback = HapticFeedbackConstants.LONG_PRESS)
 
-    /** Crisp click for emoji reaction pops. */
-    fun emojiPop(view: View) =
+    fun longPressTrigger(view: View) = heavyClick(view)
+
+    /** Light click for subtle taps, emoji pops, and menu selections. */
+    fun lightClick(view: View) =
         play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.VIRTUAL_KEY)
 
+    /** Crisp click for emoji reaction pops. */
+    fun emojiPop(view: View) = lightClick(view)
+
     /** Click for selecting an item in a menu / action card. */
-    fun menuSelect(view: View) =
-        play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.VIRTUAL_KEY)
+    fun menuSelect(view: View) = lightClick(view)
 
     /** Light tick for thresholds (swipe-to-quote), switch toggles and the bell. */
     fun tick(view: View) =
@@ -99,10 +103,13 @@ object RokBotHaptics {
 
 /** Compose convenience: binds [RokBotHaptics] presets to the current host [View]. */
 class BoundRokBotHaptics internal constructor(private val view: View) {
+    fun heavyClick() = RokBotHaptics.heavyClick(view)
+    fun lightClick() = RokBotHaptics.lightClick(view)
     fun longPressTrigger() = RokBotHaptics.longPressTrigger(view)
     fun emojiPop() = RokBotHaptics.emojiPop(view)
     fun menuSelect() = RokBotHaptics.menuSelect(view)
     fun tick() = RokBotHaptics.tick(view)
+    fun switchToggle() = RokBotHaptics.switchToggle(view)
     fun confirm() = RokBotHaptics.confirm(view)
     fun reject() = RokBotHaptics.reject(view)
 }

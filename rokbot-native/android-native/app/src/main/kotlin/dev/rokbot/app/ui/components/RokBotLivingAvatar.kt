@@ -207,14 +207,14 @@ private fun buildAvatarPalette(base: Color, isDark: Boolean): AvatarShaderPalett
     return AvatarShaderPalette(top = top, mid = base, bot = bot, accent = accent)
 }
 
-internal fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowercase()) {
+fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "circle", "blob" -> "blob"
     "cloud" -> "cloud"
     "hex", "hexagon", "octagon" -> "hex"
     "heart" -> "heart"
     "star" -> "star"
-    "square", "rounded", "tile" -> "square"
+    "square", "squircle", "rounded", "tile" -> "tile"
     "pebble" -> "pebble"
-    "squircle" -> "squircle"
     "tablet" -> "tablet"
     "wedge" -> "wedge"
     "house" -> "house"

@@ -41,7 +41,8 @@ data class PendingUploadItem(
     val localUri: String = "",
     val name: String = "",
     val size: Long = 0L,
-    val committedPath: String? = null
+    val committedPath: String? = null,
+    val mimeType: String? = null
 )
 
 @Entity(tableName = "home_snapshots")
@@ -180,6 +181,12 @@ interface SectionCollapseDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSection(entity: SectionCollapseEntity)
+
+    @Query("DELETE FROM section_collapse WHERE collapseKey = :collapseKey")
+    suspend fun deleteSection(collapseKey: String)
+
+    @Query("DELETE FROM section_collapse WHERE hostId = :hostId AND sectionKey = :sectionKey")
+    suspend fun deleteSectionByKey(hostId: String, sectionKey: String)
 }
 
 @Database(

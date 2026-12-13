@@ -1,23 +1,39 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { BoxManager } from '../box/client.js';
 import { cookie, parseCookies } from '../util/http.js';
 
 const VNC_SAFE_CHARS_RE = /^[a-zA-Z0-9_.@/-]+$/;
-const VNC_ASSET_RE =
-  /^(vnc\.html|vnc_auto\.html|vnc_lite\.html|defaults\.json|mandatory\.json|package\.json|(?:app|core|vendor|include)\/.+\.(?:js|css|json|svg|png|gif|jpg|ico|woff|woff2|ttf|mp3|ogg|oga|map))$/;
+const VNC_STATIC_EXT_RE =
+  '(?:html|js|mjs|css|json|svg|png|gif|jpg|jpeg|webp|ico|woff|woff2|ttf|otf|mp3|ogg|oga|wav|map)';
+const VNC_ASSET_RE = new RegExp(
+  `^(?:[a-zA-Z0-9_.-]+\\.(?:html|json)|(?:app|core|vendor|include|utils)\\/.+\\.${VNC_STATIC_EXT_RE})$`,
+);
 
 const MIME_BY_EXT: Record<string, string> = {
   html: 'text/html; charset=utf-8',
   js: 'application/javascript; charset=utf-8',
+  mjs: 'application/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
   json: 'application/json; charset=utf-8',
   svg: 'image/svg+xml',
   png: 'image/png',
   gif: 'image/gif',
   jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
   ico: 'image/x-icon',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  wav: 'audio/wav',
+  map: 'application/json',
 };
 
 export function parseVncPath(rawPathname: string): { slot: 'desktop' | 'fork'; asset: string; isWs: boolean } | null {
@@ -27,7 +43,7 @@ export function parseVncPath(rawPathname: string): { slot: 'desktop' | 'fork'; a
   if (!m) return null;
   const slot = m[1] as 'desktop' | 'fork';
   const asset = m[2]!;
-  if (!VNC_SAFE_CHARS_RE.test(asset)) return null;
+  if (asset.includes('..') || asset.includes('\\') || !VNC_SAFE_CHARS_RE.test(asset)) return null;
   const segments = asset.split('/');
   if (segments.some((s) => s === '' || s === '.' || s === '..')) return null;
   if (asset === 'websockify') return { slot, asset, isWs: true };
@@ -147,17 +163,28 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     const targetUrl = new URL(remoteOrigin);
     const port = Number(targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80));
     const tokenParam = url.searchParams.get('token') ?? valid.token;
-    const upstreamPath = `/websockify${tokenParam ? `?token=${encodeURIComponent(tokenParam)}` : ''}`;
+    const upstreamPath =
+      parsed.slot === 'desktop'
+        ? '/websockify'
+        : `/websockify${tokenParam ? `?token=${encodeURIComponent(tokenParam)}` : ''}`;
 
-    const upstreamReq = http.request({
+    const upstreamHeaders: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      const lk = k.toLowerCase();
+      if (lk === 'host' || lk === 'origin' || lk === 'cookie') continue;
+      upstreamHeaders[k] = v;
+    }
+    upstreamHeaders.host = targetUrl.host;
+    upstreamHeaders.origin = targetUrl.origin;
+
+    const requester = targetUrl.protocol === 'https:' ? https : http;
+    const upstreamReq = requester.request({
       host: targetUrl.hostname,
       port,
       path: upstreamPath,
       method: 'GET',
-      headers: {
-        ...req.headers,
-        host: targetUrl.host,
-      },
+      headers: upstreamHeaders,
     });
 
     upstreamReq.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {

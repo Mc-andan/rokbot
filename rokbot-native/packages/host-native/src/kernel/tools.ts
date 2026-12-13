@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BoxManager } from '../box/client.js';
+import type { BoxdClient, BoxManager } from '../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { HostDatabase } from '../storage/db.js';
@@ -11,6 +11,10 @@ import type { ToolSpec } from './providers/types.js';
 
 export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
+
+const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
+const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_mkdir']);
+const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot']);
 
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
@@ -27,14 +31,130 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'box_exec',
-    description: 'Execute a shell command inside the agent box computer.',
+    description: 'Execute a shell command inside the agent cloud computer (boxd).',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string' },
         cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
       },
       required: ['command'],
+    },
+  },
+  {
+    name: 'box_read_file',
+    description: 'Read UTF-8 text content from a file inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        offset: { type: 'number' },
+        length: { type: 'number' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_write_file',
+    description: 'Write UTF-8 text content to a file inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+        mkdirs: { type: 'boolean' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'box_list_files',
+    description: 'List files and directories inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        hidden: { type: 'boolean' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_mkdir',
+    description: 'Create a directory inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_screenshot',
+    description: 'Capture a screenshot from the cloud computer display and attach it in chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['png', 'jpeg'] },
+        scale: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'box_gui_action',
+    description:
+      'Perform GUI/window/mouse/keyboard/browser actions inside the cloud computer display.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'screen',
+            'windows',
+            'focus_window',
+            'move',
+            'click',
+            'double_click',
+            'drag',
+            'scroll',
+            'type',
+            'key',
+            'open_url',
+          ],
+        },
+        windowId: { type: 'string' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        fromX: { type: 'number' },
+        fromY: { type: 'number' },
+        toX: { type: 'number' },
+        toY: { type: 'number' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        count: { type: 'number' },
+        dx: { type: 'number' },
+        dy: { type: 'number' },
+        durationMs: { type: 'number' },
+        text: { type: 'string' },
+        delayMs: { type: 'number' },
+        keys: { type: 'array', items: { type: 'string' } },
+        url: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'box_request_takeover',
+    description:
+      'Request the user to take over the cloud computer desktop via live noVNC (e.g. for login, 2FA, or CAPTCHA).',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string' },
+      },
+      required: ['reason'],
     },
   },
   {
@@ -131,6 +251,11 @@ export interface ToolExecutionResult {
     height: number;
     sizeBytes: number;
     caption?: string;
+  };
+  handoffCard?: {
+    boxId: string;
+    vncUrl: string;
+    reason: string;
   };
 }
 
@@ -291,7 +416,11 @@ export class ToolRunner {
       }
     }
 
-    if (toolName === 'box_exec') {
+    const isBoxGui = toolName === 'box_gui_action';
+    const guiAction = isBoxGui ? String(args.action ?? '') : '';
+    const isReadOnlyBoxGui = isBoxGui && (guiAction === 'screen' || guiAction === 'windows');
+
+    if (BOX_MUTATING_TOOLS.has(toolName) || BOX_READ_ONLY_TOOLS.has(toolName) || isBoxGui) {
       const perm = settings.localToolPermission ?? 'ask';
       if (perm === 'never') {
         return {
@@ -303,7 +432,7 @@ export class ToolRunner {
         };
       }
       const auto = settings.autoReviewInstructions;
-      const cmdStr = String(args.command ?? '');
+      const cmdStr = toolName === 'box_exec' ? String(args.command ?? '') : `${toolName} ${JSON.stringify(args)}`;
       if (auto?.isEnabled) {
         if (auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
           return {
@@ -318,7 +447,8 @@ export class ToolRunner {
           return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
         }
       }
-      if (perm === 'ask') {
+      const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
+      if (!isReadOnly && perm === 'ask') {
         return {
           required: true,
           approvalType: 'local-tool-permission',
@@ -326,6 +456,7 @@ export class ToolRunner {
           reason: 'Local tool execution requires approval',
         };
       }
+      return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
     }
 
     return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
@@ -388,6 +519,115 @@ export class ToolRunner {
     };
   }
 
+  private async ensureBoxClient(agentId: string): Promise<BoxdClient | null> {
+    const existingClient = this.boxManager.getClientForAgent(agentId);
+    if (!existingClient) return null;
+    const row = this.db.db.prepare('SELECT state FROM boxes WHERE agent_id = ?').get(agentId) as
+      | { state?: string }
+      | undefined;
+    if (!row || row.state !== 'running') {
+      await this.boxManager.ensureBox(agentId);
+      return this.boxManager.getClientForAgent(agentId);
+    }
+    return existingClient;
+  }
+
+  private async executeBoxGuiAction(client: BoxdClient, args: Record<string, unknown>): Promise<ToolExecutionResult> {
+    const action = String(args.action ?? '');
+    const hasCoords = args.x !== undefined && args.y !== undefined;
+    const coords = hasCoords ? { x: Number(args.x), y: Number(args.y) } : {};
+
+    switch (action) {
+      case 'screen':
+        return { output: await client.screenInfo() };
+      case 'windows':
+        return { output: await client.listWindows() };
+      case 'focus_window': {
+        const windowId = String(args.windowId ?? '').trim();
+        if (!windowId) return { output: { error: 'windowId is required for focus_window' }, isError: true };
+        return { output: await client.focusWindow(windowId) };
+      }
+      case 'move':
+        return { output: await client.windowAction('/v1/mouse/move', { x: Number(args.x ?? 0), y: Number(args.y ?? 0) }) };
+      case 'click':
+        return {
+          output: await client.windowAction('/v1/mouse/click', {
+            ...coords,
+            button: String(args.button ?? 'left'),
+            ...(typeof args.count === 'number' ? { count: args.count } : {}),
+          }),
+        };
+      case 'double_click':
+        return {
+          output: await client.windowAction('/v1/mouse/double', {
+            ...coords,
+            button: String(args.button ?? 'left'),
+          }),
+        };
+      case 'drag':
+        return {
+          output: await client.windowAction('/v1/mouse/drag', {
+            fromX: Number(args.fromX ?? 0),
+            fromY: Number(args.fromY ?? 0),
+            toX: Number(args.toX ?? 0),
+            toY: Number(args.toY ?? 0),
+            button: String(args.button ?? 'left'),
+            ...(typeof args.durationMs === 'number' ? { durationMs: args.durationMs } : {}),
+          }),
+        };
+      case 'scroll':
+        return {
+          output: await client.windowAction('/v1/mouse/scroll', {
+            ...coords,
+            dx: Number(args.dx ?? 0),
+            dy: Number(args.dy ?? 0),
+          }),
+        };
+      case 'type':
+        return {
+          output: await client.windowAction('/v1/keyboard/type', {
+            text: String(args.text ?? ''),
+            ...(typeof args.delayMs === 'number' ? { delayMs: args.delayMs } : {}),
+          }),
+        };
+      case 'key': {
+        const keys =
+          typeof args.keys === 'string'
+            ? [args.keys]
+            : Array.isArray(args.keys)
+              ? args.keys.map(String)
+              : [];
+        if (keys.length === 0) return { output: { error: 'keys is required for key action' }, isError: true };
+        return { output: await client.windowAction('/v1/keyboard/key', { keys }) };
+      }
+      case 'open_url': {
+        const rawUrl = String(args.url ?? '').trim();
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return { output: { error: `Invalid URL: ${rawUrl}` }, isError: true };
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { output: { error: 'open_url requires an http:// or https:// URL' }, isError: true };
+        }
+        const res = await client.exec({
+          cmd: [
+            'sh',
+            '-c',
+            'nohup "$(command -v chromium || command -v chromium-browser || echo chromium)" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null &',
+            '_',
+            parsed.toString(),
+          ],
+          env: { DISPLAY: ':1' },
+        });
+        return { output: { ok: res.exitCode === 0, url: parsed.toString(), exec: res }, isError: res.exitCode !== 0 };
+      }
+      default:
+        return { output: { error: `Unsupported box_gui_action: ${action}` }, isError: true };
+    }
+  }
+
   async execute(
     agentId: string,
     userId: string,
@@ -429,10 +669,20 @@ export class ToolRunner {
 
     if (toolName === 'box_exec') {
       const cmd = String(args.command ?? 'echo ok');
-      const client = this.boxManager.getClientForAgent(agentId);
+      const client = await this.ensureBoxClient(agentId);
       if (client) {
-        const res = await client.exec({ cmd, cwd: typeof args.cwd === 'string' ? args.cwd : undefined });
-        return { output: res, isError: res.exitCode !== 0 };
+        try {
+          const res = await client.exec({
+            cmd,
+            cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          });
+          const stdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
+          const stderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
+          return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
+        } catch (err) {
+          return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+        }
       }
       return {
         output: {
@@ -443,6 +693,117 @@ export class ToolRunner {
           timedOut: false,
         },
       };
+    }
+
+    if (
+      toolName === 'box_read_file' ||
+      toolName === 'box_write_file' ||
+      toolName === 'box_list_files' ||
+      toolName === 'box_mkdir' ||
+      toolName === 'box_screenshot' ||
+      toolName === 'box_gui_action' ||
+      toolName === 'box_request_takeover'
+    ) {
+      const client = await this.ensureBoxClient(agentId);
+      if (!client) {
+        return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+      }
+
+      try {
+        if (toolName === 'box_read_file') {
+          const filePath = String(args.path ?? '');
+          const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0;
+          const length = typeof args.length === 'number' ? Math.max(1, Math.floor(args.length)) : 1048576;
+          const res = await client.readFileChunk(filePath, offset, length);
+          const content = Buffer.from(res.data, 'base64').toString('utf8');
+          return {
+            output: {
+              path: res.path,
+              content,
+              offset: res.offset,
+              length: res.length,
+              size: res.size,
+              eof: res.eof,
+              sha256: res.sha256,
+            },
+          };
+        }
+
+        if (toolName === 'box_write_file') {
+          const filePath = String(args.path ?? '');
+          const content = String(args.content ?? '');
+          const mkdirs = args.mkdirs !== false;
+          const res = await client.writeFileChunk({
+            path: filePath,
+            offset: 0,
+            data: Buffer.from(content, 'utf8').toString('base64'),
+            truncate: true,
+            mkdirs,
+            final: true,
+          });
+          return { output: res };
+        }
+
+        if (toolName === 'box_list_files') {
+          const dirPath = String(args.path ?? '/workspace');
+          const hidden = Boolean(args.hidden);
+          return { output: await client.listFiles(dirPath, hidden) };
+        }
+
+        if (toolName === 'box_mkdir') {
+          const dirPath = String(args.path ?? '');
+          return { output: await client.mkdir(dirPath) };
+        }
+
+        if (toolName === 'box_screenshot') {
+          const format = args.format === 'jpeg' ? 'jpeg' : 'png';
+          const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 1 ? args.scale : 1;
+          const shot = await client.screenshot(format, 80, scale);
+          const att = this.saveImageAttachment(
+            agentId,
+            userId,
+            `box-screenshot.${format === 'jpeg' ? 'jpg' : 'png'}`,
+            shot.bytes,
+            shot.contentType,
+            shot.width,
+            shot.height,
+            'Cloud computer screenshot',
+          );
+          return {
+            output: {
+              path: att.path,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              width: shot.width,
+              height: shot.height,
+              sizeBytes: shot.bytes.length,
+            },
+            imageAttachment: att,
+          };
+        }
+
+        if (toolName === 'box_gui_action') {
+          return await this.executeBoxGuiAction(client, args);
+        }
+
+        // box_request_takeover
+        const status = await this.boxManager.ensureBox(agentId);
+        const reason = String(args.reason ?? 'User takeover requested');
+        const boxId = `box-${agentId}`;
+        this.boxManager.setHandoff(agentId, {
+          boxId,
+          reason,
+          vncUrl: status.vncUrl,
+          requestedAtMs: Date.now(),
+          active: true,
+        });
+        return {
+          output: { ok: true, boxId, state: status.state, vncUrl: status.vncUrl, reason },
+          handoffCard: { boxId, vncUrl: status.vncUrl, reason },
+        };
+      } catch (err) {
+        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
     }
 
     if (this.isCuaToolName(toolName)) {

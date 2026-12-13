@@ -6,6 +6,7 @@ export interface BoxdEndpoint {
   execBaseUrl: string;
   windowBaseUrl: string;
   vncBaseUrl?: string;
+  desktopVncBaseUrl?: string;
   token: string;
 }
 
@@ -112,13 +113,21 @@ export class BoxdClient {
     return parsed as T;
   }
 
-  async health(authenticated = true): Promise<Record<string, unknown>> {
+  async health(authenticated = true, timeoutMs = 2500): Promise<Record<string, unknown>> {
     const url = `${this.endpoint.execBaseUrl.replace(/\/+$/, '')}/health`;
-    const res = await this.fetchImpl(url, {
-      headers: authenticated ? this.authHeaders() : {},
-    });
-    if (!res.ok) throw new BoxdError(res.status, 'unavailable', `health HTTP ${res.status}`);
-    return (await res.json()) as Record<string, unknown>;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      const res = await this.fetchImpl(url, {
+        headers: authenticated ? this.authHeaders() : {},
+        signal: ac.signal,
+      });
+      if (!res.ok) throw new BoxdError(res.status, 'unavailable', `health HTTP ${res.status}`);
+      return (await res.json()) as Record<string, unknown>;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async exec(req: BoxdExecRequest): Promise<BoxdExecResult> {
@@ -228,10 +237,43 @@ export class BoxdClient {
     };
   }
 
-  async windowAction(route: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async windowAction(route: string, body?: Record<string, unknown>, method?: 'GET' | 'POST'): Promise<Record<string, unknown>> {
     return this.requestJson(this.endpoint.windowBaseUrl, route, {
-      method: body ? 'POST' : 'GET',
+      method: method ?? (body ? 'POST' : 'GET'),
       ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  }
+
+  async screenInfo(): Promise<{ display: string; width: number; height: number }> {
+    return this.requestJson<{ display: string; width: number; height: number }>(
+      this.endpoint.windowBaseUrl,
+      '/v1/screen',
+    );
+  }
+
+  async listWindows(): Promise<{ windows: Record<string, unknown>[] }> {
+    return this.requestJson<{ windows: Record<string, unknown>[] }>(this.endpoint.windowBaseUrl, '/v1/windows');
+  }
+
+  async focusWindow(id: string): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>(
+      this.endpoint.windowBaseUrl,
+      `/v1/windows/${encodeURIComponent(id)}/focus`,
+      { method: 'POST' },
+    );
+  }
+
+  async mkdir(dirPath: string, parents = true): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>(this.endpoint.execBaseUrl, '/v1/files/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, parents }),
+    });
+  }
+
+  async removeFile(filePath: string, recursive = false): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>(this.endpoint.execBaseUrl, '/v1/files/remove', {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, recursive }),
     });
   }
 
@@ -264,6 +306,7 @@ export class BoxManager {
       defaultExecUrl?: string;
       defaultWindowUrl?: string;
       defaultVncUrl?: string;
+      defaultDesktopVncUrl?: string;
       defaultBoxToken?: string;
       hostVersion: string;
     },
@@ -282,10 +325,13 @@ export class BoxManager {
       process.env.ROKBOT_BOX_VNC_URL ??
       process.env.ROKBOT_BOX_NOVNC_URL ??
       (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':6081$1') : '');
+    const derivedDesktopVnc =
+      this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? '';
     return {
       execBaseUrl: execUrl,
       windowBaseUrl: derivedWindow,
       vncBaseUrl: derivedVnc,
+      ...(derivedDesktopVnc ? { desktopVncBaseUrl: derivedDesktopVnc } : {}),
       token,
     };
   }
@@ -295,10 +341,12 @@ export class BoxManager {
       | Record<string, unknown>
       | undefined;
     if (row && String(row.exec_url)) {
+      const def = this.getDefaultEndpoint();
       return new BoxdClient({
         execBaseUrl: String(row.exec_url),
         windowBaseUrl: String(row.gui_url || String(row.exec_url).replace(':1337', ':1339')),
-        vncBaseUrl: String(row.vnc_url || String(row.exec_url).replace(':1337', ':6081')),
+        vncBaseUrl: String(row.vnc_url || def?.vncBaseUrl || String(row.exec_url).replace(':1337', ':6081')),
+        ...(def?.desktopVncBaseUrl ? { desktopVncBaseUrl: def.desktopVncBaseUrl } : {}),
         token: String(row.token || this.opts.defaultBoxToken || process.env.ROKBOT_BOX_TOKEN || ''),
       });
     }
@@ -329,7 +377,10 @@ export class BoxManager {
   }
 
   private buildVncUrl(ticket: string, slot: 'desktop' | 'fork' = 'desktop', vncToken?: string): string {
-    const wsPath = `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}${vncToken ? `&token=${encodeURIComponent(vncToken)}` : ''}`;
+    const wsPath =
+      slot === 'fork' && vncToken
+        ? `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}&token=${encodeURIComponent(vncToken)}`
+        : `vnc/${slot}/websockify?ticket=${encodeURIComponent(ticket)}`;
     return `/vnc/${slot}/vnc.html?path=${encodeURIComponent(wsPath)}&autoconnect=1&resize=remote`;
   }
 
@@ -337,14 +388,16 @@ export class BoxManager {
     const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
-    const ticket = this.issueVncTicket(agentId, 'desktop', row?.vnc_token ? String(row.vnc_token) : '1');
-    const vncUrl = this.buildVncUrl(ticket, 'desktop', row?.vnc_token ? String(row.vnc_token) : undefined);
+    const slot: 'desktop' | 'fork' = row?.fork_id ? 'fork' : 'desktop';
+    const vncToken = row?.vnc_token ? String(row.vnc_token) : '1';
+    const ticket = this.issueVncTicket(agentId, slot, vncToken);
+    const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? vncToken : undefined);
 
     const client = this.getClientForAgent(agentId);
     let state: ForeverBoxStatus['state'] = (row?.state as ForeverBoxStatus['state']) ?? 'stopped';
     if (client) {
       try {
-        const h = await client.health(false);
+        const h = await client.health(false, 2500);
         state = h.ready ? 'running' : 'starting';
       } catch {
         state = row?.state === 'running' ? 'error' : 'stopped';
@@ -373,7 +426,7 @@ export class BoxManager {
     let state: ForeverBoxStatus['state'] = 'running';
     let execUrl = def?.execBaseUrl ?? '';
     let guiUrl = def?.windowBaseUrl ?? '';
-    let vncUrlBase = def?.vncBaseUrl ?? '';
+    const vncUrlBase = def?.vncBaseUrl ?? '';
     let forkId: number | null = existing?.fork_id ? Number(existing.fork_id) : null;
     let forkPort: number | null = existing?.fork_port ? Number(existing.fork_port) : null;
     let vncToken: string | null = existing?.vnc_token ? String(existing.vnc_token) : '1';
@@ -381,22 +434,60 @@ export class BoxManager {
     if (def) {
       const client = new BoxdClient(def);
       try {
-        await client.health(false);
-        // Create an isolated fork for non-main bots if boxd supports forks
+        await client.health(false, 2500);
+        if (agentId !== 'main' && forkId && existing?.exec_url && String(existing.exec_url) !== def.execBaseUrl) {
+          const existingForkExec = String(existing.exec_url);
+          const existingForkGui = String(existing.gui_url || existingForkExec);
+          try {
+            await new BoxdClient({
+              execBaseUrl: existingForkExec,
+              windowBaseUrl: existingForkGui,
+              token: def.token,
+            }).health(false, 1500);
+            execUrl = existingForkExec;
+            guiUrl = existingForkGui;
+          } catch {
+            forkId = null;
+            forkPort = null;
+            vncToken = '1';
+          }
+        }
+        // Create an isolated fork for non-main bots if boxd supports forks and fork port is reachable
         if (agentId !== 'main' && !forkId) {
           try {
             const fork = await client.createFork({ name: agentId, gui: true });
-            forkId = fork.id;
-            forkPort = fork.port;
-            vncToken = fork.vncToken ?? String(10 + fork.id);
             const u = new URL(def.execBaseUrl);
             u.port = String(fork.port);
-            execUrl = u.toString().replace(/\/+$/, '');
-            guiUrl = execUrl;
+            const forkExecUrl = u.toString().replace(/\/+$/, '');
+            try {
+              await new BoxdClient({
+                execBaseUrl: forkExecUrl,
+                windowBaseUrl: forkExecUrl,
+                token: def.token,
+              }).health(false, 1500);
+              forkId = fork.id;
+              forkPort = fork.port;
+              vncToken = fork.vncToken ?? String(10 + fork.id);
+              execUrl = forkExecUrl;
+              guiUrl = forkExecUrl;
+            } catch {
+              // Fork port (e.g. 14001) isn't published to Host — fall back cleanly to desktop slot
+              try {
+                await client.deleteFork(fork.id, true);
+              } catch {
+                // ignore cleanup failure
+              }
+              forkId = null;
+              forkPort = null;
+              vncToken = '1';
+              execUrl = def.execBaseUrl;
+              guiUrl = def.windowBaseUrl;
+            }
           } catch {
             // Fall back to main box if fork creation fails or limit reached
           }
         }
+        state = 'running';
       } catch {
         state = 'error';
       }
@@ -413,6 +504,7 @@ export class BoxManager {
            exec_url = excluded.exec_url,
            gui_url = excluded.gui_url,
            vnc_url = excluded.vnc_url,
+           token = excluded.token,
            state = excluded.state,
            fork_id = excluded.fork_id,
            fork_port = excluded.fork_port,
@@ -434,9 +526,9 @@ export class BoxManager {
         now,
       );
 
-    const slot = forkId ? 'fork' : 'desktop';
+    const slot: 'desktop' | 'fork' = forkId ? 'fork' : 'desktop';
     const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1');
-    const vncUrl = this.buildVncUrl(ticket, slot, vncToken ?? undefined);
+    const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? (vncToken ?? undefined) : undefined);
 
     return {
       agentId,
@@ -446,7 +538,7 @@ export class BoxManager {
       imageUpdateAvailable: false,
       hostVersion: this.opts.hostVersion,
       hostUpdateAvailable: false,
-      handoff: null,
+      handoff: existing?.handoff_json ? (JSON.parse(String(existing.handoff_json)) as Record<string, unknown>) : null,
     };
   }
 
@@ -471,11 +563,29 @@ export class BoxManager {
 
   getRemoteVncOrigin(slot: 'desktop' | 'fork'): string | null {
     const def = this.getDefaultEndpoint();
-    if (!def?.vncBaseUrl) return null;
     if (slot === 'desktop') {
-      return def.vncBaseUrl.replace(/:6081(\/|$)/, ':6080$1');
+      const explicitDesktop =
+        def?.desktopVncBaseUrl ?? this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? '';
+      if (explicitDesktop) return explicitDesktop.replace(/\/+$/, '');
+      if (!def?.vncBaseUrl) return null;
+      try {
+        const u = new URL(def.vncBaseUrl);
+        if (u.port === '6081') {
+          u.port = '6080';
+        } else if (u.port === '16081') {
+          u.port = '16080';
+        } else if (u.port) {
+          const p = Number(u.port);
+          if (Number.isFinite(p) && p > 1) {
+            u.port = String(p - 1);
+          }
+        }
+        return u.toString().replace(/\/+$/, '');
+      } catch {
+        return def.vncBaseUrl.replace(/:6081(\/|$)/, ':6080$1').replace(/:16081(\/|$)/, ':16080$1');
+      }
     }
-    return def.vncBaseUrl;
+    return def?.vncBaseUrl ? def.vncBaseUrl.replace(/\/+$/, '') : null;
   }
 
   assertBoxToken(token: string | undefined): void {

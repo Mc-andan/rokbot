@@ -67,6 +67,7 @@ export interface HostServerOptions {
   boxExecUrl?: string;
   boxWindowUrl?: string;
   boxVncUrl?: string;
+  boxDesktopVncUrl?: string;
   boxToken?: string;
   linkPreviewLookupFn?: DnsLookupFn;
 }
@@ -145,6 +146,7 @@ export class HostServer {
       defaultExecUrl: opts.boxExecUrl,
       defaultWindowUrl: opts.boxWindowUrl,
       defaultVncUrl: opts.boxVncUrl,
+      defaultDesktopVncUrl: opts.boxDesktopVncUrl,
       defaultBoxToken: opts.boxToken,
       hostVersion: HOST_VERSION,
     });

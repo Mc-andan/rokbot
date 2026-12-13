@@ -9,7 +9,7 @@ import { uuid } from '../util/ids.js';
 import type { CuaRelay } from './cua-relay.js';
 import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
-import { APPROVAL_CARD_TTL_MS, ToolRunner } from './tools.js';
+import { APPROVAL_CARD_TTL_MS, ToolRunner, type ToolExecutionResult } from './tools.js';
 
 export interface SendPromptInput {
   agentId: string;
@@ -838,32 +838,7 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: trEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
 
-        if (execRes.imageAttachment) {
-          const imgEntry = this.db.appendTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: `img-${uuid().slice(0, 12)}`,
-            streaming: false,
-            requestId,
-            ...(author ? { author } : {}),
-            message: {
-              type: 'image',
-              content: execRes.imageAttachment.caption ?? 'Generated image attachment',
-              attachments: [
-                {
-                  kind: 'image',
-                  path: execRes.imageAttachment.path,
-                  fileName: execRes.imageAttachment.fileName,
-                  mimeType: execRes.imageAttachment.mimeType,
-                  width: execRes.imageAttachment.width,
-                  height: execRes.imageAttachment.height,
-                  sizeBytes: execRes.imageAttachment.sizeBytes,
-                },
-              ],
-            },
-            timestampMs: Date.now(),
-          });
-          this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: imgEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-        }
+        await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
 
         messages.push({
           role: 'tool',
@@ -879,6 +854,60 @@ export class AgentKernel {
     }
 
     return agg;
+  }
+
+  private async publishToolArtifacts(
+    agentId: string,
+    ownerUserId: string,
+    requestId: string,
+    execRes: ToolExecutionResult,
+    author?: { id: string; name: string; kind: 'agent' },
+  ): Promise<void> {
+    if (execRes.imageAttachment) {
+      const imgEntry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'send-message',
+        id: `img-${uuid().slice(0, 12)}`,
+        streaming: false,
+        requestId,
+        ...(author ? { author } : {}),
+        message: {
+          type: 'image',
+          content: execRes.imageAttachment.caption ?? 'Generated image attachment',
+          attachments: [
+            {
+              kind: 'image',
+              path: execRes.imageAttachment.path,
+              fileName: execRes.imageAttachment.fileName,
+              mimeType: execRes.imageAttachment.mimeType,
+              width: execRes.imageAttachment.width,
+              height: execRes.imageAttachment.height,
+              sizeBytes: execRes.imageAttachment.sizeBytes,
+            },
+          ],
+        },
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId, entry: imgEntry }, { ownerUserId, agentId });
+    }
+
+    if (execRes.handoffCard) {
+      const handoffEntry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'handoff',
+        id: `hoff-${uuid().slice(0, 12)}`,
+        boxId: execRes.handoffCard.boxId,
+        target: 'user',
+        vncUrl: execRes.handoffCard.vncUrl,
+        reason: execRes.handoffCard.reason,
+        status: 'active',
+        resolved: false,
+        requestId,
+        ...(author ? { author } : {}),
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId, entry: handoffEntry }, { ownerUserId, agentId });
+      const boxStatus = await this.boxManager.getStatus(agentId);
+      this.bus.publish('forever-box', boxStatus, { ownerUserId, agentId });
+    }
   }
 
   /* --------------------------- Card Resolutions -------------------------- */
@@ -998,31 +1027,7 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
 
-        if (execRes.imageAttachment) {
-          const imgEntry = this.db.appendTranscriptEntry(params.agentId, {
-            kind: 'send-message',
-            id: `img-${uuid().slice(0, 12)}`,
-            streaming: false,
-            requestId: reqId,
-            message: {
-              type: 'image',
-              content: execRes.imageAttachment.caption ?? 'Captured screenshot',
-              attachments: [
-                {
-                  kind: 'image',
-                  path: execRes.imageAttachment.path,
-                  fileName: execRes.imageAttachment.fileName,
-                  mimeType: execRes.imageAttachment.mimeType,
-                  width: execRes.imageAttachment.width,
-                  height: execRes.imageAttachment.height,
-                  sizeBytes: execRes.imageAttachment.sizeBytes,
-                },
-              ],
-            },
-            timestampMs: Date.now(),
-          });
-          this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: imgEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-        }
+        await this.publishToolArtifacts(params.agentId, agent.ownerUserId, reqId, execRes);
 
         const outSummary = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
         const outcome = this.db.appendTranscriptEntry(params.agentId, {

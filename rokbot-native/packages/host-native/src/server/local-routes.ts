@@ -1807,6 +1807,26 @@ export async function handleLocalRoute(
     const endpoint = deps.boxManager.getDefaultEndpoint();
     const settings = deps.db.getHostSettings(auth.user.id);
     const registered = deps.cuaRelay.listComputers();
+
+    let boxConnected = !endpoint;
+    let boxCuaReady = false;
+    let boxPlatform: string = process.platform;
+    if (endpoint) {
+      try {
+        const boxClient = deps.boxManager.getClientForAgent('main');
+        const h = boxClient ? await boxClient.health(Boolean(endpoint.token), 1500) : null;
+        boxConnected = Boolean(h?.ready);
+        const services = h?.services as { window?: { available?: boolean } } | undefined;
+        boxCuaReady = Boolean(services?.window?.available ?? h?.ready);
+        if (typeof h?.os === 'string') {
+          boxPlatform = typeof h.arch === 'string' ? `${h.os}/${h.arch}` : h.os;
+        }
+      } catch {
+        boxConnected = false;
+        boxCuaReady = false;
+      }
+    }
+
     sendJson(res, 200, {
       available: true,
       cuaPluginEnabled: deps.cuaRelay.isCuaPluginEnabled(),
@@ -1815,12 +1835,12 @@ export async function handleLocalRoute(
         {
           id: endpoint ? 'boxd-primary' : 'local-virtual',
           label: endpoint ? 'BoxD Execution Computer' : 'Local Host Computer',
-          connected: true,
-          platform: process.platform,
-          cuaEnabled: false,
-          cuaReady: false,
+          connected: boxConnected,
+          platform: boxPlatform,
+          cuaEnabled: Boolean(endpoint),
+          cuaReady: boxCuaReady,
           updatedAtMs: Date.now(),
-          capabilities: ['gui', 'exec'],
+          capabilities: endpoint ? ['gui', 'exec', 'files', 'vnc'] : ['gui', 'exec'],
           localToolPermission: settings.localToolPermission ?? 'ask',
         },
       ],

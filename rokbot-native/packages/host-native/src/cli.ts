@@ -70,6 +70,13 @@ async function main() {
   console.log(
     `[rokbot-host] Demo LLM: ${server.router.isDemoForced() || !server.router.hasRealConfiguredKey() ? 'ON' : 'OFF'}`,
   );
+  const boxEndpoint = server.boxManager.getDefaultEndpoint();
+  if (boxEndpoint) {
+    const desktopVnc = server.boxManager.getRemoteVncOrigin('desktop') ?? boxEndpoint.vncBaseUrl ?? 'disabled';
+    console.log(
+      `[rokbot-host] Cloud Box: exec=${boxEndpoint.execBaseUrl} window=${boxEndpoint.windowBaseUrl} vnc=${desktopVnc}`,
+    );
+  }
   if (pairingCode) {
     console.log(`[rokbot-host] One-time pairing code (5m): ${pairingCode}`);
   }

@@ -39,10 +39,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -328,15 +332,45 @@ fun MessageLongPressOverlay(
                         }
                     }
                     val bubbleScrollState = rememberScrollState()
+                    val botTint = LocalBotTint.current
+                    val bubbleFillColor = when {
+                        target.isUser && botTint.enabled -> botTint.strong
+                        target.isUser -> colors.userBubble
+                        else -> colors.assistantBubble
+                    }
                     Box(
                         Modifier
                             .layoutId("bubble")
-                            .clip(RoundedCornerShape(18.dp))
                             .heightIn(max = 360.dp)
                             .graphicsLayer {
                                 scaleX = liftScale
                                 scaleY = liftScale
                                 transformOrigin = TransformOrigin(if (target.isUser) 1f else 0f, 0.5f)
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .clip(RoundedCornerShape(18.dp))
+                            .drawWithContent {
+                                drawContent()
+                                val remainingPx = (bubbleScrollState.maxValue - bubbleScrollState.value).toFloat()
+                                if (bubbleScrollState.maxValue > 0 && remainingPx > 0f) {
+                                    // Softly fade out the fade itself as scroll reaches the bottom
+                                    val edgeFactor = (remainingPx / 16.dp.toPx()).coerceIn(0f, 1f)
+                                    val fadePx = 36.dp.toPx().coerceAtMost(size.height * 0.35f)
+                                    val startY = (size.height - fadePx).coerceAtLeast(0f)
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0.0f to Color.Transparent,
+                                            0.38f to bubbleFillColor.copy(alpha = 0.35f * edgeFactor),
+                                            0.72f to bubbleFillColor.copy(alpha = 0.78f * edgeFactor),
+                                            1.0f to bubbleFillColor.copy(alpha = edgeFactor),
+                                            startY = startY,
+                                            endY = size.height
+                                        ),
+                                        topLeft = Offset(0f, startY),
+                                        size = Size(size.width, fadePx),
+                                        blendMode = BlendMode.SrcAtop
+                                    )
+                                }
                             }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -349,22 +383,6 @@ fun MessageLongPressOverlay(
                                 .verticalScroll(bubbleScrollState)
                         ) {
                             preview()
-                        }
-                        if (bubbleScrollState.maxValue > 0 && bubbleScrollState.value < bubbleScrollState.maxValue) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(28.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                scrimColor.copy(alpha = 0.65f)
-                                            )
-                                        )
-                                    )
-                            )
                         }
                     }
                     Box(

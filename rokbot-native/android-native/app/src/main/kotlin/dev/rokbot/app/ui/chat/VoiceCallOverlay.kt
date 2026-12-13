@@ -631,10 +631,21 @@ fun VoiceCallOverlay(
                                             currentResponseItemIdRef.value = id
                                         }
                                     }
-                                    "response.audio_transcript.delta", "response.text.delta" -> {
+                                    "response.audio_transcript.delta", "response.text.delta", "response.output_text.delta" -> {
                                         activity = VoiceCallActivity.AGENT_SPEAKING
                                         val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                         transcriptLine += delta
+                                    }
+                                    "response.audio_transcript.done", "response.text.done", "response.output_text.done" -> {
+                                        if (transcriptLine.isBlank()) {
+                                            val finalChunk = (
+                                                obj["transcript"]?.jsonPrimitive?.contentOrNull
+                                                    ?: obj["text"]?.jsonPrimitive?.contentOrNull
+                                                ).orEmpty()
+                                            if (finalChunk.isNotBlank()) {
+                                                transcriptLine = finalChunk
+                                            }
+                                        }
                                     }
                                     "response.audio.mp3" -> {
                                         val respId = obj["response_id"]?.jsonPrimitive?.contentOrNull
@@ -666,6 +677,8 @@ fun VoiceCallOverlay(
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                             ?: currentResponseIdRef.value
                                         val replyText = transcriptLine.trim()
+                                        // Clear immediately so streamingBotLine doesn't duplicate liveTurns while TTS finishes
+                                        transcriptLine = ""
                                         if (replyText.isNotBlank()) {
                                             liveTurns.add(
                                                 LiveVoiceTurn(
@@ -690,6 +703,12 @@ fun VoiceCallOverlay(
                                                 }
                                             }
                                         } else if (mediaPlayerRef.value == null) {
+                                            activity = VoiceCallActivity.QUIET
+                                        }
+                                    }
+                                    "response.cancelled" -> {
+                                        transcriptLine = ""
+                                        if (mediaPlayerRef.value == null) {
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }

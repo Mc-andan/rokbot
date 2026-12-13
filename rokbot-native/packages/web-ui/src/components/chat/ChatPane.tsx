@@ -4,15 +4,16 @@ import {
   Bell,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   FolderDown,
   Layers,
   Loader2,
   Monitor,
   MoreHorizontal,
-  PanelRight,
   Phone,
   RotateCcw,
   Search,
+  Share,
   Square,
   SquareCheck,
   Trash2,
@@ -363,7 +364,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
         </div>
       ) : (
-        <header className="h-14 px-3.5 bg-gradient-to-b from-[var(--rok-bg-paper)]/95 via-[var(--rok-bg-paper)]/85 to-transparent backdrop-blur-md flex items-center justify-between gap-2 relative z-20">
+        <header className="group/header absolute top-0 inset-x-0 h-[52px] px-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-20">
           <div className="flex items-center gap-2 min-w-0">
             {isCompact && (
               <button
@@ -371,12 +372,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-back-btn"
                 onClick={() => setMobileView('list')}
                 aria-label={bi('返回', 'Back', lang)}
-                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl shrink-0"
+                className="pointer-events-auto rok-circle-btn !w-8 !h-8 rok-header-pill shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
+          </div>
 
+          <div className="flex items-center justify-center gap-2 min-w-0 pointer-events-auto">
             <button
               type="button"
               data-testid="chat-agent-pill"
@@ -387,7 +390,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   toggleRightPanel();
                 }
               }}
-              className="h-10 pl-1.5 pr-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-card)]/90 backdrop-blur-xl border border-[var(--rok-border-subtle)] shadow-[0_2px_10px_rgba(0,0,0,0.06)] flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-surface-2)]/90 transition cursor-pointer"
+              className="group/pill h-9 pl-1.5 pr-3 rounded-full rok-header-pill flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-card)] transition cursor-pointer"
             >
               <RokBotLivingAvatar
                 id={agent.id}
@@ -401,14 +404,17 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 memberAgents={members}
                 showRunningDot={isRunning}
                 thinking={isRunning}
-                size={28}
+                size={24}
               />
-              <span className="text-[14.5px] font-semibold truncate">{agent.name}</span>
+              <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
+                {agent.name}
+              </span>
               {agent.isGroup && members.length > 0 && (
                 <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
                   {members.length}
                 </span>
               )}
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 max-w-0 opacity-0 group-hover/pill:max-w-[14px] group-hover/pill:opacity-100 transition-all duration-150 overflow-hidden" />
             </button>
 
             {/* Floating Task Progress Capsule (orig-rokbot-desktop-chat-media.png) */}
@@ -418,7 +424,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   type="button"
                   data-testid="chat-task-capsule"
                   onClick={() => setCapsuleOpen((o) => !o)}
-                  className="h-10 px-3 rounded-full bg-[var(--rok-bg-card)]/90 backdrop-blur-xl border border-[var(--rok-border-subtle)] shadow-[0_2px_10px_rgba(0,0,0,0.06)] flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-surface-2)]/90 transition cursor-pointer max-w-[230px]"
+                  className="h-9 px-3 rounded-full rok-header-pill flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-card)] transition cursor-pointer max-w-[230px]"
                 >
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
                   <span className="flex flex-col items-start min-w-0 leading-tight">
@@ -432,7 +438,6 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                       <span>{bi('推进中', 'In progress', lang)}</span>
                     </span>
                   </span>
-                  <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 transition-transform ${capsuleOpen ? 'rotate-180' : ''}`} />
                 </button>
 
                 {capsuleOpen && (
@@ -483,28 +488,21 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 relative">
+          <div className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
             <button
               type="button"
               data-testid="chat-search-btn"
               onClick={() => (findOpen ? closeFindBar() : openFindBar())}
               aria-pressed={findOpen}
               aria-label={bi('搜索对话', 'Search', lang)}
-              className={`rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl hidden sm:inline-flex ${
-                findOpen ? '!bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-blue-accent)]/40' : ''
+              title={bi('搜索对话 (⌘F)', 'Search in chat (⌘F)', lang)}
+              className={`w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+                findOpen
+                  ? 'opacity-100 bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
+                  : 'opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100'
               }`}
             >
               <Search className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              data-testid="chat-voice-btn"
-              onClick={() => setVoiceCallAgentId(agent.id)}
-              aria-label={bi('语音通话', 'Voice call', lang)}
-              className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl hidden sm:inline-flex"
-            >
-              <Phone className="w-4 h-4" />
             </button>
 
             {!agent.isGroup && (
@@ -514,37 +512,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onClick={() => openComputerModal(agent.id, { initialInteractive: false })}
                 title={bi('独立云电脑', 'Cloud Computer', lang)}
                 aria-label={bi('独立云电脑', 'Cloud Computer', lang)}
-                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
+                className="w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 transition cursor-pointer"
               >
                 <Monitor className="w-4 h-4" />
-              </button>
-            )}
-
-            {chatImages.length >= 2 && (
-              <button
-                type="button"
-                data-testid="chat-batch-zip-btn"
-                onClick={() => {
-                  void downloadImagesAsZip(chatImages, `${agent.name}-images.zip`)
-                    .then(() => pushToast(bi('已导出图片 ZIP', 'Images exported as ZIP', lang), 'success'))
-                    .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
-                }}
-                title={bi('批量打包下载图片', 'Download all images as ZIP', lang)}
-                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
-              >
-                <FolderDown className="w-4 h-4" />
-              </button>
-            )}
-
-            {!isCompact && (
-              <button
-                type="button"
-                data-testid="chat-detail-toggle-btn"
-                onClick={toggleRightPanel}
-                aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
-                className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
-              >
-                <PanelRight className="w-4 h-4" />
               </button>
             )}
 
@@ -553,14 +523,31 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               data-testid="chat-more-btn"
               onClick={() => setMenuOpen((o) => !o)}
               aria-label={bi('更多操作', 'More', lang)}
-              className="rok-circle-btn !w-9 !h-9 !bg-[var(--rok-bg-card)]/90 backdrop-blur-xl"
+              className={`w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+                menuOpen
+                  ? 'opacity-100 bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
+                  : 'opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100'
+              }`}
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
 
+            {!isCompact && (
+              <button
+                type="button"
+                data-testid="chat-detail-toggle-btn"
+                onClick={toggleRightPanel}
+                aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
+                title={bi('Bot 详情', 'Bot details', lang)}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                <Share className="w-4 h-4" />
+              </button>
+            )}
+
             {menuOpen && (
               <div
-                className="absolute right-0 top-12 w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+                className="absolute right-0 top-10 w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
                 onMouseLeave={() => setMenuOpen(false)}
               >
                 <button
@@ -569,10 +556,22 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     setMenuOpen(false);
                     openFindBar();
                   }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <Search className="w-4 h-4" />
                   <span>{bi('搜索对话', 'Search in chat', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="chat-voice-btn"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setVoiceCallAgentId(agent.id);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>{bi('语音通话', 'Voice call', lang)}</span>
                 </button>
                 {!agent.isGroup && (
                   <button
@@ -582,10 +581,26 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                       setMenuOpen(false);
                       openComputerModal(agent.id, { initialInteractive: false });
                     }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                    className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                   >
                     <Monitor className="w-4 h-4" />
-                    <span>{bi('电脑', 'Computer', lang)}</span>
+                    <span>{bi('电脑', 'Cloud Computer', lang)}</span>
+                  </button>
+                )}
+                {chatImages.length >= 2 && (
+                  <button
+                    type="button"
+                    data-testid="chat-batch-zip-btn"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void downloadImagesAsZip(chatImages, `${agent.name}-images.zip`)
+                        .then(() => pushToast(bi('已导出图片 ZIP', 'Images exported as ZIP', lang), 'success'))
+                        .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
+                    }}
+                    className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                  >
+                    <FolderDown className="w-4 h-4" />
+                    <span>{bi('打包下载图片', 'Export images ZIP', lang)}</span>
                   </button>
                 )}
                 <button
@@ -594,7 +609,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     setMenuOpen(false);
                     openDetailTab('context');
                   }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <Layers className="w-4 h-4" />
                   <span>{bi('上下文', 'Context', lang)}</span>
@@ -605,7 +620,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     setMenuOpen(false);
                     enterMultiSelect();
                   }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <SquareCheck className="w-4 h-4" />
                   <span>{bi('删除消息', 'Delete messages', lang)}</span>
@@ -618,7 +633,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                       .setAgentNotifyOnUpdates(agent.id, !agent.notifyOnUpdatesEnabled)
                       .then(() => loadAgents());
                   }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <Bell className="w-4 h-4" />
                   <span>
@@ -634,7 +649,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     setMenuOpen(false);
                     setConfirmFreshOpen(true);
                   }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>{bi('新对话', 'Start fresh', lang)}</span>
@@ -642,30 +657,25 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               </div>
             )}
           </div>
-
-          {/* 2dp running indicator */}
-          {isRunning && (
-            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--rok-blue-accent)]/20 overflow-hidden">
-              <div className="h-full w-1/3 bg-[var(--rok-blue-accent)] animate-[rok-shimmer_1.2s_infinite_linear]" />
-            </div>
-          )}
         </header>
       )}
 
       {/* Inline docked in-chat Find Bar */}
       {findOpen && (
-        <ChatFindBar
-          query={findQuery}
-          onQueryChange={setFindQuery}
-          totalHits={findHits.length}
-          activeIndex={findIndex}
-          loading={findLoading}
-          error={findError}
-          onPrev={() => stepFind(-1)}
-          onNext={() => stepFind(1)}
-          onClose={closeFindBar}
-          inputRef={findInputRef}
-        />
+        <div className="pt-[52px] shrink-0">
+          <ChatFindBar
+            query={findQuery}
+            onQueryChange={setFindQuery}
+            totalHits={findHits.length}
+            activeIndex={findIndex}
+            loading={findLoading}
+            error={findError}
+            onPrev={() => stepFind(-1)}
+            onNext={() => stepFind(1)}
+            onClose={closeFindBar}
+            inputRef={findInputRef}
+          />
+        </div>
       )}
 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}

@@ -33,7 +33,7 @@ export interface MessagePopoverProps {
 const POPOVER_WIDTH = 252;
 
 /**
- * Anchored message popover: frosted 7-emoji quick reaction bar (+ 28-emoji picker)
+ * Anchored message popover: frosted 6-emoji quick reaction bar (+ 28-emoji picker)
  * above a delicate action menu. Position is clamped inside the viewport.
  */
 export const MessagePopover: React.FC<MessagePopoverProps> = ({

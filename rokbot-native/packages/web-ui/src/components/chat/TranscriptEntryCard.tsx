@@ -1949,28 +1949,25 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           isUser ? 'justify-end' : 'justify-start'
         }`}
       >
-        {/* Desktop hover toolbar (left of user bubble) */}
+        {/* Desktop hover toolbar (left of user bubble): borderless [⋯] [↩] [😊] */}
         {isUser && !multiSelectMode && (
-          <div className="hidden sm:flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            <span className="text-[11px] text-[var(--rok-text-muted)] mr-1">
-              {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
-            </span>
+          <div className="hidden sm:flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <button
               type="button"
               onClick={(e) => openMenuFromButton(e, false)}
               aria-label="More"
-              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+              className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
             >
-              <MoreHorizontal className="w-3.5 h-3.5" />
+              <MoreHorizontal className="w-4 h-4" />
             </button>
             {deletable && (
               <button
                 type="button"
                 onClick={handleQuote}
                 aria-label="Quote"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+                className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Reply className="w-3.5 h-3.5" />
+                <Reply className="w-4 h-4" />
               </button>
             )}
             {canReact && (
@@ -1979,9 +1976,9 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 data-testid="msg-react-btn"
                 onClick={(e) => openMenuFromButton(e, true)}
                 aria-label="React"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors cursor-pointer"
+                className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Smile className="w-3.5 h-3.5" />
+                <Smile className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -2148,18 +2145,18 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           />
         </div>
 
-        {/* Desktop hover toolbar (right of assistant bubble): 😊 ↩ ⋯ */}
+        {/* Desktop hover toolbar (right of assistant bubble): borderless [😊] [↩] [⋯] */}
         {!isUser && !multiSelectMode && (
-          <div className="hidden sm:flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="hidden sm:flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {canReact && (
               <button
                 type="button"
                 data-testid="msg-react-btn"
                 onClick={(e) => openMenuFromButton(e, true)}
                 aria-label="React"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] transition-colors cursor-pointer"
+                className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Smile className="w-3.5 h-3.5" />
+                <Smile className="w-4 h-4" />
               </button>
             )}
             {deletable && (
@@ -2167,22 +2164,19 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
                 type="button"
                 onClick={handleQuote}
                 aria-label="Quote"
-                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+                className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
               >
-                <Reply className="w-3.5 h-3.5" />
+                <Reply className="w-4 h-4" />
               </button>
             )}
             <button
               type="button"
               onClick={(e) => openMenuFromButton(e, false)}
               aria-label="More"
-              className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer"
+              className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[#1c1c1c] dark:hover:text-white transition-colors cursor-pointer"
             >
-              <MoreHorizontal className="w-3.5 h-3.5" />
+              <MoreHorizontal className="w-4 h-4" />
             </button>
-            <span className="text-[11px] text-[var(--rok-text-muted)] ml-1">
-              {formatExactClock(entry.timestampMs ?? Date.now(), timeZone)}
-            </span>
           </div>
         )}
       </div>

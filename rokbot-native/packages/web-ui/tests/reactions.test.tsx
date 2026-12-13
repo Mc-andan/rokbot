@@ -25,8 +25,8 @@ afterEach(() => {
 });
 
 describe('reaction helpers', () => {
-  it('exposes 7 quick emojis and a 28-emoji picker', () => {
-    expect([...QUICK_REACTIONS]).toEqual(['👍', '❤️', '😂', '😮', '😢', '🔥', '👎']);
+  it('exposes 6 quick emojis and a 28-emoji picker', () => {
+    expect([...QUICK_REACTIONS]).toEqual(['👍', '👎', '❤️', '😂', '🎉', '😮']);
     expect(PICKER_REACTIONS).toHaveLength(28);
     expect(new Set(PICKER_REACTIONS).size).toBe(28);
   });
@@ -106,21 +106,21 @@ describe('popover anchoring', () => {
     expect(p.top + size.height).toBeLessThanOrEqual(vp.height);
   });
 
-  it('MessagePopover renders bar, 7 quick emojis, picker and menu', () => {
+  it('MessagePopover renders bar, 6 quick emojis, picker and menu', () => {
     const onReact = vi.fn();
     const onClose = vi.fn();
     render(
       <MessagePopover
         anchor={pointAnchor(10, 10)}
-        activeEmojis={['🔥']}
+        activeEmojis={['👍']}
         onReact={onReact}
         onClose={onClose}
         actions={[{ id: 'copy', label: '复制', icon: null, onSelect: vi.fn() }]}
       />,
     );
     const bar = screen.getByTestId('reaction-bar');
-    expect(bar.querySelectorAll('[data-testid^="reaction-option-"]')).toHaveLength(7);
-    expect(screen.getByTestId('reaction-option-🔥')).toHaveAttribute('aria-pressed', 'true');
+    expect(bar.querySelectorAll('[data-testid^="reaction-option-"]')).toHaveLength(6);
+    expect(screen.getByTestId('reaction-option-👍')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('reaction-picker')).toBeNull();
     fireEvent.click(screen.getByTestId('reaction-more-btn'));
     expect(screen.getByTestId('reaction-picker').querySelectorAll('button')).toHaveLength(28);

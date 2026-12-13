@@ -237,13 +237,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   return (
     <div data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col">
       {renderItems.length === 0 && optimistic.length === 0 && agentOutbox.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">
+        <div className="flex-1 pt-[56px] flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">
           {bi('发送一条消息开始对话', 'Send a message to start the conversation', lang)}
         </div>
       ) : (
         <Virtuoso
           ref={virtuosoRef}
-          className="flex-1"
+          className="flex-1 rok-transcript-fade"
           data={renderItems}
           firstItemIndex={firstItemIndex}
           initialTopMostItemIndex={Math.max(0, renderItems.length - 1)}
@@ -259,12 +259,15 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             }
           }}
           components={{
-            Header: () =>
-              loadingOlder ? (
-                <div className="py-3 flex justify-center">
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-muted)]" />
-                </div>
-              ) : null,
+            Header: () => (
+              <div className="pt-[56px]">
+                {loadingOlder && (
+                  <div className="py-3 flex justify-center">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-muted)]" />
+                  </div>
+                )}
+              </div>
+            ),
             Footer: () => (
               <div className="pb-3 space-y-1.5">
                 {optimistic.map((opt) => (

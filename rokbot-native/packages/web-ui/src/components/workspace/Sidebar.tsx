@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
-import { bi, formatListTime } from '@/lib/i18n';
+import { bi } from '@/lib/i18n';
 import {
   buildOfficialBotSections,
   classifyAgentGroup,
@@ -181,11 +181,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [editBotsAgentIds, setEditBotsAgentIds] = useState<string[]>([]);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
+  const [pendingDropOver, setPendingDropOver] = useState(false);
+  const [pinnedDropOver, setPinnedDropOver] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
   const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
-  const userTimeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
 
   const agentMap = useMemo(() => {
     const m = new Map<string, AgentSummary>();
@@ -397,6 +398,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         data-testid={`sidebar-agent-${agent.id}`}
         role="button"
         tabIndex={0}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer?.setData('text/plain', agent.id);
+        }}
         onClick={() => selectAgent(agent.id)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -424,10 +429,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onTouchMove={() => {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
         }}
-        className={`rounded-[18px] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
+        className={`rounded-[14px] px-2 py-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
           isSelected
-            ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
-            : 'hover:bg-[var(--rok-bg-surface-2)]/60'
+            ? 'bg-[#1c1c1c14] dark:bg-white/10'
+            : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
         }`}
       >
         <div className="relative">
@@ -445,12 +450,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             showPendingDot={groupKey === 'pending'}
             thinking={groupKey === 'running'}
             dimmed={offline}
-            size={50}
+            size={52}
           />
           {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
             <span
               data-testid={`sidebar-unread-dot-${agent.id}`}
-              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-bg-sidebar)]"
+              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)]"
             />
           )}
         </div>
@@ -463,7 +468,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
   const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => {
     const isSelected = agent.id === selectedAgentId;
-    const isPinned = pinnedIds.includes(agent.id);
+    const isUnread =
+      groupKey === 'unread' || agent.hasUnread || (agent.unreadCount ?? 0) > 0;
     const members = agent.isGroup
       ? (agent.memberIds ?? [])
           .map((id) => agentMap.get(id))
@@ -476,11 +482,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       agentMap,
       lang,
     );
-    const timeStr = formatListTime(
-      agent.lastMessageAt ?? agent.lastActivityAt ?? agent.updatedAtMs,
-      lang,
-      userTimeZone,
-    );
 
     return (
       <div
@@ -488,6 +489,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         data-testid={`sidebar-agent-${agent.id}`}
         role="button"
         tabIndex={0}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer?.setData('text/plain', agent.id);
+        }}
         onClick={() => selectAgent(agent.id)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -515,10 +520,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onTouchMove={() => {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
         }}
-        className={`min-h-[60px] px-2.5 py-2 rounded-[14px] flex items-center gap-2.5 cursor-pointer transition ${
+        className={`mx-1 px-2.5 py-2 rounded-[12px] flex items-center gap-2.5 cursor-pointer transition ${
           isSelected
-            ? 'bg-[var(--rok-bg-surface-2)] shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
-            : 'hover:bg-[var(--rok-bg-surface-2)]/60'
+            ? 'bg-[#1c1c1c14] dark:bg-white/10'
+            : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
         }`}
       >
         <RokBotLivingAvatar
@@ -535,52 +540,40 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           showPendingDot={groupKey === 'pending'}
           thinking={groupKey === 'running'}
           dimmed={offline}
-          size={42}
+          size={36}
         />
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 min-w-0">
-              <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
-                {agent.name}
-              </span>
-              {isPinned && (
-                <Pin className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
-              )}
-            </div>
-            <span className="text-[11px] text-[var(--rok-text-muted)] shrink-0">
-              {timeStr}
-            </span>
+          <div className="text-[13.5px] font-medium truncate text-[var(--rok-text-primary)]">
+            {agent.name}
           </div>
-
-          <div className="flex items-center justify-between gap-2 mt-0.5">
-            <p className="text-[12.5px] text-[var(--rok-text-secondary)] truncate">
-              {preview.prefix && (
-                <span
-                  className={
-                    preview.prefixDanger
-                      ? 'text-[var(--rok-danger)] font-medium'
-                      : groupKey === 'pending'
-                        ? 'text-[var(--rok-warning)] font-medium'
-                        : ''
-                  }
-                >
-                  {preview.prefix}
-                </span>
-              )}
-              {preview.text}
-            </p>
-            {groupKey === 'pending' && (
-              <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
-            )}
-            {groupKey === 'unread' && (
+          <p className="text-[12px] text-[#8e8e93] dark:text-[var(--rok-text-secondary)] truncate mt-0.5">
+            {preview.prefix && (
               <span
-                data-testid={`sidebar-unread-dot-${agent.id}`}
-                className="w-2 h-2 rounded-full bg-[var(--rok-blue-accent)] shrink-0"
-              />
+                className={
+                  preview.prefixDanger
+                    ? 'text-[var(--rok-danger)] font-medium'
+                    : groupKey === 'pending'
+                      ? 'text-[var(--rok-warning)] font-medium'
+                      : ''
+                }
+              >
+                {preview.prefix}
+              </span>
             )}
-          </div>
+            {preview.text}
+          </p>
         </div>
+
+        {groupKey === 'pending' && (
+          <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
+        )}
+        {isUnread && groupKey !== 'pending' && (
+          <span
+            data-testid={`sidebar-unread-dot-${agent.id}`}
+            className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0"
+          />
+        )}
       </div>
     );
   };
@@ -591,142 +584,143 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   return (
     <aside
       data-testid="sidebar"
-      className="h-full flex flex-col bg-[var(--rok-bg-sidebar)] border-r border-[var(--rok-border-subtle)] select-none relative"
+      className="h-full flex flex-col bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
     >
-      {/* Compact brand + Search + `+` New dropdown + Notification bell */}
-      <div className="px-3.5 pt-3 pb-2 flex items-center justify-between gap-2 relative">
-        <div className="flex items-center gap-2 min-w-0">
-          <RokBotLivingLogo state={offline ? 'error' : 'idle'} size={28} />
-          <span className="text-[14px] font-bold tracking-tight truncate text-[var(--rok-text-primary)]">
-            RokBot
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="sidebar-notifications-btn"
-            data-arrangement={listArrangement}
-            aria-pressed={isGrouped}
-            onClick={(e) => {
-              if (e.shiftKey) {
-                e.preventDefault();
-                setNotificationsOpen(true);
-                return;
-              }
-              handleToggleArrangement();
-            }}
-            onContextMenu={(e) => {
+      {/* Clean top toolbar: Bell (group toggle), Search (Cmd-K), + New, New Group */}
+      <div className="h-12 px-3 flex items-center justify-end gap-1.5 shrink-0 relative">
+        <button
+          type="button"
+          data-testid="sidebar-notifications-btn"
+          data-arrangement={listArrangement}
+          aria-pressed={isGrouped}
+          onClick={(e) => {
+            if (e.shiftKey) {
               e.preventDefault();
               setNotificationsOpen(true);
-            }}
-            aria-label={
-              isGrouped
-                ? bi('会话列表：按状态分组（点击切回 BOT 分组，右键打开通知中心）', 'Chat list: grouped by status (click for Bot groups, right-click for notifications)', lang)
-                : bi('会话列表：默认 BOT 分组（点击按状态分组，右键打开通知中心）', 'Chat list: default Bot groups (click to group by status, right-click for notifications)', lang)
+              return;
             }
-            title={
+            handleToggleArrangement();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setNotificationsOpen(true);
+          }}
+          aria-label={
+            isGrouped
+              ? bi('会话列表：按状态分组（点击切回 BOT 分组，右键打开通知中心）', 'Chat list: grouped by status (click for Bot groups, right-click for notifications)', lang)
+              : bi('会话列表：默认 BOT 分组（点击按状态分组，右键打开通知中心）', 'Chat list: default Bot groups (click to group by status, right-click for notifications)', lang)
+          }
+          title={
+            isGrouped
+              ? bi('按状态分组 · 点击切回 BOT 分组 · 右键/Shift 打开通知中心', 'Grouped by status · Click for Bot groups · Right-click/Shift for Notifications', lang)
+              : bi('默认 BOT 分组 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default Bot groups · Click to group by status · Right-click/Shift for Notifications', lang)
+          }
+          className={`w-8 h-8 rounded-full flex items-center justify-center relative transition-colors cursor-pointer ${
+            isGrouped
+              ? 'bg-[#DBEAFE] dark:bg-[#1E3A8A]/45'
+              : 'bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15'
+          }`}
+        >
+          <Bell
+            className={`w-4 h-4 ${
               isGrouped
-                ? bi('按状态分组 · 点击切回 BOT 分组 · 右键/Shift 打开通知中心', 'Grouped by status · Click for Bot groups · Right-click/Shift for Notifications', lang)
-                : bi('默认 BOT 分组 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default Bot groups · Click to group by status · Right-click/Shift for Notifications', lang)
-            }
-            className={`rok-circle-btn !w-8 !h-8 relative transition-colors ${
-              isGrouped
-                ? '!bg-[#DBEAFE] dark:!bg-[#1E3A8A]/45 !border-[#BFDBFE] dark:!border-[#2563EB]/40'
-                : ''
+                ? 'text-[#1084FE] dark:text-[#60A5FA] fill-current'
+                : 'text-[var(--rok-text-primary)]'
             }`}
-          >
-            <Bell
-              className={`w-3.5 h-3.5 ${
-                isGrouped
-                  ? 'text-[#1084FE] dark:text-[#60A5FA] fill-current'
-                  : 'text-[var(--rok-text-primary)]'
-              }`}
-            />
-            {unreadNotifCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center bg-[var(--rok-blue-accent)]">
-                {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-              </span>
-            )}
-          </button>
+          />
+          {unreadNotifCount > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center bg-[var(--rok-blue-accent)]">
+              {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+            </span>
+          )}
+        </button>
 
+        <button
+          type="button"
+          data-testid="sidebar-search-toggle-btn"
+          onClick={() => setSearchOpen(true)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setFilterOpen((o) => !o);
+          }}
+          aria-label={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
+          title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
+          className={`w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer ${
+            filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-blue-accent)]' : ''
+          }`}
+        >
+          <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
+        </button>
+
+        <div className="relative">
           <button
             type="button"
-            data-testid="sidebar-search-toggle-btn"
-            onClick={() => {
-              if (isCompact) {
-                setSearchOpen(true);
-              } else {
-                setFilterOpen((o) => !o);
-              }
-            }}
-            aria-label={bi('搜索', 'Search', lang)}
-            className={`rok-circle-btn !w-8 !h-8 ${
-              filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-blue-accent)]' : ''
-            }`}
+            data-testid="sidebar-new-btn"
+            onClick={() => setNewMenuOpen((o) => !o)}
+            aria-label={bi('新建', 'New', lang)}
+            aria-expanded={newMenuOpen}
+            className="w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
+            <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
           </button>
 
-          <div className="relative">
-            <button
-              type="button"
-              data-testid="sidebar-new-btn"
-              onClick={() => setNewMenuOpen((o) => !o)}
-              aria-label={bi('新建', 'New', lang)}
-              aria-expanded={newMenuOpen}
-              className="rok-circle-btn !w-8 !h-8"
+          {!isCompact && newMenuOpen && (
+            <div
+              data-testid="sidebar-new-dropdown"
+              className="absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+              onMouseLeave={() => setNewMenuOpen(false)}
             >
-              <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
-            </button>
-
-            {!isCompact && newMenuOpen && (
-              <div
-                data-testid="sidebar-new-dropdown"
-                className="absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
-                onMouseLeave={() => setNewMenuOpen(false)}
+              <button
+                type="button"
+                data-testid="sidebar-new-bot-btn"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  setNewBotOpen(true);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
               >
-                <button
-                  type="button"
-                  data-testid="sidebar-new-bot-btn"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    setNewBotOpen(true);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <Bot className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span className="font-medium">{bi('新建 Bot', 'New Bot', lang)}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="sidebar-new-group-btn"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    setNewGroupOpen(true);
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <Users className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span className="font-medium">{bi('新建群组', 'New Group', lang)}</span>
-                </button>
-                <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
-                <button
-                  type="button"
-                  data-testid="sidebar-new-section-btn"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    openNewSectionModal();
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <ListPlus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-                  <span className="font-medium">{bi('新建分组', 'New Section', lang)}</span>
-                </button>
-              </div>
-            )}
-          </div>
+                <Bot className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span className="font-medium">{bi('新建 Bot', 'New Bot', lang)}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-new-group-btn"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  setNewGroupOpen(true);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span className="font-medium">{bi('新建群组', 'New Group', lang)}</span>
+              </button>
+              <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
+              <button
+                type="button"
+                data-testid="sidebar-new-section-btn"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  openNewSectionModal();
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+              >
+                <ListPlus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span className="font-medium">{bi('新建分组', 'New Section', lang)}</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        <button
+          type="button"
+          data-testid="sidebar-new-group-quick-btn"
+          onClick={() => setNewGroupOpen(true)}
+          aria-label={bi('新建群组', 'New Group', lang)}
+          title={bi('新建群组', 'New Group', lang)}
+          className="w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+        >
+          <Users className="w-4 h-4 text-[var(--rok-text-primary)]" />
+        </button>
       </div>
 
       {/* Inline filter bar (collapsible or visible when active) */}
@@ -817,42 +811,104 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         ) : isGrouped ? (
           <>
             {officialSections.pinned.length > 0 && (
-              <section data-testid="sidebar-section-pinned" className="mb-1 pt-1">
-                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-1.5 px-1 pb-1.5">
+              <section
+                data-testid="sidebar-section-pinned"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setPinnedDropOver(true);
+                }}
+                onDragLeave={() => setPinnedDropOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setPinnedDropOver(false);
+                  const id = e.dataTransfer?.getData('text/plain');
+                  if (id && !pinnedIds.includes(id)) {
+                    void togglePin(id);
+                  }
+                }}
+                className={`mb-1 pt-1 rounded-[14px] transition-colors ${
+                  pinnedDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
+                }`}
+              >
+                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-2 px-1 pb-2">
                   {officialSections.pinned.map(renderPinnedTile)}
                 </div>
               </section>
             )}
             {(['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
               const items = grouped[groupKey].filter((a) => !pinnedIdSet.has(a.id));
-              if (items.length === 0) return null;
+              const isPendingDropZone = groupKey === 'pending';
+              if (items.length === 0 && !isPendingDropZone) return null;
               const collapsed = collapsedSections[groupKey];
               const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
 
               return (
-                <section key={groupKey} data-testid={`sidebar-group-${groupKey}`} className="mb-1">
+                <section
+                  key={groupKey}
+                  data-testid={`sidebar-group-${groupKey}`}
+                  onDragOver={
+                    isPendingDropZone
+                      ? (e) => {
+                          e.preventDefault();
+                          setPendingDropOver(true);
+                        }
+                      : undefined
+                  }
+                  onDragLeave={isPendingDropZone ? () => setPendingDropOver(false) : undefined}
+                  onDrop={
+                    isPendingDropZone
+                      ? (e) => {
+                          e.preventDefault();
+                          setPendingDropOver(false);
+                          const droppedId = e.dataTransfer?.getData('text/plain');
+                          if (droppedId) {
+                            void api
+                              .setAgentUnread(droppedId, true)
+                              .then(() => loadAgents())
+                              .catch(() => undefined);
+                          }
+                        }
+                      : undefined
+                  }
+                  className={`mb-1 rounded-[12px] transition-colors ${
+                    isPendingDropZone && pendingDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
+                  }`}
+                >
                   <button
                     type="button"
                     data-testid={`sidebar-group-toggle-${groupKey}`}
                     aria-expanded={!collapsed}
                     title={label}
                     onClick={() => toggleSection(groupKey)}
-                    className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                    className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-medium text-[#8e8e93] hover:text-[var(--rok-text-primary)] cursor-pointer"
                   >
                     <span className="truncate whitespace-nowrap min-w-0">
                       {label}
-                      {collapsed ? ` · ${items.length}` : ''}
+                      {collapsed && items.length > 0 ? ` · ${items.length}` : ''}
                     </span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                        collapsed ? '-rotate-90' : ''
-                      }`}
-                    />
+                    {items.length > 0 && (
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                          collapsed ? '-rotate-90' : ''
+                        }`}
+                      />
+                    )}
                   </button>
 
                   {!collapsed && (
                     <div className="space-y-0.5">
-                      {items.map((agent) => renderAgentRow(agent, groupKey))}
+                      {items.length > 0 ? (
+                        items.map((agent) => renderAgentRow(agent, groupKey))
+                      ) : (
+                        <div
+                          data-testid="sidebar-pending-drop-hint"
+                          className={`mx-1 px-2.5 py-2 rounded-[12px] text-[12.5px] text-[#8e8e93] transition ${
+                            pendingDropOver ? 'bg-[#1c1c1c10] text-[var(--rok-text-primary)]' : ''
+                          }`}
+                        >
+                          {bi('将 Bot 拖到这里', 'Drag a Bot here', lang)}
+                        </div>
+                      )}
                     </div>
                   )}
                 </section>
@@ -861,43 +917,32 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </>
         ) : (
           <div data-testid="sidebar-official-groups" className="space-y-1 pt-0.5">
-            {/* Pinned 2-column tile grid */}
-            {officialSections.pinned.length > 0 && (() => {
-              const pinnedCollapsed = Boolean(collapsedSections.custom?.['__pinned__']);
-              const pinnedLabel = bi('置顶', 'Pinned', lang);
-              return (
-                <section data-testid="sidebar-section-pinned" className="mb-1">
-                  <button
-                    type="button"
-                    data-testid="sidebar-section-toggle-pinned"
-                    aria-expanded={!pinnedCollapsed}
-                    title={pinnedLabel}
-                    onClick={() => toggleCustomSection('__pinned__', pinnedCollapsed)}
-                    className="w-full min-w-0 flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <Pin className="w-3 h-3 shrink-0" />
-                      <span className="truncate whitespace-nowrap min-w-0" title={pinnedLabel}>
-                        {pinnedLabel}
-                      </span>
-                      <span className="text-[11px] font-mono px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0 whitespace-nowrap">
-                        {officialSections.pinned.length}
-                      </span>
-                    </span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                        pinnedCollapsed ? '-rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  {!pinnedCollapsed && (
-                    <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-1.5 px-1 pt-1 pb-1.5">
-                      {officialSections.pinned.map(renderPinnedTile)}
-                    </div>
-                  )}
-                </section>
-              );
-            })()}
+            {/* Direct 2-column Pinned Bot grid (no "置顶" label/count pill) */}
+            {officialSections.pinned.length > 0 && (
+              <section
+                data-testid="sidebar-section-pinned"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setPinnedDropOver(true);
+                }}
+                onDragLeave={() => setPinnedDropOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setPinnedDropOver(false);
+                  const id = e.dataTransfer?.getData('text/plain');
+                  if (id && !pinnedIds.includes(id)) {
+                    void togglePin(id);
+                  }
+                }}
+                className={`mb-1 pt-1 rounded-[14px] transition-colors ${
+                  pinnedDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
+                }`}
+              >
+                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-2 px-1 pb-2">
+                  {officialSections.pinned.map(renderPinnedTile)}
+                </div>
+              </section>
+            )}
 
             {/* Custom Bot Sections from hostSettings.sidebarSections */}
             {officialSections.custom.map(({ section, items }, secIndex) => {
@@ -1154,8 +1199,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         )}
       </div>
 
-      {/* Pinned bottom bar matching rokbot-web-desktop.png + Quick Account Switcher popover */}
-      <div className="px-3 py-2.5 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-sidebar)] flex items-center gap-2 shrink-0 relative">
+      {/* Bottom footer: [32px User Avatar + Name] + [32px Apps icon] */}
+      <div className="h-[52px] px-3 bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] flex items-center justify-between gap-2 shrink-0 relative">
         <button
           type="button"
           data-testid="sidebar-settings-btn"
@@ -1167,13 +1212,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           aria-expanded={accountMenuOpen}
           aria-label={bi('切换账号与个人资料', 'Switch account & profile', lang)}
           title={bi('切换账号或打开设置', 'Switch account or open settings', lang)}
-          className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer overflow-hidden relative"
+          className="flex items-center gap-2.5 min-w-0 py-1 px-1 rounded-[10px] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10 transition cursor-pointer"
         >
-          {profile.avatarDataUrl ? (
-            <img src={profile.avatarDataUrl} alt={userName} className="w-full h-full object-cover" />
-          ) : (
-            userInitial
-          )}
+          <span className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 overflow-hidden">
+            {profile.avatarDataUrl ? (
+              <img src={profile.avatarDataUrl} alt={userName} className="w-full h-full object-cover" />
+            ) : (
+              userInitial
+            )}
+          </span>
+          <span className="text-[13.5px] font-medium text-[var(--rok-text-primary)] truncate">
+            {userName}
+          </span>
         </button>
 
         {accountMenuOpen && (
@@ -1288,26 +1338,17 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           type="button"
           data-testid="sidebar-connectors-btn"
           onClick={() => openConnectors('catalog')}
-          className="flex-1 h-9 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs text-[13px] font-semibold text-[var(--rok-text-primary)] flex items-center justify-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
+          aria-label={bi('连接应用', 'Connectors', lang)}
+          title={bi('连接应用', 'Connectors', lang)}
+          className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 transition cursor-pointer relative shrink-0"
         >
-          <LayoutGrid className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
-          <span className="truncate">{bi('连接应用', 'Connectors', lang)}</span>
+          <LayoutGrid className="w-4 h-4" />
           {cuaStatus?.enabled && !cuaStatus.emergencyStopped && (
             <span
               title="CUA Ready"
-              className="w-1.5 h-1.5 rounded-full bg-[var(--rok-success)] shrink-0"
+              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--rok-success)]"
             />
           )}
-        </button>
-
-        <button
-          type="button"
-          data-testid="sidebar-settings-gear"
-          onClick={() => openSettings('account')}
-          aria-label={bi('设置', 'Settings', lang)}
-          className="rok-circle-btn !w-8 !h-8 shrink-0"
-        >
-          <Settings className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
         </button>
       </div>
 

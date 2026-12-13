@@ -219,10 +219,11 @@ export const WorkspacePage: React.FC = () => {
   }, [agents, openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen]);
 
   // Sidebar resize handle (desktop)
+  const effectiveSidebarWidth = sidebarWidth === 264 ? 272 : sidebarWidth;
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = sidebarWidth;
+    const startW = effectiveSidebarWidth;
     const onMove = (ev: MouseEvent) => {
       setSidebarWidth(startW + (ev.clientX - startX));
     };
@@ -297,7 +298,7 @@ export const WorkspacePage: React.FC = () => {
           </>
         ) : (
           <>
-            <div style={{ width: isExpanded ? sidebarWidth : 264 }} className="h-full shrink-0">
+            <div style={{ width: isExpanded ? effectiveSidebarWidth : 272 }} className="h-full shrink-0">
               <Sidebar />
             </div>
             {isExpanded && (

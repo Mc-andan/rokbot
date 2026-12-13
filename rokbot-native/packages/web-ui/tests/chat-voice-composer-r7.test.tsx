@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { ChatPane } from '@/components/chat/ChatPane';
+import { SearchDialog } from '@/components/workspace/SearchDialog';
+import { Sidebar } from '@/components/workspace/Sidebar';
 import {
   COMPLETION_LRU_MAX,
   CompletionLruCache,
@@ -549,5 +551,82 @@ describe('MessagePopover Edit / Regenerate / Branch / Delete confirm / LinkPrevi
     fireEvent.contextMenu(screen.getByTestId('transcript-entry-a-regen-1'));
     await userEvent.click(screen.getByTestId('message-action-branch'));
     await waitFor(() => expect(branchSpy).toHaveBeenCalledWith('grp-1', 'a-regen-1', undefined));
+  });
+});
+
+describe('Wave 21B 1:1 Desktop Shell, Sidebar, Cmd-K Search, Floating Chat Header & Composer + Menu', () => {
+  it('renders 1:1 Sidebar drop zone, Cmd-K palette, floating glass ChatPane header, and compact + menu', async () => {
+    const pinnedBot = makeAgent('bot-pin', 'ikun 总管');
+    const rowBot = makeAgent('bot-row', '赚米', {
+      hasUnread: true,
+      lastMessagePreview: '进度报告：已全部完成',
+    });
+    useSessionStore.setState({
+      lang: 'zh',
+      hostSettings: { pinnedAgentIds: ['bot-pin'], sidebarSections: [], notifications: { isEnabled: false } },
+    });
+    useRosterStore.setState({
+      agents: [pinnedBot, rowBot],
+      selectedAgentId: 'bot-row',
+      listArrangement: 'lastMessage',
+      collapsedSections: { pending: false, running: false, unread: false, read: false, custom: {} },
+    });
+    useChatStore.setState({
+      entriesByAgent: { 'bot-row': [] },
+      openChat: vi.fn().mockResolvedValue(undefined),
+    });
+    useUiStore.setState({ searchOpen: true });
+
+    vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: false,
+      aiEnabled: false,
+      quickPhrases: [],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      suggestions: [],
+      items: [],
+      source: 'disabled',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-row',
+      requestId: 'r1',
+      historyId: 'h1',
+    });
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    vi.spyOn(api, 'searchAgents').mockResolvedValue({ items: [] });
+
+    render(
+      <>
+        <Sidebar />
+        <ChatPane />
+        <SearchDialog />
+      </>,
+    );
+
+    // Sidebar 1:1: pending drop hint + pinned grid without label + unread dot without timestamp
+    expect(screen.getByTestId('sidebar-pending-drop-hint')).toHaveTextContent('将 Bot 拖到这里');
+    expect(screen.queryByTestId('sidebar-section-toggle-pinned')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-unread-dot-bot-row')).toBeInTheDocument();
+
+    // Floating glass ChatPane header pill + right toggle
+    const header = screen.getByTestId('chat-agent-pill').closest('header');
+    expect(header?.className).toContain('absolute');
+    expect(screen.getByTestId('chat-detail-toggle-btn')).toBeInTheDocument();
+
+    // Cmd-K Search palette with exact placeholder
+    expect(screen.getByTestId('search-dialog-input')).toHaveAttribute(
+      'placeholder',
+      '搜索 Bot、文件和操作',
+    );
+    expect(screen.getByTestId('search-bot-hit-bot-row')).toBeInTheDocument();
+
+    // Composer compact + menu items
+    await userEvent.click(screen.getByTestId('composer-attach-btn'));
+    expect(screen.getByTestId('composer-attach-file-btn')).toHaveTextContent('添加附件');
+    expect(screen.getByTestId('composer-teach-task-btn')).toHaveTextContent('教它做一项任务');
+    await userEvent.click(screen.getByTestId('composer-teach-task-btn'));
+    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toContain(
+      '教它做一项任务：',
+    );
   });
 });

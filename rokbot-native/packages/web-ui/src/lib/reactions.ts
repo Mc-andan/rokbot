@@ -7,7 +7,7 @@
  * The reader is tolerant of a few alternative wire shapes sent by hosts.
  */
 
-export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👎'] as const;
+export const QUICK_REACTIONS = ['👍', '👎', '❤️', '😂', '🎉', '😮'] as const;
 
 export const PICKER_REACTIONS = [
   '👍', '👎', '❤️', '🔥', '😂', '😮', '😢', '😡',

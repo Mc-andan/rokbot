@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { AlertTriangle, ArrowDown, Clock, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
@@ -10,7 +10,7 @@ import { bi, formatChatDividerTime } from '@/lib/i18n';
 import { isEntryRenderable, useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
-import type { LightboxImageItem } from '@/stores/ui-store';
+import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
@@ -26,6 +26,7 @@ interface TranscriptListProps {
   avatarStyle?: string;
   isRunning?: boolean;
   isGroup: boolean;
+  highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
 }
 
@@ -35,6 +36,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   avatarStyle,
   isRunning = false,
   isGroup,
+  highlightQuery = '',
   onOpenToolDrawer,
 }) => {
   const lang = useSessionStore((s) => s.lang);
@@ -50,10 +52,18 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const outboxItems = useOutboxStore((s) => s.items);
   const retryOutbox = useOutboxStore((s) => s.retryItem);
   const discardOutbox = useOutboxStore((s) => s.discardItem);
+  const pendingJumpEntryId = useUiStore((s) => s.pendingJumpEntryId);
+  const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [unseenCount, setUnseenCount] = useState(0);
+  const [highlightedEntryId, setHighlightedEntryId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpLoadAttemptsRef = useRef<{ targetId: string | null; count: number }>({
+    targetId: null,
+    count: 0,
+  });
   const prevLenRef = useRef(0);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
@@ -148,6 +158,71 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   // Keep Virtuoso firstItemIndex decreasing as older messages prepend
   const firstItemIndex = Math.max(0, BASE_FIRST_INDEX - renderItems.length);
+
+  // Trigger a 1.5s highlight pulse on a jumped entry
+  const triggerHighlight = React.useCallback((entryId: string) => {
+    setHighlightedEntryId(entryId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedEntryId((cur) => (cur === entryId ? null : cur));
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // Consume `pendingJumpEntryId` from ui-store: load older pages if needed, scroll & highlight 1.5s
+  useEffect(() => {
+    if (!pendingJumpEntryId || loadingInitial) return;
+
+    const targetIdx = renderItems.findIndex((r) =>
+      r.kind === 'entry'
+        ? r.entry.id === pendingJumpEntryId
+        : r.id === pendingJumpEntryId || r.calls.some((c) => c.call.id === pendingJumpEntryId),
+    );
+
+    if (targetIdx >= 0) {
+      virtuosoRef.current?.scrollToIndex({
+        index: targetIdx,
+        align: 'center',
+        behavior: 'smooth',
+      });
+      triggerHighlight(pendingJumpEntryId);
+      jumpLoadAttemptsRef.current = { targetId: null, count: 0 };
+      setPendingJumpEntryId(null);
+      return;
+    }
+
+    // Entry is above the current window -> load older pages up to 12 attempts
+    if (nextBeforeSeq !== null && !loadingOlder) {
+      if (jumpLoadAttemptsRef.current.targetId !== pendingJumpEntryId) {
+        jumpLoadAttemptsRef.current = { targetId: pendingJumpEntryId, count: 0 };
+      }
+      if (jumpLoadAttemptsRef.current.count < 12) {
+        jumpLoadAttemptsRef.current.count += 1;
+        void loadOlder(agentId);
+      } else {
+        jumpLoadAttemptsRef.current = { targetId: null, count: 0 };
+        setPendingJumpEntryId(null);
+      }
+    } else if (nextBeforeSeq === null && !loadingOlder) {
+      jumpLoadAttemptsRef.current = { targetId: null, count: 0 };
+      setPendingJumpEntryId(null);
+    }
+  }, [
+    pendingJumpEntryId,
+    renderItems,
+    loadingInitial,
+    loadingOlder,
+    nextBeforeSeq,
+    loadOlder,
+    agentId,
+    setPendingJumpEntryId,
+    triggerHighlight,
+  ]);
 
   if (loadingInitial && renderItems.length === 0) {
     return (
@@ -331,6 +406,14 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   allImages={allImages}
                   isGroup={isGroup}
                   showAuthorHeader={showAuthorHeader}
+                  isHighlighted={
+                    Boolean(highlightedEntryId) &&
+                    (entryId === highlightedEntryId ||
+                      (item.kind === 'tool-group' &&
+                        (item.id === highlightedEntryId ||
+                          item.calls.some((c) => c.call.id === highlightedEntryId))))
+                  }
+                  highlightQuery={highlightQuery}
                   onOpenToolDrawer={onOpenToolDrawer}
                   onJumpToEntry={(targetId) => {
                     const targetIdx = renderItems.findIndex(
@@ -342,6 +425,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                         align: 'center',
                         behavior: 'smooth',
                       });
+                      triggerHighlight(targetId);
+                    } else {
+                      setPendingJumpEntryId(targetId);
                     }
                   }}
                 />

@@ -14,6 +14,7 @@ export interface MessagePopoverAction {
   icon: React.ReactNode;
   onSelect: () => void;
   danger?: boolean;
+  dividerBefore?: boolean;
 }
 
 export interface MessagePopoverProps {
@@ -159,23 +160,25 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
           className="rok-pop-glass rounded-[16px] py-1.5 text-[13.5px] overflow-hidden"
         >
           {actions.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              data-testid={`message-action-${a.id}`}
-              onClick={() => {
-                a.onSelect();
-                onClose();
-              }}
-              className={`rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
-                a.danger
-                  ? 'text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10'
-                  : 'text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
-              }`}
-            >
-              {a.icon}
-              <span>{a.label}</span>
-            </button>
+            <React.Fragment key={a.id}>
+              {a.dividerBefore && <div className="my-1 border-t border-[var(--rok-border-subtle)]" />}
+              <button
+                type="button"
+                data-testid={`message-action-${a.id}`}
+                onClick={() => {
+                  a.onSelect();
+                  onClose();
+                }}
+                className={`rok-menu-item w-full pl-3.5 pr-3.5 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
+                  a.danger
+                    ? 'text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10'
+                    : 'text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                }`}
+              >
+                {a.icon}
+                <span>{a.label}</span>
+              </button>
+            </React.Fragment>
           ))}
         </div>
       </div>

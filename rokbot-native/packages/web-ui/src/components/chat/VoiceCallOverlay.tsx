@@ -34,12 +34,51 @@ function formatCallDuration(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+interface StoredVoicePref {
+  voiceId: string;
+  speed: number;
+}
+
+function clampVoiceSpeed(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 1.0;
+  return Math.round(Math.min(2.0, Math.max(0.5, n)) * 10) / 10;
+}
+
+function voicePrefStorageKey(hostId: string | null, agentId: string): string {
+  return `rb:${hostId ?? 'default'}:voicePref:${agentId}`;
+}
+
+function readStoredVoicePref(hostId: string | null, agentId: string): StoredVoicePref | null {
+  try {
+    const raw = localStorage.getItem(voicePrefStorageKey(hostId, agentId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredVoicePref>;
+    return {
+      voiceId: typeof parsed.voiceId === 'string' ? parsed.voiceId : '',
+      speed: clampVoiceSpeed(parsed.speed ?? 1.0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredVoicePref(hostId: string | null, agentId: string, pref: StoredVoicePref): void {
+  try {
+    localStorage.setItem(voicePrefStorageKey(hostId, agentId), JSON.stringify(pref));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const VoiceCallOverlay: React.FC = () => {
   const agentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const pushToast = useUiStore((s) => s.pushToast);
   const lang = useSessionStore((s) => s.lang);
+  const hostId = useSessionStore((s) => s.hostId);
   const agents = useRosterStore((s) => s.agents);
+  const upsertAgent = useRosterStore((s) => s.upsertAgent);
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'ended' | 'error'>('connecting');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -51,6 +90,7 @@ export const VoiceCallOverlay: React.FC = () => {
   const [voices, setVoices] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedVoice, setSelectedVoice] = useState('');
   const [speed, setSpeed] = useState(1.0);
+  const [prefFeedback, setPrefFeedback] = useState<'none' | 'applied' | 'saved'>('none');
   const [gearOpen, setGearOpen] = useState(false);
   const [captionsOpen, setCaptionsOpen] = useState(false);
 
@@ -123,18 +163,37 @@ export const VoiceCallOverlay: React.FC = () => {
     setLiveInput('');
     setGearOpen(false);
     setCaptionsOpen(false);
+    setPrefFeedback('none');
+
+    // Hydrate per-Bot saved voice preference (Host agent.voice -> localStorage fallback -> defaults)
+    const liveAgent = useRosterStore.getState().agents.find((a) => a.id === agentId);
+    const agentVoice = (
+      liveAgent as { voice?: { id?: string; voiceId?: string; speed?: number } } | undefined
+    )?.voice;
+    const stored = readStoredVoicePref(hostId, agentId);
+    const initialVoice = agentVoice?.voiceId ?? agentVoice?.id ?? stored?.voiceId ?? '';
+    const initialSpeed = clampVoiceSpeed(agentVoice?.speed ?? stored?.speed ?? 1.0);
+    setSelectedVoice(initialVoice);
+    setSpeed(initialSpeed);
 
     void api
       .getVoiceOptions()
       .then((res) => {
         if (cancelled) return;
         setVoices(res.voices ?? []);
-        if (res.defaults?.speed) setSpeed(res.defaults.speed);
+        if (agentVoice?.speed === undefined && stored === null && res.defaults?.speed !== undefined) {
+          setSpeed(clampVoiceSpeed(res.defaults.speed));
+        }
       })
       .catch(() => undefined);
 
+    const sessionVoicePref = {
+      ...(initialVoice ? { id: initialVoice, voiceId: initialVoice } : {}),
+      speed: initialSpeed,
+    };
+
     void api
-      .createVoiceSession(agentId)
+      .createVoiceSession(agentId, 'legacy', sessionVoicePref)
       .then(async (session) => {
         if (cancelled) return;
         const protocol = `xai-client-secret.${session.clientSecret}`;
@@ -258,7 +317,7 @@ export const VoiceCallOverlay: React.FC = () => {
       wsRef.current?.close();
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
-  }, [agentId, lang, pushToast]);
+  }, [agentId, hostId, lang, pushToast]);
 
   if (!agentId || !agent) return null;
 
@@ -273,13 +332,31 @@ export const VoiceCallOverlay: React.FC = () => {
     setVoiceCallAgentId(null);
   };
 
-  const applyVoicePref = (nextVoice: string, nextSpeed: number) => {
+  const applyVoicePref = (nextVoice: string, rawSpeed: number) => {
+    const nextSpeed = clampVoiceSpeed(rawSpeed);
     setSelectedVoice(nextVoice);
     setSpeed(nextSpeed);
+    writeStoredVoicePref(hostId, agent.id, { voiceId: nextVoice, speed: nextSpeed });
+    upsertAgent({
+      ...agent,
+      voice: {
+        ...(nextVoice ? { id: nextVoice, voiceId: nextVoice } : {}),
+        speed: nextSpeed,
+      },
+    } as typeof agent);
+
+    const isLiveConnected = status === 'connected';
+    setPrefFeedback(isLiveConnected ? 'applied' : 'saved');
+
     void api
       .updateVoicePreference(agent.id, {
-        ...(nextVoice ? { voiceId: nextVoice } : { voiceId: '' }),
+        ...(nextVoice ? { id: nextVoice, voiceId: nextVoice } : { voiceId: '' }),
         speed: nextSpeed,
+      })
+      .then((res) => {
+        if (res && typeof res === 'object' && 'applied' in res) {
+          setPrefFeedback(res.applied ? 'applied' : 'saved');
+        }
       })
       .catch(() => undefined);
   };
@@ -508,9 +585,9 @@ export const VoiceCallOverlay: React.FC = () => {
               <input
                 type="range"
                 data-testid="voice-speed-slider"
-                min="0.75"
-                max="1.5"
-                step="0.05"
+                min="0.5"
+                max="2.0"
+                step="0.1"
                 value={speed}
                 onChange={(e) => applyVoicePref(selectedVoice, Number(e.target.value))}
                 className="flex-1 accent-[var(--rok-text-primary)] cursor-pointer"
@@ -531,12 +608,16 @@ export const VoiceCallOverlay: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
-              {bi(
-                '设置按 Bot 保存，通话中更改从下一句回复开始生效。',
-                'Saved per Bot. Changes apply starting from the next reply.',
-                lang,
-              )}
+            <p data-testid="voice-pref-feedback" className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
+              {prefFeedback === 'applied'
+                ? bi('已保存 · 将从下一句回复开始生效', 'Applied from next reply', lang)
+                : prefFeedback === 'saved'
+                  ? bi('已保存 · 将在下次通话生效', 'Saved for next call', lang)
+                  : bi(
+                      '设置按 Bot 保存，通话中更改从下一句回复开始生效。',
+                      'Saved per Bot. Changes apply starting from the next reply.',
+                      lang,
+                    )}
             </p>
           </div>
         )}

@@ -11,12 +11,14 @@ import type {
   ConnectorCatalogItem,
   ConnectorHealthResult,
   ConnectStatusResponse,
+  EditMessageResponse,
   ForeverBoxStatusResponse,
   HealthResponse,
   HostSettings,
   InlineCompletionResponse,
   InstalledConnector,
   LibraryListResponse,
+  LinkPreviewResponse,
   LocalModelResponse,
   LocalStatusResponse,
   ModelCatalogResponse,
@@ -25,6 +27,7 @@ import type {
   NotificationItem,
   PluginListResponse,
   QuickPhrase,
+  RegenerateMessageResponse,
   RokBotAppPackage,
   SearchAgentsResponse,
   SendPromptRequest,
@@ -35,6 +38,8 @@ import type {
   TranscriptWindowRequest,
   TranscriptWindowResponse,
   UsageReportResponse,
+  VoicePreference,
+  VoiceReplayResponse,
   VoiceSessionResponse,
   VoiceStatusResponse,
   VoiceTranscriptionResponse,
@@ -76,9 +81,94 @@ export interface ComputerNodeInfo {
 }
 
 export interface VoiceOptionsResponse {
-  voices: Array<{ id: string; name: string; language?: string }>;
+  automatic?: boolean;
+  voices: Array<{ id: string; name: string; language?: string; previewText?: string }>;
+  speed?: { min: number; max: number; default: number };
   speeds?: number[];
   defaults?: { voiceId?: string; speed?: number };
+}
+
+export interface SearchConversationItem {
+  entryId: string;
+  agentId?: string;
+  agentName?: string;
+  snippet: string;
+  timestampMs: number;
+  seq?: number;
+  role?: string;
+}
+
+export interface SearchConversationResponse {
+  ok?: boolean;
+  query?: string;
+  items: SearchConversationItem[];
+  matches?: SearchConversationItem[];
+  nextCursor?: string;
+  coverage?: { kind?: 'complete' | 'resumable'; scannedUntilMs?: number; continuation?: string };
+}
+
+export interface SearchMessagesBotHit {
+  agentId: string;
+  name: string;
+  title?: string;
+  description?: string;
+  avatarUrl?: string | null;
+  avatarShape?: string | null;
+  avatarColor?: string | null;
+  avatarStyle?: string | null;
+  isGroup?: boolean;
+  updatedAtMs?: number;
+}
+
+export interface SearchMessagesResponse {
+  ok?: boolean;
+  query?: string;
+  bots: SearchMessagesBotHit[];
+  matches: SearchConversationItem[];
+  items: SearchConversationItem[];
+  nextCursor?: string;
+  coverage?: { kind?: 'complete' | 'resumable'; scannedUntilMs?: number; continuation?: string };
+}
+
+export interface UserProfilePayload {
+  displayName?: string;
+  avatarDataUrl?: string | null;
+  avatarUrl?: string | null;
+  updatedAtMs?: number;
+}
+
+/**
+ * Normalize `updatedAt` in suggestion payloads: handles both ISO-8601 strings
+ * and numeric epoch timestamps (ms or seconds) cleanly.
+ */
+export function normalizeSuggestionUpdatedAt(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 0 && raw < 1e11 ? raw * 1000 : raw;
+    return new Date(ms).toISOString();
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) {
+        const ms = n > 0 && n < 1e11 ? n * 1000 : n;
+        return new Date(ms).toISOString();
+      }
+    }
+    return trimmed;
+  }
+  return null;
+}
+
+export function normalizeSuggestionsSettings(
+  raw: Omit<SuggestionsSettings, 'updatedAt'> & { updatedAt?: string | number | null },
+): SuggestionsSettings {
+  return {
+    ...raw,
+    updatedAt: normalizeSuggestionUpdatedAt(raw.updatedAt),
+  };
 }
 
 export class RokBotApi {
@@ -201,6 +291,46 @@ export class RokBotApi {
     return this.transport.rpc('searchAgents', { query, limit });
   }
 
+  async searchMessages(
+    params:
+      | string
+      | {
+          query: string;
+          agentId?: string;
+          limit?: number;
+          cursor?: string;
+          includeBots?: boolean;
+        },
+    limit = 50,
+  ): Promise<SearchMessagesResponse> {
+    const payload =
+      typeof params === 'string'
+        ? { query: params, limit }
+        : {
+            query: params.query,
+            ...(params.agentId ? { agentId: params.agentId } : {}),
+            ...(params.limit !== undefined ? { limit: params.limit } : {}),
+            ...(params.cursor ? { cursor: params.cursor } : {}),
+            ...(params.includeBots !== undefined ? { includeBots: params.includeBots } : {}),
+          };
+    const raw = await this.transport.rpc<Partial<SearchMessagesResponse>>('searchMessages', payload);
+    const matches = Array.isArray(raw?.matches)
+      ? raw.matches
+      : Array.isArray(raw?.items)
+        ? raw.items
+        : [];
+    const items = Array.isArray(raw?.items) ? raw.items : matches;
+    return {
+      ok: raw?.ok ?? true,
+      query: raw?.query ?? payload.query,
+      bots: Array.isArray(raw?.bots) ? raw.bots : [],
+      matches,
+      items,
+      ...(raw?.nextCursor ? { nextCursor: raw.nextCursor } : {}),
+      ...(raw?.coverage ? { coverage: raw.coverage } : {}),
+    };
+  }
+
   searchMedia(params: {
     query?: string;
     agentId?: string;
@@ -211,11 +341,29 @@ export class RokBotApi {
     return this.transport.rpc('searchMedia', params);
   }
 
-  searchConversation(
+  async searchConversation(
     agentId: string,
     query: string,
-  ): Promise<{ items: Array<{ entryId: string; snippet: string; timestampMs: number }> }> {
-    return this.transport.rpc('searchConversation', { agentId, query });
+    beforeSeq?: number,
+  ): Promise<SearchConversationResponse> {
+    const raw = await this.transport.rpc<Partial<SearchConversationResponse>>('searchConversation', {
+      agentId,
+      query,
+      ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+    });
+    const rawItems = Array.isArray(raw?.items)
+      ? raw.items
+      : Array.isArray(raw?.matches)
+        ? raw.matches
+        : [];
+    return {
+      ok: raw?.ok ?? true,
+      query: raw?.query ?? query,
+      items: rawItems,
+      matches: Array.isArray(raw?.matches) ? raw.matches : rawItems,
+      ...(raw?.nextCursor ? { nextCursor: raw.nextCursor } : {}),
+      ...(raw?.coverage ? { coverage: raw.coverage } : {}),
+    };
   }
 
   // Transcript
@@ -253,6 +401,51 @@ export class RokBotApi {
 
   rollBackConversation(id: string, toEntryId: string): Promise<null> {
     return this.transport.rpc('rollBackConversation', { id, toEntryId });
+  }
+
+  editMessage(
+    agentId: string,
+    entryId: string,
+    content: string,
+    rerun = true,
+  ): Promise<EditMessageResponse> {
+    return this.transport.rpc('editMessage', { agentId, entryId, content, rerun });
+  }
+
+  regenerateMessage(agentId: string, entryId?: string): Promise<RegenerateMessageResponse> {
+    return this.transport.rpc('regenerateMessage', {
+      agentId,
+      ...(entryId ? { entryId } : {}),
+    });
+  }
+
+  branchConversation(
+    id: string,
+    toEntryId: string,
+    name?: string,
+  ): Promise<{
+    ok: boolean;
+    agent: AgentSummary;
+    transcript: unknown[];
+    branchedFrom: { agentId: string; entryId: string };
+  }> {
+    return this.transport.rpc('branchConversation', {
+      id,
+      toEntryId,
+      ...(name ? { name } : {}),
+    });
+  }
+
+  async getLinkPreview(
+    url: string,
+    opts?: { cacheOnly?: boolean },
+  ): Promise<LinkPreviewResponse> {
+    const r = await this.transport.request<LinkPreviewResponse>({
+      method: 'POST',
+      path: '/local/link-preview',
+      body: { url, ...(opts?.cacheOnly ? { cacheOnly: true } : {}) },
+    });
+    return r.data;
   }
 
   voteFeedback(agentId: string, entryId: string, vote: 'up' | 'down'): Promise<null> {
@@ -510,13 +703,19 @@ export class RokBotApi {
     requestId?: string;
     prefetch?: boolean;
     recentMessages?: Array<{ role: string; text: string }>;
-  }): Promise<SuggestionsResponse> {
-    const r = await this.transport.request<SuggestionsResponse>({
+  }): Promise<SuggestionsResponse & { updatedAt?: string | null }> {
+    const r = await this.transport.request<
+      SuggestionsResponse & { updatedAt?: string | number | null }
+    >({
       method: 'POST',
       path: '/local/suggestions',
       body,
     });
-    return r.data;
+    const data = r.data;
+    if (data && 'updatedAt' in data) {
+      return { ...data, updatedAt: normalizeSuggestionUpdatedAt(data.updatedAt) };
+    }
+    return data as SuggestionsResponse;
   }
 
   async getInlineCompletion(
@@ -542,46 +741,96 @@ export class RokBotApi {
   }
 
   async getSuggestionsSettings(): Promise<SuggestionsSettings> {
-    const r = await this.transport.request<SuggestionsSettings>({
+    const r = await this.transport.request<
+      Omit<SuggestionsSettings, 'updatedAt'> & { updatedAt?: string | number | null }
+    >({
       method: 'GET',
       path: '/local/suggestions/settings',
     });
-    return r.data;
+    return normalizeSuggestionsSettings(r.data);
   }
 
   async updateSuggestionsSettings(patch: Partial<SuggestionsSettings>): Promise<SuggestionsSettings> {
-    const r = await this.transport.request<SuggestionsSettings>({
+    const r = await this.transport.request<
+      Omit<SuggestionsSettings, 'updatedAt'> & { updatedAt?: string | number | null }
+    >({
       method: 'PUT',
       path: '/local/suggestions/settings',
       body: patch,
     });
-    return r.data;
+    return normalizeSuggestionsSettings(r.data);
   }
 
-  async addQuickPhrase(text: string): Promise<{ quickPhrases: QuickPhrase[] }> {
-    const r = await this.transport.request<{ quickPhrases: QuickPhrase[] }>({
+  async addQuickPhrase(
+    text: string,
+  ): Promise<{ quickPhrases: QuickPhrase[]; updatedAt?: string | null }> {
+    const r = await this.transport.request<{
+      quickPhrases: QuickPhrase[];
+      updatedAt?: string | number | null;
+    }>({
       method: 'POST',
       path: '/local/suggestions/phrases',
       body: { text },
     });
-    return r.data;
+    const { updatedAt, ...rest } = r.data;
+    return {
+      ...rest,
+      ...('updatedAt' in r.data ? { updatedAt: normalizeSuggestionUpdatedAt(updatedAt) } : {}),
+    };
   }
 
-  async deleteQuickPhrase(id: string): Promise<{ quickPhrases: QuickPhrase[] }> {
-    const r = await this.transport.request<{ quickPhrases: QuickPhrase[] }>({
+  async updateQuickPhrase(
+    id: string,
+    text: string,
+  ): Promise<{ quickPhrases: QuickPhrase[]; updatedAt?: string | null }> {
+    const r = await this.transport.request<{
+      quickPhrases: QuickPhrase[];
+      updatedAt?: string | number | null;
+    }>({
+      method: 'PUT',
+      path: `/local/suggestions/phrases/${encodeURIComponent(id)}`,
+      body: { text },
+    });
+    const { updatedAt, ...rest } = r.data;
+    return {
+      ...rest,
+      ...('updatedAt' in r.data ? { updatedAt: normalizeSuggestionUpdatedAt(updatedAt) } : {}),
+    };
+  }
+
+  async deleteQuickPhrase(
+    id: string,
+  ): Promise<{ quickPhrases: QuickPhrase[]; updatedAt?: string | null }> {
+    const r = await this.transport.request<{
+      quickPhrases: QuickPhrase[];
+      updatedAt?: string | number | null;
+    }>({
       method: 'DELETE',
       path: `/local/suggestions/phrases/${encodeURIComponent(id)}`,
     });
-    return r.data;
+    const { updatedAt, ...rest } = r.data;
+    return {
+      ...rest,
+      ...('updatedAt' in r.data ? { updatedAt: normalizeSuggestionUpdatedAt(updatedAt) } : {}),
+    };
   }
 
-  async reorderQuickPhrases(ids: string[]): Promise<{ quickPhrases: QuickPhrase[] }> {
-    const r = await this.transport.request<{ quickPhrases: QuickPhrase[] }>({
+  async reorderQuickPhrases(
+    ids: string[],
+  ): Promise<{ quickPhrases: QuickPhrase[]; updatedAt?: string | null }> {
+    const r = await this.transport.request<{
+      quickPhrases: QuickPhrase[];
+      updatedAt?: string | number | null;
+    }>({
       method: 'PUT',
       path: '/local/suggestions/phrases/reorder',
       body: { ids },
     });
-    return r.data;
+    const { updatedAt, ...rest } = r.data;
+    return {
+      ...rest,
+      ...('updatedAt' in r.data ? { updatedAt: normalizeSuggestionUpdatedAt(updatedAt) } : {}),
+    };
   }
 
   async clearSuggestionHabits(): Promise<void> {
@@ -864,16 +1113,31 @@ export class RokBotApi {
   }
 
   // Profile & Account
-  async getProfile(): Promise<{ displayName?: string; avatarDataUrl?: string | null; updatedAtMs?: number }> {
-    const r = await this.transport.request<{ displayName?: string; avatarDataUrl?: string | null; updatedAtMs?: number }>({
+  async getProfile(): Promise<UserProfilePayload> {
+    const r = await this.transport.request<UserProfilePayload>({
       method: 'GET',
       path: '/local/profile',
     });
     return r.data;
   }
 
-  async updateProfile(body: { displayName?: string; avatarDataUrl: string | null }): Promise<unknown> {
-    const r = await this.transport.request({ method: 'PUT', path: '/local/profile', body });
+  async updateProfile(body: {
+    displayName?: string;
+    avatarDataUrl?: string | null;
+  }): Promise<UserProfilePayload> {
+    const r = await this.transport.request<UserProfilePayload>({
+      method: 'PUT',
+      path: '/local/profile',
+      body,
+    });
+    return r.data;
+  }
+
+  async deleteProfileAvatar(): Promise<{ ok?: boolean; profile?: UserProfilePayload }> {
+    const r = await this.transport.request<{ ok?: boolean; profile?: UserProfilePayload }>({
+      method: 'DELETE',
+      path: '/local/profile/avatar',
+    });
     return r.data;
   }
 
@@ -1018,11 +1282,12 @@ export class RokBotApi {
   async createVoiceSession(
     agentId: string,
     audioProcessing: 'legacy' | 'native-aec-v1' = 'legacy',
+    voice?: VoicePreference,
   ): Promise<VoiceSessionResponse> {
     const r = await this.transport.request<VoiceSessionResponse>({
       method: 'POST',
       path: '/local/voice/session',
-      body: { agentId, audioProcessing },
+      body: { agentId, audioProcessing, ...(voice ? { voice } : {}) },
     });
     return r.data;
   }
@@ -1037,8 +1302,32 @@ export class RokBotApi {
     return r.data;
   }
 
-  async updateVoicePreference(agentId: string, voice: { voiceId?: string; speed?: number }): Promise<void> {
-    await this.transport.request({ method: 'PUT', path: '/local/voice/preference', body: { agentId, voice } });
+  async updateVoicePreference(
+    agentId: string,
+    voice: { id?: string; voiceId?: string; speed?: number },
+  ): Promise<{ ok?: boolean; applied?: boolean; voice?: VoicePreference } | void> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      applied?: boolean;
+      voice?: VoicePreference;
+    }>({ method: 'PUT', path: '/local/voice/preference', body: { agentId, voice } });
+    return r.data;
+  }
+
+  async replayVoiceTurn(body: {
+    agentId: string;
+    speaker: 'user' | 'assistant';
+    text: string;
+    voice?: VoicePreference;
+    callId?: string;
+  }): Promise<VoiceReplayResponse> {
+    const r = await this.transport.request<VoiceReplayResponse>({
+      method: 'POST',
+      path: '/local/voice/replay',
+      body,
+      timeoutMs: 60_000,
+    });
+    return r.data;
   }
 
   // Avatar generation

@@ -77,6 +77,8 @@ interface UiState {
   searchOpen: boolean;
   notificationsOpen: boolean;
   voiceCallAgentId: string | null;
+  pendingJumpEntryId: string | null;
+  botColorInChatEnabled: boolean;
   lightbox: LightboxState | null;
   toolDrawerEntry: TolerantTranscriptEntry | null;
   toasts: ToastItem[];
@@ -98,11 +100,22 @@ interface UiState {
   setSearchOpen: (open: boolean) => void;
   setNotificationsOpen: (open: boolean) => void;
   setVoiceCallAgentId: (agentId: string | null) => void;
+  setPendingJumpEntryId: (entryId: string | null) => void;
+  setBotColorInChatEnabled: (enabled: boolean) => void;
   openLightbox: (images: LightboxImageItem[], index?: number) => void;
   closeLightbox: () => void;
   setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
+}
+
+function readStoredBotColorInChat(): boolean {
+  try {
+    const v = localStorage.getItem('rokbot.botColorInChat');
+    return v === null ? true : v !== '0' && v !== 'false';
+  } catch {
+    return true;
+  }
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -122,6 +135,8 @@ export const useUiStore = create<UiState>((set) => ({
   searchOpen: false,
   notificationsOpen: false,
   voiceCallAgentId: null,
+  pendingJumpEntryId: null,
+  botColorInChatEnabled: readStoredBotColorInChat(),
   lightbox: null,
   toolDrawerEntry: null,
   toasts: [],
@@ -143,6 +158,15 @@ export const useUiStore = create<UiState>((set) => ({
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setNotificationsOpen: (notificationsOpen) => set({ notificationsOpen }),
   setVoiceCallAgentId: (voiceCallAgentId) => set({ voiceCallAgentId }),
+  setPendingJumpEntryId: (pendingJumpEntryId) => set({ pendingJumpEntryId }),
+  setBotColorInChatEnabled: (botColorInChatEnabled) => {
+    try {
+      localStorage.setItem('rokbot.botColorInChat', botColorInChatEnabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ botColorInChatEnabled });
+  },
   openLightbox: (images, index = 0) => set({ lightbox: { images, index } }),
   closeLightbox: () => set({ lightbox: null }),
   setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),

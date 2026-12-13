@@ -9,11 +9,16 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileText,
+  GitBranch,
+  Globe,
   KeyRound,
   Loader2,
   Monitor,
   MoreHorizontal,
+  Pencil,
+  RefreshCw,
   Reply,
   ShieldAlert,
   RotateCcw,
@@ -30,11 +35,13 @@ import {
   type ApprovalTranscriptEntry,
   type FormTranscriptEntry,
   type HandoffTranscriptEntry,
+  type LinkPreview,
   type SubagentTranscriptEntry,
   type TolerantTranscriptEntry,
   type ToolCallTranscriptEntry,
   type ToolResultTranscriptEntry,
 } from '@rokbot/protocol';
+import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { bi, formatExactClock } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
@@ -45,6 +52,7 @@ import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from './MarkdownContent';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
+import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceiptCard';
 
 function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
   if (!result) return null;
@@ -63,7 +71,125 @@ function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | 
   return null;
 }
 
-const UserTextWithMentions: React.FC<{ text: string }> = ({ text }) => {
+const linkPreviewCache = new Map<string, LinkPreview | null>();
+
+export function extractFirstPreviewableUrl(text: string): string | null {
+  if (!text) return null;
+  // Strip fenced code blocks so code examples don't trigger link previews
+  const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
+  const m = /https?:\/\/[^\s<>)"'`]+/i.exec(cleaned);
+  if (!m) return null;
+  const candidate = m[0].replace(/[.,;:!?]+$/, '');
+  if (/\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$/i.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+export function clearLinkPreviewCacheForTesting(): void {
+  linkPreviewCache.clear();
+}
+
+const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
+  const [preview, setPreview] = useState<LinkPreview | null>(() =>
+    linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
+  );
+
+  useEffect(() => {
+    if (linkPreviewCache.has(url)) {
+      setPreview(linkPreviewCache.get(url) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getLinkPreview(url)
+      .then((res) => {
+        const p = res?.ok && res.preview ? res.preview : null;
+        linkPreviewCache.set(url, p);
+        if (!cancelled) setPreview(p);
+      })
+      .catch(() => {
+        linkPreviewCache.set(url, null);
+        if (!cancelled) setPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  if (!preview || (!preview.title && !preview.description)) return null;
+
+  return (
+    <a
+      href={preview.canonicalUrl || preview.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="link-preview-card"
+      className="mt-2 block max-w-md rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 transition overflow-hidden no-underline text-left"
+    >
+      <div className="flex items-stretch gap-2.5 p-2.5">
+        <div className="flex-1 min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+            {preview.faviconDataUrl ? (
+              <img
+                src={preview.faviconDataUrl}
+                alt=""
+                className="w-3.5 h-3.5 rounded-xs shrink-0 object-contain"
+              />
+            ) : (
+              <Globe className="w-3 h-3 shrink-0" />
+            )}
+            <span className="truncate">{preview.siteName || preview.hostname}</span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+          </div>
+          {preview.title && (
+            <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] line-clamp-1">
+              {preview.title}
+            </div>
+          )}
+          {preview.description && (
+            <div className="text-[12px] text-[var(--rok-text-secondary)] line-clamp-2">
+              {preview.description}
+            </div>
+          )}
+        </div>
+        {preview.imageDataUrl && (
+          <img
+            src={preview.imageDataUrl}
+            alt={preview.title || preview.hostname}
+            className="w-16 h-16 rounded-[8px] object-cover shrink-0 border border-[var(--rok-border-subtle)]"
+          />
+        )}
+      </div>
+    </a>
+  );
+};
+
+function renderHighlightedSegment(segment: string, query?: string): React.ReactNode {
+  const q = query?.trim();
+  if (!q) return segment;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${escaped})`, 'gi');
+  if (!re.test(segment)) return segment;
+  return segment.split(re).map((chunk, i) =>
+    chunk.toLowerCase() === q.toLowerCase() ? (
+      <mark
+        key={i}
+        data-testid="chat-find-mark"
+        className="bg-[#FEF08A] dark:bg-[#854D0E]/70 text-inherit rounded-[3px] px-0.5"
+      >
+        {chunk}
+      </mark>
+    ) : (
+      <React.Fragment key={i}>{chunk}</React.Fragment>
+    ),
+  );
+}
+
+const UserTextWithMentions: React.FC<{ text: string; highlightQuery?: string }> = ({
+  text,
+  highlightQuery,
+}) => {
   const agents = useRosterStore((s) => s.agents);
   const byName = React.useMemo(() => {
     const m = new Map<string, (typeof agents)[number]>();
@@ -101,7 +227,11 @@ const UserTextWithMentions: React.FC<{ text: string }> = ({ text }) => {
             );
           }
         }
-        return <React.Fragment key={idx}>{part}</React.Fragment>;
+        return (
+          <React.Fragment key={idx}>
+            {renderHighlightedSegment(part, highlightQuery)}
+          </React.Fragment>
+        );
       })}
     </>
   );
@@ -125,6 +255,8 @@ interface EntryCardProps {
   allImages: LightboxImageItem[];
   isGroup?: boolean;
   showAuthorHeader: boolean;
+  isHighlighted?: boolean;
+  highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
 }
@@ -555,6 +687,8 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   allImages,
   isGroup = false,
   showAuthorHeader,
+  isHighlighted = false,
+  highlightQuery = '',
   onOpenToolDrawer,
   onJumpToEntry,
 }) => {
@@ -567,12 +701,16 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
   const setQuote = useChatStore((s) => s.setQuote);
   const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
+  const editMessage = useChatStore((s) => s.editMessage);
+  const regenerateMessage = useChatStore((s) => s.regenerateMessage);
+  const branchConversation = useChatStore((s) => s.branchConversation);
   const activeUserId = useSessionStore((s) => s.activeAccount?.user?.id ?? null);
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const retryMessage = useChatStore((s) => s.retryMessage);
   const openLightbox = useUiStore((s) => s.openLightbox);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setMobileView = useUiStore((s) => s.setMobileView);
+  const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -580,8 +718,16 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end' } | null>(null);
   const [speaking, setSpeaking] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
+  const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean })
+    .botColorInChatEnabled;
+  const effectiveBotColorInChat =
+    hostBotColorFlag !== undefined ? hostBotColorFlag : botColorInChatEnabled;
 
   if (item.kind === 'tool-group') {
     const runningCount = item.calls.filter(
@@ -824,6 +970,17 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     );
   }
 
+  if (isVoiceCallReceiptEntry(entry)) {
+    return (
+      <VoiceCallReceiptCard
+        agentId={agentId}
+        entry={entry}
+        isHighlighted={isHighlighted}
+        highlightQuery={highlightQuery}
+      />
+    );
+  }
+
   // Message, send-message, agent-message, user-attachment
   const deletable = isEntryDeletable(entry);
   const selected = entry.id ? selectedEntryIds.includes(entry.id) : false;
@@ -935,12 +1092,25 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
       (rawAuthor.senderName && a.name === rawAuthor.senderName) ||
       (rawAuthor.authorName && a.name === rawAuthor.authorName),
   );
+  const currentAgent = agents.find((a) => a.id === agentId);
   const senderLabel =
     rawAuthor.author?.name ||
     rawAuthor.senderName ||
     rawAuthor.authorName ||
     matchedAuthor?.name;
   const showGroupSpeaker = !isUser && Boolean(showAuthorHeader || isGroup) && Boolean(senderLabel);
+
+  // Resolve Bot color for Group Chat per-author hue & botColorInChat accent
+  const speakerColorTarget = matchedAuthor ?? (!isGroup ? currentAgent : undefined);
+  const speakerColorId = matchedAuthor?.id ?? authorId ?? senderLabel ?? agentId;
+  const botColorHex = !isUser
+    ? resolveAvatarColorHex(
+        (speakerColorTarget as { avatarColor?: string } | undefined)?.avatarColor,
+        speakerColorId,
+      )
+    : undefined;
+  const isEdited = Boolean((entry as { editedAtMs?: number }).editedAtMs);
+  const previewUrl = !isStreaming ? extractFirstPreviewableUrl(textContent) : null;
 
   const handleCopy = async () => {
     try {
@@ -1022,6 +1192,22 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
     return '';
   })();
 
+  const canEdit = isUser && entry.kind === 'message' && Boolean(entry.id);
+  const canRegenerate = !isUser && Boolean(entry.id);
+  const canBranch = Boolean(entry.id);
+
+  const handleSaveEdit = async (rerun: boolean) => {
+    const next = editDraft.trim();
+    if (!entry.id || !next || editBusy) return;
+    setEditBusy(true);
+    try {
+      await editMessage(agentId, entry.id, next, rerun);
+      setEditing(false);
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
   const menuActions: MessagePopoverAction[] = [
     {
       id: 'copy',
@@ -1036,6 +1222,39 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             label: bi('引用', 'Quote', lang),
             icon: <Reply className="w-4 h-4" />,
             onSelect: handleQuote,
+          },
+        ]
+      : []),
+    ...(canEdit
+      ? [
+          {
+            id: 'edit',
+            label: bi('编辑', 'Edit', lang),
+            icon: <Pencil className="w-4 h-4" />,
+            onSelect: () => {
+              setEditDraft(textContent);
+              setEditing(true);
+            },
+          },
+        ]
+      : []),
+    ...(canRegenerate
+      ? [
+          {
+            id: 'regenerate',
+            label: bi('重新生成', 'Regenerate', lang),
+            icon: <RefreshCw className="w-4 h-4" />,
+            onSelect: () => void regenerateMessage(agentId, entry.id!),
+          },
+        ]
+      : []),
+    ...(canBranch
+      ? [
+          {
+            id: 'branch',
+            label: bi('从此分支', 'Branch from here', lang),
+            icon: <GitBranch className="w-4 h-4" />,
+            onSelect: () => void branchConversation(agentId, entry.id!),
           },
         ]
       : []),
@@ -1059,7 +1278,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           },
         ]
       : []),
-    ...(retryPrompt
+    ...(retryPrompt && isUser
       ? [
           {
             id: 'retry',
@@ -1076,7 +1295,8 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
             label: bi('删除', 'Delete', lang),
             icon: <Trash2 className="w-4 h-4" />,
             danger: true,
-            onSelect: () => void deleteSingleEntry(agentId, entry.id!),
+            dividerBefore: true,
+            onSelect: () => setConfirmDeleteOpen(true),
           },
         ]
       : []),
@@ -1088,6 +1308,7 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
   return (
     <div
       data-testid={`transcript-entry-${entry.id}`}
+      data-highlighted={isHighlighted ? 'true' : undefined}
       onClick={() => {
         if (multiSelectMode && deletable && entry.id) {
           toggleSelectEntry(entry.id);
@@ -1098,9 +1319,13 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
         e.preventDefault();
         setContextMenu({ anchor: pointAnchor(e.clientX, e.clientY), align: 'start' });
       }}
-      className={`group flex items-end gap-2 my-1.5 ${
+      className={`group flex items-end gap-2 my-1.5 rounded-[16px] transition-all ${
         isUser ? 'justify-end' : 'justify-start'
-      } ${multiSelectMode && !deletable ? 'opacity-45' : ''}`}
+      } ${multiSelectMode && !deletable ? 'opacity-45' : ''} ${
+        isHighlighted
+          ? 'ring-2 ring-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8 px-1.5 py-1 rok-anchor-highlight'
+          : ''
+      }`}
     >
       {multiSelectMode && (
         <button
@@ -1191,13 +1416,29 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
               data-testid="group-speaker-header"
               className="flex items-center gap-1.5 mb-1 px-1"
             >
-              <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+              <span
+                data-testid="group-speaker-name"
+                style={
+                  effectiveBotColorInChat && botColorHex ? { color: botColorHex } : undefined
+                }
+                className="text-[12px] font-semibold text-[var(--rok-text-secondary)]"
+              >
                 {senderLabel}
               </span>
             </div>
           )}
 
           <div
+            data-bot-color={!isUser && effectiveBotColorInChat ? botColorHex : undefined}
+            style={
+              !isUser && effectiveBotColorInChat && botColorHex
+                ? {
+                    borderWidth: 1,
+                    borderStyle: 'solid',
+                    borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
+                  }
+                : undefined
+            }
             className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
               isUser
                 ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
@@ -1208,6 +1449,11 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
               <button
                 type="button"
                 onClick={() => replyToId && onJumpToEntry?.(replyToId)}
+                style={
+                  !isUser && effectiveBotColorInChat && botColorHex
+                    ? { borderLeftColor: botColorHex }
+                    : undefined
+                }
                 className="w-full text-left mb-2 pl-2.5 border-l-2 border-[var(--rok-blue-accent)] text-[12px] opacity-80 line-clamp-2 cursor-pointer"
               >
                 {quotedExcerpt || '[Message]'}
@@ -1269,15 +1515,76 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
               );
             })}
 
-            {textContent &&
+            {editing ? (
+              <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
+                <textarea
+                  data-testid={`edit-message-input-${entry.id}`}
+                  value={editDraft}
+                  onChange={(e) => setEditDraft(e.target.value)}
+                  rows={3}
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditing(false);
+                    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveEdit(true);
+                    }
+                  }}
+                  className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
+                />
+                <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                  <button
+                    type="button"
+                    data-testid={`edit-message-cancel-${entry.id}`}
+                    disabled={editBusy}
+                    onClick={() => setEditing(false)}
+                    className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+                  >
+                    {bi('取消', 'Cancel', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`edit-message-save-only-${entry.id}`}
+                    disabled={editBusy || !editDraft.trim()}
+                    onClick={() => void handleSaveEdit(false)}
+                    className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
+                  >
+                    {bi('仅保存', 'Save', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`edit-message-save-rerun-${entry.id}`}
+                    disabled={editBusy || !editDraft.trim()}
+                    onClick={() => void handleSaveEdit(true)}
+                    className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+                  >
+                    {bi('保存并重新生成', 'Save & Rerun', lang)}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              textContent &&
               (isUser ? (
                 <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
-                  <UserTextWithMentions text={textContent} />
+                  <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
                 </div>
               ) : (
-                <MarkdownContent content={textContent} streaming={isStreaming} />
-              ))}
+                <MarkdownContent
+                  content={textContent}
+                  streaming={isStreaming}
+                  highlightQuery={highlightQuery}
+                />
+              ))
+            )}
+            {isEdited && !editing && (
+              <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                {bi('已编辑', 'edited', lang)}
+              </div>
+            )}
           </div>
+          {previewUrl && !editing && <LinkPreviewCard url={previewUrl} />}
           <ReactionPills
             pills={reactionPills}
             onToggle={handleReact}
@@ -1343,6 +1650,52 @@ export const TranscriptEntryCard: React.FC<EntryCardProps> = ({
           onClose={() => setContextMenu(null)}
           moreLabel={bi('更多表情', 'More reactions', lang)}
         />
+      )}
+
+      {/* Single-message Delete confirmation */}
+      {confirmDeleteOpen && entry.id && (
+        <div
+          data-testid={`confirm-delete-entry-${entry.id}`}
+          className="fixed inset-0 z-[80] bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setConfirmDeleteOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-[17px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('删除这条消息？', 'Delete this message?', lang)}
+            </h3>
+            <p className="text-[14px] text-[var(--rok-text-secondary)]">
+              {bi(
+                '仅从本会话记录中移除，Bot 的记忆不受影响。',
+                'This removes the message from this conversation history only.',
+                lang,
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                data-testid={`confirm-delete-entry-cancel-${entry.id}`}
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium cursor-pointer"
+              >
+                {bi('取消', 'Cancel', lang)}
+              </button>
+              <button
+                type="button"
+                data-testid={`confirm-delete-entry-btn-${entry.id}`}
+                onClick={() => {
+                  setConfirmDeleteOpen(false);
+                  void deleteSingleEntry(agentId, entry.id!);
+                }}
+                className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-[14px] font-semibold cursor-pointer"
+              >
+                {bi('删除', 'Delete', lang)}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

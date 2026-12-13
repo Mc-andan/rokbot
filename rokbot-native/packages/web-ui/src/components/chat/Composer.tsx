@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   AudioLines,
@@ -12,8 +12,9 @@ import {
   Sparkles,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
-import type { AgentSummary } from '@rokbot/protocol';
+import type { AgentSummary, SuggestionsResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
@@ -27,6 +28,135 @@ const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 const VIDEO_EXT = /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i;
+
+export const COMPLETION_MIN_CHARS = 2;
+export const COMPLETION_LRU_MAX = 60;
+const POST_TURN_SETTLE_MS = 1200;
+const MIN_PREFETCH_INTERVAL_MS = 4000;
+const RECENT_SENT_TTL_MS = 10 * 60 * 1000;
+
+/** Bounded 60-entry LRU cache for inline ghost completions. */
+export class CompletionLruCache {
+  private map = new Map<string, string>();
+  constructor(private readonly maxEntries = COMPLETION_LRU_MAX) {}
+
+  get(key: string): string | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) return undefined;
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: string, value: string): void {
+    if (this.map.has(key)) this.map.delete(key);
+    this.map.set(key, value);
+    if (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      if (oldest !== undefined) this.map.delete(oldest);
+    }
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+}
+
+export const inlineCompletionCache = new CompletionLruCache(COMPLETION_LRU_MAX);
+
+export interface SuggestionChipItem {
+  kind: 'phrase' | 'ai' | 'frequent';
+  text: string;
+}
+
+function suggestionsDismissKey(hostId: string | null, agentId: string): string {
+  return `rb:${hostId ?? 'default'}:suggestionsDismissedAt:${agentId}`;
+}
+
+export function readSuggestionsDismissedAt(hostId: string | null, agentId: string): number {
+  try {
+    const raw = localStorage.getItem(suggestionsDismissKey(hostId, agentId));
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function writeSuggestionsDismissedAt(
+  hostId: string | null,
+  agentId: string,
+  timestampMs: number,
+): void {
+  try {
+    if (timestampMs > 0) {
+      localStorage.setItem(suggestionsDismissKey(hostId, agentId), String(timestampMs));
+    } else {
+      localStorage.removeItem(suggestionsDismissKey(hostId, agentId));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function buildSuggestionChips(
+  res: SuggestionsResponse,
+  recentSentTexts: Set<string>,
+): SuggestionChipItem[] {
+  if (!res.enabled) return [];
+  const chips: SuggestionChipItem[] = [];
+  const seen = new Set<string>();
+  const pushChip = (kind: SuggestionChipItem['kind'], raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    const norm = text.toLowerCase();
+    if (seen.has(norm)) return;
+    if (kind !== 'phrase' && recentSentTexts.has(norm)) return;
+    seen.add(norm);
+    chips.push({ kind, text });
+  };
+
+  for (const p of res.quickPhrases ?? []) pushChip('phrase', p.text);
+  for (const s of (res.aiSuggestions ?? []).slice(0, 3)) pushChip('ai', s);
+  for (const f of res.frequentSuggestions ?? []) pushChip('frequent', f);
+
+  if (chips.length === 0 && Array.isArray(res.items) && res.items.length > 0) {
+    for (const item of res.items) {
+      pushChip(item.type === 'phrase' ? 'phrase' : item.type === 'frequent' ? 'frequent' : 'ai', item.text);
+    }
+  }
+  if (chips.length === 0 && Array.isArray(res.suggestions)) {
+    for (const s of res.suggestions) pushChip('ai', s);
+  }
+  return chips.slice(0, 8);
+}
+
+// Track recently sent phrases per agent to avoid suggesting what the user just sent
+const recentSentByAgent = new Map<string, Array<{ text: string; at: number }>>();
+
+function recordRecentSent(agentId: string, text: string): void {
+  const norm = text.trim().toLowerCase();
+  if (!norm) return;
+  const now = Date.now();
+  const prev = (recentSentByAgent.get(agentId) ?? []).filter(
+    (item) => now - item.at < RECENT_SENT_TTL_MS,
+  );
+  prev.push({ text: norm, at: now });
+  recentSentByAgent.set(agentId, prev.slice(-20));
+}
+
+function getRecentSentSet(agentId: string): Set<string> {
+  const now = Date.now();
+  const active = (recentSentByAgent.get(agentId) ?? []).filter(
+    (item) => now - item.at < RECENT_SENT_TTL_MS,
+  );
+  recentSentByAgent.set(agentId, active);
+  return new Set(active.map((i) => i.text));
+}
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -47,6 +177,7 @@ const EMPTY_ENTRIES: never[] = [];
 
 export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const lang = useSessionStore((s) => s.lang);
+  const hostId = useSessionStore((s) => s.hostId);
   const agents = useRosterStore((s) => s.agents);
   const draft = useChatStore((s) => s.draftByAgent[agent.id] ?? EMPTY_DRAFT);
   const setDraftText = useChatStore((s) => s.setDraftText);
@@ -67,11 +198,16 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const completionAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const lastPrefetchAtRef = useRef<number>(0);
+  const wasRunningRef = useRef<boolean>(false);
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [ghostCompletion, setGhostCompletion] = useState('');
-  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [dismissedGhostForText, setDismissedGhostForText] = useState<string | null>(null);
+  const [isComposing, setIsComposing] = useState(false);
+  const [caretAtEnd, setCaretAtEnd] = useState(true);
+  const [suggestions, setSuggestions] = useState<SuggestionChipItem[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [pluginCommands, setPluginCommands] = useState<Array<{ cmd: string; desc: string }>>([]);
@@ -81,6 +217,38 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const canSend =
     !hasUploading &&
     (draft.text.trim().length > 0 || draft.attachments.some((a) => a.status === 'ready'));
+
+  const handleSend = useCallback(() => {
+    if (!canSend) return;
+    recordRecentSent(agent.id, draft.text);
+    setGhostCompletion('');
+    setDismissedGhostForText(null);
+    void sendMessage(agent.id);
+  }, [canSend, agent.id, draft.text, sendMessage]);
+
+  const acceptGhostCompletion = useCallback(() => {
+    if (!ghostCompletion) return;
+    const merged = draft.text + ghostCompletion;
+    setDraftText(agent.id, merged);
+    setGhostCompletion('');
+    setDismissedGhostForText(null);
+    setCaretAtEnd(true);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(merged.length, merged.length);
+      }
+    });
+  }, [ghostCompletion, draft.text, agent.id, setDraftText]);
+
+  const syncCaretAtEnd = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+    setCaretAtEnd(atEnd);
+    if (!atEnd) setGhostCompletion('');
+  }, []);
 
   // Auto-grow textarea up to 6 lines
   useEffect(() => {
@@ -97,42 +265,68 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     };
   }, [agent.id, flushDraftSave]);
 
-  // Load suggestions on open / after bot turn
-  const lastEntryId = entries[entries.length - 1]?.id;
+  // Load suggestions on chat open / new entry, honoring persisted dismiss timestamp per (hostId, agentId)
+  const lastEntry = entries[entries.length - 1];
+  const lastEntryId = lastEntry?.id;
+  const lastEntryTs = lastEntry?.timestampMs ?? 0;
+
+  const fetchSuggestions = useCallback(
+    (prefetch: boolean, cancelledRef: { current: boolean }) => {
+      if (!prefetch) setSuggestionsLoading(true);
+      void api
+        .getSuggestions({
+          agentId: agent.id,
+          ...(lastEntryId ? { lastEntryId } : {}),
+          locale: lang,
+          ...(prefetch ? { prefetch: true } : {}),
+        })
+        .then((res) => {
+          if (cancelledRef.current) return;
+          const chips = buildSuggestionChips(res, getRecentSentSet(agent.id));
+          setSuggestions(chips);
+        })
+        .catch(() => {
+          if (!cancelledRef.current && !prefetch) setSuggestions([]);
+        })
+        .finally(() => {
+          if (!cancelledRef.current && !prefetch) setSuggestionsLoading(false);
+        });
+    },
+    [agent.id, lastEntryId, lang],
+  );
+
   useEffect(() => {
-    setSuggestionsDismissed(false);
-    let cancelled = false;
-    setSuggestionsLoading(true);
-    void api
-      .getSuggestions({
-        agentId: agent.id,
-        ...(lastEntryId ? { lastEntryId } : {}),
-        locale: lang,
-      })
-      .then((res) => {
-        if (cancelled) return;
-        if (!res.enabled) {
-          setSuggestions([]);
-        } else {
-          const ordered = [
-            ...(res.quickPhrases ?? []).map((p) => p.text),
-            ...(res.aiSuggestions ?? []).slice(0, 3),
-            ...(res.frequentSuggestions ?? []),
-          ];
-          const deduped = Array.from(new Set(ordered.filter(Boolean))).slice(0, 8);
-          setSuggestions(deduped.length > 0 ? deduped : (res.suggestions ?? []).slice(0, 8));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setSuggestions([]);
-      })
-      .finally(() => {
-        if (!cancelled) setSuggestionsLoading(false);
-      });
+    const dismissedAt = readSuggestionsDismissedAt(hostId, agent.id);
+    // Stay dismissed unless a newer message arrived after dismissal
+    const stillDismissed = dismissedAt > 0 && (lastEntryTs === 0 || lastEntryTs <= dismissedAt);
+    setSuggestionsDismissed(stillDismissed);
+
+    const cancelledRef = { current: false };
+    fetchSuggestions(stillDismissed, cancelledRef);
     return () => {
-      cancelled = true;
+      cancelledRef.current = true;
     };
-  }, [agent.id, lastEntryId, lang]);
+  }, [agent.id, hostId, lastEntryId, lastEntryTs, fetchSuggestions]);
+
+  // Prefetch suggestions 1200ms after a Bot turn finishes (min 4s between prefetches)
+  useEffect(() => {
+    const wasRunning = wasRunningRef.current;
+    wasRunningRef.current = isRunning;
+    if (!wasRunning || isRunning) return;
+
+    const cancelledRef = { current: false };
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      if (now - lastPrefetchAtRef.current < MIN_PREFETCH_INTERVAL_MS) return;
+      lastPrefetchAtRef.current = now;
+      fetchSuggestions(true, cancelledRef);
+    }, POST_TURN_SETTLE_MS);
+
+    return () => {
+      cancelledRef.current = true;
+      clearTimeout(timer);
+    };
+  }, [isRunning, fetchSuggestions]);
 
   // Load plugin commands for `/` menu
   useEffect(() => {
@@ -160,23 +354,40 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       });
   }, [lang]);
 
-  // Inline ghost completion with request cancellation per keystroke
+  // Inline ghost completion: >= 2 chars, caret-at-end & !isComposing guards, 60-entry LRU cache
   useEffect(() => {
     completionAbortRef.current?.abort();
     const text = draft.text;
-    if (text.trim().length < 4 || text.endsWith('\n')) {
+    if (
+      isComposing ||
+      !caretAtEnd ||
+      text.trim().length < COMPLETION_MIN_CHARS ||
+      text.endsWith('\n') ||
+      dismissedGhostForText === text
+    ) {
       setGhostCompletion('');
       return;
     }
+
+    const cacheKey = `${agent.id}\0${lang}\0${text}`;
+    const cached = inlineCompletionCache.get(cacheKey);
+    if (cached !== undefined) {
+      setGhostCompletion(cached);
+      return;
+    }
+
     const timer = setTimeout(() => {
       const ctrl = new AbortController();
       completionAbortRef.current = ctrl;
       void api
         .getInlineCompletion({ agentId: agent.id, text, locale: lang }, ctrl.signal)
         .then((res) => {
-          if (!ctrl.signal.aborted && res.enabled && res.completion) {
+          if (ctrl.signal.aborted) return;
+          if (res.enabled && res.completion) {
+            inlineCompletionCache.set(cacheKey, res.completion);
             setGhostCompletion(res.completion);
-          } else if (!ctrl.signal.aborted) {
+          } else {
+            inlineCompletionCache.set(cacheKey, '');
             setGhostCompletion('');
           }
         })
@@ -189,7 +400,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       clearTimeout(timer);
       completionAbortRef.current?.abort();
     };
-  }, [agent.id, draft.text, lang]);
+  }, [agent.id, draft.text, lang, isComposing, caretAtEnd, dismissedGhostForText]);
 
   // `@` mention and `/` plugin menus
   const mentionQuery = useMemo(() => {
@@ -358,54 +569,75 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
 
   return (
     <div data-testid="composer-container" className="px-3 sm:px-5 pb-3 pt-1.5 relative">
-      {/* Suggestions bar (UX_SPEC §4.3) */}
+      {/* Suggestions bar (ref-desktop-1.11/04b: pale-blue bolt Quick Phrases vs neutral sparkle AI chips) */}
       {showSuggestionsBar && (
         <div
           data-testid="suggestions-bar"
-          className="mb-2 flex items-center gap-2 h-8"
+          className="mb-2 flex items-center gap-1.5 h-8"
         >
-          <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
           <div className="flex-1 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar">
             {suggestionsLoading && suggestions.length === 0 ? (
               [1, 2, 3].map((k) => (
                 <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
               ))
             ) : (
-              suggestions.map((text, idx) => (
-                <button
-                  key={`${text}-${idx}`}
-                  type="button"
-                  style={{ animationDelay: `${idx * 45}ms` }}
-                  onClick={() => {
-                    setDraftText(agent.id, text);
-                    textareaRef.current?.focus();
-                    void api
-                      .sendSuggestionFeedback({
-                        agentId: agent.id,
-                        action: 'tap',
-                        text,
-                        shown: suggestions,
-                      })
-                      .catch(() => undefined);
-                  }}
-                  className="rok-chip-in h-[26px] max-w-[200px] px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12px] truncate shrink-0 hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
-                >
-                  {text}
-                </button>
-              ))
+              suggestions.map((chip, idx) => {
+                const isPhrase = chip.kind === 'phrase';
+                return (
+                  <button
+                    key={`${chip.kind}-${chip.text}-${idx}`}
+                    type="button"
+                    data-testid={`suggestion-chip-${idx}`}
+                    data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
+                    style={{ animationDelay: `${idx * 45}ms` }}
+                    onClick={() => {
+                      setDraftText(agent.id, chip.text);
+                      textareaRef.current?.focus();
+                      void api
+                        .sendSuggestionFeedback({
+                          agentId: agent.id,
+                          action: 'tap',
+                          text: chip.text,
+                          shown: suggestions.map((s) => s.text),
+                        })
+                        .catch(() => undefined);
+                    }}
+                    className={`rok-chip-in h-[28px] max-w-[220px] px-2.5 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                      isPhrase
+                        ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
+                        : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                    }`}
+                  >
+                    {isPhrase ? (
+                      <Zap
+                        data-testid="suggestion-icon-bolt"
+                        className="w-3 h-3 shrink-0 text-[#2563EB] dark:text-[#60A5FA]"
+                      />
+                    ) : (
+                      <Sparkles
+                        data-testid="suggestion-icon-sparkle"
+                        className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)]"
+                      />
+                    )}
+                    <span className="truncate">{chip.text}</span>
+                  </button>
+                );
+              })
             )}
           </div>
           <button
             type="button"
+            data-testid="suggestions-dismiss-btn"
             aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
             onClick={() => {
               setSuggestionsDismissed(true);
+              writeSuggestionsDismissedAt(hostId, agent.id, Date.now());
               void api
                 .sendSuggestionFeedback({
                   agentId: agent.id,
                   action: 'dismiss',
                   text: '',
-                  shown: suggestions,
+                  shown: suggestions.map((s) => s.text),
                 })
                 .catch(() => undefined);
             }}
@@ -641,32 +873,82 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           }}
         />
 
-        {/* Textarea + ghost completion */}
+        {/* Textarea + inline mirrored ghost completion overlay */}
         <div className="flex-1 min-w-0 relative py-1.5">
           <textarea
             ref={textareaRef}
             data-testid="composer-input"
             rows={1}
             value={draft.text}
-            onChange={(e) => setDraftText(agent.id, e.target.value)}
+            onCompositionStart={() => {
+              setIsComposing(true);
+              setGhostCompletion('');
+            }}
+            onCompositionEnd={() => {
+              setIsComposing(false);
+              syncCaretAtEnd();
+            }}
+            onSelect={syncCaretAtEnd}
+            onClick={syncCaretAtEnd}
+            onKeyUp={syncCaretAtEnd}
+            onChange={(e) => {
+              const next = e.target.value;
+              setDraftText(agent.id, next);
+              setDismissedGhostForText(null);
+              const atEnd =
+                e.target.selectionStart === next.length && e.target.selectionEnd === next.length;
+              setCaretAtEnd(atEnd);
+              if (!atEnd) setGhostCompletion('');
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Tab' && ghostCompletion) {
+              const composing = isComposing || e.nativeEvent.isComposing;
+              if (e.key === 'Escape' && ghostCompletion) {
                 e.preventDefault();
-                setDraftText(agent.id, draft.text + ghostCompletion);
+                setDismissedGhostForText(draft.text);
                 setGhostCompletion('');
                 return;
               }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (
+                !composing &&
+                ghostCompletion &&
+                (e.key === 'Tab' || (e.key === 'ArrowRight' && caretAtEnd))
+              ) {
                 e.preventDefault();
-                if (canSend) void sendMessage(agent.id);
+                acceptGhostCompletion();
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !composing) {
+                e.preventDefault();
+                if (canSend) handleSend();
               }
             }}
             placeholder={bi(`向 ${agent.name} 提问`, `Ask ${agent.name}`, lang)}
-            className="w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[144px] placeholder:text-[var(--rok-text-muted)] block"
+            className="relative z-10 w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[144px] placeholder:text-[var(--rok-text-muted)] block"
           />
-          {ghostCompletion && (
-            <div className="text-[12px] text-[var(--rok-text-muted)] truncate mt-0.5">
-              Tab → {ghostCompletion}
+          {ghostCompletion && !isComposing && caretAtEnd && (
+            <div
+              data-testid="composer-ghost-overlay"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 py-1.5 z-20 overflow-hidden text-[15px] leading-[1.45] whitespace-pre-wrap break-words"
+            >
+              <span className="invisible">{draft.text}</span>
+              <span
+                data-testid="composer-ghost-text"
+                onClick={acceptGhostCompletion}
+                className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60"
+              >
+                {ghostCompletion}
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="composer-ghost-tab-hint"
+                onClick={acceptGhostCompletion}
+                aria-label={bi('接受补全', 'Accept completion', lang)}
+                className="pointer-events-auto cursor-pointer ml-1.5 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
+              >
+                Tab
+              </button>
             </div>
           )}
         </div>
@@ -676,7 +958,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           <button
             type="button"
             data-testid="composer-send-btn"
-            onClick={() => void sendMessage(agent.id)}
+            onClick={handleSend}
             aria-label={bi('发送', 'Send', lang)}
             className="w-9 h-9 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 transition cursor-pointer shrink-0"
           >

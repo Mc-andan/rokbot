@@ -3,6 +3,7 @@ import {
   isEntryDeletable,
   normaliseTranscript,
   normaliseTranscriptEntry,
+  type AgentSummary,
   type ApprovalType,
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
@@ -51,7 +52,10 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
   }
 
   if (entry.kind === 'send-message') {
-    const rec = entry as { message?: { channel?: string } };
+    const rec = entry as { message?: { channel?: string; type?: string } };
+    if (rec.message?.type === 'voice-call-receipt') {
+      return true;
+    }
     const ch = rec.message?.channel;
     if (ch && OFFCHAT_CHANNEL_PREFIXES.some((p) => ch.startsWith(p))) {
       return false;
@@ -63,21 +67,24 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
     return status === 'error';
   }
 
-  // Known 14 kinds (excl. turn-started/non-error turn-ended/tool-result merged onto tool-call)
+  // Known renderable kinds incl. voice-call / voice-call-receipt
+  const k = entry.kind as string;
   return (
-    entry.kind === 'message' ||
-    entry.kind === 'send-message' ||
-    entry.kind === 'agent-message' ||
-    entry.kind === 'user-attachment' ||
-    entry.kind === 'reasoning' ||
-    entry.kind === 'tool-call' ||
-    entry.kind === 'tool-result' ||
-    entry.kind === 'approval' ||
-    entry.kind === 'form' ||
-    entry.kind === 'handoff' ||
-    entry.kind === 'subagent' ||
-    entry.kind === 'context-compaction' ||
-    entry.kind === 'turn-ended'
+    k === 'message' ||
+    k === 'send-message' ||
+    k === 'agent-message' ||
+    k === 'user-attachment' ||
+    k === 'reasoning' ||
+    k === 'tool-call' ||
+    k === 'tool-result' ||
+    k === 'approval' ||
+    k === 'form' ||
+    k === 'handoff' ||
+    k === 'subagent' ||
+    k === 'context-compaction' ||
+    k === 'turn-ended' ||
+    k === 'voice-call' ||
+    k === 'voice-call-receipt'
   );
 }
 
@@ -297,6 +304,11 @@ interface ChatState {
 
   // Resend a prompt as a fresh message without touching the composer draft
   retryMessage: (agentId: string, prompt: string) => Promise<void>;
+
+  // Message mutations: edit, regenerate, branch
+  editMessage: (agentId: string, entryId: string, content: string, rerun?: boolean) => Promise<void>;
+  regenerateMessage: (agentId: string, entryId?: string) => Promise<void>;
+  branchConversation: (agentId: string, toEntryId: string, name?: string) => Promise<AgentSummary | null>;
 
   // Reactions (optimistic, reconciled by SSE transcript `updated` frames)
   toggleReaction: (agentId: string, entryId: string, emoji: string) => Promise<void>;
@@ -864,6 +876,86 @@ export const useChatStore = create<ChatState>((set, get) => ({
       useUiStore
         .getState()
         .pushToast(err instanceof Error ? err.message : 'Retry failed', 'danger');
+    }
+  },
+
+  editMessage: async (agentId, entryId, content, rerun = true) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    try {
+      const res = await api.editMessage(agentId, entryId, trimmed, rerun);
+      const branchedSet = new Set(res.branchedIds ?? []);
+      set((s) => {
+        const cur = s.entriesByAgent[agentId] ?? [];
+        const updated = cur
+          .filter((e) => !e.id || !branchedSet.has(e.id))
+          .map((e) =>
+            e.id === entryId
+              ? normaliseTranscriptEntry({
+                  ...e,
+                  ...res.entry,
+                  content: trimmed,
+                } as TolerantTranscriptEntry)
+              : e,
+          );
+        useSessionStore.getState().cache?.writeTranscriptTail(agentId, updated);
+        return {
+          entriesByAgent: { ...s.entriesByAgent, [agentId]: updated },
+        };
+      });
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(err instanceof Error ? err.message : 'Edit failed', 'danger');
+      throw err;
+    }
+  },
+
+  regenerateMessage: async (agentId, entryId) => {
+    try {
+      const res = await api.regenerateMessage(agentId, entryId);
+      const branchedSet = new Set(res.branchedIds ?? []);
+      if (branchedSet.size > 0) {
+        set((s) => {
+          const cur = s.entriesByAgent[agentId] ?? [];
+          const next = cur.filter((e) => !e.id || !branchedSet.has(e.id));
+          useSessionStore.getState().cache?.writeTranscriptTail(agentId, next);
+          return {
+            entriesByAgent: { ...s.entriesByAgent, [agentId]: next },
+          };
+        });
+      }
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(err instanceof Error ? err.message : 'Regenerate failed', 'danger');
+      throw err;
+    }
+  },
+
+  branchConversation: async (agentId, toEntryId, name) => {
+    try {
+      const res = await api.branchConversation(agentId, toEntryId, name);
+      if (res?.agent) {
+        useRosterStore.getState().upsertAgent(res.agent);
+        if (Array.isArray(res.transcript)) {
+          const norm = normaliseTranscript(res.transcript as TolerantTranscriptEntry[]);
+          set((s) => ({
+            entriesByAgent: { ...s.entriesByAgent, [res.agent.id]: norm },
+          }));
+        }
+        useRosterStore.getState().selectAgent(res.agent.id);
+        useUiStore
+          .getState()
+          .pushToast(`已创建分支：${res.agent.name} / Branched: ${res.agent.name}`, 'success');
+        return res.agent;
+      }
+      return null;
+    } catch (err) {
+      useUiStore
+        .getState()
+        .pushToast(err instanceof Error ? err.message : 'Branch failed', 'danger');
+      return null;
     }
   },
 }));

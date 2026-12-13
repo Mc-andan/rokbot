@@ -178,14 +178,49 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   );
 };
 
-export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }> = ({
-  content,
-  streaming = false,
-}) => {
+function highlightNode(node: React.ReactNode, query: string): React.ReactNode {
+  const q = query.trim();
+  if (!q) return node;
+  if (typeof node === 'string') {
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(${escaped})`, 'gi');
+    if (!re.test(node)) return node;
+    const parts = node.split(re);
+    return parts.map((part, i) =>
+      part.toLowerCase() === q.toLowerCase() ? (
+        <mark
+          key={i}
+          data-testid="chat-find-mark"
+          className="bg-[#FEF08A] dark:bg-[#854D0E]/70 text-inherit rounded-[3px] px-0.5"
+        >
+          {part}
+        </mark>
+      ) : (
+        <React.Fragment key={i}>{part}</React.Fragment>
+      ),
+    );
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => (
+      <React.Fragment key={idx}>{highlightNode(child, q)}</React.Fragment>
+    ));
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node) && node.props.children) {
+    return React.cloneElement(node, undefined, highlightNode(node.props.children, q));
+  }
+  return node;
+}
+
+export const MarkdownContent: React.FC<{
+  content: string;
+  streaming?: boolean;
+  highlightQuery?: string;
+}> = ({ content, streaming = false, highlightQuery = '' }) => {
   const normalized = useMemo(
     () => normalizeStreamingMarkdown(content, streaming),
     [content, streaming],
   );
+  const hq = highlightQuery.trim();
 
   return (
     <div className="rok-prose">
@@ -193,6 +228,11 @@ export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }>
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
+          p: ({ children }) => <p>{hq ? highlightNode(children, hq) : children}</p>,
+          li: ({ children }) => <li>{hq ? highlightNode(children, hq) : children}</li>,
+          blockquote: ({ children }) => (
+            <blockquote>{hq ? highlightNode(children, hq) : children}</blockquote>
+          ),
           table: ({ children }) => (
             <div data-testid="markdown-table-card" className="rok-table-card">
               <div className="rok-table-wrap">
@@ -216,7 +256,7 @@ export const MarkdownContent: React.FC<{ content: string; streaming?: boolean }>
           pre: ({ children }) => <>{children}</>,
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
+              {hq ? highlightNode(children, hq) : children}
             </a>
           ),
         }}

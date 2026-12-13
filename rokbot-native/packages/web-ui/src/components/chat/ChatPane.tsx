@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Bell,
@@ -24,9 +24,10 @@ import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
-import { api } from '@/transport';
+import { api, type SearchConversationItem } from '@/transport/api-client';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
 import { ToolDetailDrawer } from './ToolDetailDrawer';
@@ -56,7 +57,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const setMobileView = useUiStore((s) => s.setMobileView);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
-  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
@@ -66,6 +67,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const [capsuleOpen, setCapsuleOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findHits, setFindHits] = useState<SearchConversationItem[]>([]);
+  const [findIndex, setFindIndex] = useState(0);
+  const [findLoading, setFindLoading] = useState(false);
+  const [findError, setFindError] = useState<string | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const [drawerTool, setDrawerTool] = useState<{
     call: ToolCallTranscriptEntry;
     result?: ToolResultTranscriptEntry;
@@ -80,7 +88,125 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     if (selectedAgentId) {
       void openChat(selectedAgentId);
     }
+    setFindOpen(false);
+    setFindQuery('');
+    setFindHits([]);
+    setFindIndex(0);
+    setFindError(null);
   }, [selectedAgentId, openChat]);
+
+  const openFindBar = useCallback(() => {
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery('');
+    setFindHits([]);
+    setFindIndex(0);
+    setFindError(null);
+  }, []);
+
+  // Cmd/Ctrl+F shortcut opens inline in-chat find bar when chat pane is active
+  useEffect(() => {
+    if (!agent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !e.shiftKey && !e.altKey) {
+        const ui = useUiStore.getState();
+        if (ui.settingsOpen || ui.connectorsOpen || ui.searchOpen || ui.newBotOpen || ui.newGroupOpen) {
+          return;
+        }
+        e.preventDefault();
+        openFindBar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [agent, openFindBar]);
+
+  // Debounced server searchConversation(agentId, query) with local fallback if offline
+  useEffect(() => {
+    if (!findOpen || !agent) return;
+    const trimmed = findQuery.trim();
+    if (!trimmed) {
+      setFindHits([]);
+      setFindIndex(0);
+      setFindLoading(false);
+      setFindError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setFindLoading(true);
+    setFindError(null);
+    const timer = setTimeout(() => {
+      void api
+        .searchConversation(agent.id, trimmed)
+        .then((res) => {
+          if (cancelled) return;
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setFindHits(items);
+          setFindIndex(0);
+          setFindLoading(false);
+          if (items[0]?.entryId) {
+            setPendingJumpEntryId(items[0].entryId);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          // Local fallback across loaded entries if host RPC is unreachable
+          const lower = trimmed.toLowerCase();
+          const localHits: SearchConversationItem[] = [];
+          for (const e of entries) {
+            if (!e.id) continue;
+            const raw = e as {
+              content?: string;
+              text?: string;
+              message?: { content?: string; text?: string; caption?: string };
+            };
+            const body =
+              raw.content ?? raw.text ?? raw.message?.content ?? raw.message?.text ?? raw.message?.caption ?? '';
+            if (body && body.toLowerCase().includes(lower)) {
+              localHits.push({
+                entryId: e.id,
+                snippet: body.slice(0, 120),
+                timestampMs: e.timestampMs ?? 0,
+              });
+            }
+          }
+          setFindHits(localHits);
+          setFindIndex(0);
+          setFindLoading(false);
+          if (localHits[0]?.entryId) {
+            setPendingJumpEntryId(localHits[0].entryId);
+          } else {
+            setFindError(err instanceof Error ? err.message : bi('搜索失败', 'Search failed', lang));
+          }
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [findOpen, findQuery, agent, entries, lang, setPendingJumpEntryId]);
+
+  const stepFind = useCallback(
+    (delta: number) => {
+      if (findHits.length === 0) return;
+      const next = (findIndex + delta + findHits.length) % findHits.length;
+      setFindIndex(next);
+      const hit = findHits[next];
+      if (hit?.entryId) {
+        setPendingJumpEntryId(hit.entryId);
+      }
+    },
+    [findHits, findIndex, setPendingJumpEntryId],
+  );
 
   const chatImages = useMemo(() => {
     const imgs: LightboxImageItem[] = [];
@@ -298,9 +424,12 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             <button
               type="button"
               data-testid="chat-search-btn"
-              onClick={() => setSearchOpen(true)}
+              onClick={() => (findOpen ? closeFindBar() : openFindBar())}
+              aria-pressed={findOpen}
               aria-label={bi('搜索对话', 'Search', lang)}
-              className="rok-circle-btn !w-9 !h-9 hidden sm:inline-flex"
+              className={`rok-circle-btn !w-9 !h-9 hidden sm:inline-flex ${
+                findOpen ? '!bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-blue-accent)]/40' : ''
+              }`}
             >
               <Search className="w-4 h-4" />
             </button>
@@ -362,7 +491,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setSearchOpen(true);
+                    openFindBar();
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
                 >
@@ -448,6 +577,22 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         </header>
       )}
 
+      {/* Inline docked in-chat Find Bar */}
+      {findOpen && (
+        <ChatFindBar
+          query={findQuery}
+          onQueryChange={setFindQuery}
+          totalHits={findHits.length}
+          activeIndex={findIndex}
+          loading={findLoading}
+          error={findError}
+          onPrev={() => stepFind(-1)}
+          onNext={() => stepFind(1)}
+          onClose={closeFindBar}
+          inputRef={findInputRef}
+        />
+      )}
+
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       <VoiceCallOverlay />
 
@@ -458,6 +603,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
         isRunning={isRunning}
         isGroup={agent.isGroup}
+        highlightQuery={findOpen ? findQuery.trim() : ''}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
       />
 

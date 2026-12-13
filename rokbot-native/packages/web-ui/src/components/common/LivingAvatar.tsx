@@ -1,12 +1,15 @@
 import React, { useEffect, useId, useState } from 'react';
 import {
-  avatarColorFor,
   DEFAULT_BOT_AVATAR_STYLE,
   type BotAvatarStyleId,
 } from '@rokbot/design-tokens';
 import type { AgentSummary } from '@rokbot/protocol';
 import { api } from '@/transport';
-import { getAvatarShapePath, resolveAvatarShape } from '@/lib/avatar-shapes';
+import {
+  getAvatarShapePath,
+  resolveAvatarColorHex,
+  resolveAvatarShape,
+} from '@/lib/avatar-shapes';
 
 export interface LivingAvatarProps {
   id: string;
@@ -29,42 +32,19 @@ export interface LivingAvatarProps {
 
 const VALID_STYLES = new Set<BotAvatarStyleId>(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
 
-const NAMED_COLORS: Record<string, string> = {
-  blue: '#1084FE',
-  violet: '#9159FE',
-  purple: '#9159FE',
-  orange: '#FF6700',
-  magenta: '#FF309B',
-  pink: '#FF309B',
-  cyan: '#00BCA6',
-  teal: '#00BCA6',
-  green: '#00C972',
-  emerald: '#00C972',
-  red: '#FF263C',
-  yellow: '#FF9800',
-  amber: '#F59E0B',
-  brown: '#936439',
-  gray: '#777777',
-  grey: '#777777',
-  indigo: '#4F46E5',
-  black: '#1E293B',
-};
-
 export function resolveAvatarStyle(raw?: string | null): BotAvatarStyleId {
-  if (raw && VALID_STYLES.has(raw as BotAvatarStyleId)) {
-    return raw as BotAvatarStyleId;
+  if (raw) {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'official') return 'orb';
+    if (VALID_STYLES.has(normalized as BotAvatarStyleId)) {
+      return normalized as BotAvatarStyleId;
+    }
   }
   return DEFAULT_BOT_AVATAR_STYLE;
 }
 
 function resolveBaseHex(raw: string | null | undefined, id: string): string {
-  if (raw) {
-    const trimmed = raw.trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
-    const named = NAMED_COLORS[trimmed.toLowerCase()];
-    if (named) return named;
-  }
-  return avatarColorFor(id);
+  return resolveAvatarColorHex(raw, id);
 }
 
 function parseHexRgb(hex: string): [number, number, number] {
@@ -316,8 +296,63 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   const shapePath = getAvatarShapePath(avatarShape);
   const photoClipId = `rok-photo-${useId().replace(/:/g, '')}`;
 
-  // 2x2 Group Avatar Cluster when no custom group image
-  if (isGroup && !resolvedSrc) {
+  // 1. Always check custom avatarUrl / avatarDataUrl FIRST — even for Group chats
+  if (resolvedSrc) {
+    return (
+      <div
+        data-testid={isGroup ? `group-avatar-custom-${id}` : `living-avatar-${styleId}`}
+        data-avatar-shape={shape?.id ?? 'blob'}
+        className={`relative shrink-0 select-none inline-flex items-center justify-center ${
+          dimmed ? 'opacity-60' : ''
+        } ${className}`}
+        style={{ width: size, height: size }}
+        aria-label={name}
+      >
+        {shape && !isGroup ? (
+          <svg width={size} height={size} viewBox="0 0 100 100" aria-label={name}>
+            <defs>
+              <clipPath id={photoClipId}>
+                <path d={shape.path} />
+              </clipPath>
+            </defs>
+            <image
+              href={resolvedSrc}
+              x="0"
+              y="0"
+              width="100"
+              height="100"
+              preserveAspectRatio="xMidYMid slice"
+              clipPath={`url(#${photoClipId})`}
+              onError={() => setImgFailed(true)}
+            />
+          </svg>
+        ) : (
+          <img
+            src={resolvedSrc}
+            alt={name}
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover rounded-full border border-[var(--rok-border)]"
+          />
+        )}
+        {showRunningDot && (
+          <span
+            data-testid="avatar-running-dot"
+            className="rok-running-pulse absolute bottom-0 right-0 rounded-full bg-[var(--rok-success)] border-2 border-[var(--rok-bg-paper)]"
+            style={{ width: Math.max(9, Math.round(size * 0.25)), height: Math.max(9, Math.round(size * 0.25)) }}
+          />
+        )}
+        {!showRunningDot && showPendingDot && (
+          <span
+            className="absolute bottom-0 right-0 rounded-full bg-[var(--rok-warning)] border-2 border-[var(--rok-bg-paper)]"
+            style={{ width: Math.max(9, Math.round(size * 0.25)), height: Math.max(9, Math.round(size * 0.25)) }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 2. 2x2 Group Avatar Cluster when no custom group image
+  if (isGroup) {
     const slice = memberAgents.slice(0, 4);
     const tileSize = Math.max(10, Math.floor((size - 6) / 2));
     return (
@@ -388,42 +423,13 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
       style={{ width: size, height: size }}
       aria-label={name}
     >
-      {resolvedSrc ? (
-        shape ? (
-          <svg width={size} height={size} viewBox="0 0 100 100" aria-label={name}>
-            <defs>
-              <clipPath id={photoClipId}>
-                <path d={shape.path} />
-              </clipPath>
-            </defs>
-            <image
-              href={resolvedSrc}
-              x="0"
-              y="0"
-              width="100"
-              height="100"
-              preserveAspectRatio="xMidYMid slice"
-              clipPath={`url(#${photoClipId})`}
-              onError={() => setImgFailed(true)}
-            />
-          </svg>
-        ) : (
-          <img
-            src={resolvedSrc}
-            alt={name}
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover rounded-full border border-[var(--rok-border)]"
-          />
-        )
-      ) : (
-        <LivingStyleSvg
-          styleId={styleId}
-          baseColor={baseColor}
-          shapePath={shapePath}
-          size={size}
-          thinking={thinking || showRunningDot}
-        />
-      )}
+      <LivingStyleSvg
+        styleId={styleId}
+        baseColor={baseColor}
+        shapePath={shapePath}
+        size={size}
+        thinking={thinking || showRunningDot}
+      />
       {showRunningDot && (
         <span
           data-testid="avatar-running-dot"

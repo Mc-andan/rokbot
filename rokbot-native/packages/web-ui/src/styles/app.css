@@ -65,8 +65,8 @@ body,
 }
 
 .rok-transcript-fade {
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.15) 0px, #000 32px);
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.15) 0px, #000 32px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, rgba(0, 0, 0, 0.16) 24px, #000 52px);
+  mask-image: linear-gradient(to bottom, transparent 0px, rgba(0, 0, 0, 0.16) 24px, #000 52px);
 }
 
 .rok-login-backdrop {

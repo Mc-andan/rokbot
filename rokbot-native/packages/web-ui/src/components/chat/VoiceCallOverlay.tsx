@@ -980,7 +980,7 @@ export const VoiceCallOverlay: React.FC = () => {
     <>
       <div
         data-testid="voice-call-overlay"
-        className="pointer-events-none absolute top-[62px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
+        className="pointer-events-none absolute top-[76px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
       >
         <div
           data-testid="voice-call-card"

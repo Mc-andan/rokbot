@@ -54,9 +54,8 @@ private struct ChatContentView: View {
     @State private var editingEntry: TranscriptEntry?
     @State private var activeVoiceReceipt: VoiceCallReceipt?
     @State private var memberQuickMenuAgent: AgentSummary?
-    @State private var showVNC = false
-    @State private var vncURL: URL?
-    @State private var vncToken: String?
+    @State private var vncPayload: VNCLaunchPayload? = nil
+    @State private var isOpeningVNC = false
     @State private var showContextSheet = false
     @State private var lightboxImage: UIImage?
     @State private var timestampPeekOffset: CGFloat = 0
@@ -553,17 +552,18 @@ private struct ChatContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $showVNC) {
-            if let vncURL {
-                VNCWebViewSheet(
-                    title: agent?.name ?? L10n.t("Bot 电脑", "Bot computer"),
-                    vncURL: vncURL,
-                    token: vncToken,
-                    onHandBack: {
-                        Task { try? await session.http.handBackForeverBox(id: agentId) }
+        .sheet(item: $vncPayload) { payload in
+            VNCWebViewSheet(
+                title: agent?.name ?? L10n.t("Bot 电脑", "Bot computer"),
+                vncURL: payload.url,
+                token: payload.token,
+                onHandBack: {
+                    Task {
+                        try? await session.http.handBackForeverBox(id: agentId)
+                        session.showToast(L10n.t("已交还控制权", "Control handed back"))
                     }
-                )
-            }
+                }
+            )
         }
         .sheet(isPresented: $showContextSheet) {
             ContextInspectorSheet(agentId: agentId, session: session)
@@ -2006,15 +2006,14 @@ private struct ChatContentView: View {
     }
 
     private func openComputerVNC() async {
-        guard let status = try? await session.http.ensureForeverBox(id: agentId),
-              let path = status.vncUrl,
-              let url = await session.http.resolveAbsoluteURL(pathOrUrl: path) else {
+        guard !isOpeningVNC else { return }
+        isOpeningVNC = true
+        defer { isOpeningVNC = false }
+        guard let payload = await ensureRunningVncURL(http: session.http, agentId: agentId) else {
             session.showToast(L10n.t("电脑尚未就绪", "Computer not ready"))
             return
         }
-        vncToken = await session.http.currentToken()
-        vncURL = url
-        showVNC = true
+        vncPayload = payload
     }
 }
 

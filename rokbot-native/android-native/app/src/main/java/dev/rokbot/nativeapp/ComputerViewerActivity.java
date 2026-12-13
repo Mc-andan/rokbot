@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -47,8 +48,10 @@ public class ComputerViewerActivity extends Activity {
     public static final String EXTRA_AGENT_NAME = "agentName";
 
     private static final Pattern SECURE_ATTR_PATTERN = Pattern.compile(";\\s*secure\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DOMAIN_ATTR_PATTERN = Pattern.compile(";\\s*domain=[^;]*", Pattern.CASE_INSENSITIVE);
     private static final Pattern VNC_STATIC_SUFFIX_PATTERN = Pattern.compile(
-            "^/(?:vnc(?:_auto|_lite)?\\.html|(?:defaults|mandatory|package)\\.json|(?:app|core|vendor|include)/.+\\.(?:js|css|json|svg|png|gif|jpg|ico|woff2?|ttf|mp3|ogg|oga|map))$"
+            "^/(?:[A-Za-z0-9_.@-]+/)*(?:[A-Za-z0-9_.@-]+\\.(?:js|mjs|css|html|json|svg|png|gif|jpg|jpeg|webp|ico|woff2?|ttf|otf|mp3|ogg|oga|wav|map))?$",
+            Pattern.CASE_INSENSITIVE
     );
 
     private String mAgentId;
@@ -64,6 +67,7 @@ public class ComputerViewerActivity extends Activity {
     private volatile boolean mDestroyed = false;
     private int mStartPollCount = 0;
     private boolean mBootRequested = false;
+    private boolean mAutoBootAttempted = false;
     private View mRefreshButton;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final Runnable mPollRunnable = this::refreshStatus;
@@ -133,10 +137,13 @@ public class ComputerViewerActivity extends Activity {
         WebSettings ws = mWebView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         ws.setBuiltInZoomControls(true);
         ws.setDisplayZoomControls(false);
         ws.setLoadWithOverviewMode(true);
         ws.setUseWideViewPort(true);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(mWebView, true);
         mWebView.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, android.webkit.WebResourceRequest req, android.webkit.WebResourceError err) {
@@ -235,7 +242,8 @@ public class ComputerViewerActivity extends Activity {
             UiChrome.setIconButtonBusy(mRefreshButton, false);
             mBootButton.setEnabled(true);
             mBootButton.setAlpha(1f);
-            boolean ready = !vncUrl.isEmpty();
+            boolean isRunning = "running".equalsIgnoreCase(finalState);
+            boolean ready = isRunning && !vncUrl.isEmpty();
             mBootButton.setVisibility(ready ? View.GONE : View.VISIBLE);
             mStatusLabel.setText(Localize.t(this,
                     "状态: " + finalState + " · 窗口数: " + winCount,
@@ -253,7 +261,10 @@ public class ComputerViewerActivity extends Activity {
 
             if (ready && mProxyPort > 0) {
                 try {
-                    URI u = URI.create(vncUrl);
+                    String normalizedVncUrl = vncUrl.startsWith("//")
+                            ? vncUrl.replaceFirst("^/+", "/")
+                            : vncUrl;
+                    URI u = URI.create(normalizedVncUrl);
                     String rawPath = u.getRawPath() != null ? u.getRawPath() : "/";
                     if (!isAllowedVncPath(rawPath, false)) {
                         String msg = Localize.t(this, "桌面地址无效", "Invalid desktop URL");
@@ -262,12 +273,12 @@ public class ComputerViewerActivity extends Activity {
                         return;
                     }
                     mStartPollCount = 0;
-                    if (u.getScheme() != null && u.getAuthority() != null) {
-                        mVncOrigin = u.getScheme() + "://" + u.getAuthority();
-                    }
+                    mVncOrigin = (u.getScheme() != null && u.getAuthority() != null)
+                            ? (u.getScheme() + "://" + u.getAuthority())
+                            : null;
                     String query = u.getRawQuery();
                     if (query != null) {
-                        query = query.replaceAll("(^|&)encrypt=1(&|$)", "$1encrypt=0$2");
+                        query = query.replaceAll("(^|&)encrypt=(?:1|true)(&|$)", "$1encrypt=0$2");
                     }
                     String pathAndQuery = rawPath
                             + (query != null && !query.isEmpty() ? "?" + query : "");
@@ -279,6 +290,9 @@ public class ComputerViewerActivity extends Activity {
                     mStatusLabel.setText(msg);
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                 }
+            } else if ("stopped".equalsIgnoreCase(finalState) && !mAutoBootAttempted && !mBootRequested) {
+                mAutoBootAttempted = true;
+                ensureDesktop();
             } else if ("starting".equalsIgnoreCase(finalState)
                     || "booting".equalsIgnoreCase(finalState)
                     || "initializing".equalsIgnoreCase(finalState)) {
@@ -286,10 +300,13 @@ public class ComputerViewerActivity extends Activity {
                     mStartPollCount++;
                     mMain.postDelayed(mPollRunnable, 2000L);
                 } else {
+                    mBootRequested = false;
                     mStatusLabel.setText(Localize.t(this,
                             "桌面启动超时，请点击刷新或重新启动",
                             "Desktop is taking too long — tap refresh or Boot again"));
                 }
+            } else {
+                mBootRequested = false;
             }
         });
     }
@@ -306,6 +323,7 @@ public class ComputerViewerActivity extends Activity {
         } else {
             return false;
         }
+        if (sub.contains("//")) return false;
         String[] parts = sub.split("/");
         for (String part : parts) {
             if (".".equals(part) || "..".equals(part)) return false;
@@ -529,6 +547,7 @@ public class ComputerViewerActivity extends Activity {
             } else {
                 upstream = new Socket(targetUri.getHost(), port);
             }
+            boolean sentResponseHeaders = false;
             try (upstream) {
                 if (isUpgrade) upstream.setSoTimeout(0);
                 OutputStream upOut = upstream.getOutputStream();
@@ -542,6 +561,7 @@ public class ComputerViewerActivity extends Activity {
                     String rewrittenUp = rewriteResponseHeaders(upHeaderStr);
                     out.write(rewrittenUp.getBytes(StandardCharsets.ISO_8859_1));
                     out.flush();
+                    sentResponseHeaders = true;
                 }
 
                 if (isUpgrade) {
@@ -551,6 +571,10 @@ public class ComputerViewerActivity extends Activity {
                     try { t1.join(500); } catch (InterruptedException ignored) {}
                 } else {
                     pipe(upIn, out);
+                }
+            } catch (Throwable upstreamErr) {
+                if (!sentResponseHeaders) {
+                    sendSimpleResponse(out, 502, "Bad Gateway", null);
                 }
             }
         } catch (Throwable ignored) {}
@@ -585,6 +609,7 @@ public class ComputerViewerActivity extends Activity {
             String line = respLines[i];
             if (line.regionMatches(true, 0, "set-cookie:", 0, "set-cookie:".length())) {
                 line = SECURE_ATTR_PATTERN.matcher(line).replaceAll("");
+                line = DOMAIN_ATTR_PATTERN.matcher(line).replaceAll("");
             }
             out.append(line).append("\r\n");
         }

@@ -138,9 +138,8 @@ struct BotDetailView: View {
     @State private var showCompactConfirm = false
     @State private var isCompacting = false
     @State private var isDuplicating = false
-    @State private var showVNC = false
-    @State private var vncURL: URL?
-    @State private var vncToken: String?
+    @State private var vncPayload: VNCLaunchPayload? = nil
+    @State private var isOpeningComputer = false
 
     init(
         agentId: String,
@@ -415,15 +414,15 @@ struct BotDetailView: View {
                                 detailRow(
                                     icon: "desktopcomputer",
                                     title: L10n.t("电脑", "Computer"),
-                                    trailing: vm.isEnsuringComputer
+                                    trailing: (vm.isEnsuringComputer || isOpeningComputer)
                                         ? L10n.t("启动中…", "Starting…")
                                         : computerStateLabel(vm.computerStatus.state),
                                     palette: p
                                 ) {
-                                    guard !vm.isEnsuringComputer else { return }
+                                    guard !vm.isEnsuringComputer, !isOpeningComputer else { return }
                                     Task { await openComputer() }
                                 }
-                                if vm.isEnsuringComputer {
+                                if vm.isEnsuringComputer || isOpeningComputer {
                                     ProgressView()
                                         .progressViewStyle(.linear)
                                         .tint(p.blueAccent)
@@ -651,11 +650,9 @@ struct BotDetailView: View {
         .sheet(isPresented: $showSkillsSheet) {
             BotSkillsSheet(vm: vm)
         }
-        .sheet(isPresented: $showVNC) {
-            if let vncURL {
-                VNCWebViewSheet(title: currentAgent.name, vncURL: vncURL, token: vncToken) {
-                    Task { await vm.handBackComputer() }
-                }
+        .sheet(item: $vncPayload) { payload in
+            VNCWebViewSheet(title: currentAgent.name, vncURL: payload.url, token: payload.token) {
+                Task { await vm.handBackComputer() }
             }
         }
     }
@@ -740,26 +737,29 @@ struct BotDetailView: View {
     }
 
     private func computerStateLabel(_ state: String) -> String {
-        switch state {
+        switch state.lowercased() {
         case "running": return L10n.t("运行中", "Running")
-        case "starting": return L10n.t("启动中", "Starting")
+        case "starting", "booting", "initializing": return L10n.t("启动中", "Starting")
         case "error": return L10n.t("异常", "Error")
         default: return L10n.t("空闲", "Idle")
         }
     }
 
     private func openComputer() async {
-        guard let status = await vm.ensureComputer(),
-              let path = status.vncUrl,
-              let url = await session.http.resolveAbsoluteURL(pathOrUrl: path) else {
+        guard !isOpeningComputer else { return }
+        isOpeningComputer = true
+        defer { isOpeningComputer = false }
+        guard let payload = await ensureRunningVncURL(
+            http: session.http,
+            agentId: agentId,
+            ensureAction: { await vm.ensureComputer() }
+        ) else {
             RokBotHaptics.reject()
             session.showToast(L10n.t("电脑尚未就绪", "Computer not ready"))
             return
         }
         RokBotHaptics.confirm()
-        vncToken = await session.http.currentToken()
-        vncURL = url
-        showVNC = true
+        vncPayload = payload
     }
 }
 

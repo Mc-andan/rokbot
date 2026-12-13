@@ -9,6 +9,10 @@ import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.platform.LocalView
+import dev.rokbot.app.ui.components.RokBotHaptics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -74,7 +81,10 @@ fun MessageBubbleView(
     repository: ChatRepository,
     showGroupAuthor: Boolean,
     onRetry: () -> Unit,
-    onOpenImage: (String) -> Unit
+    onOpenImage: (String) -> Unit,
+    currentUserId: String = "",
+    onToggleReaction: ((String) -> Unit)? = null,
+    bubbleModifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
     val context = LocalContext.current
@@ -102,7 +112,7 @@ fun MessageBubbleView(
         Surface(
             shape = RoundedCornerShape(RokBotRadius.bubble),
             color = bubbleColor,
-            modifier = Modifier
+            modifier = bubbleModifier
                 .widthIn(max = if (item.isUser) 300.dp else 336.dp)
                 .alpha(sendingAlpha)
         ) {
@@ -141,6 +151,15 @@ fun MessageBubbleView(
             }
         }
 
+        if (item.reactions.isNotEmpty()) {
+            MessageReactionBar(
+                reactions = item.reactions,
+                currentUserId = currentUserId,
+                alignEnd = item.isUser,
+                onToggle = onToggleReaction
+            )
+        }
+
         if (item.localStatus == "sending") {
             Row(
                 modifier = Modifier.padding(top = 3.dp, end = 4.dp),
@@ -175,6 +194,73 @@ fun MessageBubbleView(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Persisted reaction pills (`👍 1`, `❤️ 2`) rendered directly under a bubble.
+ * Pills the current user already reacted with are highlighted; tapping toggles immediately.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MessageReactionBar(
+    reactions: Map<String, List<String>>,
+    currentUserId: String,
+    alignEnd: Boolean,
+    onToggle: ((String) -> Unit)?
+) {
+    val colors = RokBotPalette
+    val view = LocalView.current
+    FlowRow(
+        modifier = Modifier
+            .padding(top = 4.dp, start = 4.dp, end = 4.dp)
+            .widthIn(max = 320.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        reactions.forEach { (emoji, users) ->
+            if (users.isEmpty()) return@forEach
+            val mine = currentUserId.isNotBlank() && currentUserId in users
+            val popAnim = remember(emoji) { Animatable(0.6f) }
+            LaunchedEffect(emoji, users.size, mine) {
+                if (popAnim.value >= 1f) popAnim.snapTo(0.86f)
+                popAnim.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+            }
+            val pop = popAnim.value
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = if (mine) colors.blueAccent.copy(alpha = if (colors.isDark) 0.26f else 0.14f) else colors.bgSurface2,
+                border = BorderStroke(
+                    if (mine) 1.dp else 0.5.dp,
+                    if (mine) colors.blueAccent.copy(alpha = 0.55f) else colors.border
+                ),
+                modifier = Modifier
+                    .scale(pop)
+                    .clip(RoundedCornerShape(RokBotRadius.pill))
+                    .then(
+                        if (onToggle != null) {
+                            Modifier.clickable {
+                                RokBotHaptics.emojiPop(view)
+                                onToggle(emoji)
+                            }
+                        } else Modifier
+                    )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(emoji, fontSize = 14.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = users.size.toString(),
+                        color = if (mine) colors.blueAccent else colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (mine) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
             }
         }
     }

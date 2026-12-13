@@ -5,6 +5,16 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -125,7 +135,12 @@ fun ChatScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showStartFreshConfirm by remember { mutableStateOf(false) }
     var showSearchInChat by remember { mutableStateOf(false) }
-    var actionMenuItem by remember { mutableStateOf<NormalizedChatItem?>(null) }
+    var longPressTarget by remember { mutableStateOf<LongPressTarget?>(null) }
+    var highlightEntryId by remember { mutableStateOf<String?>(null) }
+    var ttsState by remember { mutableStateOf<String?>(null) } // "loading" | "playing" | null
+    var ttsJob by remember { mutableStateOf<Job?>(null) }
+    val hostView = LocalView.current
+    val currentUserId = remember(homeState.isPaired) { repository.currentUserId() }
     var isMultiSelect by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
     var showDeleteConfirmSheet by remember { mutableStateOf(false) }
@@ -230,8 +245,116 @@ fun ChatScreen(
         }
     }
 
+    fun stopTts() {
+        ttsJob?.cancel()
+        ttsJob = null
+        runCatching { ttsPlayer?.stop() }
+        runCatching { ttsPlayer?.release() }
+        ttsPlayer = null
+        ttsState = null
+    }
+
+    fun readAloud(txt: String) {
+        if (txt.isBlank()) return
+        stopTts()
+        ttsState = "loading"
+        ttsJob = scope.launch {
+            runCatching {
+                val (bytes, _) = repository.api.synthesizeSpeech(txt, agentId = agentId)
+                val f = withContext(Dispatchers.IO) {
+                    File(context.cacheDir, "tts_${System.currentTimeMillis()}.mp3").also { file ->
+                        FileOutputStream(file).use { it.write(bytes) }
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    MediaPlayer().apply {
+                        setDataSource(f.absolutePath)
+                        prepare()
+                    }
+                }
+            }.onSuccess { player ->
+                player.setOnCompletionListener { mp ->
+                    runCatching { mp.release() }
+                    if (ttsPlayer === mp) {
+                        ttsPlayer = null
+                        ttsState = null
+                    }
+                }
+                ttsPlayer = player
+                player.start()
+                ttsState = "playing"
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) return@onFailure
+                ttsState = null
+                RokBotHaptics.reject(hostView)
+                Toast.makeText(
+                    context,
+                    trZh(isZh, "朗读失败：${err.message ?: "未知错误"}", "Read aloud failed: ${err.message ?: "unknown error"}"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun toggleReaction(entryId: String, emoji: String) {
+        if (entryId.startsWith("local-")) return
+        scope.launch {
+            repository.toggleReaction(agentId, entryId, emoji).onFailure { err ->
+                RokBotHaptics.reject(hostView)
+                Toast.makeText(
+                    context,
+                    trZh(isZh, "表情回应失败，已撤销：${err.message ?: ""}", "Reaction failed and was reverted: ${err.message ?: ""}"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    /** Retries the turn anchored at [anchor]: re-sends the closest preceding user prompt. */
+    fun retryTurn(anchor: NormalizedChatItem) {
+        val items = repository.chatState.value.normalizedItems
+        val idx = items.indexOfFirst { it.key == anchor.key }
+        val head = if (idx >= 0) items.subList(0, idx + 1) else items
+        val prevUser = head.lastOrNull { it is NormalizedChatItem.MessageBubble && it.isUser } as? NormalizedChatItem.MessageBubble
+        when {
+            prevUser == null || (prevUser.content.isBlank() && prevUser.localStatus != "failed") -> {
+                RokBotHaptics.reject(hostView)
+                Toast.makeText(context, trZh(isZh, "没有可重试的消息", "Nothing to retry"), Toast.LENGTH_SHORT).show()
+            }
+            prevUser.localStatus == "failed" -> {
+                RokBotHaptics.confirm(hostView)
+                scope.launch { repository.retryFailedMessage(prevUser.entryId) }
+            }
+            else -> {
+                RokBotHaptics.confirm(hostView)
+                Toast.makeText(context, trZh(isZh, "正在重试…", "Retrying…"), Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    repository.sendMessage(agentId, prevUser.content, emptyList())
+                    listState.animateScrollToItem(0)
+                }
+            }
+        }
+    }
+
+    fun overlayActionsFor(item: NormalizedChatItem): List<OverlayAction> {
+        val bubble = item as? NormalizedChatItem.MessageBubble
+        val text = extractItemCopyText(item)
+        return buildList {
+            if (text.isNotBlank()) add(OverlayActions.Copy)
+            if (item.isDeletable && text.isNotBlank()) add(OverlayActions.Reply)
+            if (bubble != null && text.isNotBlank()) add(OverlayActions.ReadAloud)
+            if (bubble != null && (bubble.localStatus == "failed" || !bubble.isUser)) add(OverlayActions.Retry)
+            if (item.isDeletable && !item.entryId.startsWith("local-")) add(OverlayActions.Select)
+            if (item.isDeletable) add(OverlayActions.Delete)
+        }
+    }
+
+    fun isReactable(item: NormalizedChatItem): Boolean =
+        item is NormalizedChatItem.MessageBubble && !item.entryId.startsWith("local-") && item.localStatus == null
+
     // Priority back-stack handling (UX_SPEC §4.6 steps 1-4 before step 6 navigation)
-    BackHandler(enabled = actionMenuItem != null) { actionMenuItem = null }
+    val actionMenuItem = longPressTarget
+    BackHandler(enabled = actionMenuItem != null) { longPressTarget = null }
     BackHandler(enabled = actionMenuItem == null && isMultiSelect) {
         isMultiSelect = false
         selectedIds.clear()
@@ -307,9 +430,45 @@ fun ChatScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 4 }
     }
 
+    val rowsState = rememberUpdatedState(displayRowsReversed)
+    suspend fun jumpToEntry(entryId: String) {
+        var attempts = 0
+        while (true) {
+            val idx = rowsState.value.indexOfFirst { row ->
+                row is ChatRowModel.EntryRow && (
+                    row.item.entryId == entryId ||
+                        (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == entryId })
+                    )
+            }
+            if (idx >= 0) {
+                listState.animateScrollToItem(idx)
+                RokBotHaptics.tick(hostView)
+                highlightEntryId = entryId
+                delay(1800L)
+                if (highlightEntryId == entryId) highlightEntryId = null
+                return
+            }
+            if (repository.chatState.value.nextBeforeSeq == null || attempts >= 8) {
+                Toast.makeText(context, trZh(isZh, "未在已加载的记录中找到该消息", "Message not found in loaded history"), Toast.LENGTH_SHORT).show()
+                return
+            }
+            attempts++
+            repository.loadOlderMessages()
+            delay(120L)
+        }
+    }
+
+    val overlayShown = longPressTarget != null
+    val backdropBlur by animateDpAsState(
+        targetValue = if (overlayShown && SupportsBackdropBlur) 12.dp else 0.dp,
+        animationSpec = androidx.compose.animation.core.tween(200),
+        label = "overlay_backdrop_blur"
+    )
+
     Scaffold(
         containerColor = colors.bgPaper,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        modifier = if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier
     ) { _ ->
         Column(
             modifier = Modifier
@@ -372,7 +531,21 @@ fun ChatScreen(
                     },
                     onToggleNotify = {
                         showMoreMenu = false
-                        scope.launch { runCatching { repository.setAgentNotify(agentId, !agent.notifyOnUpdatesEnabled) } }
+                        val next = !agent.notifyOnUpdatesEnabled
+                        scope.launch {
+                            runCatching { repository.setAgentNotify(agentId, next) }
+                                .onSuccess {
+                                    RokBotHaptics.tick(hostView)
+                                    Toast.makeText(
+                                        context,
+                                        if (next) trZh(isZh, "已开启通知", "Notifications on") else trZh(isZh, "已静音通知", "Notifications muted"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
+                                }
+                        }
                     }
                 )
             }
@@ -382,6 +555,16 @@ fun ChatScreen(
                     color = colors.blueAccent,
                     trackColor = colors.border,
                     modifier = Modifier.fillMaxWidth().height(2.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = ttsState != null) {
+                TtsSpeakingPill(
+                    loading = ttsState == "loading",
+                    onStop = {
+                        RokBotHaptics.tick(hostView)
+                        stopTts()
+                    }
                 )
             }
 
@@ -458,7 +641,7 @@ fun ChatScreen(
                                     }
                                 }
                                 is ChatRowModel.EntryRow -> {
-                                    val isLifted = actionMenuItem?.entryId == row.item.entryId
+                                    val isLifted = longPressTarget?.itemKey == row.item.key
                                     TranscriptEntryRowWrapper(
                                         item = row.item,
                                         showGroupAuthor = row.showGroupAuthor,
@@ -468,6 +651,10 @@ fun ChatScreen(
                                         isMultiSelect = isMultiSelect,
                                         isSelected = row.item.entryId in selectedIds,
                                         isLifted = isLifted,
+                                        isHighlighted = highlightEntryId != null && highlightEntryId == row.item.entryId,
+                                        currentUserId = currentUserId,
+                                        onToggleReaction = { emoji -> toggleReaction(row.item.entryId, emoji) },
+                                        onRetryTurn = { retryTurn(row.item) },
                                         peekOffsetPx = transcriptPeekOffset.value,
                                         timeZone = timeZone,
                                         edgeExclusionPx = edgeExclusionPx,
@@ -482,11 +669,16 @@ fun ChatScreen(
                                                 selectedIds.add(row.item.entryId)
                                             }
                                         },
-                                        onLongPress = {
-                                            if (homeState.hapticsEnabled) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            }
-                                            actionMenuItem = row.item
+                                        canLongPress = overlayActionsFor(row.item).isNotEmpty() || isReactable(row.item),
+                                        onLongPress = { bounds ->
+                                            longPressTarget = LongPressTarget(
+                                                itemKey = row.item.key,
+                                                entryId = row.item.entryId,
+                                                isUser = (row.item as? NormalizedChatItem.MessageBubble)?.isUser
+                                                    ?: (row.item is NormalizedChatItem.UserAttachmentTile),
+                                                screenBounds = bounds,
+                                                reactable = isReactable(row.item)
+                                            )
                                         },
                                         onSwipeQuote = {
                                             val excerpt = extractItemCopyText(row.item).lineSequence().firstOrNull().orEmpty().take(120)
@@ -644,7 +836,12 @@ fun ChatScreen(
                         }
                     },
                     onStopRun = {
-                        scope.launch { runCatching { repository.api.interruptAgentRun(agentId) } }
+                        scope.launch {
+                            runCatching { repository.api.interruptAgentRun(agentId) }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: trZh(isZh, "停止失败", "Stop failed"), Toast.LENGTH_SHORT).show()
+                                }
+                        }
                     },
                     onOpenVoiceCall = { showVoiceCall = true },
                     focusRequester = focusRequester,
@@ -654,74 +851,79 @@ fun ChatScreen(
         }
     }
 
-    // Long-press action menu popover
-    actionMenuItem?.let { item ->
-        MessageActionMenuDialog(
-            item = item,
-            onDismiss = { actionMenuItem = null },
-            onVote = { vote ->
-                actionMenuItem = null
-                scope.launch { runCatching { repository.api.voteFeedback(agentId, item.entryId, vote) } }
-            },
-            onCopy = {
-                copyToClipboard(context, extractItemCopyText(item))
-                actionMenuItem = null
-                Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-            },
-            onQuote = {
-                val excerpt = extractItemCopyText(item).lineSequence().firstOrNull().orEmpty().take(120)
-                if (excerpt.isNotBlank()) {
-                    quoteState = QuoteState(item.entryId, excerpt)
-                    triggerDraftSave()
-                }
-                actionMenuItem = null
-            },
-            onSelect = {
-                actionMenuItem = null
-                isMultiSelect = true
-                selectedIds.clear()
-                if (item.isDeletable && !item.entryId.startsWith("local-")) {
-                    selectedIds.add(item.entryId)
-                }
-            },
-            onReadAloud = {
-                val txt = extractItemCopyText(item)
-                actionMenuItem = null
-                if (txt.isNotBlank()) {
-                    scope.launch {
-                        runCatching {
-                            val (bytes, _) = repository.api.synthesizeSpeech(txt, agentId = agentId)
-                            val f = withContext(Dispatchers.IO) {
-                                File(context.cacheDir, "tts_${System.currentTimeMillis()}.mp3").also { file ->
-                                    FileOutputStream(file).use { it.write(bytes) }
-                                }
+    // Flagship long-press overlay: lifted bubble + 7-emoji reaction bar + frosted action card
+    longPressTarget?.let { target ->
+        val liveItem = chatState.normalizedItems.firstOrNull { it.key == target.itemKey }
+        if (liveItem == null) {
+            LaunchedEffect(target) { longPressTarget = null }
+        } else {
+            val bubble = liveItem as? NormalizedChatItem.MessageBubble
+            val reacted = bubble?.reactions?.filterValues { currentUserId in it }?.keys ?: emptySet()
+            MessageLongPressOverlay(
+                target = target,
+                reactedEmojis = reacted,
+                actions = overlayActionsFor(liveItem),
+                onDismiss = { longPressTarget = null },
+                onReact = { emoji -> toggleReaction(liveItem.entryId, emoji) },
+                onAction = { actionId ->
+                    when (actionId) {
+                        OverlayActions.Copy.id -> {
+                            copyToClipboard(context, extractItemCopyText(liveItem))
+                            RokBotHaptics.confirm(hostView)
+                            Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                        }
+                        OverlayActions.Reply.id -> {
+                            val excerpt = extractItemCopyText(liveItem).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+                            if (excerpt.isNotBlank()) {
+                                quoteState = QuoteState(liveItem.entryId, excerpt)
+                                triggerDraftSave()
+                                runCatching { focusRequester.requestFocus() }
                             }
-                            ttsPlayer?.release()
-                            ttsPlayer = MediaPlayer().apply {
-                                setDataSource(f.absolutePath)
-                                prepare()
-                                start()
+                        }
+                        OverlayActions.ReadAloud.id -> readAloud(extractItemCopyText(liveItem))
+                        OverlayActions.Retry.id -> {
+                            if (bubble != null && bubble.localStatus == "failed") {
+                                scope.launch { repository.retryFailedMessage(bubble.entryId) }
+                            } else {
+                                retryTurn(liveItem)
+                            }
+                        }
+                        OverlayActions.Select.id -> {
+                            isMultiSelect = true
+                            selectedIds.clear()
+                            if (liveItem.isDeletable && !liveItem.entryId.startsWith("local-")) {
+                                selectedIds.add(liveItem.entryId)
+                            }
+                        }
+                        OverlayActions.Delete.id -> {
+                            if (liveItem.entryId.startsWith("local-")) {
+                                scope.launch { repository.discardFailedMessage(liveItem.entryId) }
+                                Toast.makeText(context, if (isZh) "已删除" else "Deleted", Toast.LENGTH_SHORT).show()
+                            } else {
+                                isMultiSelect = true
+                                selectedIds.clear()
+                                selectedIds.add(liveItem.entryId)
+                                showDeleteConfirmSheet = true
                             }
                         }
                     }
                 }
-            },
-            onRetry = {
-                actionMenuItem = null
-                scope.launch { repository.retryFailedMessage(item.entryId) }
-            },
-            onDelete = {
-                actionMenuItem = null
-                if (item.entryId.startsWith("local-")) {
-                    scope.launch { repository.discardFailedMessage(item.entryId) }
-                } else {
-                    isMultiSelect = true
-                    selectedIds.clear()
-                    selectedIds.add(item.entryId)
-                    showDeleteConfirmSheet = true
-                }
+            ) {
+                TranscriptItemBody(
+                    item = liveItem,
+                    showGroupAuthor = false,
+                    agentId = agentId,
+                    gatewayUrl = gatewayUrl,
+                    repository = repository,
+                    currentUserId = currentUserId,
+                    onToggleReaction = null,
+                    onRetryFailed = {},
+                    onRetryTurn = {},
+                    onOpenImage = {},
+                    onOpenComputer = {}
+                )
             }
-        )
+        }
     }
 
     if (showDeleteConfirmSheet) {
@@ -734,9 +936,15 @@ fun ChatScreen(
                 isMultiSelect = false
                 selectedIds.clear()
                 scope.launch {
-                    repository.deleteMessages(agentId, toDelete).onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Delete failed", Toast.LENGTH_SHORT).show()
-                    }
+                    repository.deleteMessages(agentId, toDelete)
+                        .onSuccess {
+                            RokBotHaptics.confirm(hostView)
+                            Toast.makeText(context, trZh(isZh, "已删除 ${toDelete.size} 条消息", "Deleted ${toDelete.size} messages"), Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            RokBotHaptics.reject(hostView)
+                            Toast.makeText(context, err.message ?: "Delete failed", Toast.LENGTH_SHORT).show()
+                        }
                 }
             }
         )
@@ -753,7 +961,13 @@ fun ChatScreen(
                     showStartFreshConfirm = false
                     scope.launch {
                         runCatching { repository.api.startFreshConversation(agentId) }
-                            .onSuccess { repository.openChat(agentId) }
+                            .onSuccess {
+                                Toast.makeText(context, trZh(isZh, "已开始新对话", "Started a fresh conversation"), Toast.LENGTH_SHORT).show()
+                                repository.openChat(agentId)
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
+                            }
                     }
                 }) {
                     Text(tr("确认", "Confirm"), color = colors.danger)
@@ -771,7 +985,11 @@ fun ChatScreen(
         SearchInChatSheet(
             agentId = agentId,
             repository = repository,
-            onDismiss = { showSearchInChat = false }
+            onDismiss = { showSearchInChat = false },
+            onHitClick = { hit ->
+                showSearchInChat = false
+                scope.launch { jumpToEntry(hit.entryId) }
+            }
         )
     }
 
@@ -957,7 +1175,6 @@ private fun MultiSelectTopBar(
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TranscriptEntryRowWrapper(
     item: NormalizedChatItem,
@@ -968,12 +1185,17 @@ private fun TranscriptEntryRowWrapper(
     isMultiSelect: Boolean,
     isSelected: Boolean,
     isLifted: Boolean,
+    isHighlighted: Boolean,
+    currentUserId: String,
+    onToggleReaction: (String) -> Unit,
+    onRetryTurn: () -> Unit,
     peekOffsetPx: Float,
     timeZone: String?,
     edgeExclusionPx: Float,
     hapticsEnabled: Boolean,
     onToggleSelect: () -> Unit,
-    onLongPress: () -> Unit,
+    canLongPress: Boolean,
+    onLongPress: (Rect) -> Unit,
     onSwipeQuote: () -> Unit,
     onRetryFailed: () -> Unit,
     onOpenImage: (String) -> Unit,
@@ -981,21 +1203,47 @@ private fun TranscriptEntryRowWrapper(
 ) {
     val colors = RokBotPalette
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
     val density = LocalDensity.current
     val quoteDragOffset = remember { Animatable(0f) }
     val quoteThresholdPx = with(density) { 64.dp.toPx() }
     val quoteMaxPx = with(density) { 96.dp.toPx() }
     var ticked by remember { mutableStateOf(false) }
-    val liftScale by animateFloatAsState(
-        targetValue = if (isLifted) 1.02f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-        label = "lift_scale"
+    var pressed by remember { mutableStateOf(false) }
+    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestCanLongPress by rememberUpdatedState(canLongPress)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+
+    // Subtle spring press-down while holding, spring lift when the overlay takes over.
+    val pressScale by animateFloatAsState(
+        targetValue = when {
+            isLifted -> 1.025f
+            pressed -> 0.975f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
+        label = "press_lift_scale"
+    )
+    val highlightColor by animateColorAsState(
+        targetValue = if (isHighlighted) colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else Color.Transparent,
+        animationSpec = androidx.compose.animation.core.tween(320),
+        label = "search_highlight"
     )
 
     val rowSelectable = item.isDeletable && !item.entryId.startsWith("local-")
 
-    Box(modifier = Modifier.fillMaxWidth().scale(liftScale)) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(highlightColor)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+                // The lifted copy lives in the overlay window; hide the in-list original meanwhile.
+                alpha = if (isLifted) 0f else 1f
+            }
+    ) {
         // Right gutter timestamp revealed during swipe-left peek
         if (peekOffsetPx < -4f && item.timestampMs > 0L) {
             Text(
@@ -1062,7 +1310,7 @@ private fun TranscriptEntryRowWrapper(
                                                 val next = (quoteDragOffset.value + dragAmount * 0.6f).coerceIn(0f, quoteMaxPx)
                                                 if (!ticked && next >= quoteThresholdPx) {
                                                     ticked = true
-                                                    if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (hapticsEnabled) RokBotHaptics.swipeThreshold(view)
                                                 }
                                                 scope.launch { quoteDragOffset.snapTo(next) }
                                             }
@@ -1070,10 +1318,44 @@ private fun TranscriptEntryRowWrapper(
                                     )
                                 }
                             }
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = onLongPress
-                            )
+                            .pointerInput(item.key) {
+                                // Ripple-free press tracking + long-press trigger (no generic combinedClickable).
+                                detectTapGestures(
+                                    onPress = {
+                                        if (!latestCanLongPress) return@detectTapGestures
+                                        val pressJob = scope.launch {
+                                            delay(90L)
+                                            pressed = true
+                                        }
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            pressJob.cancel()
+                                            pressed = false
+                                        }
+                                    },
+                                    onLongPress = {
+                                        if (!latestCanLongPress) return@detectTapGestures
+                                        val coords = contentCoords ?: return@detectTapGestures
+                                        if (!coords.isAttached) return@detectTapGestures
+                                        pressed = false
+                                        RokBotHaptics.longPressTrigger(view)
+                                        val pos = coords.positionInWindow()
+                                        val origin = IntArray(2)
+                                        view.rootView.getLocationOnScreen(origin)
+                                        val left = pos.x + origin[0]
+                                        val top = pos.y + origin[1]
+                                        latestOnLongPress(
+                                            Rect(
+                                                left,
+                                                top,
+                                                left + coords.size.width,
+                                                top + coords.size.height
+                                            )
+                                        )
+                                    }
+                                )
+                            }
                     }
                 ),
             verticalAlignment = Alignment.CenterVertically
@@ -1096,146 +1378,151 @@ private fun TranscriptEntryRowWrapper(
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                when (item) {
-                    is NormalizedChatItem.MessageBubble -> MessageBubbleView(
-                        item = item,
-                        agentId = agentId,
-                        gatewayUrl = gatewayUrl,
-                        repository = repository,
-                        showGroupAuthor = showGroupAuthor,
-                        onRetry = onRetryFailed,
-                        onOpenImage = onOpenImage
-                    )
-                    is NormalizedChatItem.UserAttachmentTile -> UserAttachmentTileView(
-                        item = item,
-                        agentId = agentId,
-                        gatewayUrl = gatewayUrl,
-                        repository = repository,
-                        onOpenImage = onOpenImage
-                    )
-                    is NormalizedChatItem.ReasoningCard -> ReasoningCardView(item)
-                    is NormalizedChatItem.ToolGroup -> ToolGroupView(item)
-                    is NormalizedChatItem.ApprovalCard -> ApprovalCardView(item) { decision ->
-                        scope.launch {
-                            runCatching { repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision) }
-                        }
-                    }
-                    is NormalizedChatItem.FormCard -> FormCardView(
-                        item = item,
-                        onRespondWidget = { value ->
-                            scope.launch {
-                                runCatching {
-                                    repository.api.respondToWidget(agentId, item.entryId, kotlinx.serialization.json.JsonPrimitive(value))
-                                }
-                            }
-                        },
-                        onSubmitForm = { valuesObj ->
-                            scope.launch {
-                                runCatching { repository.api.submitUserForm(agentId, item.entryId, valuesObj) }
-                            }
-                        },
-                        onDismiss = {
-                            scope.launch {
-                                runCatching {
-                                    if (item.formType == "widget") repository.api.dismissWidget(agentId, item.entryId)
-                                    else repository.api.dismissUserForm(agentId, item.entryId)
-                                }
-                            }
-                        }
-                    )
-                    is NormalizedChatItem.HandoffBanner -> HandoffBannerView(item, onTakeOver = onOpenComputer)
-                    is NormalizedChatItem.SubagentRow -> SubagentRowView(item)
-                    is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
-                    is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = {})
-                }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .onGloballyPositioned { contentCoords = it }
+            ) {
+                TranscriptItemBody(
+                    item = item,
+                    showGroupAuthor = showGroupAuthor,
+                    agentId = agentId,
+                    gatewayUrl = gatewayUrl,
+                    repository = repository,
+                    currentUserId = currentUserId,
+                    onToggleReaction = if (isMultiSelect) null else onToggleReaction,
+                    onRetryFailed = onRetryFailed,
+                    onRetryTurn = onRetryTurn,
+                    onOpenImage = onOpenImage,
+                    onOpenComputer = onOpenComputer
+                )
             }
         }
     }
 }
 
+/** Renders a single normalized transcript item (shared by the list row and the long-press preview). */
 @Composable
-private fun MessageActionMenuDialog(
+private fun TranscriptItemBody(
     item: NormalizedChatItem,
-    onDismiss: () -> Unit,
-    onVote: (String) -> Unit,
-    onCopy: () -> Unit,
-    onQuote: () -> Unit,
-    onSelect: () -> Unit,
-    onReadAloud: () -> Unit,
-    onRetry: () -> Unit,
-    onDelete: () -> Unit
+    showGroupAuthor: Boolean,
+    agentId: String,
+    gatewayUrl: String?,
+    repository: ChatRepository,
+    currentUserId: String,
+    onToggleReaction: ((String) -> Unit)?,
+    onRetryFailed: () -> Unit,
+    onRetryTurn: () -> Unit,
+    onOpenImage: (String) -> Unit,
+    onOpenComputer: () -> Unit
 ) {
-    val colors = RokBotPalette
-    val isBotText = item is NormalizedChatItem.MessageBubble && !item.isUser && item.content.isNotBlank()
-    val isFailedOwn = item is NormalizedChatItem.MessageBubble && item.localStatus == "failed"
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    fun reportFailure(err: Throwable) {
+        Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Action failed"), Toast.LENGTH_SHORT).show()
+    }
+    when (item) {
+        is NormalizedChatItem.MessageBubble -> MessageBubbleView(
+            item = item,
+            agentId = agentId,
+            gatewayUrl = gatewayUrl,
+            repository = repository,
+            showGroupAuthor = showGroupAuthor,
+            onRetry = onRetryFailed,
+            onOpenImage = onOpenImage,
+            currentUserId = currentUserId,
+            onToggleReaction = onToggleReaction
+        )
+        is NormalizedChatItem.UserAttachmentTile -> UserAttachmentTileView(
+            item = item,
+            agentId = agentId,
+            gatewayUrl = gatewayUrl,
+            repository = repository,
+            onOpenImage = onOpenImage
+        )
+        is NormalizedChatItem.ReasoningCard -> ReasoningCardView(item)
+        is NormalizedChatItem.ToolGroup -> ToolGroupView(item)
+        is NormalizedChatItem.ApprovalCard -> ApprovalCardView(item) { decision ->
+            scope.launch {
+                runCatching { repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision) }
+                    .onFailure(::reportFailure)
+            }
+        }
+        is NormalizedChatItem.FormCard -> FormCardView(
+            item = item,
+            onRespondWidget = { value ->
+                scope.launch {
+                    runCatching {
+                        repository.api.respondToWidget(agentId, item.entryId, kotlinx.serialization.json.JsonPrimitive(value))
+                    }.onFailure(::reportFailure)
+                }
+            },
+            onSubmitForm = { valuesObj ->
+                scope.launch {
+                    runCatching { repository.api.submitUserForm(agentId, item.entryId, valuesObj) }
+                        .onFailure(::reportFailure)
+                }
+            },
+            onDismiss = {
+                scope.launch {
+                    runCatching {
+                        if (item.formType == "widget") repository.api.dismissWidget(agentId, item.entryId)
+                        else repository.api.dismissUserForm(agentId, item.entryId)
+                    }.onFailure(::reportFailure)
+                }
+            }
+        )
+        is NormalizedChatItem.HandoffBanner -> HandoffBannerView(item, onTakeOver = onOpenComputer)
+        is NormalizedChatItem.SubagentRow -> SubagentRowView(item)
+        is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
+        is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = onRetryTurn)
+    }
+}
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            if (item.isDeletable) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(onClick = { onVote("up") }) { Text("👍") }
-                    FilledTonalButton(onClick = { onVote("down") }) { Text("👎") }
+/** Top pill shown while a message is being read aloud, with a Stop button. */
+@Composable
+private fun TtsSpeakingPill(loading: Boolean, onStop: () -> Unit) {
+    val colors = RokBotPalette
+    Box(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            shadowElevation = 4.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.blueAccent)
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = colors.blueAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
-            }
-            InsetGroup {
-                InsetNavRow(
-                    title = tr("复制", "Copy"),
-                    leadingIcon = Icons.Rounded.ContentCopy,
-                    trailingIcon = null,
-                    onClick = onCopy
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (loading) tr("正在生成语音…", "Preparing audio…") else tr("正在朗读…", "Reading aloud…"),
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
                 )
-                if (item.isDeletable) {
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("引用", "Quote"),
-                        leadingIcon = Icons.AutoMirrored.Rounded.Reply,
-                        trailingIcon = null,
-                        onClick = onQuote
-                    )
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("多选", "Select"),
-                        leadingIcon = Icons.Rounded.CheckCircleOutline,
-                        trailingIcon = null,
-                        onClick = onSelect
-                    )
-                    if (isBotText) {
-                        InsetDivider()
-                        InsetNavRow(
-                            title = tr("朗读", "Read aloud"),
-                            leadingIcon = Icons.Rounded.VolumeUp,
-                            trailingIcon = null,
-                            onClick = onReadAloud
-                        )
-                    }
-                    if (isFailedOwn) {
-                        InsetDivider()
-                        InsetNavRow(
-                            title = tr("重试", "Retry"),
-                            leadingIcon = Icons.Rounded.Refresh,
-                            trailingIcon = null,
-                            onClick = onRetry
-                        )
-                    }
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("删除", "Delete"),
-                        leadingIcon = Icons.Rounded.DeleteOutline,
-                        trailingIcon = null,
-                        titleColor = colors.danger,
-                        onClick = onDelete
-                    )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onStop,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(tr("停止", "Stop"), color = colors.danger, fontSize = 13.sp)
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -1295,7 +1582,8 @@ private fun MessageDeleteConfirmSheet(
 private fun SearchInChatSheet(
     agentId: String,
     repository: ChatRepository,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onHitClick: (SearchConversationHit) -> Unit
 ) {
     val colors = RokBotPalette
     val scope = rememberCoroutineScope()
@@ -1335,7 +1623,13 @@ private fun SearchInChatSheet(
                     ListItem(
                         headlineContent = { Text(hit.snippet, color = colors.textPrimary, maxLines = 3) },
                         supportingContent = { Text(TimeFormatter.formatClock(hit.timestampMs), color = colors.textMuted) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        trailingContent = {
+                            Icon(Icons.Rounded.NorthEast, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = hit.entryId.isNotBlank()) { onHitClick(hit) }
                     )
                 }
             }
@@ -1355,3 +1649,5 @@ private fun extractItemCopyText(item: NormalizedChatItem): String {
 }
 
 private fun trCtxToast(isZh: Boolean): String = if (isZh) "最多选择 500 条消息" else "Maximum 500 messages"
+
+private fun trZh(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en

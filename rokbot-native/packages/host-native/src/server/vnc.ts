@@ -128,10 +128,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     return document.getElementById('noVNC_send_ctrl_alt_del_button') || document.getElementById('noVNC_ctrl_alt_del_button');
   }
 
+  var controlsSyncedOnce = false;
+
   function isConnected() {
     return docEl.classList.contains('noVNC_connected');
   }
   function getViewOnly() {
+    if (desiredViewOnly !== null && !controlsSyncedOnce) return desiredViewOnly;
     var input = getViewOnlyInput();
     if (input && typeof input.checked === 'boolean') return input.checked;
     return desiredViewOnly === true;
@@ -162,6 +165,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   }
 
   function emitState() {
+    if (!controlsSyncedOnce && (getViewOnlyInput() || getResizeSelect())) {
+      syncControls();
+    }
     var state = buildState();
     try {
       if (window.parent && window.parent !== window) {
@@ -199,12 +205,15 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   }
 
   function syncControls() {
-    if (desiredViewOnly !== null) {
-      var vo = getViewOnlyInput();
-      if (vo && vo.checked !== desiredViewOnly) {
+    var vo = getViewOnlyInput();
+    if (desiredViewOnly !== null && vo) {
+      if (vo.checked !== desiredViewOnly) {
         vo.checked = desiredViewOnly;
         vo.dispatchEvent(new Event('change', { bubbles: true }));
       }
+      controlsSyncedOnce = true;
+    } else if (desiredViewOnly === null && vo) {
+      controlsSyncedOnce = true;
     }
     var rs = getResizeSelect();
     if (rs && rs.value !== desiredResizeMode) {
@@ -433,7 +442,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var resizeObserver = typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver(function () {
         try { window.dispatchEvent(new Event('resize')); } catch (_e) {}
-        emitState();
+        if (document.readyState !== 'loading' || isConnected()) {
+          emitState();
+        }
       })
     : null;
 
@@ -526,18 +537,18 @@ export class VncProxy {
     }
 
     const cookies = parseCookies(req.headers.cookie);
-    const ticket = url.searchParams.get('ticket') ?? cookies[`rokbot_vnc_${parsed.slot}`];
-
-    // Extract ticket from `path` query if embedded in vnc.html?path=vnc/desktop/websockify%3Fticket%3D...
-    let effectiveTicket = ticket;
+    // Extract query ticket (direct `?ticket=` or nested inside `?path=vnc/...?ticket=...`)
+    // BEFORE falling back to cookies so a stale cookie never overrides a fresh URL ticket.
+    let queryTicket = url.searchParams.get('ticket') ?? undefined;
     const nestedPath = url.searchParams.get('path');
-    if (!effectiveTicket && nestedPath) {
+    if (!queryTicket && nestedPath) {
       const qIdx = nestedPath.indexOf('?');
       if (qIdx >= 0) {
         const sp = new URLSearchParams(nestedPath.slice(qIdx + 1));
-        effectiveTicket = sp.get('ticket') ?? undefined;
+        queryTicket = sp.get('ticket') ?? undefined;
       }
     }
+    const effectiveTicket = queryTicket ?? cookies[`rokbot_vnc_${parsed.slot}`];
 
     const valid = this.boxManager.validateVncTicket(effectiveTicket);
     if (effectiveTicket && !valid) {

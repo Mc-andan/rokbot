@@ -114,6 +114,7 @@ export const CloudComputerModal: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const initialViewOnlyRef = useRef(true);
+  const interactiveRef = useRef(false);
 
   const postVncCmd = useCallback((payload: Record<string, unknown>) => {
     try {
@@ -153,6 +154,7 @@ export const CloudComputerModal: React.FC = () => {
     if (!computerModal) return;
     const initInteractive = Boolean(computerModal.initialInteractive);
     initialViewOnlyRef.current = !initInteractive;
+    interactiveRef.current = initInteractive;
     setInteractive(initInteractive);
     setScaleMode('scale');
     setIsFullscreen(false);
@@ -240,6 +242,9 @@ export const CloudComputerModal: React.FC = () => {
   useEffect(() => {
     if (!computerModal) return;
     const onMessage = (event: MessageEvent) => {
+      if (event.source && iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object' || data.rokbotVnc !== 1) return;
 
@@ -260,7 +265,8 @@ export const CloudComputerModal: React.FC = () => {
         setVncPhase('disconnected');
       }
 
-      if (typeof data.viewOnly === 'boolean') {
+      if (typeof data.viewOnly === 'boolean' && data.connected === true) {
+        interactiveRef.current = !data.viewOnly;
         setInteractive(!data.viewOnly);
       }
     };
@@ -292,6 +298,7 @@ export const CloudComputerModal: React.FC = () => {
   if (!computerModal) return null;
 
   const handleTakeControl = () => {
+    interactiveRef.current = true;
     setInteractive(true);
     initialViewOnlyRef.current = false;
     postVncCmd({ rokbotVncCmd: 'setViewOnly', value: false });
@@ -299,6 +306,7 @@ export const CloudComputerModal: React.FC = () => {
   };
 
   const handleHandBack = async () => {
+    interactiveRef.current = false;
     setInteractive(false);
     initialViewOnlyRef.current = true;
     postVncCmd({ rokbotVncCmd: 'setViewOnly', value: true });
@@ -678,9 +686,10 @@ export const CloudComputerModal: React.FC = () => {
                 title={bi(`${agent?.name ?? 'Bot'} 的云电脑`, `${agent?.name ?? 'Bot'}'s Cloud Computer`, lang)}
                 src={stageVncSrc}
                 onLoad={() => {
-                  postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !interactive });
+                  const wantInteractive = interactiveRef.current;
+                  postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !wantInteractive });
                   postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: scaleMode });
-                  if (interactive) {
+                  if (wantInteractive) {
                     postVncCmd({ rokbotVncCmd: 'focus' });
                   }
                 }}

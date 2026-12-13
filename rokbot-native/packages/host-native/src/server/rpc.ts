@@ -714,7 +714,8 @@ export class RpcRouter {
       case 'reactToMessage': {
         const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         const entryId = optStr(args, 'entryId', method) ?? str(args, 'messageId', method, { min: 1 });
-        const emoji = str(args, 'emoji', method, { min: 1, max: 32 });
+        const emoji = optStr(args, 'emoji', method) ?? str(args, 'reaction', method, { min: 1, max: 32 });
+        if (emoji.length < 1 || emoji.length > 32) throw badRequest(`${method}: args.emoji: invalid`);
         const action = optStr(args, 'action', method) ?? 'toggle';
         if (!['toggle', 'add', 'remove'].includes(action)) {
           throw badRequest(`${method}: args.action: must be toggle|add|remove`);

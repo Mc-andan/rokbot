@@ -1439,31 +1439,61 @@ export class RpcRouter {
 
       case 'recordVoiceCall': {
         const recordObj = args.record && typeof args.record === 'object' ? (args.record as Args) : args;
+        const nestedCall = recordObj.call && typeof recordObj.call === 'object' ? (recordObj.call as Args) : undefined;
         const agentId = optStr(recordObj, 'agentId', method) ?? optStr(recordObj, 'id', method) ?? optStr(args, 'id', method);
         if (!agentId) throw badRequest(`${method}: args.agentId: must be string`);
         this.deps.auth.assertAgentAccess(auth, agentId);
-        const startedAtMs = optNum(recordObj, 'startedAtMs', method) ?? Date.now();
-        const endedAtMs = optNum(recordObj, 'endedAtMs', method);
-        const durationMs = optNum(recordObj, 'durationMs', method);
-        const rawTurns = Array.isArray(recordObj.turns) ? recordObj.turns : [];
+        const callId =
+          optStr(recordObj, 'callId', method) ??
+          (nestedCall ? optStr(nestedCall, 'callId', method) : undefined) ??
+          optStr(args, 'callId', method) ??
+          optStr(recordObj, 'sessionId', method);
+        const startedAtMs =
+          optNum(recordObj, 'startedAtMs', method) ??
+          (nestedCall ? optNum(nestedCall, 'startedAtMs', method) : undefined);
+        const endedAtMs =
+          optNum(recordObj, 'endedAtMs', method) ??
+          (nestedCall ? optNum(nestedCall, 'endedAtMs', method) : undefined);
+        const durationMs =
+          optNum(recordObj, 'durationMs', method) ??
+          (nestedCall ? optNum(nestedCall, 'durationMs', method) : undefined);
+        const rawTurns = Array.isArray(recordObj.turns)
+          ? recordObj.turns
+          : Array.isArray(nestedCall?.turns)
+            ? nestedCall.turns
+            : [];
         const turns = rawTurns
           .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
           .map((t) => ({
-            speaker: (t.speaker === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
-            text: String(t.text ?? ''),
-            timestampMs: typeof t.timestampMs === 'number' ? t.timestampMs : Date.now(),
+            speaker: (t.speaker === 'user' || t.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+            text: String(t.text ?? t.content ?? ''),
+            timestampMs:
+              typeof t.timestampMs === 'number'
+                ? t.timestampMs
+                : typeof t.atMs === 'number'
+                  ? t.atMs
+                  : Date.now(),
             hasCachedAudio: Boolean(t.hasCachedAudio),
           }));
+        const summary =
+          optStr(recordObj, 'summary', method) ??
+          optStr(recordObj, 'description', method) ??
+          (nestedCall ? optStr(nestedCall, 'summary', method) ?? optStr(nestedCall, 'description', method) : undefined);
+        const ending =
+          optStr(recordObj, 'ending', method) ??
+          (nestedCall ? optStr(nestedCall, 'ending', method) : undefined);
         return this.deps.voice.recordVoiceCall({
           agentId,
           userId: auth.user.id,
-          callId: optStr(recordObj, 'callId', method),
+          callId,
           startedAtMs,
           endedAtMs,
           durationMs,
           turns,
-          summary: optStr(recordObj, 'summary', method),
+          summary,
+          ending,
           audioBase64: optStr(recordObj, 'audioBase64', method),
+          dedupeWindowMs: 10_000,
         });
       }
 

@@ -11,6 +11,7 @@ import { newToken, sha256Hex, uuid } from '../util/ids.js';
 
 const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
+const VOICE_CALL_DEDUPE_WINDOW_MS = 10_000;
 const SAMPLE_RATE = 24_000;
 
 export interface NormalizedVoicePreference {
@@ -42,6 +43,7 @@ export interface VoiceCallRecord {
 
 interface PendingVoiceSession {
   secret: string;
+  callId: string;
   agentId: string;
   userId: string;
   deviceId: string | null;
@@ -52,6 +54,7 @@ interface PendingVoiceSession {
 
 interface ActiveAgentCall {
   callId: string;
+  userId: string;
   startedAt: number;
   ws: WebSocket;
   voice: NormalizedVoicePreference;
@@ -163,6 +166,41 @@ function normalizeCacheText(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+function isAutoVoiceSummary(summary: string): boolean {
+  return /^Voice call \(\d+(?: turns?|s)\)$/.test(summary.trim());
+}
+
+function mergeVoiceCallTurns(
+  existing: VoiceCallTurnRecord[],
+  incoming: VoiceCallTurnRecord[],
+): VoiceCallTurnRecord[] {
+  if (incoming.length === 0) return existing.map((t) => ({ ...t }));
+  if (existing.length === 0) return incoming.map((t) => ({ ...t }));
+  const merged = existing.map((t) => ({ ...t }));
+  const matchedIdx = new Set<number>();
+  for (const inc of incoming) {
+    const incNorm = normalizeCacheText(inc.text);
+    if (!incNorm) continue;
+    let match = -1;
+    for (let i = 0; i < merged.length; i++) {
+      if (matchedIdx.has(i)) continue;
+      const ex = merged[i]!;
+      if (ex.speaker === inc.speaker && normalizeCacheText(ex.text) === incNorm) {
+        match = i;
+        break;
+      }
+    }
+    if (match >= 0) {
+      matchedIdx.add(match);
+      const ex = merged[match]!;
+      ex.hasCachedAudio = Boolean(ex.hasCachedAudio || inc.hasCachedAudio);
+    } else {
+      merged.push({ ...inc });
+    }
+  }
+  return merged;
+}
+
 export class VoiceGateway {
   private readonly wss = new WebSocketServer({ noServer: true });
   private readonly pending = new Map<string, PendingVoiceSession>();
@@ -197,10 +235,12 @@ export class VoiceGateway {
       this.db.updateAgentFields(params.agentId, { voice: { ...voice } });
     }
 
+    const callId = `vcall-${uuid().slice(0, 12)}`;
     const clientSecret = newToken(); // 43-char base64url
     const expiresAtMs = now + 60_000;
     this.pending.set(clientSecret, {
       secret: clientSecret,
+      callId,
       agentId: params.agentId,
       userId: params.userId,
       deviceId: params.deviceId,
@@ -210,6 +250,7 @@ export class VoiceGateway {
     });
     const wsOrigin = params.origin.replace(/^http/i, 'ws');
     return {
+      callId,
       clientSecret,
       websocketUrl: `${wsOrigin}/local/voice/realtime`,
       model: 'rokbot-voice-demo-1',
@@ -239,6 +280,7 @@ export class VoiceGateway {
           type: 'session.updated',
           session: {
             id: active.callId,
+            callId: active.callId,
             voice: voice.voiceId,
             speed: voice.speed,
           },
@@ -411,102 +453,264 @@ export class VoiceGateway {
     agentId: string;
     userId: string;
     callId?: string;
-    startedAtMs: number;
+    startedAtMs?: number;
     endedAtMs?: number;
     durationMs?: number;
     turns?: VoiceCallTurnRecord[];
     summary?: string;
+    ending?: string;
     audioBase64?: string;
-  }): { ok: true; callId: string; entryId: string } {
-    const callId = params.callId?.trim() || `vcall-${uuid().slice(0, 12)}`;
-    const existing = this.db.db
-      .prepare('SELECT id, receipt_entry_id FROM voice_calls WHERE id = ?')
-      .get(callId) as { id: string; receipt_entry_id: string | null } | undefined;
-    if (existing && existing.receipt_entry_id) {
-      return { ok: true, callId: existing.id, entryId: existing.receipt_entry_id };
-    }
-
+    dedupeWindowMs?: number;
+  }): { ok: true; callId: string; entryId: string; deduplicated: boolean } {
     const now = Date.now();
-    const startedAtMs = Number.isFinite(params.startedAtMs) ? params.startedAtMs : now;
-    const endedAtMs = params.endedAtMs !== undefined && Number.isFinite(params.endedAtMs) ? params.endedAtMs : now;
-    const durationMs =
+    const dedupeWindowMs =
+      params.dedupeWindowMs !== undefined && Number.isFinite(params.dedupeWindowMs)
+        ? Math.max(0, params.dedupeWindowMs)
+        : VOICE_CALL_DEDUPE_WINDOW_MS;
+    const requestedCallId = params.callId?.trim() || undefined;
+    const incomingStartedAtMs =
+      params.startedAtMs !== undefined && Number.isFinite(params.startedAtMs) ? params.startedAtMs : undefined;
+    const incomingEndedAtMs =
+      params.endedAtMs !== undefined && Number.isFinite(params.endedAtMs) ? params.endedAtMs : now;
+    const incomingDurationMs =
       params.durationMs !== undefined && Number.isFinite(params.durationMs)
         ? Math.max(0, Math.round(params.durationMs))
-        : Math.max(0, endedAtMs - startedAtMs);
-    const turns = Array.isArray(params.turns) ? params.turns : [];
-    const summary =
-      params.summary?.trim() ||
-      (turns.length > 0
-        ? `Voice call (${turns.length} turn${turns.length === 1 ? '' : 's'})`
-        : `Voice call (${Math.max(1, Math.round(durationMs / 1000))}s)`);
+        : undefined;
+    const incomingTurns: VoiceCallTurnRecord[] = Array.isArray(params.turns)
+      ? params.turns.map((t) => ({ ...t }))
+      : [];
+    const incomingSummary = params.summary?.trim() || undefined;
+    const incomingEnding = params.ending?.trim() || undefined;
 
-    // Optionally cache audioBase64 if provided for the last turn
-    if (typeof params.audioBase64 === 'string' && params.audioBase64.trim() && turns.length > 0) {
-      try {
-        const buf = Buffer.from(params.audioBase64.trim(), 'base64');
-        const lastTurn = turns[turns.length - 1]!;
-        if (isValidWavBuffer(buf) && lastTurn.text) {
-          this.cacheTurnWav(params.agentId, lastTurn.speaker, lastTurn.text, buf);
-          lastTurn.hasCachedAudio = true;
-        }
-      } catch {
-        // ignore invalid base64
+    const tx = this.db.db.transaction(() => {
+      type ExistingVoiceCallRow = {
+        id: string;
+        agent_id: string;
+        user_id: string;
+        started_at_ms: number;
+        ended_at_ms: number | null;
+        duration_ms: number;
+        status: string;
+        turns_json: string;
+        summary: string;
+        receipt_entry_id: string | null;
+        created_at_ms: number;
+      };
+
+      let existing: ExistingVoiceCallRow | undefined;
+
+      // 1. Exact callId match for this agent
+      if (requestedCallId) {
+        const byId = this.db.db
+          .prepare('SELECT * FROM voice_calls WHERE id = ? AND agent_id = ?')
+          .get(requestedCallId, params.agentId) as ExistingVoiceCallRow | undefined;
+        if (byId) existing = byId;
       }
-    }
 
-    const agent = this.db.getAgentRecord(params.agentId);
-    const ownerUserId = agent?.ownerUserId ?? params.userId;
-    const entryId = `vcall-rcpt-${uuid().slice(0, 12)}`;
-    const receiptEntry = this.db.appendTranscriptEntry(params.agentId, {
-      kind: 'voice-call',
-      id: entryId,
-      callId,
-      startedAtMs,
-      endedAtMs,
-      durationMs,
-      turns,
-      summary,
-      message: {
-        type: 'voice-call-receipt',
+      // 2. Active WS call match for same (agentId, userId) when recordVoiceCall races ahead of WS close
+      let activeBoundCallId: string | undefined;
+      let activeBoundStartedAt: number | undefined;
+      if (!existing) {
+        const activeCall = this.activeCallsByAgent.get(params.agentId);
+        if (
+          activeCall &&
+          activeCall.userId === params.userId &&
+          Math.abs(incomingEndedAtMs - now) <= dedupeWindowMs
+        ) {
+          activeBoundCallId = activeCall.callId;
+          activeBoundStartedAt = activeCall.startedAt;
+          const byActiveId = this.db.db
+            .prepare('SELECT * FROM voice_calls WHERE id = ? AND agent_id = ?')
+            .get(activeCall.callId, params.agentId) as ExistingVoiceCallRow | undefined;
+          if (byActiveId) existing = byActiveId;
+        }
+      }
+
+      // 3. Same (agentId, userId) ended within dedupeWindowMs (default 10s)
+      if (!existing && dedupeWindowMs > 0) {
+        const recent = this.db.db
+          .prepare(
+            `SELECT * FROM voice_calls
+             WHERE agent_id = ?
+               AND user_id = ?
+               AND ended_at_ms IS NOT NULL
+               AND ABS(ended_at_ms - ?) <= ?
+             ORDER BY ended_at_ms DESC, created_at_ms DESC
+             LIMIT 1`,
+          )
+          .get(params.agentId, params.userId, incomingEndedAtMs, dedupeWindowMs) as ExistingVoiceCallRow | undefined;
+        if (recent) existing = recent;
+      }
+
+      // Resolve canonical callId (guard against cross-agent primary key collisions)
+      let callId = existing?.id ?? activeBoundCallId ?? requestedCallId ?? `vcall-${uuid().slice(0, 12)}`;
+      if (!existing) {
+        const collision = this.db.db
+          .prepare('SELECT agent_id FROM voice_calls WHERE id = ?')
+          .get(callId) as { agent_id: string } | undefined;
+        if (collision && collision.agent_id !== params.agentId) {
+          callId = `vcall-${uuid().slice(0, 12)}`;
+        }
+      }
+
+      let existingTurns: VoiceCallTurnRecord[] = [];
+      if (existing) {
+        try {
+          const parsed = JSON.parse(String(existing.turns_json ?? '[]'));
+          if (Array.isArray(parsed)) existingTurns = parsed as VoiceCallTurnRecord[];
+        } catch {
+          existingTurns = [];
+        }
+      }
+
+      const turns = existing ? mergeVoiceCallTurns(existingTurns, incomingTurns) : incomingTurns;
+
+      // Optionally cache audioBase64 if provided for the last turn
+      if (typeof params.audioBase64 === 'string' && params.audioBase64.trim() && turns.length > 0) {
+        try {
+          const buf = Buffer.from(params.audioBase64.trim(), 'base64');
+          const lastTurn = turns[turns.length - 1]!;
+          if (isValidWavBuffer(buf) && lastTurn.text) {
+            this.cacheTurnWav(params.agentId, lastTurn.speaker, lastTurn.text, buf);
+            lastTurn.hasCachedAudio = true;
+          }
+        } catch {
+          // ignore invalid base64
+        }
+      }
+
+      const startedAtMs = existing
+        ? incomingStartedAtMs !== undefined
+          ? Math.min(existing.started_at_ms, incomingStartedAtMs)
+          : existing.started_at_ms
+        : (incomingStartedAtMs ?? activeBoundStartedAt ?? now);
+
+      const endedAtMs = existing
+        ? existing.ended_at_ms !== null
+          ? params.endedAtMs !== undefined && Number.isFinite(params.endedAtMs)
+            ? Math.max(existing.ended_at_ms, params.endedAtMs)
+            : existing.ended_at_ms
+          : incomingEndedAtMs
+        : incomingEndedAtMs;
+
+      const computedDuration =
+        incomingDurationMs !== undefined
+          ? incomingDurationMs
+          : Math.max(0, endedAtMs - startedAtMs);
+      const durationMs = existing
+        ? Math.max(existing.duration_ms ?? 0, computedDuration)
+        : computedDuration;
+
+      const autoSummary =
+        turns.length > 0
+          ? `Voice call (${turns.length} turn${turns.length === 1 ? '' : 's'})`
+          : `Voice call (${Math.max(1, Math.round(durationMs / 1000))}s)`;
+      const existingSummary = existing?.summary?.trim() || undefined;
+      const summary =
+        incomingSummary ??
+        (existingSummary && !isAutoVoiceSummary(existingSummary) ? existingSummary : autoSummary);
+
+      const existingTranscript = existing?.receipt_entry_id
+        ? this.db.getTranscriptEntry(params.agentId, existing.receipt_entry_id)
+        : null;
+      const existingEndingRaw =
+        existingTranscript && typeof (existingTranscript as Record<string, unknown>).ending === 'string'
+          ? ((existingTranscript as Record<string, unknown>).ending as string)
+          : undefined;
+      const ending = incomingEnding ?? existingEndingRaw;
+
+      const entryId = existingTranscript?.id ?? existing?.receipt_entry_id ?? `vcall-rcpt-${uuid().slice(0, 12)}`;
+      const callPayload: Record<string, unknown> = {
         callId,
         startedAtMs,
         endedAtMs,
         durationMs,
         turns,
         summary,
-      },
-      timestampMs: endedAtMs,
+        ...(ending ? { ending } : {}),
+      };
+      const baseReceipt = {
+        kind: 'voice-call' as const,
+        id: entryId,
+        callId,
+        startedAtMs,
+        endedAtMs,
+        durationMs,
+        turns,
+        summary,
+        ...(ending ? { ending } : {}),
+        call: callPayload,
+        message: {
+          type: 'voice-call-receipt' as const,
+          ...callPayload,
+        },
+        timestampMs: existingTranscript?.timestampMs ?? endedAtMs,
+      };
+
+      const receiptEntry = existingTranscript
+        ? this.db.updateTranscriptEntry(params.agentId, {
+            ...existingTranscript,
+            ...baseReceipt,
+            seq: existingTranscript.seq,
+          })
+        : this.db.appendTranscriptEntry(params.agentId, baseReceipt);
+      const eventType: 'appended' | 'updated' = existingTranscript ? 'updated' : 'appended';
+
+      this.db.db
+        .prepare(
+          `INSERT INTO voice_calls (id, agent_id, user_id, started_at_ms, ended_at_ms, duration_ms, status, turns_json, summary, receipt_entry_id, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             started_at_ms = excluded.started_at_ms,
+             ended_at_ms = excluded.ended_at_ms,
+             duration_ms = excluded.duration_ms,
+             status = 'completed',
+             turns_json = excluded.turns_json,
+             summary = excluded.summary,
+             receipt_entry_id = excluded.receipt_entry_id`,
+        )
+        .run(
+          callId,
+          params.agentId,
+          existing?.user_id ?? params.userId,
+          startedAtMs,
+          endedAtMs,
+          durationMs,
+          JSON.stringify(turns),
+          summary,
+          entryId,
+          existing?.created_at_ms ?? now,
+        );
+
+      const updated = this.db.updateAgentFields(params.agentId, { lastActivityAtMs: endedAtMs });
+      return {
+        callId,
+        entryId,
+        deduplicated: Boolean(existing),
+        receiptEntry,
+        eventType,
+        updated,
+      };
     });
 
-    this.db.db
-      .prepare(
-        `INSERT INTO voice_calls (id, agent_id, user_id, started_at_ms, ended_at_ms, duration_ms, status, turns_json, summary, receipt_entry_id, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           ended_at_ms = excluded.ended_at_ms,
-           duration_ms = excluded.duration_ms,
-           status = 'completed',
-           turns_json = excluded.turns_json,
-           summary = excluded.summary,
-           receipt_entry_id = excluded.receipt_entry_id`,
-      )
-      .run(callId, params.agentId, params.userId, startedAtMs, endedAtMs, durationMs, JSON.stringify(turns), summary, entryId, now);
+    const result = tx();
+    const agent = this.db.getAgentRecord(params.agentId);
+    const ownerUserId = agent?.ownerUserId ?? params.userId;
 
-    const updated = this.db.updateAgentFields(params.agentId, { lastActivityAtMs: endedAtMs });
     this.bus?.publish(
       'transcript',
-      { type: 'appended', agentId: params.agentId, entry: receiptEntry },
+      { type: result.eventType, agentId: params.agentId, entry: result.receiptEntry },
       { ownerUserId, agentId: params.agentId },
     );
-    if (updated) {
+    if (result.updated) {
       this.bus?.publish(
         'agent-upserted',
-        { activeAgentId: params.agentId, agent: this.db.toAgentSummary(updated, false) },
-        { ownerUserId: updated.ownerUserId, agentId: params.agentId },
+        { activeAgentId: params.agentId, agent: this.db.toAgentSummary(result.updated, false) },
+        { ownerUserId: result.updated.ownerUserId, agentId: params.agentId },
       );
     }
 
-    return { ok: true, callId, entryId };
+    return { ok: true, callId: result.callId, entryId: result.entryId, deduplicated: result.deduplicated };
   }
 
   /* --------------------------- Realtime WebSocket --------------------------- */
@@ -547,9 +751,9 @@ export class VoiceGateway {
   }
 
   private onConnected(ws: WebSocket, session: PendingVoiceSession, deviceKey: string, _proto: string): void {
-    const callId = uuid();
+    const callId = session.callId || `vcall-${uuid().slice(0, 12)}`;
     const startedAt = Date.now();
-    const activeCall: ActiveAgentCall = { callId, startedAt, ws, voice: session.voice };
+    const activeCall: ActiveAgentCall = { callId, userId: session.userId, startedAt, ws, voice: session.voice };
     this.activeCallsByDevice.set(deviceKey, { callId, agentId: session.agentId, startedAt, ws });
     this.activeCallsByAgent.set(session.agentId, activeCall);
 
@@ -562,6 +766,7 @@ export class VoiceGateway {
     sendEvent('session.created', {
       session: {
         id: callId,
+        callId,
         voice: activeCall.voice.voiceId,
         speed: activeCall.voice.speed,
         audio: {
@@ -602,7 +807,7 @@ export class VoiceGateway {
           );
         }
         sendEvent('session.updated', {
-          session: { ...sObj, voice: activeCall.voice.voiceId, speed: activeCall.voice.speed },
+          session: { ...sObj, id: callId, callId, voice: activeCall.voice.voiceId, speed: activeCall.voice.speed },
         });
       } else if (type === 'input_audio_buffer.append') {
         if (speechChunks === 0) {

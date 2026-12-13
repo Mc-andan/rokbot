@@ -16,7 +16,8 @@ export type RightPanelTab =
   | 'computer'
   | 'canvas'
   | 'library'
-  | 'context';
+  | 'context'
+  | 'webhook';
 
 export type ConnectorsTab = 'catalog' | 'cua' | 'accounts' | 'permissions';
 
@@ -27,6 +28,7 @@ export type SettingsAnchor =
   | 'appearance'
   | 'autoreview'
   | 'connectors'
+  | 'webhooks'
   | 'suggestions'
   | 'proactive'
   | 'computers'
@@ -82,6 +84,11 @@ interface UiState {
   newGroupOpen: boolean;
   searchOpen: boolean;
   notificationsOpen: boolean;
+  accountSwitcherOpen: boolean;
+  pluginStudioOpen: boolean;
+  onboardingOpen: boolean;
+  pluginRuntimeRevision: number;
+  pluginDrawer: { pluginId: string; title: string; url: string } | null;
   voiceCallAgentId: string | null;
   pendingJumpEntryId: string | null;
   botColorInChatEnabled: boolean;
@@ -107,6 +114,11 @@ interface UiState {
   setNewGroupOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   setNotificationsOpen: (open: boolean) => void;
+  setAccountSwitcherOpen: (open: boolean) => void;
+  setPluginStudioOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
+  bumpPluginRuntimeRevision: () => void;
+  setPluginDrawer: (drawer: { pluginId: string; title: string; url: string } | null) => void;
   setVoiceCallAgentId: (agentId: string | null) => void;
   setPendingJumpEntryId: (entryId: string | null) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
@@ -148,6 +160,11 @@ export const useUiStore = create<UiState>((set) => ({
   newGroupOpen: false,
   searchOpen: false,
   notificationsOpen: false,
+  accountSwitcherOpen: false,
+  pluginStudioOpen: false,
+  onboardingOpen: false,
+  pluginRuntimeRevision: 0,
+  pluginDrawer: null,
   voiceCallAgentId: null,
   pendingJumpEntryId: null,
   botColorInChatEnabled: readStoredBotColorInChat(),
@@ -173,6 +190,12 @@ export const useUiStore = create<UiState>((set) => ({
   setNewGroupOpen: (newGroupOpen) => set({ newGroupOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setNotificationsOpen: (notificationsOpen) => set({ notificationsOpen }),
+  setAccountSwitcherOpen: (accountSwitcherOpen) => set({ accountSwitcherOpen }),
+  setPluginStudioOpen: (pluginStudioOpen) => set({ pluginStudioOpen }),
+  setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen }),
+  bumpPluginRuntimeRevision: () =>
+    set((s) => ({ pluginRuntimeRevision: s.pluginRuntimeRevision + 1 })),
+  setPluginDrawer: (pluginDrawer) => set({ pluginDrawer }),
   setVoiceCallAgentId: (voiceCallAgentId) => set({ voiceCallAgentId }),
   setPendingJumpEntryId: (pendingJumpEntryId) => set({ pendingJumpEntryId }),
   setBotColorInChatEnabled: (botColorInChatEnabled) => {

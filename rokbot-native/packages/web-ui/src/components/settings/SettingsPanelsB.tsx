@@ -7,27 +7,34 @@ import {
   ChevronUp,
   Cpu,
   Download,
+  ExternalLink,
   HardDrive,
   Laptop,
   Pencil,
   Plug,
   Plus,
   RefreshCw,
-  Search,
   Sparkles,
   Trash2,
   Wifi,
   X,
   Zap,
 } from 'lucide-react';
-import type { LocalToolPermission, PluginSummary, QuickPhrase, SuggestionsSettings } from '@rokbot/protocol';
+import type {
+  LocalToolPermission,
+  ModelRoutingConfig,
+  QuickPhrase,
+  SuggestionsSettings,
+} from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { api, type ComputerNodeInfo } from '@/transport';
+import { api, type ComputerNodeInfo, type FreeModelPreset } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { WebhookSubTab } from '@/components/detail/BotDetailSubTabs';
+import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -141,61 +148,263 @@ export const AutoReviewSettingsPanel: React.FC = () => {
   );
 };
 
-export const ConnectorsSettingsPanel: React.FC = () => {
+export const FreeModelPresetsStrip: React.FC<{
+  onConnected?: (config: ModelRoutingConfig) => void;
+}> = ({ onConnected }) => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
+
+  const [presets, setPresets] = useState<FreeModelPreset[]>([]);
+  const [selectedPreset, setSelectedPreset] = useState<FreeModelPreset | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [setAsDefault, setSetAsDefault] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getModelPresets()
+      .then(setPresets)
+      .catch(() => setPresets([]));
+  }, []);
+
+  if (presets.length === 0) return null;
+
+  const openPreset = (p: FreeModelPreset) => {
+    setSelectedPreset(p);
+    setApiKey('');
+    setBaseUrl(p.baseUrl);
+    setSelectedModel(p.models[0] ?? '');
+  };
+
+  const handleQuickConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPreset) return;
+    if (selectedPreset.requiresKey && !apiKey.trim()) {
+      pushToast(bi('请输入 API Key', 'API Key is required', lang), 'warning');
+      return;
+    }
+    setConnecting(true);
+    try {
+      const res = await api.quickConnectModelPreset({
+        presetId: selectedPreset.id,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+        ...(selectedModel.trim() ? { model: selectedModel.trim() } : {}),
+        setAsDefault,
+      });
+      pushToast(
+        bi(`已接入 ${selectedPreset.name}`, `Connected ${selectedPreset.name}`, lang),
+        'success',
+      );
+      setSelectedPreset(null);
+      setApiKey('');
+      if (res.config) onConnected?.(res.config);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : bi('一键接入失败', 'Quick connect failed', lang),
+        'danger',
+      );
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="free-model-presets-strip"
+      className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase flex items-center gap-1.5">
+            <Zap className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <span>{bi('免费 / 本地模型一键接入', 'Free & Local Models Quick-Connect', lang)}</span>
+          </div>
+          <p className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5">
+            {bi(
+              '预置免费云端通道与本地 Ollama / LM Studio，填入 Key 或地址即可使用。',
+              'One-click connect for free cloud tiers and local Ollama / LM Studio.',
+              lang,
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {presets.map((p) => {
+          const isSelected = selectedPreset?.id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              data-testid={`model-preset-card-${p.id}`}
+              onClick={() => (isSelected ? setSelectedPreset(null) : openPreset(p))}
+              className={`p-3 rounded-[14px] border text-left transition cursor-pointer space-y-1.5 ${
+                isSelected
+                  ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8'
+                  : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] hover:border-[var(--rok-border)]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[13px] font-semibold truncate">{p.name}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold shrink-0">
+                  {p.badge}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--rok-text-muted)] line-clamp-2">
+                {lang === 'zh' ? p.descriptionZh || p.description : p.description}
+              </p>
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-[10.5px] font-mono text-[var(--rok-text-secondary)] truncate">
+                  {p.models[0]}
+                </span>
+                <span className="text-[11px] font-semibold text-[var(--rok-blue-accent)] shrink-0">
+                  {bi('接入', 'Connect', lang)}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedPreset && (
+        <form
+          data-testid={`model-preset-form-${selectedPreset.id}`}
+          onSubmit={handleQuickConnect}
+          className="p-3.5 rounded-[14px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold">{selectedPreset.name}</span>
+            {selectedPreset.docsUrl && (
+              <a
+                href={selectedPreset.docsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] text-[var(--rok-blue-accent)] inline-flex items-center gap-1 hover:underline"
+              >
+                <span>{bi('获取 Key / 文档', 'Get Key / Docs', lang)}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {selectedPreset.requiresKey ? (
+              <input
+                type="password"
+                required
+                data-testid="model-preset-apikey-input"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="API Key"
+                className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs outline-none"
+              />
+            ) : (
+              <input
+                type="url"
+                data-testid="model-preset-baseurl-input"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="Base URL"
+                className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs font-mono outline-none"
+              />
+            )}
+
+            <select
+              data-testid="model-preset-model-select"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs outline-none"
+            >
+              {selectedPreset.models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <RokBotSwitch
+                size="sm"
+                testId="model-preset-default-switch"
+                checked={setAsDefault}
+                onChange={setSetAsDefault}
+              />
+              <span>{bi('设为默认路由', 'Set as default route', lang)}</span>
+            </label>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedPreset(null)}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
+              >
+                {bi('取消', 'Cancel', lang)}
+              </button>
+              <button
+                type="submit"
+                data-testid="model-preset-submit-btn"
+                disabled={connecting}
+                className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {connecting ? bi('接入中…', 'Connecting…', lang) : bi('一键接入', 'Quick Connect', lang)}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
+export const WebhooksSettingsPanel: React.FC = () => {
+  return (
+    <div data-testid="settings-panel-webhooks" className="space-y-4">
+      <WebhookSubTab />
+    </div>
+  );
+};
+
+export const ConnectorsSettingsPanel: React.FC = () => {
+  const lang = useSessionStore((s) => s.lang);
   const openConnectors = useUiStore((s) => s.openConnectors);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
-  const [plugins, setPlugins] = useState<Array<{ machineId: string; plugin: PluginSummary }>>([]);
-  const [marketQuery, setMarketQuery] = useState('');
-  const [marketItems, setMarketItems] = useState<Array<Record<string, unknown>>>([]);
   const [connectors, setConnectors] = useState<unknown[]>([]);
   const bridge = getDesktopBridge();
 
-  const load = () => {
-    void api
-      .listPlugins()
-      .then((res) => {
-        const list: Array<{ machineId: string; plugin: PluginSummary }> = [];
-        for (const m of res.machines ?? []) {
-          for (const p of m.plugins ?? []) list.push({ machineId: m.machineId, plugin: p });
-        }
-        setPlugins(list);
-      })
-      .catch(() => setPlugins([]));
+  useEffect(() => {
     void api
       .listConnectors()
       .then((c) => setConnectors(Array.isArray(c) ? c : []))
       .catch(() => setConnectors([]));
-  };
-
-  useEffect(load, []);
-
-  const searchMarket = () => {
-    void api
-      .searchMarketplace(marketQuery)
-      .then((r) => setMarketItems(r.items ?? []))
-      .catch(() => setMarketItems([]));
-  };
+  }, []);
 
   return (
     <div data-testid="settings-panel-connectors" className="space-y-4">
-      {/* Featured CUA Driver & Full Connectors Center launcher */}
+      {/* 1. Unified Plugin Platform + UI Slots + Marketplace + Plugin Studio */}
+      <PluginMarketplacePanel />
+
+      {/* 2. Connected Apps (MCP / OAuth) & Desktop CUA Driver — clearly separated from Plugins */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-sm font-bold flex items-center gap-2">
-              <span>{bi('CUA 图形驱动 (cua-driver)', 'CUA GUI Driver (cua-driver)', lang)}</span>
+              <Plug className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+              <span>{bi('连接应用与 CUA 桌面操控', 'Connected Apps (MCP / OAuth) & CUA', lang)}</span>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
-                {bi('默认已开启', 'Default On', lang)}
+                {bi('CUA 默认已开启', 'CUA Default On', lang)}
               </span>
             </div>
             <div className="text-xs text-[var(--rok-text-muted)] mt-0.5">
               {bi(
-                '本地屏幕采集、UI 树与键鼠驱动，支持 CmdOrCtrl+Shift+. 一键急停',
-                'Native screen, UI tree & input driver with CmdOrCtrl+Shift+. emergency stop',
+                `已配置 ${connectors.length} 个外部连接器 · 支持 MCP、OAuth 应用授权与桌面 GUI 驱动`,
+                `${connectors.length} external connectors configured · MCP, OAuth apps & desktop GUI driver`,
                 lang,
               )}
             </div>
@@ -219,119 +428,9 @@ export const ConnectorsSettingsPanel: React.FC = () => {
             }}
             className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
           >
-            {bi('打开连接应用中心 (25+ 应用 / CUA 调试)', 'Open Connectors Center', lang)}
+            {bi('打开连接应用中心 (25+ MCP / OAuth / CUA)', 'Open Connectors Center', lang)}
           </button>
         </div>
-      </div>
-
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('已安装插件', 'Installed Plugins', lang)} ({plugins.length})
-        </div>
-        {plugins.length === 0 ? (
-          <div className="text-xs text-[var(--rok-text-muted)]">
-            {bi('暂无已安装插件', 'No plugins installed', lang)}
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--rok-border)]">
-            {plugins.map(({ machineId, plugin }) => (
-              <div key={`${machineId}-${plugin.id}`} className="py-2 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium truncate">{plugin.name}</div>
-                  <div className="text-xs text-[var(--rok-text-muted)] truncate">
-                    {plugin.description} · v{plugin.version}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <RokBotSwitch
-                    size="sm"
-                    checked={plugin.enabled}
-                    onChange={(checked) =>
-                      void api.togglePlugin(plugin.id, checked, machineId).then(load)
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void api.uninstallPlugin(plugin.id, machineId).then(load)}
-                    className="text-[var(--rok-danger)] p-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Marketplace search */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('插件市场', 'Plugin Marketplace', lang)}
-        </div>
-        <div className="flex gap-2">
-          <input
-            type="search"
-            value={marketQuery}
-            onChange={(e) => setMarketQuery(e.target.value)}
-            placeholder={bi('搜索插件…', 'Search plugins…', lang)}
-            className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-          />
-          <button
-            type="button"
-            onClick={searchMarket}
-            className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>{bi('搜索', 'Search', lang)}</span>
-          </button>
-        </div>
-        {marketItems.map((item, i) => {
-          const id = String(item.id ?? i);
-          const name = String(item.name ?? id);
-          return (
-            <div key={id} className="flex items-center justify-between gap-2 py-1.5 text-xs">
-              <div className="min-w-0">
-                <div className="font-semibold truncate">{name}</div>
-                <div className="text-[var(--rok-text-muted)] truncate">
-                  {String(item.description ?? '')}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  void api
-                    .installPlugin(id)
-                    .then(() => {
-                      pushToast(bi('安装成功', 'Installed', lang), 'success');
-                      load();
-                    })
-                    .catch((err) => pushToast(err instanceof Error ? err.message : 'Install failed', 'danger'))
-                }
-                className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer"
-              >
-                {bi('安装', 'Install', lang)}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Connectors */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2">
-        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          <Plug className="w-3.5 h-3.5" />
-          <span>{bi('MCP 连接器', 'MCP Connectors', lang)}</span>
-        </div>
-        {connectors.length === 0 ? (
-          <div className="text-xs text-[var(--rok-text-muted)]">
-            {bi('暂无外部连接器', 'No connectors configured', lang)}
-          </div>
-        ) : (
-          <pre className="text-xs font-mono bg-[var(--rok-bg-surface-2)] p-2 rounded-lg overflow-x-auto">
-            {JSON.stringify(connectors, null, 2)}
-          </pre>
-        )}
       </div>
     </div>
   );
@@ -1054,6 +1153,8 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
 export const UpdatesAboutSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const hostVersion = useSessionStore((s) => s.hostVersion);
+  const closeSettings = useUiStore((s) => s.closeSettings);
+  const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const [desktopVersion, setDesktopVersion] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
 
@@ -1100,14 +1201,29 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           )}
         </p>
 
-        <button
-          type="button"
-          onClick={() => void checkUpdates()}
-          className="mt-4 h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>{bi('检查更新', 'Check for updates', lang)}</span>
-        </button>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => void checkUpdates()}
+            className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{bi('检查更新', 'Check for updates', lang)}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="settings-replay-onboarding-btn"
+            onClick={() => {
+              closeSettings();
+              setOnboardingOpen(true);
+            }}
+            className="h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
+          </button>
+        </div>
 
         {updateInfo && (
           <div className="mt-3 text-xs text-[var(--rok-text-secondary)] flex items-center gap-1">

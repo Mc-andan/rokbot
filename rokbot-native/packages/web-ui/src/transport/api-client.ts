@@ -141,6 +141,262 @@ export interface UserProfilePayload {
   updatedAtMs?: number;
 }
 
+export interface I18nText {
+  zh: string;
+  en: string;
+}
+
+export type PluginSlotName =
+  | 'home.banner'
+  | 'chat.banner'
+  | 'chat.header.actions'
+  | 'chat.composer.actions'
+  | 'botDetail.sections'
+  | 'settings.panel'
+  | 'message.card';
+
+export interface StatGridWidget {
+  type: 'stat_grid';
+  title?: I18nText;
+  items: {
+    label: I18nText;
+    value: string | number;
+    delta?: string;
+    tone?: 'default' | 'accent' | 'success' | 'warn';
+  }[];
+}
+
+export interface KvListWidget {
+  type: 'kv_list';
+  title?: I18nText;
+  items: {
+    key: I18nText;
+    value: string;
+  }[];
+}
+
+export interface ProgressWidget {
+  type: 'progress';
+  label: I18nText;
+  value: number;
+  max?: number;
+  unit?: string;
+  hint?: I18nText;
+}
+
+export interface TabsWidget {
+  type: 'tabs';
+  activeTabId?: string;
+  tabs: {
+    id: string;
+    label: I18nText;
+    body: PluginWidgetPayload;
+  }[];
+}
+
+export interface MarkdownWidget {
+  type: 'markdown';
+  title?: I18nText;
+  content: string;
+}
+
+export interface FormWidgetField {
+  key: string;
+  label: I18nText;
+  type: 'string' | 'boolean' | 'select' | 'number';
+  placeholder?: string;
+  options?: string[];
+  defaultValue?: unknown;
+  required?: boolean;
+}
+
+export interface FormWidget {
+  type: 'form';
+  title?: I18nText;
+  actionId: string;
+  submitLabel?: I18nText;
+  fields: FormWidgetField[];
+}
+
+export interface ButtonRowWidget {
+  type: 'button_row';
+  title?: I18nText;
+  buttons: {
+    id: string;
+    label: I18nText;
+    actionId: string;
+    payload?: Record<string, unknown>;
+    style?: 'primary' | 'secondary' | 'danger';
+    insertText?: string;
+  }[];
+}
+
+export type PluginWidgetPayload =
+  | StatGridWidget
+  | KvListWidget
+  | ProgressWidget
+  | TabsWidget
+  | MarkdownWidget
+  | FormWidget
+  | ButtonRowWidget;
+
+export interface PluginConfigField {
+  key: string;
+  label: I18nText;
+  type: 'string' | 'boolean' | 'select';
+  options?: string[];
+  defaultValue?: unknown;
+}
+
+export interface PluginSlashCommandDef {
+  command: string;
+  title: I18nText;
+  description: I18nText;
+  actionId?: string;
+  insertText?: string;
+}
+
+export interface PluginRuntimeSlotItem {
+  pluginId: string;
+  pluginName: I18nText;
+  slotDefId: string;
+  slot: PluginSlotName;
+  title: I18nText;
+  kind: 'widget' | 'button' | 'badge';
+  icon?: string;
+  badgeText?: I18nText;
+  widget?: PluginWidgetPayload;
+  actionId?: string;
+}
+
+export interface InstalledPluginRecord {
+  id: string;
+  name: string;
+  nameI18n?: I18nText;
+  description: string;
+  descriptionI18n?: I18nText;
+  icon: string;
+  category: string;
+  version: string;
+  author: string;
+  experimental: boolean;
+  thirdParty: boolean;
+  removable: boolean;
+  enabled: boolean;
+  available: boolean;
+  running: boolean;
+  hasUi: boolean;
+  source: 'builtin' | 'marketplace' | 'custom';
+  capabilities: string[];
+  permissions: string[];
+  config: Record<string, unknown>;
+  manifest: Record<string, unknown> | null;
+  updatedAtMs: number;
+  createdAtMs: number;
+}
+
+export interface PluginRuntimePayload {
+  ok: true;
+  themeTokens: Record<string, string>;
+  slots: Record<PluginSlotName, PluginRuntimeSlotItem[]>;
+  slashCommands: Array<PluginSlashCommandDef & { pluginId: string; pluginName: I18nText }>;
+  tools: Array<{ name: string; description: string; parameters: Record<string, unknown>; pluginId: string }>;
+  plugins: InstalledPluginRecord[];
+}
+
+export interface MarketplacePluginItem {
+  id: string;
+  name: I18nText | string;
+  description: I18nText | string;
+  version: string;
+  author: string;
+  icon: string;
+  category: string;
+  builtin?: boolean;
+  installed?: boolean;
+  enabled?: boolean;
+  experimental?: boolean;
+  permissions?: string[];
+  config?: Record<string, unknown>;
+  configSchema?: PluginConfigField[];
+  hasUi?: boolean;
+  tools?: Array<{ name: string; description: string }>;
+  slashCommands?: PluginSlashCommandDef[];
+  slots?: Array<{ id: string; slot: PluginSlotName; title: I18nText; kind: string }>;
+  themeTokens?: Record<string, string>;
+}
+
+export interface PluginActionResult {
+  ok: boolean;
+  toast?: I18nText;
+  insertText?: string;
+  openPanelUrl?: string;
+  widget?: PluginWidgetPayload;
+  data?: unknown;
+}
+
+export interface WebhookRecord {
+  id: string;
+  agentId: string | null;
+  automationId: string | null;
+  name: string;
+  direction: 'outbound' | 'inbound' | 'both' | string;
+  targetUrl: string;
+  events: string[];
+  enabled: boolean;
+  inboundUrl: string;
+  lastDeliveryAtMs: number | null;
+  lastStatus: number | null;
+  createdAtMs: number;
+}
+
+export interface WebhookDeliveryLog {
+  id: string;
+  webhookId: string;
+  automationId: string | null;
+  statusCode: number;
+  ok: boolean;
+  sourceIp: string | null;
+  signatureValid: boolean | null;
+  latencyMs: number | null;
+  error: string | null;
+  payloadJson: string | null;
+  receivedAtMs: number;
+}
+
+export interface WebhookTestDelivery {
+  id?: string;
+  webhookId?: string;
+  statusCode?: number;
+  ok: boolean;
+  latencyMs?: number | null;
+  error?: string | null;
+}
+
+export interface FreeModelPreset {
+  id: string;
+  name: string;
+  apiFormat: 'openai';
+  baseUrl: string;
+  requiresKey: boolean;
+  models: string[];
+  badge: string;
+  description: string;
+  descriptionZh: string;
+  docsUrl: string;
+}
+
+export interface QuickConnectResult {
+  ok: true;
+  presetId: string;
+  providerId: string;
+  profileId: string;
+  profileIds: string[];
+  defaultRouteChanged: boolean;
+  config: ModelRoutingConfig;
+  configured: boolean;
+}
+
 /**
  * Normalize `updatedAt` in suggestion payloads: handles both ISO-8601 strings
  * and numeric epoch timestamps (ms or seconds) cleanly.
@@ -964,6 +1220,196 @@ export class RokBotApi {
       path: '/local/plugins/marketplace/toggle',
       body: { pluginId, enabled, ...(machineId ? { machineId } : {}) },
     });
+  }
+
+  async getPluginRuntime(agentId?: string): Promise<PluginRuntimePayload> {
+    const qs = agentId ? `?agentId=${encodeURIComponent(agentId)}` : '';
+    const r = await this.transport.request<PluginRuntimePayload>({
+      method: 'GET',
+      path: `/local/plugins/runtime${qs}`,
+    });
+    return r.data;
+  }
+
+  async getPluginMarketplace(
+    q = '',
+    category = 'all',
+  ): Promise<{ ok: boolean; items: MarketplacePluginItem[]; categories?: string[] }> {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set('q', q.trim());
+    if (category && category !== 'all') params.set('category', category);
+    const qs = params.toString();
+    const r = await this.transport.request<{
+      ok: boolean;
+      items: MarketplacePluginItem[];
+      categories?: string[];
+    }>({
+      method: 'GET',
+      path: `/local/plugins/marketplace${qs ? `?${qs}` : ''}`,
+    });
+    return r.data;
+  }
+
+  async createCustomPlugin(body: {
+    manifest?: Record<string, unknown>;
+    config?: Record<string, unknown>;
+    enabled?: boolean;
+  } | Record<string, unknown>): Promise<{ ok: boolean; id: string; plugin: InstalledPluginRecord }> {
+    const r = await this.transport.request<{ ok: boolean; id: string; plugin: InstalledPluginRecord }>({
+      method: 'POST',
+      path: '/local/plugins/custom',
+      body,
+    });
+    return r.data;
+  }
+
+  async updatePluginConfig(
+    pluginId: string,
+    config: Record<string, unknown>,
+  ): Promise<{ ok: boolean; id: string; config: Record<string, unknown>; plugin: InstalledPluginRecord }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      id: string;
+      config: Record<string, unknown>;
+      plugin: InstalledPluginRecord;
+    }>({
+      method: 'PATCH',
+      path: `/local/plugins/${encodeURIComponent(pluginId)}/config`,
+      body: { config },
+    });
+    return r.data;
+  }
+
+  async executePluginAction(
+    pluginId: string,
+    body: {
+      actionId?: string;
+      slotId?: string;
+      agentId?: string;
+      payload?: Record<string, unknown>;
+    },
+  ): Promise<PluginActionResult> {
+    const r = await this.transport.request<PluginActionResult>({
+      method: 'POST',
+      path: `/local/plugins/${encodeURIComponent(pluginId)}/action`,
+      body,
+    });
+    return r.data;
+  }
+
+  async issuePluginUiTicket(
+    pluginId: string,
+  ): Promise<{ ok: boolean; ticket: string; expiresAtMs?: number; uiUrl?: string }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      ticket: string;
+      expiresAtMs?: number;
+      uiUrl?: string;
+    }>({
+      method: 'POST',
+      path: '/local/plugins/ui-ticket',
+      body: { pluginId },
+    });
+    return r.data;
+  }
+
+  // Free Model Presets Quick-Connect
+  async getModelPresets(): Promise<FreeModelPreset[]> {
+    const r = await this.transport.request<{ ok: boolean; presets: FreeModelPreset[] }>({
+      method: 'GET',
+      path: '/local/models/presets',
+    });
+    return Array.isArray(r.data?.presets) ? r.data.presets : [];
+  }
+
+  async quickConnectModelPreset(body: {
+    presetId: string;
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+    models?: string[];
+    name?: string;
+    setAsDefault?: boolean;
+  }): Promise<QuickConnectResult> {
+    const r = await this.transport.request<QuickConnectResult>({
+      method: 'POST',
+      path: '/local/models/quick-connect',
+      body,
+    });
+    return r.data;
+  }
+
+  // Webhooks
+  async listWebhooks(agentId?: string): Promise<WebhookRecord[]> {
+    const qs = agentId ? `?agentId=${encodeURIComponent(agentId)}` : '';
+    const r = await this.transport.request<{ ok: boolean; webhooks: WebhookRecord[] }>({
+      method: 'GET',
+      path: `/local/webhooks${qs}`,
+    });
+    return Array.isArray(r.data?.webhooks) ? r.data.webhooks : [];
+  }
+
+  async createWebhook(body: {
+    name: string;
+    agentId?: string | null;
+    direction?: 'inbound' | 'outbound' | 'both';
+    targetUrl?: string;
+    events?: string[];
+    enabled?: boolean;
+  }): Promise<{ ok: boolean; id: string; secret: string; webhook: WebhookRecord }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      id: string;
+      secret: string;
+      webhook: WebhookRecord;
+    }>({
+      method: 'POST',
+      path: '/local/webhooks',
+      body,
+    });
+    return r.data;
+  }
+
+  async updateWebhook(
+    id: string,
+    patch: {
+      name?: string;
+      direction?: 'inbound' | 'outbound' | 'both';
+      targetUrl?: string;
+      events?: string[];
+      enabled?: boolean;
+    },
+  ): Promise<{ ok: boolean; id: string; webhook: WebhookRecord }> {
+    const r = await this.transport.request<{ ok: boolean; id: string; webhook: WebhookRecord }>({
+      method: 'PATCH',
+      path: `/local/webhooks/${encodeURIComponent(id)}`,
+      body: patch,
+    });
+    return r.data;
+  }
+
+  async deleteWebhook(id: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/webhooks/${encodeURIComponent(id)}`,
+    });
+  }
+
+  async testWebhook(id: string): Promise<{ ok: boolean; delivery: WebhookTestDelivery }> {
+    const r = await this.transport.request<{ ok: boolean; delivery: WebhookTestDelivery }>({
+      method: 'POST',
+      path: `/local/webhooks/${encodeURIComponent(id)}/test`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async getWebhookLogs(id: string): Promise<WebhookDeliveryLog[]> {
+    const r = await this.transport.request<{ ok: boolean; logs: WebhookDeliveryLog[] }>({
+      method: 'GET',
+      path: `/local/webhooks/${encodeURIComponent(id)}/logs`,
+    });
+    return Array.isArray(r.data?.logs) ? r.data.logs : [];
   }
 
   async sendPluginCommand(machineId: string, pluginId: string, command: string, args?: unknown): Promise<unknown> {

@@ -33,6 +33,7 @@ import { Avatar } from '@/components/common/Avatar';
 import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { FreeModelPresetsStrip } from './SettingsPanelsB';
 
 async function fileToResizedPngDataUrl(file: File, targetSize = 256): Promise<string> {
   const readRaw = () =>
@@ -129,6 +130,7 @@ export const AccountSettingsPanel: React.FC = () => {
   const agents = useRosterStore((s) => s.agents);
   const upsertAgent = useRosterStore((s) => s.upsertAgent);
   const closeSettings = useUiStore((s) => s.closeSettings);
+  const setAccountSwitcherOpen = useUiStore((s) => s.setAccountSwitcherOpen);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [displayName, setDisplayName] = useState(profile.displayName ?? '');
@@ -385,14 +387,25 @@ export const AccountSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              data-testid="settings-switch-account-btn"
+              onClick={() => {
+                closeSettings();
+                setAccountSwitcherOpen(true);
+              }}
+              className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
+            >
+              {bi('切换账号', 'Switch Account', lang)}
+            </button>
             <button
               type="button"
               data-testid="account-manage-btn"
               onClick={() => setAccountManageOpen(true)}
               className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
             >
-              {bi('账户与连接', 'Accounts & Host', lang)}
+              {bi('账户与资料', 'Profile & Host', lang)}
             </button>
             <button
               type="button"
@@ -954,7 +967,6 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [config, setConfig] = useState<ModelRoutingConfig | null>(null);
   const [canConfigure, setCanConfigure] = useState(true);
   const [adminPw, setAdminPw] = useState('');
-  const [testing, setTesting] = useState(false);
   const [newProviderName, setNewProviderName] = useState('');
   const [newProviderFormat, setNewProviderFormat] = useState<'openai' | 'openai-responses' | 'anthropic'>('openai');
   const [newProviderUrl, setNewProviderUrl] = useState('https://api.openai.com/v1');
@@ -992,23 +1004,6 @@ export const ModelsSettingsPanel: React.FC = () => {
     e.preventDefault();
     api.transport.setAdminPassword(adminPw);
     load();
-  };
-
-  const handleTest = async () => {
-    setTesting(true);
-    try {
-      const res = await api.testModelConfig({});
-      pushToast(
-        res.ok
-          ? bi(`测试成功 (${res.latencyMs ?? 0}ms)`, `Test OK (${res.latencyMs ?? 0}ms)`, lang)
-          : res.message || 'Test failed',
-        res.ok ? 'success' : 'danger',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Test failed', 'danger');
-    } finally {
-      setTesting(false);
-    }
   };
 
   if (!config) {
@@ -1052,17 +1047,9 @@ export const ModelsSettingsPanel: React.FC = () => {
     <div data-testid="settings-panel-models" className="space-y-5">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('默认路由 & 测试', 'Default Route & Diagnostics', lang)}
+          {bi('默认路由与配置', 'Default Route & Configuration', lang)}
         </h3>
         <div className="flex gap-2">
-          <button
-            type="button"
-            disabled={testing}
-            onClick={() => void handleTest()}
-            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-          >
-            {testing ? '…' : bi('测试连接', 'Test', lang)}
-          </button>
           <button
             type="button"
             onClick={() => void api.forceModelReload().then(() => pushToast('Reload triggered', 'info'))}
@@ -1073,6 +1060,14 @@ export const ModelsSettingsPanel: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Free / Local Models Quick-Connect Strip */}
+      <FreeModelPresetsStrip
+        onConnected={(nextCfg) => {
+          setConfig(nextCfg);
+          load();
+        }}
+      />
 
       {/* Default route */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">

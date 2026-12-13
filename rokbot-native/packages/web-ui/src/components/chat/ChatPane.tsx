@@ -28,6 +28,7 @@ import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores
 import { api, type SearchConversationItem } from '@/transport/api-client';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
@@ -498,6 +499,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
 
           <div className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
+            <PluginSlotRenderer slot="chat.header.actions" agentId={agent.id} compact />
             <button
               type="button"
               data-testid="chat-search-btn"
@@ -712,6 +714,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       <VoiceCallOverlay />
+
+      {/* Plugin chat.banner slot */}
+      <PluginSlotRenderer
+        slot="chat.banner"
+        agentId={agent.id}
+        className={findOpen ? 'px-4 py-1.5 shrink-0' : 'pt-[54px] px-4 pb-1 shrink-0'}
+      />
 
       {/* Transcript */}
       <TranscriptList

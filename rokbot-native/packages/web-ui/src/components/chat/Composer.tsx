@@ -24,6 +24,7 @@ import { useUiStore } from '@/stores/ui-store';
 import type { AgentDraft } from '@/storage/local-cache';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { PluginSlotRenderer, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -232,7 +233,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [dragOverComposer, setDragOverComposer] = useState(false);
-  const [pluginCommands, setPluginCommands] = useState<Array<{ cmd: string; desc: string }>>([]);
+  const { runtime: pluginRuntime } = usePluginRuntime(agent.id);
+  const [legacyPluginCommands, setLegacyPluginCommands] = useState<
+    Array<{ cmd: string; desc: string; pluginId?: string; actionId?: string; insertText?: string }>
+  >([]);
 
   const isRunning = agent.isRunning || agent.isComposingMessage;
   const hasUploading = draft.attachments.some((a) => a.status === 'uploading');
@@ -366,15 +370,39 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             }
           }
         }
-        setPluginCommands(cmds);
+        setLegacyPluginCommands(cmds);
       })
       .catch(() => {
-        setPluginCommands([
+        setLegacyPluginCommands([
           { cmd: '/fresh', desc: bi('开始新对话', 'Start fresh conversation', lang) },
           { cmd: '/compact', desc: bi('压缩上下文', 'Compact context', lang) },
         ]);
       });
   }, [lang]);
+
+  const pluginCommands = useMemo(() => {
+    const map = new Map<
+      string,
+      { cmd: string; desc: string; pluginId?: string; actionId?: string; insertText?: string }
+    >();
+    for (const c of legacyPluginCommands) {
+      map.set(c.cmd.toLowerCase(), c);
+    }
+    for (const sc of pluginRuntime?.slashCommands ?? []) {
+      const cmd = sc.command.startsWith('/') ? sc.command : `/${sc.command}`;
+      const desc =
+        (lang === 'zh' ? sc.description?.zh || sc.title?.zh : sc.description?.en || sc.title?.en) ||
+        cmd;
+      map.set(cmd.toLowerCase(), {
+        cmd,
+        desc,
+        pluginId: sc.pluginId,
+        actionId: sc.actionId,
+        insertText: sc.insertText,
+      });
+    }
+    return Array.from(map.values());
+  }, [lang, legacyPluginCommands, pluginRuntime]);
 
   // Inline ghost completion: >= 2 chars, caret-at-end & !isComposing guards, 60-entry LRU cache
   useEffect(() => {
@@ -789,7 +817,32 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               key={c.cmd}
               type="button"
               onClick={() => {
-                setDraftText(agent.id, `${c.cmd} `);
+                if (c.pluginId && c.actionId) {
+                  setDraftText(agent.id, '');
+                  void api
+                    .executePluginAction(c.pluginId, {
+                      actionId: c.actionId,
+                      agentId: agent.id,
+                    })
+                    .then((res) => {
+                      if (res.insertText) {
+                        setDraftText(agent.id, res.insertText);
+                      }
+                      if (res.toast) {
+                        pushToast(
+                          lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
+                          'success',
+                        );
+                      }
+                    })
+                    .catch((err) =>
+                      pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
+                    );
+                } else if (c.insertText) {
+                  setDraftText(agent.id, c.insertText);
+                } else {
+                  setDraftText(agent.id, `${c.cmd} `);
+                }
                 textareaRef.current?.focus();
               }}
               className="w-full px-3 py-2 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-3 cursor-pointer transition"
@@ -865,6 +918,18 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           ))}
         </div>
       )}
+
+      {/* Plugin chat.composer.actions slot */}
+      <PluginSlotRenderer
+        slot="chat.composer.actions"
+        agentId={agent.id}
+        compact
+        onInsertText={(text) => {
+          setDraftText(agent.id, draft.text ? `${draft.text}\n${text}` : text);
+          textareaRef.current?.focus();
+        }}
+        className="mb-1.5"
+      />
 
       {/* Main composer pill */}
       <div className="relative bg-[var(--rok-bg-card)] border border-[#1c1c1c14] dark:border-[var(--rok-border)] rounded-[24px] min-h-[44px] px-2 py-1 flex items-end gap-1.5 shadow-[0_1px_4px_rgba(0,0,0,0.04)]">

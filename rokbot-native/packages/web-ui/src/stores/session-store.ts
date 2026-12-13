@@ -36,12 +36,65 @@ export interface TrayAlert {
   level?: string;
 }
 
+export interface SavedAccount extends TransportAccount {
+  lastUsedAt?: number;
+  avatarDataUrl?: string | null;
+}
+
+export const SAVED_ACCOUNTS_STORAGE_KEY = 'rokbot.savedAccounts';
+
+function readSavedAccountsFromStorage(): SavedAccount[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedAccount[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedAccountsToStorage(accounts: SavedAccount[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeSavedAccounts(
+  transportAccounts: TransportAccount[],
+  existingSaved: SavedAccount[],
+  activeId?: string | null,
+  activeProfile?: { displayName?: string; avatarDataUrl?: string | null },
+): SavedAccount[] {
+  const prevById = new Map(existingSaved.map((a) => [a.id, a]));
+  const merged = transportAccounts.map((acc) => {
+    const prev = prevById.get(acc.id);
+    const isActive = Boolean(activeId && acc.id === activeId);
+    return {
+      ...prev,
+      ...acc,
+      label: isActive && activeProfile?.displayName ? activeProfile.displayName : acc.label,
+      avatarDataUrl: isActive && activeProfile?.avatarDataUrl !== undefined
+        ? activeProfile.avatarDataUrl
+        : prev?.avatarDataUrl ?? null,
+      lastUsedAt: isActive ? Date.now() : (prev?.lastUsedAt ?? acc.pairedAt),
+    };
+  });
+  writeSavedAccountsToStorage(merged);
+  return merged;
+}
+
 interface SessionState {
   initialized: boolean;
   authenticated: boolean;
   /** True once this runtime has actually held a live authenticated session (login or stream open). */
   hadSession: boolean;
   accounts: TransportAccount[];
+  savedAccounts: SavedAccount[];
   activeAccount: TransportAccount | null;
   hostId: string | null;
   cache: HostLocalCache | null;
@@ -119,6 +172,15 @@ export function resetWorkspaceForAccountSwitch(opts?: {
   ui.setToolDrawerEntry(null);
   ui.setSearchOpen(false);
   ui.setNotificationsOpen(false);
+  ui.setAccountSwitcherOpen(false);
+  ui.setPluginDrawer(null);
+
+  useRosterStore.setState({
+    agents: [],
+    selectedAgentId: null,
+    draftPreviews: {},
+    sidebarFilter: '',
+  });
 
   useChatStore.setState({
     entriesByAgent: {},
@@ -172,6 +234,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     authenticated: false,
     hadSession: false,
     accounts: [],
+    savedAccounts: readSavedAccountsFromStorage(),
     activeAccount: null,
     hostId: null,
     cache: null,
@@ -203,10 +266,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const active = await api.transport.init();
       const accounts = await api.transport.listAccounts();
       if (!active) {
+        const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts);
         set({
           initialized: true,
           authenticated: false,
           accounts,
+          savedAccounts,
           activeAccount: null,
           hostId: null,
           cache: null,
@@ -221,10 +286,13 @@ export const useSessionStore = create<SessionState>((set, get) => {
       useUiStore.getState().setRightPanelOpen(rightOpen);
 
       const snap = cache.readHomeSnapshot();
+      const profile = snap?.snapshot.profile ?? {};
+      const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts, active.id, profile);
       set({
         initialized: true,
         authenticated: true,
         accounts,
+        savedAccounts,
         activeAccount: active,
         hostId,
         cache,
@@ -232,7 +300,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
-        profile: snap?.snapshot.profile ?? {},
+        profile,
         routeType: api.transport.routeType,
       });
 
@@ -247,11 +315,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
       const snap = cache.readHomeSnapshot();
+      const profile = snap?.snapshot.profile ?? {};
+      const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts, account.id, profile);
       set({
         initialized: true,
         authenticated: true,
         hadSession: true,
         accounts,
+        savedAccounts,
         activeAccount: account,
         hostId,
         cache,
@@ -259,11 +330,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
         playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
-        profile: snap?.snapshot.profile ?? {},
+        profile,
         routeType: api.transport.routeType,
       });
       if (prevHostId && prevHostId !== hostId) {
-        resetWorkspaceForAccountSwitch({ restartSse: isRealtimeSyncActive() });
+        resetWorkspaceForAccountSwitch({ restartSse: isRealtimeSyncActive(), loadFresh: true });
       }
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
@@ -279,10 +350,13 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
       const snap = cache.readHomeSnapshot();
+      const profile = snap?.snapshot.profile ?? {};
+      const savedAccounts = mergeSavedAccounts(accounts, get().savedAccounts, account.id, profile);
       set({
         authenticated: true,
         hadSession: true,
         accounts,
+        savedAccounts,
         activeAccount: account,
         hostId,
         cache,
@@ -290,9 +364,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
         playNotificationSound: cache.readPlayNotificationSound(),
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
-        profile: snap?.snapshot.profile ?? {},
+        profile,
       });
-      resetWorkspaceForAccountSwitch({ restartSse: wasSyncing });
+      resetWorkspaceForAccountSwitch({ restartSse: wasSyncing || true, loadFresh: true });
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
     },
@@ -302,11 +376,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
       await api.transport.removeAccount(id);
       const accounts = await api.transport.listAccounts();
       const next = await api.transport.getActiveAccount();
+      const filteredSaved = get().savedAccounts.filter((a) => a.id !== id);
+      const savedAccounts = mergeSavedAccounts(accounts, filteredSaved, next?.id ?? null);
       if (!next) {
         set({
           authenticated: false,
           hadSession: false,
           accounts,
+          savedAccounts,
           activeAccount: null,
           hostId: null,
           cache: null,
@@ -317,7 +394,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       } else if (wasActive) {
         await get().switchAccount(next.id);
       } else {
-        set({ accounts });
+        set({ accounts, savedAccounts });
       }
     },
 
@@ -356,17 +433,29 @@ export const useSessionStore = create<SessionState>((set, get) => {
         api.getTrays(),
       ]);
 
-      set((s) => ({
-        routeType: api.transport.routeType ?? s.routeType,
-        needsModel: statusRes.status === 'fulfilled' ? Boolean(statusRes.value.needsModel) : s.needsModel,
-        canConfigureModel:
-          statusRes.status === 'fulfilled' ? Boolean(statusRes.value.canConfigureModel) : s.canConfigureModel,
-        hostVersion: statusRes.status === 'fulfilled' ? statusRes.value.hostVersion ?? s.hostVersion : s.hostVersion,
-        hostSettings: settingsRes.status === 'fulfilled' ? settingsRes.value : s.hostSettings,
-        profile: profileRes.status === 'fulfilled' ? profileRes.value : s.profile,
-        notifications: notifRes.status === 'fulfilled' ? notifRes.value : s.notifications,
-        trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
-      }));
+      set((s) => {
+        const nextProfile = profileRes.status === 'fulfilled' ? profileRes.value : s.profile;
+        const savedAccounts = s.activeAccount
+          ? mergeSavedAccounts(
+              s.accounts,
+              s.savedAccounts,
+              s.activeAccount.id,
+              nextProfile,
+            )
+          : s.savedAccounts;
+        return {
+          routeType: api.transport.routeType ?? s.routeType,
+          needsModel: statusRes.status === 'fulfilled' ? Boolean(statusRes.value.needsModel) : s.needsModel,
+          canConfigureModel:
+            statusRes.status === 'fulfilled' ? Boolean(statusRes.value.canConfigureModel) : s.canConfigureModel,
+          hostVersion: statusRes.status === 'fulfilled' ? statusRes.value.hostVersion ?? s.hostVersion : s.hostVersion,
+          hostSettings: settingsRes.status === 'fulfilled' ? settingsRes.value : s.hostSettings,
+          profile: nextProfile,
+          savedAccounts,
+          notifications: notifRes.status === 'fulfilled' ? notifRes.value : s.notifications,
+          trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
+        };
+      });
     },
 
     updateHostSettings: async (patch) => {

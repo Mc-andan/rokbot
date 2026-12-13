@@ -20,6 +20,7 @@ import {
   Trash2,
   Upload,
   Wand2,
+  Webhook,
   Wrench,
   X,
 } from 'lucide-react';
@@ -42,7 +43,7 @@ import {
 } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
-import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
+import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import {
   BotToolsSubTab,
   CanvasSubTab,
@@ -50,6 +51,7 @@ import {
   ContextSubTab,
   LibrarySubTab,
   RoutinesSubTab,
+  WebhookSubTab,
 } from './BotDetailSubTabs';
 
 interface StudioShapeItem {
@@ -549,7 +551,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               ? bi('工具与权限', 'Tools & Permissions', lang)
               : normalizedTab === 'notifications'
                 ? bi('通知', 'Notifications', lang)
-                : bi('电脑', 'Computer', lang)
+                : normalizedTab === 'webhook'
+                  ? 'Webhook'
+                  : bi('电脑', 'Computer', lang)
     : localSubView === 'model'
       ? bi('模型', 'Model', lang)
       : localSubView === 'usage'
@@ -597,15 +601,25 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const ctxPct = contextDetail ? Math.min(100, Math.round((ctxUsed / ctxTotal) * 100)) : 0;
 
   const drillDownItems: Array<{
-    id: Exclude<RightPanelTab, 'detail' | 'library' | 'context' | 'browser' | 'canvas' | 'computer'>;
+    id: Exclude<RightPanelTab, 'detail' | 'library' | 'context' | 'browser' | 'canvas'>;
     label: string;
     icon: React.ReactNode;
   }> = [
+    ...(!agent.isGroup
+      ? [
+          {
+            id: 'computer' as const,
+            label: bi('电脑', 'Computer', lang),
+            icon: <Monitor className="w-4 h-4 text-[var(--rok-text-secondary)]" />,
+          },
+        ]
+      : []),
     { id: 'files', label: bi('文件', 'Files', lang), icon: <FolderOpen className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'skills', label: bi('技能', 'Skills', lang), icon: <Wand2 className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'memory', label: bi('记忆', 'Memory', lang), icon: <Brain className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'routines', label: bi('定时任务', 'Routines', lang), icon: <Clock className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'tools', label: bi('工具与权限', 'Tools & Permissions', lang), icon: <Wrench className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
+    { id: 'webhook', label: 'Webhook', icon: <Webhook className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'notifications', label: bi('通知', 'Notifications', lang), icon: <Bell className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
   ];
 
@@ -922,31 +936,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </section>
             )}
 
-            {/* 5. Bot 的电脑 */}
-            {!agent.isGroup && (
-              <section className="space-y-1.5">
-                <div className="px-0.5 flex items-center justify-between">
-                  <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('Bot 的电脑', 'Bot Computer', lang)}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="detail-tab-computer"
-                    onClick={() => setTab('computer')}
-                    className="text-[12px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <Monitor className="w-3 h-3 mr-0.5" />
-                    <span>{bi('电脑', 'Computer', lang)}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-2.5">
-                  <BotScreenPreviewCard agentId={agent.id} agentName={agent.name} compact />
-                </div>
-              </section>
-            )}
+            {/* 5. Plugin Slots: botDetail.sections */}
+            <PluginSlotRenderer slot="botDetail.sections" agentId={agent.id} />
 
-            {/* 6. Sub-page Drill-Down List */}
+            {/* 6. Sub-page Drill-Down List (includes 电脑 > and Webhook >) */}
             <section className="space-y-1.5">
               <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
                 {bi('能力与设置', 'Workspace & Settings', lang)}
@@ -1187,6 +1180,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         )}
 
         {normalizedTab === 'memory' && <ContextSubTab agentId={agent.id} />}
+
+        {normalizedTab === 'webhook' && <WebhookSubTab agentId={agent.id} />}
 
         {normalizedTab === 'computer' && (
           <div className="space-y-4">

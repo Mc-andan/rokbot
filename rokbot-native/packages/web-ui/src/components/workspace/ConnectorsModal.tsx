@@ -79,6 +79,7 @@ export const ConnectorsModal: React.FC = () => {
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const openLightbox = useUiStore((s) => s.openLightbox);
+  const openSettings = useUiStore((s) => s.openSettings);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const lang = useSessionStore((s) => s.lang);
@@ -364,11 +365,30 @@ export const ConnectorsModal: React.FC = () => {
         <div className="h-14 px-4 sm:px-5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <Plug className="w-4 h-4 text-[var(--rok-blue-accent)]" />
-            <h2 className="text-[16px] font-bold">
-              {bi('连接应用与图形驱动', 'Connectors & Desktop CUA', lang)}
-            </h2>
+            <div>
+              <h2 className="text-[16px] font-bold">
+                {bi('连接应用与桌面操控', 'Connectors (MCP / OAuth) & CUA', lang)}
+              </h2>
+              <p className="text-[11px] text-[var(--rok-text-muted)]">
+                {bi(
+                  '管理外部 MCP 服务、OAuth 授权与 CUA 图形驱动；UI/主题插件请前往设置 → 插件扩展',
+                  'External MCP, OAuth apps & CUA driver; manage UI/workflow plugins in Settings → Plugins',
+                  lang,
+                )}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                closeConnectors();
+                openSettings('connectors');
+              }}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold hidden md:inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{bi('插件市场', 'Plugins', lang)}</span>
+            </button>
             <button
               type="button"
               onClick={() => setImportOpen((o) => !o)}

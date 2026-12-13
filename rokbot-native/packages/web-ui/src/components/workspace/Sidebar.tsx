@@ -40,6 +40,7 @@ import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { Modal } from '@/components/common/Modal';
+import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 
 const MAX_SECTION_TITLE_LEN = 32;
 
@@ -141,6 +142,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const openSettings = useUiStore((s) => s.openSettings);
   const setRoute = useUiStore((s) => s.setRoute);
   const openConnectors = useUiStore((s) => s.openConnectors);
+  const setAccountSwitcherOpen = useUiStore((s) => s.setAccountSwitcherOpen);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
@@ -787,6 +789,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
       {/* Sidebar list: 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
       <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
+        <PluginSlotRenderer slot="home.banner" className="mb-2" />
         {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
             data-testid="sidebar-empty"
@@ -1199,19 +1202,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         )}
       </div>
 
-      {/* Bottom footer: [32px User Avatar + Name] + [32px Apps icon] */}
+      {/* Bottom footer: [32px User Avatar + Name -> AccountSwitcher] + [Settings] + [Apps icon] */}
       <div className="h-[52px] px-3 bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] flex items-center justify-between gap-2 shrink-0 relative">
         <button
           type="button"
           data-testid="sidebar-settings-btn"
-          onClick={() => setAccountMenuOpen((o) => !o)}
+          onClick={() => setAccountSwitcherOpen(true)}
           onContextMenu={(e) => {
             e.preventDefault();
             setAccountMenuOpen(true);
           }}
           aria-expanded={accountMenuOpen}
           aria-label={bi('切换账号与个人资料', 'Switch account & profile', lang)}
-          title={bi('切换账号或打开设置', 'Switch account or open settings', lang)}
+          title={bi('切换或添加账号', 'Switch or add account', lang)}
           className="flex items-center gap-2.5 min-w-0 py-1 px-1 rounded-[10px] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10 transition cursor-pointer"
         >
           <span className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 overflow-hidden">
@@ -1334,22 +1337,35 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </>
         )}
 
-        <button
-          type="button"
-          data-testid="sidebar-connectors-btn"
-          onClick={() => openConnectors('catalog')}
-          aria-label={bi('连接应用', 'Connectors', lang)}
-          title={bi('连接应用', 'Connectors', lang)}
-          className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 transition cursor-pointer relative shrink-0"
-        >
-          <LayoutGrid className="w-4 h-4" />
-          {cuaStatus?.enabled && !cuaStatus.emergencyStopped && (
-            <span
-              title="CUA Ready"
-              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--rok-success)]"
-            />
-          )}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="sidebar-open-settings-btn"
+            onClick={() => openSettings('account')}
+            aria-label={bi('设置', 'Settings', lang)}
+            title={bi('设置', 'Settings', lang)}
+            className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 transition cursor-pointer shrink-0"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="sidebar-connectors-btn"
+            onClick={() => openConnectors('catalog')}
+            aria-label={bi('连接应用', 'Connectors', lang)}
+            title={bi('连接应用', 'Connectors', lang)}
+            className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 transition cursor-pointer relative shrink-0"
+          >
+            <LayoutGrid className="w-4 h-4" />
+            {cuaStatus?.enabled && !cuaStatus.emergencyStopped && (
+              <span
+                title="CUA Ready"
+                className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--rok-success)]"
+              />
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Mobile New sheet */}

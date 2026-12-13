@@ -14,16 +14,24 @@ import {
 import { TranscriptEntryCard } from '@/components/chat/TranscriptEntryCard';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
+import { OnboardingTour } from '@/components/common/OnboardingTour';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { LoginPage } from '@/components/login/LoginPage';
+import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
+import {
+  PluginSlotRenderer,
+  resetAppliedPluginThemeTokensForTesting,
+} from '@/components/plugins/PluginSlotRenderer';
+import { PluginStudioModal } from '@/components/plugins/PluginStudioModal';
 import { SettingsModal } from '@/components/settings/SettingsModal';
 import { ConnectorsModal } from '@/components/workspace/ConnectorsModal';
 import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { SAVED_ACCOUNTS_STORAGE_KEY, useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 
@@ -89,6 +97,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('welcome-mascots-layer').className).toContain('z-10');
     expect(screen.queryByTestId('login-code-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-mode-code')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-health-pill')).not.toBeInTheDocument();
 
     const userInput = screen.getByTestId('login-username-input') as HTMLInputElement;
     const passInput = screen.getByTestId('login-password-input') as HTMLInputElement;
@@ -857,5 +866,348 @@ describe('UI components', () => {
     updateAgentSpy.mockRestore();
     genSpy.mockRestore();
     setBytesSpy.mockRestore();
+  });
+
+  it('Round 16: enforces zero /health probe on LoginPage and zero Test connection button in ModelsSettingsPanel + renders Free Model Presets', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    render(<LoginPage />);
+    await userEvent.click(screen.getByTestId('welcome-get-started-btn'));
+    expect(screen.queryByTestId('login-health-pill')).not.toBeInTheDocument();
+    const healthCalls = fetchSpy.mock.calls.filter((c) => String(c[0]).includes('/health'));
+    expect(healthCalls.length).toBe(0);
+    fetchSpy.mockRestore();
+
+    const modelSpy = vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    const presetsSpy = vi.spyOn(api, 'getModelPresets').mockResolvedValue([
+      {
+        id: 'openrouter-free',
+        name: 'OpenRouter Free',
+        apiFormat: 'openai',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        requiresKey: true,
+        models: ['deepseek/deepseek-r1:free'],
+        badge: 'Free :free',
+        description: 'Zero-cost community models.',
+        descriptionZh: '免费调用 DeepSeek R1。',
+        docsUrl: 'https://openrouter.ai/keys',
+      },
+    ]);
+    const qcSpy = vi.spyOn(api, 'quickConnectModelPreset').mockResolvedValue({
+      ok: true,
+      presetId: 'openrouter-free',
+      providerId: 'prov-or',
+      profileId: 'prof-or',
+      profileIds: ['prof-or'],
+      defaultRouteChanged: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+    });
+
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
+    render(<SettingsModal />);
+    await waitFor(() => expect(screen.getByTestId('free-model-presets-strip')).toBeInTheDocument());
+    // Zero "测试连接" button in ModelsSettingsPanel
+    expect(screen.queryByText('测试连接')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('model-preset-card-openrouter-free'));
+    await userEvent.type(screen.getByTestId('model-preset-apikey-input'), 'sk-or-test');
+    await userEvent.click(screen.getByTestId('model-preset-submit-btn'));
+    await waitFor(() =>
+      expect(qcSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          presetId: 'openrouter-free',
+          apiKey: 'sk-or-test',
+          setAsDefault: true,
+        }),
+      ),
+    );
+
+    modelSpy.mockRestore();
+    presetsSpy.mockRestore();
+    qcSpy.mockRestore();
+  });
+
+  it('Round 16: supports Multi-Account SavedAccount store + AccountSwitcherModal atomic switch & add account', async () => {
+    const acc1 = {
+      id: 'acc-1',
+      gatewayUrl: 'http://host1:18081',
+      deviceId: 'dev-1',
+      label: 'Alice',
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin' as const },
+      pairedAt: 100,
+    };
+    const acc2 = {
+      id: 'acc-2',
+      gatewayUrl: 'http://host2:18081',
+      deviceId: 'dev-2',
+      label: 'Bob',
+      user: { id: 'u2', username: 'bob', displayName: 'Bob', role: 'member' as const },
+      pairedAt: 200,
+    };
+    const switchTransportSpy = vi.spyOn(api.transport, 'switchAccount').mockResolvedValue(acc2);
+    const listTransportSpy = vi.spyOn(api.transport, 'listAccounts').mockResolvedValue([acc1, acc2]);
+    const loadAgentsSpy = vi.spyOn(useRosterStore.getState(), 'loadAgents').mockResolvedValue();
+    const refreshSpy = vi.spyOn(useSessionStore.getState(), 'refreshHostContext').mockResolvedValue();
+
+    useRosterStore.setState({
+      agents: [makeAgent('bot-old', 'OldBot')],
+      selectedAgentId: 'bot-old',
+    });
+    useChatStore.setState({
+      entriesByAgent: { 'bot-old': [] },
+    });
+    useSessionStore.setState({
+      authenticated: true,
+      accounts: [acc1, acc2],
+      savedAccounts: [acc1, acc2],
+      activeAccount: acc1,
+    });
+    useUiStore.setState({ accountSwitcherOpen: true });
+
+    render(<AccountSwitcherModal />);
+    expect(screen.getByTestId('account-switcher-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('switcher-active-badge-acc-1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('switcher-switch-btn-acc-2'));
+    await waitFor(() => expect(switchTransportSpy).toHaveBeenCalledWith('acc-2'));
+    expect(useSessionStore.getState().activeAccount?.id).toBe('acc-2');
+    expect(useChatStore.getState().entriesByAgent).toEqual({});
+    expect(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY)).toContain('acc-2');
+
+    // Reopen and verify + 添加账号 inline form
+    useUiStore.setState({ accountSwitcherOpen: true });
+    await waitFor(() =>
+      expect(screen.getByTestId('switcher-add-account-btn')).toBeInTheDocument(),
+    );
+    await userEvent.click(screen.getByTestId('switcher-add-account-btn'));
+    expect(screen.getByTestId('switcher-add-account-form')).toBeInTheDocument();
+
+    switchTransportSpy.mockRestore();
+    listTransportSpy.mockRestore();
+    loadAgentsSpy.mockRestore();
+    refreshSpy.mockRestore();
+  });
+
+  it('Round 16: BotDetailPanel omits upfront Computer card, mounts Webhook drill-down & botDetail.sections plugin slot', async () => {
+    const bot = makeAgent('bot-r16', 'Automator');
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-r16' });
+    useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
+
+    vi.spyOn(api, 'getModelConfig').mockResolvedValue({
+      ok: true,
+      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
+      configured: true,
+      needsModel: false,
+      reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
+      canConfigureModel: true,
+    });
+    vi.spyOn(api, 'getContextDetail').mockResolvedValue({
+      agentId: 'bot-r16',
+      usedTokens: 1000,
+      remainingTokens: 127000,
+      contextWindowTokens: 128000,
+    });
+    vi.spyOn(api, 'getUsageReport').mockResolvedValue(GOLDEN_USAGE_REPORT as UsageReportResponse);
+    vi.spyOn(api, 'getPluginRuntime').mockResolvedValue({
+      ok: true,
+      themeTokens: {},
+      slots: {
+        'home.banner': [],
+        'chat.banner': [],
+        'chat.header.actions': [],
+        'chat.composer.actions': [],
+        'botDetail.sections': [
+          {
+            pluginId: 'workspace-metrics',
+            pluginName: { zh: '工作区实时指标', en: 'Workspace Metrics' },
+            slotDefId: 'metrics-bot',
+            slot: 'botDetail.sections',
+            title: { zh: 'Bot 运行指标', en: 'Bot Telemetry' },
+            kind: 'widget',
+            widget: {
+              type: 'stat_grid',
+              items: [{ label: { zh: '消息数', en: 'Messages' }, value: 42 }],
+            },
+          },
+        ],
+        'settings.panel': [],
+        'message.card': [],
+      },
+      slashCommands: [],
+      tools: [],
+      plugins: [],
+    });
+    const listWhSpy = vi.spyOn(api, 'listWebhooks').mockResolvedValue([]);
+    const createWhSpy = vi.spyOn(api, 'createWebhook').mockResolvedValue({
+      ok: true,
+      id: 'wh-1',
+      secret: 'sec_hmac_once_123',
+      webhook: {
+        id: 'wh-1',
+        agentId: 'bot-r16',
+        automationId: null,
+        name: 'CI Hook',
+        direction: 'both',
+        targetUrl: 'https://example.com/hook',
+        events: ['reply.completed'],
+        enabled: true,
+        inboundUrl: '/webhooks/trigger/wh-1',
+        lastDeliveryAtMs: null,
+        lastStatus: null,
+        createdAtMs: 1000,
+      },
+    });
+
+    render(<BotDetailPanel />);
+    expect(screen.queryByTestId('bot-screen-preview-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-computer')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-webhook')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('plugin-slot-botDetail.sections')).toBeInTheDocument());
+    expect(screen.getByText('42')).toBeInTheDocument();
+
+    // Drill down into Webhook
+    await userEvent.click(screen.getByTestId('detail-tab-webhook'));
+    await waitFor(() => expect(listWhSpy).toHaveBeenCalledWith('bot-r16'));
+    await userEvent.click(screen.getByTestId('webhook-create-toggle-btn'));
+    await userEvent.type(screen.getByTestId('webhook-name-input'), 'CI Hook');
+    await userEvent.type(screen.getByTestId('webhook-target-url-input'), 'https://example.com/hook');
+    await userEvent.click(screen.getByTestId('webhook-create-submit-btn'));
+
+    await waitFor(() => expect(createWhSpy).toHaveBeenCalled());
+    expect(screen.getByTestId('webhook-secret-once-banner')).toHaveTextContent('sec_hmac_once_123');
+
+    vi.restoreAllMocks();
+  });
+
+  it('Round 16: PluginSlotRenderer applies and restores themeTokens, Marketplace excludes mcp-*, Studio & Onboarding work', async () => {
+    resetAppliedPluginThemeTokensForTesting();
+    useSessionStore.setState({ authenticated: true });
+
+    const runtimeSpy = vi
+      .spyOn(api, 'getPluginRuntime')
+      .mockResolvedValueOnce({
+        ok: true,
+        themeTokens: { '--rok-blue-accent': '#0EA5E9' },
+        slots: {
+          'home.banner': [],
+          'chat.banner': [
+            {
+              pluginId: 'ui-aurora-theme',
+              pluginName: { zh: '极光主题引擎', en: 'Aurora UI Theme' },
+              slotDefId: 'aurora-chat-banner',
+              slot: 'chat.banner',
+              title: { zh: '极光主题已开启', en: 'Aurora Active' },
+              kind: 'badge',
+              badgeText: { zh: '极光冰蓝', en: 'Aurora Cyan' },
+              actionId: 'cycle-preset',
+            },
+          ],
+          'chat.header.actions': [],
+          'chat.composer.actions': [],
+          'botDetail.sections': [],
+          'settings.panel': [],
+          'message.card': [],
+        },
+        slashCommands: [],
+        tools: [],
+        plugins: [],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        themeTokens: {},
+        slots: {
+          'home.banner': [],
+          'chat.banner': [],
+          'chat.header.actions': [],
+          'chat.composer.actions': [],
+          'botDetail.sections': [],
+          'settings.panel': [],
+          'message.card': [],
+        },
+        slashCommands: [],
+        tools: [],
+        plugins: [],
+      });
+
+    const actionSpy = vi.spyOn(api, 'executePluginAction').mockResolvedValue({
+      ok: true,
+      toast: { zh: '已切换预设', en: 'Preset cycled' },
+    });
+
+    render(<PluginSlotRenderer slot="chat.banner" />);
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--rok-blue-accent')).toBe('#0EA5E9'),
+    );
+    await userEvent.click(screen.getByTestId('plugin-slot-item-ui-aurora-theme-aurora-chat-banner'));
+    await waitFor(() => expect(actionSpy).toHaveBeenCalledWith('ui-aurora-theme', expect.any(Object)));
+    // Second runtime call returns empty themeTokens -> cleanly restored!
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--rok-blue-accent')).toBe(''),
+    );
+
+    // Marketplace filters out mcp-* duplicates
+    vi.spyOn(api, 'getPluginMarketplace').mockResolvedValue({
+      ok: true,
+      items: [
+        {
+          id: 'ui-aurora-theme',
+          name: { zh: '极光主题引擎', en: 'Aurora UI Theme' },
+          description: { zh: '主题', en: 'Theme' },
+          version: '1.2.0',
+          author: 'RokBot',
+          icon: 'palette',
+          category: 'ui',
+          installed: false,
+          enabled: false,
+        },
+        {
+          id: 'mcp-filesystem',
+          name: 'Filesystem MCP',
+          description: 'MCP stub',
+          version: '1.0.0',
+          author: 'RokBot',
+          icon: 'plug',
+          category: 'local',
+        },
+      ],
+    });
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    const createCustomSpy = vi.spyOn(api, 'createCustomPlugin').mockResolvedValue({
+      ok: true,
+      id: 'custom-helper',
+      plugin: {} as never,
+    });
+
+    useUiStore.setState({ pluginStudioOpen: true, onboardingOpen: true });
+    render(
+      <>
+        <PluginMarketplacePanel />
+        <PluginStudioModal />
+        <OnboardingTour />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('plugin-card-ui-aurora-theme')).toBeInTheDocument());
+    expect(screen.queryByTestId('plugin-card-mcp-filesystem')).not.toBeInTheDocument();
+
+    // Custom plugin studio submit
+    await userEvent.click(screen.getByTestId('studio-submit-btn'));
+    await waitFor(() => expect(createCustomSpy).toHaveBeenCalled());
+
+    // Onboarding tour skip
+    expect(screen.getByTestId('onboarding-tour-modal')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('onboarding-skip-btn'));
+    expect(useUiStore.getState().onboardingOpen).toBe(false);
+
+    runtimeSpy.mockRestore();
+    actionSpy.mockRestore();
+    vi.restoreAllMocks();
   });
 });

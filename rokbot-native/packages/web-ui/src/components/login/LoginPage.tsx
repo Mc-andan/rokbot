@@ -14,8 +14,6 @@ import {
   Sun,
   Trash2,
   User,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import type { LogoAnimationState } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
@@ -117,10 +115,6 @@ export const LoginPage: React.FC = () => {
   const [succeeded, setSucceeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedOpen, setSavedOpen] = useState(true);
-  const [healthState, setHealthState] = useState<{
-    status: 'probing' | 'online' | 'offline';
-    version?: string;
-  }>({ status: 'probing' });
 
   const autoLoggedInRef = useRef(false);
 
@@ -218,38 +212,6 @@ export const LoginPage: React.FC = () => {
       }
     });
   }, [runPasswordLogin, setAppearance]);
-
-  // Live `/health` probe on hostUrl change
-  useEffect(() => {
-    const trimmed = hostUrl.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(trimmed)) {
-      setHealthState({ status: 'offline' });
-      return;
-    }
-    let cancelled = false;
-    setHealthState({ status: 'probing' });
-    const timer = setTimeout(() => {
-      const ctrl = new AbortController();
-      const timeout = setTimeout(() => ctrl.abort(), 3000);
-      fetch(`${trimmed}/health`, { signal: ctrl.signal })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = (await res.json().catch(() => ({}))) as { version?: string };
-          if (!cancelled) {
-            setHealthState({ status: 'online', version: data.version });
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setHealthState({ status: 'offline' });
-        })
-        .finally(() => clearTimeout(timeout));
-    }, 280);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [hostUrl]);
 
   const cycleAppearance = () => {
     const order: AppearanceMode[] = ['auto', 'light', 'dark'];
@@ -630,7 +592,7 @@ const FLOATING_MASCOTS = [
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Host URL + Live /health probe pill */}
+          {/* Pure Host URL input (zero /health probe) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label
@@ -639,33 +601,6 @@ const FLOATING_MASCOTS = [
               >
                 {bi('Host 地址', 'Host address', lang)}
               </label>
-              <span
-                data-testid="login-health-pill"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                  healthState.status === 'online'
-                    ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
-                    : healthState.status === 'probing'
-                      ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                      : 'bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                }`}
-              >
-                {healthState.status === 'online' ? (
-                  <Wifi className="w-3 h-3" />
-                ) : (
-                  <WifiOff className="w-3 h-3" />
-                )}
-                <span>
-                  {healthState.status === 'online'
-                    ? bi(
-                        `在线${healthState.version ? ` · v${healthState.version}` : ''}`,
-                        `Online${healthState.version ? ` · v${healthState.version}` : ''}`,
-                        lang,
-                      )
-                    : healthState.status === 'probing'
-                      ? bi('探测中…', 'Checking…', lang)
-                      : bi('未连通', 'Offline', lang)}
-                </span>
-              </span>
             </div>
 
             <div className="flex gap-2">

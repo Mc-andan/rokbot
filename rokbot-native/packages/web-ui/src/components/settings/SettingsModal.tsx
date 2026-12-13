@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Bell,
   Cpu,
-  Database,
   Info,
   LayoutGrid,
   Monitor,
@@ -27,6 +26,7 @@ import {
   ProactiveSettingsPanel,
   SuggestionsSettingsPanel,
   UpdatesAboutSettingsPanel,
+  WebhooksSettingsPanel,
 } from './SettingsPanelsB';
 
 interface NavGroupItem {
@@ -79,32 +79,33 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    key: 'computers',
-    zh: '电脑与连接',
-    en: 'Computers',
-    icon: <Monitor className="w-3.5 h-3.5" />,
-    items: [{ id: 'computers', zh: '电脑', en: 'Computers' }],
-  },
-  {
     key: 'plugins',
-    zh: '插件',
-    en: 'Plugins',
+    zh: '插件与集成',
+    en: 'Plugins & Integrations',
     icon: <LayoutGrid className="w-3.5 h-3.5" />,
-    items: [{ id: 'connectors', zh: '插件管理', en: 'Plugins' }],
+    showCount: true,
+    items: [
+      { id: 'connectors', zh: '插件扩展与连接', en: 'Plugins & Apps' },
+      { id: 'webhooks', zh: 'Webhook', en: 'Webhooks' },
+    ],
   },
   {
-    key: 'data',
-    zh: '数据与迁移',
-    en: 'Data & Migration',
-    icon: <Database className="w-3.5 h-3.5" />,
-    items: [{ id: 'migrate', zh: '数据与迁移', en: 'Data & Migration' }],
+    key: 'computers',
+    zh: '电脑与数据',
+    en: 'Computers & Data',
+    icon: <Monitor className="w-3.5 h-3.5" />,
+    showCount: true,
+    items: [
+      { id: 'computers', zh: '电脑', en: 'Computers' },
+      { id: 'migrate', zh: '数据与迁移', en: 'Data & Migration' },
+    ],
   },
   {
     key: 'about',
     zh: '关于',
     en: 'About',
     icon: <Info className="w-3.5 h-3.5" />,
-    items: [{ id: 'updates', zh: '更新', en: 'Updates' }],
+    items: [{ id: 'updates', zh: '关于与更新', en: 'About & Updates' }],
   },
 ];
 
@@ -207,6 +208,7 @@ export const SettingsModal: React.FC = () => {
             {active === 'appearance' && <AppearanceSettingsPanel />}
             {active === 'autoreview' && <AutoReviewSettingsPanel />}
             {active === 'connectors' && <ConnectorsSettingsPanel />}
+            {active === 'webhooks' && <WebhooksSettingsPanel />}
             {active === 'suggestions' && <SuggestionsSettingsPanel />}
             {active === 'proactive' && <ProactiveSettingsPanel />}
             {active === 'computers' && <ComputersSettingsPanel />}

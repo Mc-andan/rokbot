@@ -316,7 +316,7 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
     }
   });
 
-  it('BotDetailPanel uses detail-tab-computer ("电脑") instead of "浏览器", renders BotScreenPreviewCard in overview, and ComputerSubTab wires actions + Canvas 画布', async () => {
+  it('BotDetailPanel omits upfront BotScreenPreviewCard on overview and renders it + actions inside detail-tab-computer ("电脑")', async () => {
     vi.spyOn(api, 'getModelConfig').mockResolvedValue({
       ok: true,
       config: { profiles: [], botRoutes: {} } as unknown as ModelRoutingConfig,
@@ -346,13 +346,14 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
       expect(screen.queryByTestId('detail-tab-browser')).not.toBeInTheDocument();
       expect(screen.queryByText('浏览器')).not.toBeInTheDocument();
 
-      // Overview tab embeds BotScreenPreviewCard
-      expect(screen.getByTestId('bot-screen-preview-card')).toBeInTheDocument();
-      expect(screen.getByTestId('computer-preview-caption')).toHaveTextContent('沙盒架构师 的屏幕');
+      // Overview tab omits upfront BotScreenPreviewCard
+      expect(screen.queryByTestId('bot-screen-preview-card')).not.toBeInTheDocument();
 
-      // Switch to 电脑 tab
+      // Switch to 电脑 tab -> renders BotScreenPreviewCard inside sub-view
       await userEvent.click(computerTab);
       expect(await screen.findByTestId('detail-computer-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('bot-screen-preview-card')).toBeInTheDocument();
+      expect(screen.getByTestId('computer-preview-caption')).toHaveTextContent('沙盒架构师 的屏幕');
       expect(screen.getByTestId('detail-canvas-tab')).toHaveTextContent('Canvas 画布');
 
       await screen.findByTestId('computer-preview-iframe');

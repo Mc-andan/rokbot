@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
@@ -11,15 +11,30 @@ import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
-import { CloudComputerModal } from '@/components/computer/CloudComputerModal';
+import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
+import { isOnboardingCompleted, OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
-import { SettingsModal } from '@/components/settings/SettingsModal';
-import { ConnectorsModal } from './ConnectorsModal';
+import { PluginSandboxedDrawer } from '@/components/plugins/PluginSlotRenderer';
 import { NewBotDialog } from './NewBotDialog';
 import { NewGroupDialog } from './NewGroupDialog';
 import { NotificationsDrawer } from './NotificationsDrawer';
 import { SearchDialog } from './SearchDialog';
 import { Sidebar } from './Sidebar';
+
+const LazySettingsModal = lazy(() =>
+  import('@/components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const LazyCloudComputerModal = lazy(() =>
+  import('@/components/computer/CloudComputerModal').then((m) => ({
+    default: m.CloudComputerModal,
+  })),
+);
+const LazyConnectorsModal = lazy(() =>
+  import('./ConnectorsModal').then((m) => ({ default: m.ConnectorsModal })),
+);
+const LazyPluginStudioModal = lazy(() =>
+  import('@/components/plugins/PluginStudioModal').then((m) => ({ default: m.PluginStudioModal })),
+);
 
 function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
   const a = anchor.toLowerCase();
@@ -74,9 +89,23 @@ export const WorkspacePage: React.FC = () => {
   const sidebarWidth = useUiStore((s) => s.sidebarWidth);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
   const openSettings = useUiStore((s) => s.openSettings);
+  const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const connectorsOpen = useUiStore((s) => s.connectorsOpen);
+  const computerModal = useUiStore((s) => s.computerModal);
+  const pluginStudioOpen = useUiStore((s) => s.pluginStudioOpen);
+  const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const authenticated = useSessionStore((s) => s.authenticated);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
+
+  // Auto-show skippable 4-step OnboardingTour once per account/browser
+  useEffect(() => {
+    if (authenticated && activeAccount && !isOnboardingCompleted(activeAccount.id)) {
+      setOnboardingOpen(true);
+    }
+  }, [authenticated, activeAccount, setOnboardingOpen]);
 
   const width = useWindowWidth();
   const isCompact = width < 600;
@@ -340,10 +369,16 @@ export const WorkspacePage: React.FC = () => {
       <NewGroupDialog />
       <SearchDialog />
       <NotificationsDrawer />
-      <SettingsModal />
-      <ConnectorsModal />
+      <AccountSwitcherModal />
+      <OnboardingTour />
+      <PluginSandboxedDrawer />
       <LightboxModal />
-      <CloudComputerModal />
+      <Suspense fallback={null}>
+        {settingsOpen && <LazySettingsModal />}
+        {connectorsOpen && <LazyConnectorsModal />}
+        {computerModal && <LazyCloudComputerModal />}
+        {pluginStudioOpen && <LazyPluginStudioModal />}
+      </Suspense>
     </div>
   );
 };

@@ -144,7 +144,7 @@ fun ChatScreen(
 
     LaunchedEffect(composerImeFocusNonce) {
         if (composerImeFocusNonce > 0) {
-            delay(32L)
+            delay(64L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -1015,7 +1015,7 @@ fun ChatScreen(
 
     val overlayShown = longPressTarget != null
     val backdropBlur by animateDpAsState(
-        targetValue = if (overlayShown && SupportsBackdropBlur) 12.dp else 0.dp,
+        targetValue = if (overlayShown && SupportsBackdropBlur) 16.dp else 0.dp,
         animationSpec = androidx.compose.animation.core.tween(220),
         label = "overlay_backdrop_blur"
     )

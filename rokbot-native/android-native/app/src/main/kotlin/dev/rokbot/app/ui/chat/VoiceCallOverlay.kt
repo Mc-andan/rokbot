@@ -819,15 +819,16 @@ fun VoiceCallOverlay(
         else -> "%02d:%02d · %s".format(elapsedSec / 60, elapsedSec % 60, tr("通话中", "Live"))
     }
 
-    val pillBg = if (colors.isDark) Color(0xEC1B202C) else Color(0xF2FFFFFF)
+    val pillBg = if (colors.isDark) Color(0xEC1B202C) else Color(0xF5FFFFFF)
     val circleBtnBg = if (colors.isDark) Color(0xFF282F3F) else Color(0xFFF3F4F6)
+    val pillExpanded = showVoiceGear || showTranscriptDrawer
 
     // Floating Frosted Pill Dock (keeps underlying chat LazyColumn completely scrollable!)
     Surface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(if (pillExpanded) 26.dp else 30.dp),
         color = pillBg,
         border = BorderStroke(RokBotSize.border, if (botTint.enabled) accentColor.copy(alpha = 0.28f) else colors.border.copy(alpha = 0.85f)),
-        shadowElevation = 10.dp,
+        shadowElevation = 12.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -835,7 +836,7 @@ fun VoiceCallOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = if (pillExpanded) 6.dp else 8.dp)
         ) {
             // Row 1: [ Avatar | Dotted Waveform + Status | ⚙️ | 💬 | 🎤 | 📞 ]
             Row(
@@ -871,7 +872,7 @@ fun VoiceCallOverlay(
                         level = audioLevel,
                         isMuted = isMuted,
                         accentColor = accentColor,
-                        dotCount = 12
+                        dotCount = 14
                     )
                     Text(
                         text = statusSubtitleText,
@@ -1333,7 +1334,7 @@ private fun DottedVoiceWaveform(
     level: Float,
     isMuted: Boolean,
     accentColor: Color,
-    dotCount: Int = 12
+    dotCount: Int = 14
 ) {
     val colors = RokBotPalette
     val transition = rememberInfiniteTransition(label = "dotted_wave")
@@ -1367,24 +1368,24 @@ private fun DottedVoiceWaveform(
     }
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(14.dp)
+        modifier = Modifier.height(28.dp)
     ) {
         for (i in 0 until dotCount) {
             val wave = (sin(animPhase + i * 0.65f) + 1f) * 0.5f
             val targetSize = when {
-                phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING) -> 3.5f
-                activity == VoiceCallActivity.AGENT_SPEAKING -> 3.5f + 5.5f * wave
-                activity == VoiceCallActivity.CALLER_SPEAKING -> 3.5f + 5.0f * maxOf(level, 0.35f) * (0.4f + 0.6f * wave)
-                activity == VoiceCallActivity.AGENT_THINKING -> 3.2f + 3.2f * wave
-                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> 3.2f + 2.4f * wave
-                else -> 3.2f + 1.4f * wave
-            }
+                phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING) -> 3.0f
+                activity == VoiceCallActivity.AGENT_SPEAKING -> 3.0f + 25.0f * wave
+                activity == VoiceCallActivity.CALLER_SPEAKING -> 3.0f + 24.0f * maxOf(level, 0.35f) * (0.35f + 0.65f * wave)
+                activity == VoiceCallActivity.AGENT_THINKING -> 3.0f + 10.0f * wave
+                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> 3.0f + 7.0f * wave
+                else -> 3.0f + 3.0f * wave
+            }.coerceIn(3.0f, 28.0f)
             val dotDp by animateDpAsState(targetValue = targetSize.dp, label = "dot_$i")
             Box(
                 modifier = Modifier
-                    .size(width = 3.5.dp, height = dotDp)
+                    .size(width = 3.dp, height = dotDp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
@@ -1483,17 +1484,16 @@ private fun VoiceSettingsPanel(
             }
         }
 
-        // Language selector
+        // Language selector (wrapping FlowRow so all 8 presets stay visible without clipping)
         Text(
             text = tr("语言", "Language"),
             color = colors.textSecondary,
             fontSize = 11.5.sp
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
             VOICE_LANGUAGES.forEach { lang ->
                 VoicePillChip(
@@ -1546,11 +1546,10 @@ private fun VoiceSettingsPanel(
             color = colors.textSecondary,
             fontSize = 11.5.sp
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
             VOICE_SPEED_PRESETS.forEach { preset ->
                 val isSelected = abs(selectedSpeed - preset) < 0.04f

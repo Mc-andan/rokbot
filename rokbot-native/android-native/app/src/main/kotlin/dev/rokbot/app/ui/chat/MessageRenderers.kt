@@ -5,13 +5,16 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.LruCache
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -20,7 +23,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,7 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -101,6 +109,8 @@ import kotlinx.serialization.json.put
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun MessageBubbleView(
@@ -220,93 +230,105 @@ fun MessageBubbleView(
                     }
                 }
 
+                val bubbleMaxWidth = when {
+                    item.isUser -> 300.dp
+                    renderGroupAvatarGutter -> 304.dp
+                    else -> 336.dp
+                }
+                val hasQuote = !item.replyTo.isNullOrBlank() && !quotedPreview.isNullOrBlank()
+                val hasEditedBadge = item.editedAtMs != null && item.editedAtMs > 0L
+                val hasTextBubble = item.content.isNotBlank() || hasQuote || hasEditedBadge || item.attachments.isEmpty()
+
                 Column(
                     modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth(),
                     horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(RokBotRadius.bubble),
-                        color = bubbleColor,
-                        modifier = bubbleModifier
-                            .widthIn(
-                                max = when {
-                                    item.isUser -> 300.dp
-                                    renderGroupAvatarGutter -> 304.dp
-                                    else -> 336.dp
-                                }
+                    // Render media attachments cleanly outside and above the text bubble (zero double black frame)
+                    if (item.attachments.isNotEmpty()) {
+                        Box(
+                            modifier = (if (!hasTextBubble) bubbleModifier else Modifier)
+                                .widthIn(max = bubbleMaxWidth)
+                                .alpha(sendingAlpha)
+                        ) {
+                            AttachmentListSection(
+                                attachments = item.attachments,
+                                agentId = agentId,
+                                gatewayUrl = gatewayUrl,
+                                repository = repository,
+                                onOpenImage = onOpenImage
                             )
-                            .alpha(sendingAlpha)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            // Structured clickable ReplyQuotePill
-                            if (!item.replyTo.isNullOrBlank() && !quotedPreview.isNullOrBlank()) {
-                                ReplyQuotePill(
-                                    author = quotedAuthor,
-                                    excerpt = quotedPreview,
-                                    isUserBubble = item.isUser,
-                                    textColor = textColor,
-                                    accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent,
-                                    onClick = onClickQuote
-                                )
-                                Spacer(Modifier.height(6.dp))
-                            }
+                        }
+                        if (hasTextBubble) {
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
 
-                            if (item.attachments.isNotEmpty()) {
-                                AttachmentListSection(
-                                    attachments = item.attachments,
-                                    agentId = agentId,
-                                    gatewayUrl = gatewayUrl,
-                                    repository = repository,
-                                    onOpenImage = onOpenImage
-                                )
-                                if (item.content.isNotBlank()) {
-                                    Spacer(Modifier.height(8.dp))
-                                }
-                            }
-
-                            if (item.content.isNotBlank()) {
-                                if (item.isUser) {
-                                    val findQuery = findHighlights.query.trim()
-                                    val isActiveFind = findHighlights.activeEntryId == item.entryId
-                                    val userAnnotated = remember(
-                                        item.content, textColor, colors.blueAccent, allAgents, colors.isDark,
-                                        findQuery, isActiveFind, findHighlights.activeOccurrenceIndex
-                                    ) {
-                                        val base = formatUserMentions(
-                                            raw = item.content,
-                                            textColor = textColor,
-                                            mentionTint = colors.blueAccent,
-                                            allAgents = allAgents,
-                                            isDark = colors.isDark
-                                        )
-                                        if (findQuery.isNotEmpty()) {
-                                            applyFindHighlights(base, findQuery, isActiveFind, findHighlights.activeOccurrenceIndex)
-                                        } else base
-                                    }
-                                    Text(
-                                        text = userAnnotated,
-                                        fontSize = 16.sp,
-                                        lineHeight = 22.sp
-                                    )
-                                } else {
-                                    RokBotMarkdown(
-                                        content = item.content,
+                    if (hasTextBubble) {
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.bubble),
+                            color = bubbleColor,
+                            modifier = bubbleModifier
+                                .widthIn(max = bubbleMaxWidth)
+                                .alpha(sendingAlpha)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                // Structured clickable ReplyQuotePill
+                                if (hasQuote) {
+                                    ReplyQuotePill(
+                                        author = quotedAuthor,
+                                        excerpt = quotedPreview!!,
+                                        isUserBubble = item.isUser,
                                         textColor = textColor,
-                                        isStreaming = item.isStreaming,
-                                        entryId = item.entryId,
-                                        allAgents = allAgents,
-                                        isGroupChat = isGroupChat
+                                        accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent,
+                                        onClick = onClickQuote
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                }
+
+                                if (item.content.isNotBlank()) {
+                                    if (item.isUser) {
+                                        val findQuery = findHighlights.query.trim()
+                                        val isActiveFind = findHighlights.activeEntryId == item.entryId
+                                        val userAnnotated = remember(
+                                            item.content, textColor, colors.blueAccent, allAgents, colors.isDark,
+                                            findQuery, isActiveFind, findHighlights.activeOccurrenceIndex
+                                        ) {
+                                            val base = formatUserMentions(
+                                                raw = item.content,
+                                                textColor = textColor,
+                                                mentionTint = colors.blueAccent,
+                                                allAgents = allAgents,
+                                                isDark = colors.isDark
+                                            )
+                                            if (findQuery.isNotEmpty()) {
+                                                applyFindHighlights(base, findQuery, isActiveFind, findHighlights.activeOccurrenceIndex)
+                                            } else base
+                                        }
+                                        Text(
+                                            text = userAnnotated,
+                                            fontSize = 16.sp,
+                                            lineHeight = 22.sp
+                                        )
+                                    } else {
+                                        RokBotMarkdown(
+                                            content = item.content,
+                                            textColor = textColor,
+                                            isStreaming = item.isStreaming,
+                                            entryId = item.entryId,
+                                            allAgents = allAgents,
+                                            isGroupChat = isGroupChat
+                                        )
+                                    }
+                                }
+
+                                if (hasEditedBadge) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = tr("已编辑", "Edited"),
+                                        color = textColor.copy(alpha = 0.6f),
+                                        fontSize = 10.5.sp
                                     )
                                 }
-                            }
-
-                            if (item.editedAtMs != null && item.editedAtMs > 0L) {
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = tr("已编辑", "Edited"),
-                                    color = textColor.copy(alpha = 0.6f),
-                                    fontSize = 10.5.sp
-                                )
                             }
                         }
                     }
@@ -660,8 +682,6 @@ fun UserAttachmentTileView(
     repository: ChatRepository,
     onOpenImage: (String) -> Unit
 ) {
-    val botTint = LocalBotTint.current
-    val bg = if (botTint.enabled) botTint.strong.copy(alpha = 0.92f) else RokBotPalette.userBubble.copy(alpha = 0.9f)
     val ref = remember(item) {
         AttachmentRef(
             path = item.filePath,
@@ -673,20 +693,14 @@ fun UserAttachmentTileView(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End
     ) {
-        Surface(
-            shape = RoundedCornerShape(RokBotRadius.bubble),
-            color = bg,
-            modifier = Modifier.widthIn(max = 260.dp)
-        ) {
-            Box(modifier = Modifier.padding(8.dp)) {
-                AttachmentListSection(
-                    attachments = listOf(ref),
-                    agentId = agentId,
-                    gatewayUrl = gatewayUrl,
-                    repository = repository,
-                    onOpenImage = onOpenImage
-                )
-            }
+        Box(modifier = Modifier.widthIn(max = 292.dp)) {
+            AttachmentListSection(
+                attachments = listOf(ref),
+                agentId = agentId,
+                gatewayUrl = gatewayUrl,
+                repository = repository,
+                onOpenImage = onOpenImage
+            )
         }
     }
 }
@@ -715,6 +729,26 @@ private fun AttachmentListSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     pair.forEach { img ->
                         val itemIndex = runningIdx++
+                        val singleImageModifier = if (imageRefs.size == 1) {
+                            val ratio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
+                                (img.width.toFloat() / img.height.toFloat()).coerceIn(0.62f, 1.85f)
+                            } else {
+                                null
+                            }
+                            Modifier
+                                .widthIn(min = 148.dp, max = 272.dp)
+                                .then(
+                                    if (ratio != null) {
+                                        Modifier.aspectRatio(ratio).heightIn(max = 272.dp)
+                                    } else {
+                                        Modifier.fillMaxWidth().heightIn(min = 124.dp, max = 220.dp)
+                                    }
+                                )
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 110.dp, max = 210.dp)
+                        }
                         AttachmentImageCard(
                             ref = img,
                             agentId = agentId,
@@ -748,9 +782,7 @@ private fun AttachmentListSection(
                                     }
                                 }
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 110.dp, max = 210.dp)
+                            modifier = singleImageModifier
                         )
                     }
                 }
@@ -775,12 +807,20 @@ private fun AttachmentListSection(
                 }
                 else -> {
                     val extBadge = ref.resolvedName.substringAfterLast('.', "").uppercase().take(5).ifBlank { "FILE" }
-                    val mimeLabel = ref.resolvedMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: extBadge
+                    val sizeLabel = ref.sizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
+                    val mimeLabel = ref.resolvedMime?.takeIf {
+                        it.isNotBlank() && it != "application/octet-stream" && !it.equals(extBadge, ignoreCase = true)
+                    }
+                    val metaLine = listOfNotNull(
+                        extBadge,
+                        sizeLabel ?: mimeLabel
+                    ).joinToString(" · ")
                     Surface(
                         onClick = { previewFileRef = ref },
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.bgSurface2,
-                        border = BorderStroke(RokBotSize.border, colors.border),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.bgCard,
+                        border = BorderStroke(1.dp, colors.border),
+                        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -789,9 +829,9 @@ private fun AttachmentListSection(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(colors.blueAccent.copy(alpha = 0.14f)),
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.blueAccent.copy(alpha = 0.12f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -806,15 +846,16 @@ private fun AttachmentListSection(
                                 Text(
                                     text = ref.resolvedName,
                                     color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$extBadge · $mimeLabel",
+                                    text = metaLine,
                                     color = colors.textMuted,
                                     fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -824,7 +865,7 @@ private fun AttachmentListSection(
                                 imageVector = Icons.Rounded.OpenInNew,
                                 contentDescription = tr("打开文件", "Open file"),
                                 tint = colors.textMuted,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
@@ -903,10 +944,13 @@ private fun AttachmentImageCard(
         }
     }
 
+    val colors = RokBotPalette
+    val imageShape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(RokBotPalette.bgSurface2)
+            .clip(imageShape)
+            .background(colors.bgSurface2)
+            .border(RokBotSize.border, colors.border.copy(alpha = 0.65f), imageShape)
             .clickable(enabled = resolvedSource != null) {
                 resolvedSource?.let(onOpenImage)
             },
@@ -958,6 +1002,104 @@ private fun formatDurationSeconds(ms: Long): String {
     val m = totalSec / 60
     val s = totalSec % 60
     return "$m:${s.toString().padStart(2, '0')}"
+}
+
+private fun formatAttachmentBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format("%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format("%.1f MB", mb)
+}
+
+private val videoPosterMemoryCache = object : LruCache<String, Bitmap>(24) {}
+
+private suspend fun loadVideoPosterThumbnail(
+    context: Context,
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    val path = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return@withContext null
+    val cacheKey = "$agentId|$path"
+    videoPosterMemoryCache.get(cacheKey)?.let { return@withContext it.asImageBitmap() }
+
+    val diskCacheFile = File(context.cacheDir, "video_poster_${cacheKey.hashCode()}.jpg")
+    if (diskCacheFile.exists() && diskCacheFile.length() > 0L) {
+        val decoded = runCatching { BitmapFactory.decodeFile(diskCacheFile.absolutePath) }.getOrNull()
+        if (decoded != null) {
+            videoPosterMemoryCache.put(cacheKey, decoded)
+            return@withContext decoded.asImageBitmap()
+        }
+    }
+
+    fun extractFromRetriever(configure: (MediaMetadataRetriever) -> Unit): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            configure(retriever)
+            retriever.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    var rawBitmap: Bitmap? = when {
+        path.startsWith("content://", true) || path.startsWith("file://", true) -> {
+            extractFromRetriever { it.setDataSource(context, Uri.parse(path)) }
+        }
+        File(path).exists() && File(path).canRead() -> {
+            extractFromRetriever { it.setDataSource(path) }
+        }
+        else -> {
+            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, path) }.getOrNull()
+            var bmp = if (spec != null) {
+                extractFromRetriever { it.setDataSource(spec.url, spec.headers) }
+            } else {
+                null
+            }
+            if (bmp == null) {
+                // Fallback for local/stream endpoints where MediaMetadataRetriever HTTP range seek fails
+                val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "video.mp4" }
+                val mediaCache = File(context.cacheDir, "video_src_${cacheKey.hashCode()}_$safeName")
+                val hasFile = (mediaCache.exists() && mediaCache.length() > 0L) ||
+                    (spec != null && runCatching { repository.api.downloadStreamToFile(spec, mediaCache) }.getOrDefault(false)) ||
+                    runCatching {
+                        val (bytes, _) = repository.api.readAttachmentBytes(agentId, path)
+                        mediaCache.writeBytes(bytes)
+                        true
+                    }.getOrDefault(false)
+                if (hasFile && mediaCache.exists() && mediaCache.length() > 0L) {
+                    bmp = extractFromRetriever { it.setDataSource(mediaCache.absolutePath) }
+                }
+            }
+            bmp
+        }
+    }
+
+    val raw = rawBitmap ?: return@withContext null
+    val maxDim = max(raw.width, raw.height)
+    val scaled = if (maxDim > 720) {
+        val scale = 720f / maxDim.toFloat()
+        val w = max(1, (raw.width * scale).roundToInt())
+        val h = max(1, (raw.height * scale).roundToInt())
+        Bitmap.createScaledBitmap(raw, w, h, true).also {
+            if (it !== raw) raw.recycle()
+        }
+    } else {
+        raw
+    }
+
+    runCatching {
+        FileOutputStream(diskCacheFile).use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+    }
+    videoPosterMemoryCache.put(cacheKey, scaled)
+    scaled.asImageBitmap()
 }
 
 private suspend fun resolvePlaybackSpec(
@@ -1120,14 +1262,16 @@ private fun VoiceMemoWaveformCard(
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = colors.bgSurface2,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        shape = RoundedCornerShape(26.dp),
+        color = colors.bgCard,
+        border = BorderStroke(1.dp, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 onClick = {
@@ -1155,13 +1299,11 @@ private fun VoiceMemoWaveformCard(
                 }
             }
 
-            Spacer(Modifier.width(10.dp))
-
             Column(modifier = Modifier.weight(1f)) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(26.dp)
+                        .heightIn(min = 24.dp)
                         .pointerInput(playerInstance, durationMs) {
                             detectTapGestures { offset ->
                                 val player = playerInstance
@@ -1186,25 +1328,34 @@ private fun VoiceMemoWaveformCard(
                         },
                     contentAlignment = Alignment.CenterStart
                 ) {
+                    val barWidthDp = 2.dp
+                    val barGapDp = 2.dp
+                    val barStepDp = 4.dp
+                    val barCount = (((maxWidth - barWidthDp) / barStepDp).toInt() + 1).coerceIn(10, 64)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(barGapDp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        VOICE_WAVEFORM_BARS.forEachIndexed { idx, amp ->
-                            val active = idx.toFloat() / VOICE_WAVEFORM_BARS.size <= progress
+                        for (idx in 0 until barCount) {
+                            val sampleIdx = (idx * VOICE_WAVEFORM_BARS.size) / barCount
+                            val amp = VOICE_WAVEFORM_BARS[sampleIdx.coerceIn(0, VOICE_WAVEFORM_BARS.lastIndex)]
+                            val active = idx.toFloat() / barCount.toFloat() <= progress
+                            val barHeightDp = max(3f, (amp.coerceIn(0f, 1f) * 20f).roundToInt().toFloat()).dp
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height((6f + amp * 16f).dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(if (active) colors.blueAccent else colors.textMuted.copy(alpha = 0.32f))
+                                    .width(barWidthDp)
+                                    .height(barHeightDp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(if (active) colors.blueAccent else colors.textMuted.copy(alpha = 0.34f))
                             )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1227,8 +1378,6 @@ private fun VoiceMemoWaveformCard(
                 }
             }
 
-            Spacer(Modifier.width(8.dp))
-
             Surface(
                 onClick = {
                     val next = when (speed) {
@@ -1240,8 +1389,8 @@ private fun VoiceMemoWaveformCard(
                     playerInstance?.setPlaybackSpeed(next)
                 },
                 shape = CircleShape,
-                color = colors.bgCard,
-                border = BorderStroke(RokBotSize.border, colors.border)
+                color = colors.bgSurface2,
+                border = BorderStroke(1.dp, colors.border)
             ) {
                 Text(
                     text = if (speed == 1.5f) "1.5x" else "${speed.toInt()}x",
@@ -1266,6 +1415,7 @@ private fun StreamingVideoAttachmentCard(
     val colors = RokBotPalette
     val scope = rememberCoroutineScope()
     var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
+    var posterBitmap by remember(ref.resolvedPath) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
@@ -1273,6 +1423,12 @@ private fun StreamingVideoAttachmentCard(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
+
+    LaunchedEffect(ref.resolvedPath, agentId) {
+        if (posterBitmap == null) {
+            posterBitmap = loadVideoPosterThumbnail(context, ref, agentId, repository)
+        }
+    }
 
     DisposableEffect(streamSpec) {
         val spec = streamSpec
@@ -1312,9 +1468,9 @@ private fun StreamingVideoAttachmentCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color.Black,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF101218),
+        border = BorderStroke(1.dp, colors.border),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
@@ -1322,7 +1478,7 @@ private fun StreamingVideoAttachmentCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(186.dp)
                         .background(Color(0xFF12141A))
                         .clickable(enabled = !loading) {
                             loading = true
@@ -1333,29 +1489,39 @@ private fun StreamingVideoAttachmentCard(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (loading) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                            } else {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = tr("播放视频", "Play video"), tint = Color.White, modifier = Modifier.size(30.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = ref.resolvedName,
-                            color = Color.White.copy(alpha = 0.9f),
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                    posterBitmap?.let { poster ->
+                        Image(
+                            bitmap = poster,
+                            contentDescription = ref.resolvedName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = if (posterBitmap != null) 0.12f else 0.0f),
+                                        Color.Black.copy(alpha = 0.56f)
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        } else {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = tr("播放视频", "Play video"), tint = Color.White, modifier = Modifier.size(30.dp))
+                        }
                     }
                 }
             } else {

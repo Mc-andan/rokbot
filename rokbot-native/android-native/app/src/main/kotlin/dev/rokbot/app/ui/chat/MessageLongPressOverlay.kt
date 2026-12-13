@@ -210,12 +210,12 @@ fun MessageLongPressOverlay(
     var recents by remember { mutableStateOf(EmojiRecentsStore.load(context)) }
     LaunchedEffect(Unit) { entered = true }
 
-    // Milky white glass veil in light mode (ref-06 1:1), dark veil in dark mode
-    val scrimColor = if (colors.isDark) Color.Black else Color(0xFFF3F4F6)
+    // Milky frosted glass veil in light mode (orig-android-longpress-emoji.png 1:1), dark veil in dark mode
+    val scrimColor = if (colors.isDark) Color(0xFF0A0B0F) else Color(0xFFEFF1F5)
     val scrimTarget = when {
-        colors.isDark -> 0.62f
+        colors.isDark -> 0.64f
         SupportsBackdropBlur -> 0.72f
-        else -> 0.84f
+        else -> 0.86f
     }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) scrimTarget else 0f,
@@ -439,28 +439,28 @@ private fun EmojiReactionPillBar(
 
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.94f else 0.98f),
-        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.7f)),
-        shadowElevation = 14.dp,
+        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.96f else 0.98f),
+        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.72f)),
+        shadowElevation = 16.dp,
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             QuickReactionEmojis.forEachIndexed { index, emoji ->
                 StaggeredPop(index = index, visible = visible, reducedMotion = reducedMotion) {
                     val active = emoji in reacted
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .background(if (active) activeBg else Color.Transparent)
                             .clickable { onPick(emoji) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(emoji, fontSize = 24.sp)
+                        Text(emoji, fontSize = 23.sp)
                     }
                 }
             }
@@ -524,16 +524,16 @@ private fun FrostedActionCard(
 ) {
     val colors = RokBotPalette
     val grouped = remember(actions) {
-        actions.groupBy { if (it.destructive) 99 else it.group }
+        actions.groupBy { it.group }
             .toSortedMap()
             .values
             .filter { it.isNotEmpty() }
     }
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.94f else 0.98f),
-        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.75f)),
-        shadowElevation = 16.dp,
+        shape = RoundedCornerShape(22.dp),
+        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.96f else 0.98f),
+        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.72f)),
+        shadowElevation = 18.dp,
         modifier = Modifier.width(248.dp)
     ) {
         Column(
@@ -798,14 +798,14 @@ object OverlayActions {
     val SaveMedia = OverlayAction("save_media", "保存媒体", "Save media", Icons.Rounded.Download, group = 1)
     val OpenFullScreen = OverlayAction("open_fullscreen", "全屏阅读", "Open full screen", Icons.Rounded.OpenInFull, group = 1)
 
-    // Group 2: Edit / Regenerate / Resend / Cancel / Multi-Select
+    // Group 2: Edit / Regenerate / Resend / Cancel
     val Edit = OverlayAction("edit", "编辑消息", "Edit message", Icons.Rounded.Edit, group = 2)
     val Regenerate = OverlayAction("regenerate", "重新生成", "Regenerate", Icons.Rounded.Refresh, group = 2)
     val Resend = OverlayAction("resend", "重新发送", "Resend", Icons.Rounded.Refresh, group = 2)
     val CancelSend = OverlayAction("cancel_send", "取消发送", "Cancel send", Icons.Rounded.CancelScheduleSend, group = 2)
-    val Select = OverlayAction("select", "多选", "Select", Icons.Rounded.CheckCircleOutline, group = 2)
 
-    // Group 3: Destructive
+    // Group 3: Select / Destructive Delete (paired in bottom section matching orig-android-longpress-emoji.png)
+    val Select = OverlayAction("select", "多选", "Select", Icons.Rounded.Checklist, group = 3)
     val Delete = OverlayAction("delete", "删除", "Delete", Icons.Rounded.DeleteOutline, destructive = true, group = 3)
 }
 

@@ -2,7 +2,6 @@ package dev.rokbot.app.ui.chat
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
@@ -41,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -60,6 +60,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +85,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
-import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SuggestionSettings
 import dev.rokbot.app.data.model.SuggestionsResponse
@@ -366,7 +366,7 @@ fun ComposerBar(
 
     LaunchedEffect(focusImeNonce) {
         if (focusImeNonce > 0) {
-            delay(32L)
+            delay(56L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -1069,11 +1069,10 @@ fun ComposerBar(
                             }
 
                             if (showAttachSheet) {
-                                val clipboardImageUri = remember(showAttachSheet) { findClipboardImageUri(context) }
                                 val attachPopTransition = remember {
                                     MutableTransitionState(false).apply { targetState = true }
                                 }
-                                val popupOffsetY = -with(density) { 48.dp.roundToPx() }
+                                val popupOffsetY = -with(density) { 54.dp.roundToPx() }
                                 Popup(
                                     alignment = Alignment.BottomStart,
                                     offset = IntOffset(0, popupOffsetY),
@@ -1094,12 +1093,6 @@ fun ComposerBar(
                                         )
                                     ) {
                                         AttachPopoverCard(
-                                            clipboardImageUri = clipboardImageUri,
-                                            isGroupChat = agent.isGroup,
-                                            onPasteClipboard = { uri ->
-                                                showAttachSheet = false
-                                                onAddAttachment(uri)
-                                            },
                                             onPickPhotos = {
                                                 showAttachSheet = false
                                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1119,18 +1112,6 @@ fun ComposerBar(
                                             onChooseFile = {
                                                 showAttachSheet = false
                                                 filePicker.launch(arrayOf("*/*"))
-                                            },
-                                            onDictate = {
-                                                showAttachSheet = false
-                                                startDictation(holdMode = false)
-                                            },
-                                            onOpenLibrary = {
-                                                showAttachSheet = false
-                                                NativeActivityLauncher.launchLibrary(context, agent.id)
-                                            },
-                                            onOpenVoiceCall = {
-                                                showAttachSheet = false
-                                                onOpenVoiceCall()
                                             }
                                         )
                                     }
@@ -1148,12 +1129,23 @@ fun ComposerBar(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 36.dp)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(pass = PointerEventPass.Initial)
+                                    if (showAttachSheet) showAttachSheet = false
+                                    runCatching { focusRequester.requestFocus() }
+                                    keyboardController?.show()
+                                    focusImeNonce += 1
+                                }
+                            }
                             .clickable(
                                 interactionSource = textBoxInteraction,
                                 indication = null
                             ) {
+                                if (showAttachSheet) showAttachSheet = false
                                 runCatching { focusRequester.requestFocus() }
                                 keyboardController?.show()
+                                focusImeNonce += 1
                             }
                             .padding(vertical = 6.dp)
                             .pointerInput(inlineCompletion) {
@@ -1418,64 +1410,34 @@ fun ComposerBar(
 
 @Composable
 private fun AttachPopoverCard(
-    clipboardImageUri: Uri?,
-    isGroupChat: Boolean,
-    onPasteClipboard: (Uri) -> Unit,
     onPickPhotos: () -> Unit,
     onTakePhoto: () -> Unit,
-    onChooseFile: () -> Unit,
-    onDictate: () -> Unit,
-    onOpenLibrary: () -> Unit,
-    onOpenVoiceCall: () -> Unit
+    onChooseFile: () -> Unit
 ) {
     val colors = RokBotPalette
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 6.dp else 10.dp,
-        modifier = Modifier.widthIn(min = 212.dp, max = 252.dp)
+        shadowElevation = if (colors.isDark) 8.dp else 12.dp,
+        modifier = Modifier.widthIn(min = 204.dp, max = 236.dp)
     ) {
-        Column(modifier = Modifier.padding(vertical = 6.dp)) {
-            if (clipboardImageUri != null) {
-                AttachPopoverRow(
-                    icon = Icons.Rounded.ContentPaste,
-                    label = tr("粘贴剪贴板图片", "Paste image"),
-                    onClick = { onPasteClipboard(clipboardImageUri) }
-                )
-            }
+        Column(modifier = Modifier.padding(vertical = 5.dp)) {
             AttachPopoverRow(
-                icon = Icons.Rounded.PhotoLibrary,
+                icon = Icons.Outlined.PhotoLibrary,
                 label = tr("照片或视频", "Photo or video"),
                 onClick = onPickPhotos
             )
             AttachPopoverRow(
-                icon = Icons.Rounded.PhotoCamera,
+                icon = Icons.Outlined.PhotoCamera,
                 label = tr("拍照", "Take photo"),
                 onClick = onTakePhoto
             )
             AttachPopoverRow(
-                icon = Icons.Rounded.FolderOpen,
+                icon = Icons.Outlined.Folder,
                 label = tr("选择文件", "Choose file"),
                 onClick = onChooseFile
             )
-            AttachPopoverRow(
-                icon = Icons.Rounded.Mic,
-                label = tr("语音输入", "Voice input"),
-                onClick = onDictate
-            )
-            AttachPopoverRow(
-                icon = Icons.Rounded.CollectionsBookmark,
-                label = tr("资料库文件", "Library"),
-                onClick = onOpenLibrary
-            )
-            if (!isGroupChat) {
-                AttachPopoverRow(
-                    icon = Icons.Rounded.GraphicEq,
-                    label = tr("语音通话", "Voice call"),
-                    onClick = onOpenVoiceCall
-                )
-            }
         }
     }
 }
@@ -1490,9 +1452,9 @@ private fun AttachPopoverRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .height(46.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -1501,7 +1463,7 @@ private fun AttachPopoverRow(
             tint = colors.textSecondary,
             modifier = Modifier.size(20.dp)
         )
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(13.dp))
         Text(
             text = label,
             color = colors.textPrimary,
@@ -2166,17 +2128,6 @@ private fun MentionSuggestionMenu(
             }
         }
     }
-}
-
-private fun findClipboardImageUri(context: Context): Uri? {
-    return runCatching {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-        val clip = cm.primaryClip ?: return null
-        if (clip.itemCount <= 0) return null
-        val uri = clip.getItemAt(0).uri ?: return null
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        if (mime.startsWith("image/", ignoreCase = true)) uri else null
-    }.getOrNull()
 }
 
 private fun iconForFileMime(mimeType: String?, name: String) = when {

@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Cpu,
   Download,
-  ExternalLink,
   HardDrive,
   Laptop,
   Pencil,
@@ -22,18 +21,16 @@ import {
 } from 'lucide-react';
 import type {
   LocalToolPermission,
-  ModelRoutingConfig,
   QuickPhrase,
   SuggestionsSettings,
 } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { api, type ComputerNodeInfo, type FreeModelPreset } from '@/transport';
+import { api, type ComputerNodeInfo } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
-import { WebhookSubTab } from '@/components/detail/BotDetailSubTabs';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
@@ -144,230 +141,6 @@ export const AutoReviewSettingsPanel: React.FC = () => {
           </button>
         </div>
       </div>
-    </div>
-  );
-};
-
-export const FreeModelPresetsStrip: React.FC<{
-  onConnected?: (config: ModelRoutingConfig) => void;
-}> = ({ onConnected }) => {
-  const lang = useSessionStore((s) => s.lang);
-  const pushToast = useUiStore((s) => s.pushToast);
-
-  const [presets, setPresets] = useState<FreeModelPreset[]>([]);
-  const [selectedPreset, setSelectedPreset] = useState<FreeModelPreset | null>(null);
-  const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
-  const [setAsDefault, setSetAsDefault] = useState(true);
-  const [connecting, setConnecting] = useState(false);
-
-  useEffect(() => {
-    void api
-      .getModelPresets()
-      .then(setPresets)
-      .catch(() => setPresets([]));
-  }, []);
-
-  if (presets.length === 0) return null;
-
-  const openPreset = (p: FreeModelPreset) => {
-    setSelectedPreset(p);
-    setApiKey('');
-    setBaseUrl(p.baseUrl);
-    setSelectedModel(p.models[0] ?? '');
-  };
-
-  const handleQuickConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPreset) return;
-    if (selectedPreset.requiresKey && !apiKey.trim()) {
-      pushToast(bi('请输入 API Key', 'API Key is required', lang), 'warning');
-      return;
-    }
-    setConnecting(true);
-    try {
-      const res = await api.quickConnectModelPreset({
-        presetId: selectedPreset.id,
-        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
-        ...(selectedModel.trim() ? { model: selectedModel.trim() } : {}),
-        setAsDefault,
-      });
-      pushToast(
-        bi(`已接入 ${selectedPreset.name}`, `Connected ${selectedPreset.name}`, lang),
-        'success',
-      );
-      setSelectedPreset(null);
-      setApiKey('');
-      if (res.config) onConnected?.(res.config);
-    } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : bi('一键接入失败', 'Quick connect failed', lang),
-        'danger',
-      );
-    } finally {
-      setConnecting(false);
-    }
-  };
-
-  return (
-    <div
-      data-testid="free-model-presets-strip"
-      className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase flex items-center gap-1.5">
-            <Zap className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
-            <span>{bi('免费 / 本地模型一键接入', 'Free & Local Models Quick-Connect', lang)}</span>
-          </div>
-          <p className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5">
-            {bi(
-              '预置免费云端通道与本地 Ollama / LM Studio，填入 Key 或地址即可使用。',
-              'One-click connect for free cloud tiers and local Ollama / LM Studio.',
-              lang,
-            )}
-          </p>
-        </div>
-      </div>
-
-      <div
-        data-testid="free-model-presets-grid"
-        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-      >
-        {presets.map((p) => {
-          const isSelected = selectedPreset?.id === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              data-testid={`model-preset-card-${p.id}`}
-              onClick={() => (isSelected ? setSelectedPreset(null) : openPreset(p))}
-              className={`p-3 rounded-[14px] border text-left transition cursor-pointer space-y-1.5 ${
-                isSelected
-                  ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8'
-                  : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] hover:border-[var(--rok-border)]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-[13px] font-semibold leading-snug">{p.name}</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold shrink-0">
-                  {p.badge}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--rok-text-muted)] line-clamp-2">
-                {lang === 'zh' ? p.descriptionZh || p.description : p.description}
-              </p>
-              <div className="flex items-center justify-between pt-0.5">
-                <span className="text-[10.5px] font-mono text-[var(--rok-text-secondary)] truncate">
-                  {p.models[0]}
-                </span>
-                <span className="text-[11px] font-semibold text-[var(--rok-blue-accent)] shrink-0">
-                  {bi('接入', 'Connect', lang)}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {selectedPreset && (
-        <form
-          data-testid={`model-preset-form-${selectedPreset.id}`}
-          onSubmit={handleQuickConnect}
-          className="p-3.5 rounded-[14px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold">{selectedPreset.name}</span>
-            {selectedPreset.docsUrl && (
-              <a
-                href={selectedPreset.docsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[11px] text-[var(--rok-blue-accent)] inline-flex items-center gap-1 hover:underline"
-              >
-                <span>{bi('获取 Key / 文档', 'Get Key / Docs', lang)}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {selectedPreset.requiresKey ? (
-              <input
-                type="password"
-                required
-                data-testid="model-preset-apikey-input"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="API Key"
-                className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs outline-none"
-              />
-            ) : (
-              <input
-                type="url"
-                data-testid="model-preset-baseurl-input"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="Base URL"
-                className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs font-mono outline-none"
-              />
-            )}
-
-            <select
-              data-testid="model-preset-model-select"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] text-xs outline-none"
-            >
-              {selectedPreset.models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <label className="flex items-center gap-2 text-xs cursor-pointer">
-              <RokBotSwitch
-                size="sm"
-                testId="model-preset-default-switch"
-                checked={setAsDefault}
-                onChange={setSetAsDefault}
-              />
-              <span>{bi('设为默认路由', 'Set as default route', lang)}</span>
-            </label>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedPreset(null)}
-                className="h-8 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
-              >
-                {bi('取消', 'Cancel', lang)}
-              </button>
-              <button
-                type="submit"
-                data-testid="model-preset-submit-btn"
-                disabled={connecting}
-                className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {connecting ? bi('接入中…', 'Connecting…', lang) : bi('一键接入', 'Quick Connect', lang)}
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-    </div>
-  );
-};
-
-export const WebhooksSettingsPanel: React.FC = () => {
-  return (
-    <div data-testid="settings-panel-webhooks" className="space-y-4">
-      <WebhookSubTab />
     </div>
   );
 };

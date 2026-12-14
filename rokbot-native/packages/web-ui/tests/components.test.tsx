@@ -874,7 +874,7 @@ describe('UI components', () => {
     setBytesSpy.mockRestore();
   });
 
-  it('Round 16: enforces zero /health probe on LoginPage and zero Test connection button in ModelsSettingsPanel + renders Free Model Presets', async () => {
+  it('Round 16/20: enforces zero /health probe on LoginPage, 4-group Settings IA without webhooks/presets, and ModelsSettingsPanel with Test Default Model + Host Admin note', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     render(<LoginPage />);
     await userEvent.click(screen.getByTestId('welcome-get-started-btn'));
@@ -891,53 +891,79 @@ describe('UI components', () => {
       reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
       canConfigureModel: true,
     });
-    const presetsSpy = vi.spyOn(api, 'getModelPresets').mockResolvedValue([
-      {
-        id: 'openrouter-free',
-        name: 'OpenRouter Free',
-        apiFormat: 'openai',
-        baseUrl: 'https://openrouter.ai/api/v1',
-        requiresKey: true,
-        models: ['deepseek/deepseek-r1:free'],
-        badge: 'Free :free',
-        description: 'Zero-cost community models.',
-        descriptionZh: '免费调用 DeepSeek R1。',
-        docsUrl: 'https://openrouter.ai/keys',
-      },
-    ]);
-    const qcSpy = vi.spyOn(api, 'quickConnectModelPreset').mockResolvedValue({
+    const testModelSpy = vi.spyOn(api, 'testModelConfig').mockResolvedValue({
       ok: true,
-      presetId: 'openrouter-free',
-      providerId: 'prov-or',
-      profileId: 'prof-or',
-      profileIds: ['prof-or'],
-      defaultRouteChanged: true,
-      config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
-      configured: true,
+      profileId: 'prof-default',
+      model: 'gpt-5.2',
+      reply: 'OK',
+      latencyMs: 42,
+      message: '模型接口已完成真实请求',
     });
 
-    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
-    render(<SettingsModal />);
-    await waitFor(() => expect(screen.getByTestId('free-model-presets-strip')).toBeInTheDocument());
+    useSessionStore.setState({
+      activeAccount: {
+        id: 'acc-admin',
+        gatewayUrl: 'http://127.0.0.1:18081',
+        deviceId: 'dev-admin',
+        label: 'Local Host',
+        user: { id: 'u1', username: 'admin', displayName: 'Admin', role: 'admin' },
+        pairedAt: 1000,
+      },
+    });
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'account' });
+    const { unmount } = render(<SettingsModal />);
+
+    // Removed global webhooks nav item; redesigned 4-group nav items present
+    expect(screen.queryByTestId('settings-nav-webhooks')).not.toBeInTheDocument();
+    expect(screen.getByTestId('settings-group-preferences')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-group-models-safety')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-group-extensions')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-group-system')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-account')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-models')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-autoreview')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-connectors')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-diagnostics')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-updates')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-pane-subtitle')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('settings-nav-models'));
+    await waitFor(() => expect(screen.getByTestId('models-default-route-select')).toBeInTheDocument());
+    expect(screen.getByTestId('models-current-status')).toBeInTheDocument();
+    expect(screen.getByTestId('models-host-admin-note')).toBeInTheDocument();
+    expect(screen.getByTestId('models-host-admin-link')).toHaveAttribute(
+      'href',
+      'http://127.0.0.1:18081/admin/',
+    );
+    expect(screen.queryByTestId('free-model-presets-strip')).not.toBeInTheDocument();
+    expect(screen.queryByText(/免费 \/ 本地模型一键接入/)).not.toBeInTheDocument();
     // Zero "测试连接" button in ModelsSettingsPanel
     expect(screen.queryByText('测试连接')).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByTestId('model-preset-card-openrouter-free'));
-    await userEvent.type(screen.getByTestId('model-preset-apikey-input'), 'sk-or-test');
-    await userEvent.click(screen.getByTestId('model-preset-submit-btn'));
-    await waitFor(() =>
-      expect(qcSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          presetId: 'openrouter-free',
-          apiKey: 'sk-or-test',
-          setAsDefault: true,
-        }),
-      ),
-    );
+    await userEvent.click(screen.getByTestId('models-test-default-btn'));
+    await waitFor(() => expect(testModelSpy).toHaveBeenCalled());
+    expect(screen.getByTestId('models-test-result')).toHaveTextContent('42ms');
+    unmount();
+
+    // Member account sees explanatory text instead of admin portal link
+    useSessionStore.setState({
+      activeAccount: {
+        id: 'acc-member',
+        gatewayUrl: 'http://127.0.0.1:18081',
+        deviceId: 'dev-member',
+        label: 'Local Host',
+        user: { id: 'u2', username: 'bob', displayName: 'Bob', role: 'member' },
+        pairedAt: 1000,
+      },
+    });
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
+    render(<SettingsModal />);
+    await waitFor(() => expect(screen.getByTestId('models-host-admin-note')).toBeInTheDocument());
+    expect(screen.queryByTestId('models-host-admin-link')).not.toBeInTheDocument();
+    expect(screen.getByTestId('models-host-admin-member-hint')).toBeInTheDocument();
 
     modelSpy.mockRestore();
-    presetsSpy.mockRestore();
-    qcSpy.mockRestore();
+    testModelSpy.mockRestore();
   });
 
   it('Round 16: supports Multi-Account SavedAccount store + AccountSwitcherModal atomic switch & add account', async () => {
@@ -1217,7 +1243,7 @@ describe('UI components', () => {
     vi.restoreAllMocks();
   });
 
-  it('Round 18: deduplicates savedAccounts on hydration/persist and in LoginPage, renders 2-col FreeModelPresets, wraps progress cleanly, and dedupes plugin toasts', async () => {
+  it('Round 18/20: deduplicates savedAccounts on hydration/persist and in LoginPage, renders redesigned SettingsModal without presets/webhooks, wraps progress cleanly, and dedupes plugin toasts', async () => {
     // 1. Saved accounts hydration & normalization deduplication (keeps most recent lastUsedAtMs)
     const olderAdmin = {
       id: 'acc-old',
@@ -1268,7 +1294,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('login-saved-account-acc-new')).toBeInTheDocument();
     expect(screen.queryByTestId('login-saved-account-acc-old')).not.toBeInTheDocument();
 
-    // 2. FreeModelPresetsStrip 2-column grid without title truncation
+    // 2. SettingsModal omits global webhooks & free-model-presets-strip and renders redesigned 4-group IA
     vi.spyOn(api, 'getModelConfig').mockResolvedValue({
       ok: true,
       config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,
@@ -1277,39 +1303,20 @@ describe('UI components', () => {
       reload: { revision: '1', status: 'applied', error: null, updatedAt: new Date().toISOString() },
       canConfigureModel: true,
     });
-    vi.spyOn(api, 'getModelPresets').mockResolvedValue([
-      {
-        id: 'openrouter-free',
-        name: 'OpenRouter Free',
-        apiFormat: 'openai',
-        baseUrl: 'https://openrouter.ai/api/v1',
-        requiresKey: true,
-        models: ['deepseek/deepseek-r1:free'],
-        badge: 'Free',
-        description: 'Community free models.',
-        descriptionZh: '免费云端模型。',
-        docsUrl: 'https://openrouter.ai/keys',
-      },
-      {
-        id: 'siliconflow-free',
-        name: 'SiliconFlow Free',
-        apiFormat: 'openai',
-        baseUrl: 'https://api.siliconflow.cn/v1',
-        requiresKey: true,
-        models: ['Qwen/Qwen2.5-7B-Instruct'],
-        badge: 'Free',
-        description: 'SiliconFlow free tier.',
-        descriptionZh: '硅基流动免费模型。',
-        docsUrl: 'https://cloud.siliconflow.cn',
-      },
-    ]);
     useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
     render(<SettingsModal />);
-    const presetsGrid = await waitFor(() => screen.getByTestId('free-model-presets-grid'));
-    expect(presetsGrid.className).toContain('sm:grid-cols-2');
-    expect(presetsGrid.className).not.toContain('grid-cols-3');
-    expect(screen.getByText('OpenRouter Free').className).not.toContain('truncate');
-    expect(screen.getByText('SiliconFlow Free').className).not.toContain('truncate');
+    await waitFor(() => expect(screen.getByTestId('models-default-route-select')).toBeInTheDocument());
+    expect(screen.queryByTestId('settings-nav-webhooks')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('free-model-presets-strip')).not.toBeInTheDocument();
+    expect(screen.queryByText(/免费 \/ 本地模型一键接入/)).not.toBeInTheDocument();
+    expect(screen.queryByText('测试连接')).not.toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-account')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-models')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-autoreview')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-connectors')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-diagnostics')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-updates')).toBeInTheDocument();
+    expect(screen.getByTestId('models-host-admin-note')).toBeInTheDocument();
 
     // 3. Narrow progress widget wrap + duplicate install toast dedupe
     useSessionStore.setState({ authenticated: true });

@@ -4,11 +4,13 @@ import {
   Bell,
   Camera,
   Check,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
   KeyRound,
   Loader2,
   LogOut,
   Play,
-  Plus,
   RefreshCw,
   ShieldAlert,
   Trash2,
@@ -33,7 +35,6 @@ import { Avatar } from '@/components/common/Avatar';
 import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
-import { FreeModelPresetsStrip } from './SettingsPanelsB';
 
 async function fileToResizedPngDataUrl(file: File, targetSize = 256): Promise<string> {
   const readRaw = () =>
@@ -962,18 +963,18 @@ export const AccountSettingsPanel: React.FC = () => {
 
 export const ModelsSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [config, setConfig] = useState<ModelRoutingConfig | null>(null);
   const [canConfigure, setCanConfigure] = useState(true);
   const [adminPw, setAdminPw] = useState('');
-  const [newProviderName, setNewProviderName] = useState('');
-  const [newProviderFormat, setNewProviderFormat] = useState<'openai' | 'openai-responses' | 'anthropic'>('openai');
-  const [newProviderUrl, setNewProviderUrl] = useState('https://api.openai.com/v1');
-  const [newProviderKey, setNewProviderKey] = useState('');
-  const [newProfileName, setNewProfileName] = useState('');
-  const [newProfileModel, setNewProfileModel] = useState('');
-  const [newProfileProviderId, setNewProfileProviderId] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const isAdmin = activeAccount?.user?.role === 'admin';
+  const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
+  const adminPortalUrl = hostUrl ? `${hostUrl}/admin/` : '';
 
   const load = () => {
     void api
@@ -981,9 +982,6 @@ export const ModelsSettingsPanel: React.FC = () => {
       .then((res) => {
         setConfig(res.config);
         setCanConfigure(res.canConfigureModel ?? true);
-        if (!newProfileProviderId && res.config.providers[0]) {
-          setNewProfileProviderId(res.config.providers[0].id);
-        }
       })
       .catch(() => setCanConfigure(false));
   };
@@ -1005,6 +1003,75 @@ export const ModelsSettingsPanel: React.FC = () => {
     api.transport.setAdminPassword(adminPw);
     load();
   };
+
+  const handleTestDefaultModel = async (profileId: string | undefined) => {
+    if (!profileId) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await api.testModelConfig({ profileId });
+      const msg = res.ok
+        ? bi(
+            `默认模型响应正常（${res.latencyMs}ms）：${res.reply || res.model}`,
+            `Default model OK (${res.latencyMs}ms): ${res.reply || res.model}`,
+            lang,
+          )
+        : res.message || bi('模型测试未通过', 'Model test failed', lang);
+      setTestResult({ ok: res.ok, text: msg });
+      pushToast(msg, res.ok ? 'success' : 'warning');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : bi('测试默认模型失败', 'Default model test failed', lang);
+      setTestResult({ ok: false, text: msg });
+      pushToast(msg, 'danger');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const hostAdminCard = (
+    <div
+      data-testid="models-host-admin-note"
+      className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+    >
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="space-y-1 min-w-0 flex-1">
+          <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+            {bi('Host 管理后台（/admin/ → 模型与路由）', 'Host Admin Console (/admin/ -> Models & Routing)', lang)}
+          </div>
+          <p className="text-[12px] text-[var(--rok-text-muted)] leading-relaxed">
+            {bi(
+              '免费与本地模型预设、服务商通道及 API Key 统一在 Host 管理后台（/admin/ → 模型与路由）中配置，客户端仅选择已配置档案。',
+              'Free/local model presets, providers, and API keys are configured in Host Admin (/admin/ -> Models & Routing). Clients select from configured profiles.',
+              lang,
+            )}
+          </p>
+        </div>
+        {isAdmin && adminPortalUrl ? (
+          <a
+            data-testid="models-host-admin-link"
+            href={adminPortalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 hover:opacity-90 transition"
+          >
+            <span>{bi('打开 Host 管理后台', 'Open Host Admin', lang)}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        ) : (
+          <span
+            data-testid="models-host-admin-member-hint"
+            className="text-[11.5px] text-[var(--rok-text-muted)] shrink-0"
+          >
+            {bi(
+              '仅管理员可在 Host 管理后台配置服务商与密钥',
+              'Admin access on Host is required to edit providers & keys',
+              lang,
+            )}
+          </span>
+        )}
+      </div>
+    </div>
+  );
 
   if (!config) {
     return (
@@ -1039,42 +1106,115 @@ export const ModelsSettingsPanel: React.FC = () => {
             {bi('加载模型配置…', 'Loading model configuration…', lang)}
           </div>
         )}
+        {hostAdminCard}
       </div>
     );
   }
 
+  const defaultProfile =
+    config.profiles.find((p) => p.id === config.defaultRoute?.profileId) ?? null;
+  const defaultProvider = defaultProfile
+    ? config.providers.find((pr) => pr.id === defaultProfile.providerId) ?? null
+    : null;
+
   return (
-    <div data-testid="settings-panel-models" className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('默认路由与配置', 'Default Route & Configuration', lang)}
-        </h3>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void api.forceModelReload().then(() => pushToast('Reload triggered', 'info'))}
-            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>{bi('重载', 'Reload', lang)}</span>
-          </button>
+    <div data-testid="settings-panel-models" className="space-y-4">
+      {/* 1. Current Default Model status + Test Default Model */}
+      <div
+        data-testid="models-current-status"
+        className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3"
+      >
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-[11px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center shrink-0">
+              <Cpu className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                  {bi('当前默认模型', 'Current Default Model', lang)}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                    defaultProfile
+                      ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                      : 'bg-[var(--rok-warning)]/12 text-[var(--rok-warning)]'
+                  }`}
+                >
+                  {defaultProfile ? bi('已就绪', 'Active', lang) : bi('未指定', 'Unset', lang)}
+                </span>
+              </div>
+              <div className="text-[14px] font-semibold text-[var(--rok-text-primary)] truncate mt-0.5">
+                {defaultProfile
+                  ? `${defaultProfile.name} (${defaultProfile.model})`
+                  : bi('尚未选择默认模型档案', 'No default profile selected', lang)}
+              </div>
+              <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate mt-0.5">
+                {defaultProvider
+                  ? `${defaultProvider.name} · ${defaultProvider.apiFormat}`
+                  : bi(
+                      `共 ${config.profiles.length} 个已配置模型档案`,
+                      `${config.profiles.length} configured profiles`,
+                      lang,
+                    )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="models-test-default-btn"
+              disabled={testing || !defaultProfile}
+              onClick={() => void handleTestDefaultModel(defaultProfile?.id)}
+              className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+            >
+              {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3 h-3" />}
+              <span>{testing ? bi('测试中…', 'Testing…', lang) : bi('测试默认模型', 'Test Default Model', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void api.forceModelReload().then(() => pushToast(bi('已触发模型重载', 'Reload triggered', lang), 'info'))
+              }
+              className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{bi('重载', 'Reload', lang)}</span>
+            </button>
+          </div>
         </div>
+
+        {testResult && (
+          <div
+            data-testid="models-test-result"
+            className={`px-3 py-2 rounded-[10px] text-xs flex items-center gap-2 ${
+              testResult.ok
+                ? 'bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                : 'bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{testResult.text}</span>
+          </div>
+        )}
       </div>
 
-      {/* Free / Local Models Quick-Connect Strip */}
-      <FreeModelPresetsStrip
-        onConnected={(nextCfg) => {
-          setConfig(nextCfg);
-          load();
-        }}
-      />
-
-      {/* Default route */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <label className="block text-xs font-semibold text-[var(--rok-text-secondary)]">
-          {bi('默认模型档案', 'Default profile', lang)}
-        </label>
+      {/* 2. Configured Model Profiles Route Selector */}
+      <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="models-default-route-select"
+            className="text-[13px] font-semibold text-[var(--rok-text-primary)]"
+          >
+            {bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
+          </label>
+          <span className="text-[11px] text-[var(--rok-text-muted)] tabular-nums">
+            {config.profiles.length}
+          </span>
+        </div>
         <select
+          id="models-default-route-select"
           data-testid="models-default-route-select"
           value={config.defaultRoute?.profileId ?? ''}
           onChange={(e) => {
@@ -1090,7 +1230,7 @@ export const ModelsSettingsPanel: React.FC = () => {
                 : null,
             });
           }}
-          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-sm outline-none"
         >
           <option value="">{bi('未指定', 'None', lang)}</option>
           {config.profiles.map((p) => (
@@ -1101,12 +1241,12 @@ export const ModelsSettingsPanel: React.FC = () => {
         </select>
       </div>
 
-      {/* 6 Scenario Routes */}
+      {/* 3. 6 Scenario Routes */}
       <div
         data-testid="models-scenario-routes"
-        className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
+        className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3"
       >
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+        <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
           {bi('6 个场景专属路由', '6 Scenario Routes', lang)}
         </div>
         <div className="space-y-2.5">
@@ -1114,7 +1254,7 @@ export const ModelsSettingsPanel: React.FC = () => {
             const cur = config.scenarioRoutes?.[sc.key]?.profileId ?? '';
             return (
               <div key={sc.key} className="flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium shrink-0">
+                <span className="text-[13px] font-medium shrink-0">
                   {bi(sc.zh, sc.en, lang)}
                 </span>
                 <select
@@ -1127,7 +1267,7 @@ export const ModelsSettingsPanel: React.FC = () => {
                     else nextSc[sc.key] = { profileId: val, effort: 'default' };
                     void saveConfig({ ...config, scenarioRoutes: nextSc });
                   }}
-                  className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none max-w-[220px]"
+                  className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none max-w-[220px]"
                 >
                   <option value="">{bi('沿用默认路由', 'Default route', lang)}</option>
                   {config.profiles.map((p) => (
@@ -1142,155 +1282,8 @@ export const ModelsSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Providers list + add */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('模型服务商', 'Providers', lang)} ({config.providers.length})
-        </div>
-        <div className="space-y-2">
-          {config.providers.map((prov) => (
-            <div
-              key={prov.id}
-              className="px-3 py-2 rounded-[12px] bg-[var(--rok-bg-surface-2)] flex items-center justify-between gap-2 text-xs"
-            >
-              <div className="min-w-0">
-                <div className="font-semibold truncate">{prov.name}</div>
-                <div className="text-[var(--rok-text-muted)] truncate">
-                  {prov.apiFormat} · {prov.baseUrl}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  void saveConfig({
-                    ...config,
-                    providers: config.providers.filter((p) => p.id !== prov.id),
-                  })
-                }
-                className="text-[var(--rok-danger)] p-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-          <input
-            type="text"
-            value={newProviderName}
-            onChange={(e) => setNewProviderName(e.target.value)}
-            placeholder={bi('名称 (如 OpenAI)', 'Name', lang)}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          />
-          <select
-            value={newProviderFormat}
-            onChange={(e) => setNewProviderFormat(e.target.value as typeof newProviderFormat)}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          >
-            <option value="openai">OpenAI Chat</option>
-            <option value="openai-responses">OpenAI Responses</option>
-            <option value="anthropic">Anthropic</option>
-          </select>
-          <input
-            type="url"
-            value={newProviderUrl}
-            onChange={(e) => setNewProviderUrl(e.target.value)}
-            placeholder="Base URL"
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          />
-          <input
-            type="password"
-            value={newProviderKey}
-            onChange={(e) => setNewProviderKey(e.target.value)}
-            placeholder="API Key"
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          />
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (!newProviderName.trim()) return;
-            const id = `prov-${Date.now()}`;
-            void saveConfig({
-              ...config,
-              providers: [
-                ...config.providers,
-                {
-                  id,
-                  name: newProviderName.trim(),
-                  apiFormat: newProviderFormat,
-                  baseUrl: newProviderUrl.trim(),
-                  ...(newProviderKey ? { apiKey: newProviderKey } : {}),
-                },
-              ],
-            });
-            setNewProviderName('');
-            setNewProviderKey('');
-          }}
-          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{bi('添加服务商', 'Add provider', lang)}</span>
-        </button>
-      </div>
-
-      {/* Add profile */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-        <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-          {bi('模型档案', 'Profiles', lang)} ({config.profiles.length})
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input
-            type="text"
-            value={newProfileName}
-            onChange={(e) => setNewProfileName(e.target.value)}
-            placeholder={bi('档案名称', 'Profile name', lang)}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          />
-          <input
-            type="text"
-            value={newProfileModel}
-            onChange={(e) => setNewProfileModel(e.target.value)}
-            placeholder="gpt-5 / claude-4"
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          />
-          <select
-            value={newProfileProviderId}
-            onChange={(e) => setNewProfileProviderId(e.target.value)}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-          >
-            {config.providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (!newProfileName.trim() || !newProfileModel.trim() || !newProfileProviderId) return;
-            void saveConfig({
-              ...config,
-              profiles: [
-                ...config.profiles,
-                {
-                  id: `prof-${Date.now()}`,
-                  name: newProfileName.trim(),
-                  model: newProfileModel.trim(),
-                  providerId: newProfileProviderId,
-                },
-              ],
-            });
-            setNewProfileName('');
-            setNewProfileModel('');
-          }}
-          className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{bi('添加档案', 'Add profile', lang)}</span>
-        </button>
-      </div>
+      {/* 4. Host Admin Console note */}
+      {hostAdminCard}
     </div>
   );
 };

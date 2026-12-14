@@ -28,7 +28,6 @@ export type SettingsAnchor =
   | 'appearance'
   | 'autoreview'
   | 'connectors'
-  | 'webhooks'
   | 'suggestions'
   | 'proactive'
   | 'computers'

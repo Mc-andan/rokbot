@@ -1,11 +1,17 @@
 import React from 'react';
 import {
+  Activity,
+  BarChart3,
   Bell,
+  Blocks,
   Cpu,
+  DatabaseBackup,
   Info,
-  LayoutGrid,
   Monitor,
-  SlidersHorizontal,
+  Radio,
+  ShieldCheck,
+  Sparkles,
+  UserCog,
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
@@ -26,98 +32,158 @@ import {
   ProactiveSettingsPanel,
   SuggestionsSettingsPanel,
   UpdatesAboutSettingsPanel,
-  WebhooksSettingsPanel,
 } from './SettingsPanelsB';
 
 interface NavGroupItem {
   id: SettingsAnchor;
   zh: string;
   en: string;
+  subZh: string;
+  subEn: string;
+  icon: React.ComponentType<{ className?: string }>;
 }
 
 interface NavGroup {
   key: string;
   zh: string;
   en: string;
-  icon: React.ReactNode;
-  showCount?: boolean;
   items: NavGroupItem[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    key: 'general',
-    zh: '通用与外观',
-    en: 'General',
-    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
-    showCount: true,
+    key: 'preferences',
+    zh: '偏好设置',
+    en: 'Preferences',
     items: [
-      { id: 'account', zh: '通用', en: 'General' },
-      { id: 'suggestions', zh: '输入建议', en: 'Suggestions' },
+      {
+        id: 'account',
+        zh: '账户与外观',
+        en: 'Account & Appearance',
+        subZh: '管理个人资料、Host 连接、Bot 动态图标风格与主题语言',
+        subEn: 'Manage profile, Host connections, Bot living icon styles, and theme',
+        icon: UserCog,
+      },
+      {
+        id: 'suggestions',
+        zh: '输入建议',
+        en: 'Input Suggestions',
+        subZh: '配置自定义常用语、AI 回复建议与行内补全偏好',
+        subEn: 'Configure quick phrases, AI reply chips, and inline completion',
+        icon: Sparkles,
+      },
+      {
+        id: 'appearance',
+        zh: '通知与音效',
+        en: 'Notifications & Sound',
+        subZh: '控制消息提醒频率、浏览器通知权限与提示音效',
+        subEn: 'Control notification frequency, browser alerts, and sound effects',
+        icon: Bell,
+      },
+      {
+        id: 'proactive',
+        zh: '主动互动',
+        en: 'Proactive',
+        subZh: '管理 Bot 在合适时机主动总结进展与提醒的开关',
+        subEn: 'Allow Bots to proactively check in and summarize updates',
+        icon: Radio,
+      },
     ],
   },
   {
-    key: 'notifications',
-    zh: '通知',
-    en: 'Notifications',
-    icon: <Bell className="w-3.5 h-3.5" />,
-    showCount: true,
+    key: 'models-safety',
+    zh: '模型与安全',
+    en: 'Models & Safety',
     items: [
-      { id: 'appearance', zh: '通知', en: 'Notifications' },
-      { id: 'proactive', zh: '主动互动', en: 'Proactive' },
+      {
+        id: 'models',
+        zh: '默认模型',
+        en: 'Default Model',
+        subZh: '查看当前默认模型状态并选择已配置的模型路由档案',
+        subEn: 'Inspect default model status and switch configured model profile routes',
+        icon: Cpu,
+      },
+      {
+        id: 'usage',
+        zh: '用量统计',
+        en: 'Usage',
+        subZh: '按日期范围与模型维度查看 Token 消耗和缓存命中率',
+        subEn: 'Review token usage trends and breakdowns by model',
+        icon: BarChart3,
+      },
+      {
+        id: 'autoreview',
+        zh: '自动审查',
+        en: 'Auto Review',
+        subZh: '设置本地工具执行权限与高风险命令的自动放行/拦截规则',
+        subEn: 'Configure local tool permissions and automatic allow/block rules',
+        icon: ShieldCheck,
+      },
     ],
   },
   {
-    key: 'models',
-    zh: '模型与用量',
-    en: 'Models & Usage',
-    icon: <Cpu className="w-3.5 h-3.5" />,
-    showCount: true,
+    key: 'extensions',
+    zh: '扩展与能力',
+    en: 'Extensions',
     items: [
-      { id: 'models', zh: '模型配置', en: 'Models' },
-      { id: 'usage', zh: '模型用量', en: 'Usage' },
+      {
+        id: 'connectors',
+        zh: '插件与连接器',
+        en: 'Plugins & Connectors',
+        subZh: '管理插件市场、已安装扩展与 MCP / CUA 桌面操控能力',
+        subEn: 'Manage marketplace plugins, connected apps, and CUA driver',
+        icon: Blocks,
+      },
+      {
+        id: 'computers',
+        zh: '云电脑',
+        en: 'Cloud Computers',
+        subZh: '管理本机执行权限、Codex 运行环境与远程执行节点',
+        subEn: 'Manage local execution permissions, Codex runtime, and remote nodes',
+        icon: Monitor,
+      },
     ],
   },
   {
-    key: 'plugins',
-    zh: '插件与集成',
-    en: 'Plugins & Integrations',
-    icon: <LayoutGrid className="w-3.5 h-3.5" />,
-    showCount: true,
+    key: 'system',
+    zh: '系统与数据',
+    en: 'System',
     items: [
-      { id: 'connectors', zh: '插件扩展与连接', en: 'Plugins & Apps' },
-      { id: 'webhooks', zh: 'Webhook', en: 'Webhooks' },
+      {
+        id: 'migrate',
+        zh: '数据与迁移',
+        en: 'Data & Migration',
+        subZh: '生成一次性跨机迁移口令并查看可导出工作区快照',
+        subEn: 'Generate one-time migration tokens and inspect workspace snapshots',
+        icon: DatabaseBackup,
+      },
+      {
+        id: 'diagnostics',
+        zh: '运行诊断',
+        en: 'Diagnostics',
+        subZh: '检查连接路由、实时事件流状态、延迟测速与本地缓存',
+        subEn: 'Inspect connection route, SSE stream, ping latency, and cache',
+        icon: Activity,
+      },
+      {
+        id: 'updates',
+        zh: '关于与更新',
+        en: 'About & Updates',
+        subZh: '查看应用与 Host 版本信息、检查更新及重温新手引导',
+        subEn: 'Check app and Host versions, updates, and replay onboarding',
+        icon: Info,
+      },
     ],
-  },
-  {
-    key: 'computers',
-    zh: '电脑与数据',
-    en: 'Computers & Data',
-    icon: <Monitor className="w-3.5 h-3.5" />,
-    showCount: true,
-    items: [
-      { id: 'computers', zh: '电脑', en: 'Computers' },
-      { id: 'migrate', zh: '数据与迁移', en: 'Data & Migration' },
-    ],
-  },
-  {
-    key: 'about',
-    zh: '关于',
-    en: 'About',
-    icon: <Info className="w-3.5 h-3.5" />,
-    items: [{ id: 'updates', zh: '关于与更新', en: 'About & Updates' }],
   },
 ];
 
-function resolveTitle(active: SettingsAnchor, lang: 'zh' | 'en'): string {
-  if (active === 'autoreview') return bi('自动审查', 'Auto Review', lang);
-  if (active === 'diagnostics') return bi('运行诊断', 'Diagnostics', lang);
-  if (active === 'about') return bi('更新', 'Updates', lang);
+function resolveNavItem(active: SettingsAnchor): NavGroupItem {
+  const normalized: SettingsAnchor = active === 'about' ? 'updates' : active;
   for (const g of NAV_GROUPS) {
-    const found = g.items.find((it) => it.id === active);
-    if (found) return bi(found.zh, found.en, lang);
+    const found = g.items.find((it) => it.id === normalized);
+    if (found) return found;
   }
-  return bi('通用', 'General', lang);
+  return NAV_GROUPS[0]!.items[0]!;
 }
 
 export const SettingsModal: React.FC = () => {
@@ -129,12 +195,14 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const activeTitle = resolveTitle(active, lang);
+  const currentItem = resolveNavItem(active);
+  const activeTitle = bi(currentItem.zh, currentItem.en, lang);
+  const activeSubtitle = bi(currentItem.subZh, currentItem.subEn, lang);
 
   return (
     <div
       data-testid="settings-modal"
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeSettings();
       }}
@@ -142,26 +210,25 @@ export const SettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full sm:w-[820px] max-w-[94vw] h-[90vh] sm:h-[640px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[20px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
+        className="w-full sm:w-[860px] max-w-[94vw] h-[90vh] sm:h-[660px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
       >
-        {/* Left Rail — 220px grouped navigation matching orig-rokbot-desktop-settings.png */}
+        {/* Left Sidebar — 232px 4-group navigation */}
         <nav
           aria-label={bi('设置导航', 'Settings navigation', lang)}
-          className="w-full sm:w-[220px] bg-[var(--rok-bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--rok-border-subtle)] p-3 flex sm:flex-col gap-2 sm:gap-2.5 overflow-x-auto sm:overflow-y-auto shrink-0"
+          className="w-full sm:w-[232px] bg-[var(--rok-bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--rok-border-subtle)] px-3 py-3 sm:py-4 flex sm:flex-col gap-3 sm:gap-4 overflow-x-auto sm:overflow-y-auto shrink-0"
         >
           {NAV_GROUPS.map((group) => (
-            <div key={group.key} className="flex sm:flex-col gap-0.5 shrink-0">
-              <div className="hidden sm:flex items-center justify-between px-2.5 py-1 text-[12px] font-medium text-[var(--rok-text-muted)] select-none">
-                <span className="flex items-center gap-2 min-w-0">
-                  {group.icon}
-                  <span className="truncate">{bi(group.zh, group.en, lang)}</span>
-                </span>
-                {group.showCount && (
-                  <span className="text-[11px] tabular-nums">{group.items.length}</span>
-                )}
+            <div
+              key={group.key}
+              data-testid={`settings-group-${group.key}`}
+              className="flex sm:flex-col gap-1 shrink-0"
+            >
+              <div className="hidden sm:block px-2.5 pb-1 text-[11px] font-semibold tracking-wider uppercase text-[var(--rok-text-muted)]/85 select-none">
+                {bi(group.zh, group.en, lang)}
               </div>
 
               {group.items.map((item) => {
+                const Icon = item.icon;
                 const isSelected =
                   active === item.id || (item.id === 'updates' && active === 'about');
                 return (
@@ -169,13 +236,21 @@ export const SettingsModal: React.FC = () => {
                     key={item.id}
                     type="button"
                     data-testid={`settings-nav-${item.id}`}
+                    aria-current={isSelected ? 'page' : undefined}
                     onClick={() => openSettings(item.id)}
-                    className={`h-8 px-3 sm:pl-7 sm:pr-2.5 rounded-[9px] text-[13px] flex items-center text-left whitespace-nowrap shrink-0 cursor-pointer transition ${
+                    className={`h-8.5 px-2.5 rounded-[10px] text-[13px] flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       isSelected
-                        ? 'bg-[var(--rok-ripple)] font-semibold text-[var(--rok-text-primary)]'
-                        : 'text-[var(--rok-text-primary)]/85 hover:bg-[var(--rok-bg-surface-2)]/60 font-medium'
+                        ? 'bg-[var(--rok-ripple)] text-[var(--rok-text-primary)] font-semibold shadow-[inset_0_0_0_1px_var(--rok-border-subtle)]'
+                        : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]/65 font-medium'
                     }`}
                   >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isSelected
+                          ? 'text-[var(--rok-blue-accent)]'
+                          : 'text-[var(--rok-text-muted)]'
+                      }`}
+                    />
                     <span className="truncate">{bi(item.zh, item.en, lang)}</span>
                   </button>
                 );
@@ -184,12 +259,20 @@ export const SettingsModal: React.FC = () => {
           ))}
         </nav>
 
-        {/* Right Content Pane — clean section header + bare × close button */}
+        {/* Right Content Pane — title + concise subtitle + subtle divider + smooth transition */}
         <div className="flex-1 min-w-0 min-h-0 bg-[var(--rok-bg-card)] flex flex-col overflow-hidden">
-          <div className="h-14 px-5 sm:px-7 flex items-center justify-between shrink-0">
-            <h2 className="text-[17px] font-bold text-[var(--rok-text-primary)] truncate">
-              {activeTitle}
-            </h2>
+          <div className="px-5 sm:px-7 py-4 border-b border-[var(--rok-border-subtle)] flex items-start justify-between gap-4 shrink-0">
+            <div className="min-w-0">
+              <h2 className="text-[17px] font-bold text-[var(--rok-text-primary)] truncate leading-snug">
+                {activeTitle}
+              </h2>
+              <p
+                data-testid="settings-pane-subtitle"
+                className="text-[12px] text-[var(--rok-text-muted)] truncate mt-0.5"
+              >
+                {activeSubtitle}
+              </p>
+            </div>
             <button
               type="button"
               data-testid="settings-close-btn"
@@ -201,20 +284,21 @@ export const SettingsModal: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-5 sm:px-7 pb-7 pt-1">
-            {active === 'account' && <AccountSettingsPanel />}
-            {active === 'models' && <ModelsSettingsPanel />}
-            {active === 'usage' && <UsageSettingsPanel />}
-            {active === 'appearance' && <AppearanceSettingsPanel />}
-            {active === 'autoreview' && <AutoReviewSettingsPanel />}
-            {active === 'connectors' && <ConnectorsSettingsPanel />}
-            {active === 'webhooks' && <WebhooksSettingsPanel />}
-            {active === 'suggestions' && <SuggestionsSettingsPanel />}
-            {active === 'proactive' && <ProactiveSettingsPanel />}
-            {active === 'computers' && <ComputersSettingsPanel />}
-            {active === 'migrate' && <MigrateSettingsPanel />}
-            {active === 'diagnostics' && <DiagnosticsSettingsPanel />}
-            {(active === 'updates' || active === 'about') && <UpdatesAboutSettingsPanel />}
+          <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5">
+            <div key={active} className="rok-settings-pane-in">
+              {active === 'account' && <AccountSettingsPanel />}
+              {active === 'models' && <ModelsSettingsPanel />}
+              {active === 'usage' && <UsageSettingsPanel />}
+              {active === 'appearance' && <AppearanceSettingsPanel />}
+              {active === 'autoreview' && <AutoReviewSettingsPanel />}
+              {active === 'connectors' && <ConnectorsSettingsPanel />}
+              {active === 'suggestions' && <SuggestionsSettingsPanel />}
+              {active === 'proactive' && <ProactiveSettingsPanel />}
+              {active === 'computers' && <ComputersSettingsPanel />}
+              {active === 'migrate' && <MigrateSettingsPanel />}
+              {active === 'diagnostics' && <DiagnosticsSettingsPanel />}
+              {(active === 'updates' || active === 'about') && <UpdatesAboutSettingsPanel />}
+            </div>
           </div>
         </div>
       </div>

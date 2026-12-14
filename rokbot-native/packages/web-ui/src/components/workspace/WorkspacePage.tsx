@@ -1,5 +1,5 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
@@ -83,6 +83,7 @@ export const WorkspacePage: React.FC = () => {
   const loadAgents = useRosterStore((s) => s.loadAgents);
 
   const mobileView = useUiStore((s) => s.mobileView);
+  const setMobileView = useUiStore((s) => s.setMobileView);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
@@ -100,6 +101,24 @@ export const WorkspacePage: React.FC = () => {
   const width = useWindowWidth();
   const isCompact = width < 600;
   const isExpanded = width >= 1024;
+
+  const [swipeDragPx, setSwipeDragPx] = useState(0);
+  const [isSwipingHorizontal, setIsSwipingHorizontal] = useState(false);
+  const [ptrPullPx, setPtrPullPx] = useState(0);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
+  const mobileGestureRef = useRef<{
+    mode: 'none' | 'edge-back' | 'edge-detail' | 'ptr';
+    startX: number;
+    startY: number;
+    containerWidth: number;
+    lastDx: number;
+    lastPtrPull: number;
+  }>({ mode: 'none', startX: 0, startY: 0, containerWidth: 375, lastDx: 0, lastPtrPull: 0 });
+
+  useEffect(() => {
+    setSwipeDragPx(0);
+    setIsSwipingHorizontal(false);
+  }, [mobileView]);
 
   // Persist right panel state
   useEffect(() => {
@@ -297,25 +316,239 @@ export const WorkspacePage: React.FC = () => {
 
       {/* Main layout columns */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
-        {isCompact ? (
-          <>
-            {mobileView === 'list' && (
-              <div className="w-full h-full">
-                <Sidebar isCompact />
+        {isCompact ? (() => {
+          const cw = Math.max(width, 320);
+          const backRatio =
+            isSwipingHorizontal && swipeDragPx > 0 ? Math.min(1, swipeDragPx / cw) : 0;
+          const paneMotionCls = `rok-mobile-pane${isSwipingHorizontal ? ' rok-mobile-pane-dragging' : ''}`;
+
+          const listTransform =
+            mobileView === 'list'
+              ? 'translate3d(0, 0, 0)'
+              : mobileView === 'chat' && backRatio > 0
+                ? `translate3d(${(-30 * (1 - backRatio)).toFixed(2)}%, 0, 0)`
+                : 'translate3d(-30%, 0, 0)';
+
+          const chatTransform =
+            mobileView === 'list'
+              ? 'translate3d(100%, 0, 0)'
+              : mobileView === 'chat'
+                ? isSwipingHorizontal && swipeDragPx > 0
+                  ? `translate3d(${swipeDragPx}px, 0, 0)`
+                  : isSwipingHorizontal && swipeDragPx < 0
+                    ? `translate3d(${(swipeDragPx * 0.3).toFixed(1)}px, 0, 0)`
+                    : 'translate3d(0, 0, 0)'
+                : backRatio > 0
+                  ? `translate3d(${(-30 * (1 - backRatio)).toFixed(2)}%, 0, 0)`
+                  : 'translate3d(-30%, 0, 0)';
+
+          const detailTransform =
+            mobileView === 'detail'
+              ? isSwipingHorizontal && swipeDragPx > 0
+                ? `translate3d(${swipeDragPx}px, 0, 0)`
+                : 'translate3d(0, 0, 0)'
+              : mobileView === 'chat' && isSwipingHorizontal && swipeDragPx < 0
+                ? `translate3d(calc(100% + ${swipeDragPx}px), 0, 0)`
+                : 'translate3d(100%, 0, 0)';
+
+          const handleCompactTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+            const touch = e.touches[0];
+            if (!touch) return;
+            const rectW = e.currentTarget.clientWidth || cw;
+            if (mobileView !== 'list' && touch.clientX <= 24) {
+              mobileGestureRef.current = {
+                mode: 'edge-back',
+                startX: touch.clientX,
+                startY: touch.clientY,
+                containerWidth: rectW,
+                lastDx: 0,
+                lastPtrPull: 0,
+              };
+            } else if (mobileView === 'chat' && selectedAgentId && touch.clientX >= rectW - 24) {
+              mobileGestureRef.current = {
+                mode: 'edge-detail',
+                startX: touch.clientX,
+                startY: touch.clientY,
+                containerWidth: rectW,
+                lastDx: 0,
+                lastPtrPull: 0,
+              };
+            } else if (mobileView === 'list' && !ptrRefreshing) {
+              const scroller = e.currentTarget.querySelector(
+                '[data-testid="mobile-pane-list"] .overflow-y-auto',
+              );
+              if (!scroller || scroller.scrollTop <= 0) {
+                mobileGestureRef.current = {
+                  mode: 'ptr',
+                  startX: touch.clientX,
+                  startY: touch.clientY,
+                  containerWidth: rectW,
+                  lastDx: 0,
+                  lastPtrPull: 0,
+                };
+              }
+            }
+          };
+
+          const handleCompactTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+            const g = mobileGestureRef.current;
+            if (g.mode === 'none') return;
+            const touch = e.touches[0];
+            if (!touch) return;
+            const dx = touch.clientX - g.startX;
+            const dy = touch.clientY - g.startY;
+            if (g.mode === 'edge-back') {
+              if (dx > 6 && dx > Math.abs(dy) * 0.8) {
+                const clamped = Math.min(g.containerWidth, Math.max(0, dx));
+                g.lastDx = clamped;
+                setIsSwipingHorizontal(true);
+                setSwipeDragPx(clamped);
+              }
+            } else if (g.mode === 'edge-detail') {
+              if (dx < -6 && Math.abs(dx) > Math.abs(dy) * 0.8) {
+                const clamped = Math.max(-g.containerWidth, Math.min(0, dx));
+                g.lastDx = clamped;
+                setIsSwipingHorizontal(true);
+                setSwipeDragPx(clamped);
+              }
+            } else if (g.mode === 'ptr') {
+              if (dy > 8 && dy > Math.abs(dx) * 1.2) {
+                const pull = Math.min(84, Math.round(dy * 0.5));
+                g.lastPtrPull = pull;
+                setPtrPullPx(pull);
+              }
+            }
+          };
+
+          const handleCompactTouchEnd = () => {
+            const { mode, lastDx, lastPtrPull } = mobileGestureRef.current;
+            mobileGestureRef.current.mode = 'none';
+            if (mode === 'edge-back') {
+              if (lastDx >= 64) {
+                setMobileView(mobileView === 'detail' ? 'chat' : 'list');
+              }
+              setIsSwipingHorizontal(false);
+              setSwipeDragPx(0);
+            } else if (mode === 'edge-detail') {
+              if (lastDx <= -64 && selectedAgentId) {
+                setMobileView('detail');
+              }
+              setIsSwipingHorizontal(false);
+              setSwipeDragPx(0);
+            } else if (mode === 'ptr') {
+              if (lastPtrPull >= 48 && !ptrRefreshing) {
+                setPtrRefreshing(true);
+                setPtrPullPx(44);
+                void Promise.all([refreshHostContext(), loadAgents()]).finally(() => {
+                  setPtrRefreshing(false);
+                  setPtrPullPx(0);
+                });
+              } else {
+                setPtrPullPx(0);
+              }
+            }
+          };
+
+          return (
+            <div
+              data-testid="mobile-nav-container"
+              data-mobile-view={mobileView}
+              className="relative w-full h-full overflow-hidden"
+              onTouchStart={handleCompactTouchStart}
+              onTouchMove={handleCompactTouchMove}
+              onTouchEnd={handleCompactTouchEnd}
+              onTouchCancel={handleCompactTouchEnd}
+            >
+              {/* List pane */}
+              <div
+                data-testid="mobile-pane-list"
+                data-active={mobileView === 'list' ? 'true' : 'false'}
+                aria-hidden={mobileView !== 'list' || undefined}
+                style={{ transform: listTransform }}
+                className={`absolute inset-0 z-10 w-full h-full bg-[var(--rok-bg-paper)] ${paneMotionCls} ${
+                  mobileView !== 'list' ? 'pointer-events-none' : ''
+                }`}
+              >
+                {(ptrPullPx > 0 || ptrRefreshing) && (
+                  <div
+                    data-testid="mobile-ptr-indicator"
+                    style={{ height: Math.max(32, ptrPullPx) }}
+                    className="flex items-center justify-center gap-1.5 text-[12px] font-medium text-[var(--rok-text-muted)] bg-[var(--rok-bg-surface-2)]/70 border-b border-[var(--rok-border-subtle)] transition-[height] duration-150"
+                  >
+                    {ptrRefreshing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+                        <span>{bi('正在刷新…', 'Refreshing…', lang)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            ptrPullPx >= 48 ? 'rotate-180 text-[var(--rok-blue-accent)]' : ''
+                          }`}
+                        />
+                        <span>
+                          {ptrPullPx >= 48
+                            ? bi('释放刷新', 'Release to refresh', lang)
+                            : bi('下拉刷新', 'Pull to refresh', lang)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div
+                  className="w-full h-full"
+                  style={
+                    ptrPullPx > 0 && !ptrRefreshing
+                      ? { transform: `translate3d(0, ${Math.min(24, ptrPullPx * 0.25)}px, 0)` }
+                      : undefined
+                  }
+                >
+                  <Sidebar isCompact />
+                </div>
               </div>
-            )}
-            {mobileView === 'chat' && (
-              <div className="w-full h-full flex flex-col">
-                <ChatPane isCompact />
-              </div>
-            )}
-            {mobileView === 'detail' && (
-              <div className="w-full h-full">
-                <BotDetailPanel isCompact />
-              </div>
-            )}
-          </>
-        ) : (
+
+              {/* Chat pane */}
+              {(selectedAgentId || mobileView === 'chat' || mobileView === 'detail') && (
+                <div
+                  data-testid="mobile-pane-chat"
+                  data-active={mobileView === 'chat' ? 'true' : 'false'}
+                  aria-hidden={mobileView !== 'chat' || undefined}
+                  style={{ transform: chatTransform }}
+                  className={`absolute inset-0 z-20 w-full h-full flex flex-col bg-[var(--rok-bg-paper)] shadow-[-8px_0_24px_rgba(0,0,0,0.08)] ${paneMotionCls} ${
+                    mobileView !== 'chat' ? 'pointer-events-none' : ''
+                  }`}
+                >
+                  <ChatPane isCompact />
+                </div>
+              )}
+
+              {/* Detail pane */}
+              {(selectedAgentId || mobileView === 'detail') && (
+                <div
+                  data-testid="mobile-pane-detail"
+                  data-active={mobileView === 'detail' ? 'true' : 'false'}
+                  aria-hidden={mobileView !== 'detail' || undefined}
+                  style={{ transform: detailTransform }}
+                  className={`absolute inset-0 z-30 w-full h-full bg-[var(--rok-bg-paper)] shadow-[-8px_0_24px_rgba(0,0,0,0.1)] ${paneMotionCls} ${
+                    mobileView !== 'detail' ? 'pointer-events-none' : ''
+                  }`}
+                >
+                  <BotDetailPanel isCompact />
+                </div>
+              )}
+
+              {/* 24px left-edge swipe back affordance zone */}
+              {mobileView !== 'list' && (
+                <div
+                  data-testid="mobile-edge-back-zone"
+                  aria-hidden="true"
+                  className="absolute left-0 top-0 bottom-0 w-[24px] z-40 pointer-events-none"
+                />
+              )}
+            </div>
+          );
+        })() : (
           <>
             <div style={{ width: isExpanded ? effectiveSidebarWidth : 272 }} className="h-full shrink-0">
               <Sidebar />

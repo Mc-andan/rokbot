@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -49,6 +49,18 @@ const GROUP_TITLES: Record<RosterGroupKey, { zh: string; en: string }> = {
   unread: { zh: '未读', en: 'Unread' },
   read: { zh: '已读', en: 'Read' },
 };
+
+const TypingDots: React.FC<{ testId?: string }> = ({ testId }) => (
+  <span
+    data-testid={testId}
+    aria-hidden="true"
+    className="inline-flex items-center gap-[2.5px] shrink-0 text-[var(--rok-text-muted)]"
+  >
+    <span className="w-1 h-1 rounded-full bg-current rok-typing-dot-1" />
+    <span className="w-1 h-1 rounded-full bg-current rok-typing-dot-2" />
+    <span className="w-1 h-1 rounded-full bg-current rok-typing-dot-3" />
+  </span>
+);
 
 function renderPreviewText(
   agent: AgentSummary,
@@ -164,10 +176,15 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   };
 
   const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const newMenuContainerRef = useRef<HTMLDivElement>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
     null,
   );
+  const [menuClosing, setMenuClosing] = useState(false);
+  const menuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [moveGroupOpen, setMoveGroupOpen] = useState(false);
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
@@ -187,6 +204,103 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
   const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
+
+  const openContextMenu = useCallback(
+    (agent: AgentSummary, x: number, y: number) => {
+      if (menuCloseTimerRef.current) {
+        clearTimeout(menuCloseTimerRef.current);
+        menuCloseTimerRef.current = null;
+      }
+      setMenuClosing(false);
+      setMoveGroupOpen(false);
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 600;
+      setMenuPos({
+        left: Math.max(8, Math.min(x, vw - 204)),
+        top: Math.max(8, Math.min(y, vh - 248)),
+      });
+      setMenuAgent({ agent, x, y });
+    },
+    [],
+  );
+
+  const closeContextMenu = useCallback((immediate = false) => {
+    if (menuCloseTimerRef.current) {
+      clearTimeout(menuCloseTimerRef.current);
+      menuCloseTimerRef.current = null;
+    }
+    if (immediate) {
+      setMenuClosing(false);
+      setMenuAgent(null);
+      return;
+    }
+    setMenuClosing(true);
+    menuCloseTimerRef.current = setTimeout(() => {
+      menuCloseTimerRef.current = null;
+      setMenuClosing(false);
+      setMenuAgent(null);
+    }, 130);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (menuCloseTimerRef.current) clearTimeout(menuCloseTimerRef.current);
+    };
+  }, []);
+
+  // Click-outside + Escape handling for desktop '+' dropdown
+  useEffect(() => {
+    if (!newMenuOpen || isCompact) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const container = newMenuContainerRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setNewMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setNewMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [newMenuOpen, isCompact]);
+
+  // Escape key close for row context menu
+  useEffect(() => {
+    if (!menuAgent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeContextMenu();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuAgent, closeContextMenu]);
+
+  // Clamp context menu within viewport (accounting for expanded Move to Group submenu)
+  useLayoutEffect(() => {
+    if (!menuAgent) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 600;
+    const el = contextMenuRef.current;
+    const estimatedSubmenuH = moveGroupOpen
+      ? Math.min(200, 44 + sidebarSections.length * 34)
+      : 0;
+    const menuW = el && el.offsetWidth > 0 ? el.offsetWidth : 196;
+    const menuH =
+      el && el.offsetHeight > 0 ? el.offsetHeight : 240 + estimatedSubmenuH;
+    setMenuPos({
+      left: Math.max(8, Math.min(menuAgent.x, vw - menuW - 8)),
+      top: Math.max(8, Math.min(menuAgent.y, vh - menuH - 8)),
+    });
+  }, [menuAgent, moveGroupOpen, sidebarSections.length]);
 
   const agentMap = useMemo(() => {
     const m = new Map<string, AgentSummary>();
@@ -411,16 +525,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          setMoveGroupOpen(false);
-          setMenuAgent({ agent, x: e.clientX, y: e.clientY });
+          openContextMenu(agent, e.clientX, e.clientY);
         }}
         onTouchStart={(e) => {
           const touch = e.touches[0];
           if (!touch) return;
           const { clientX, clientY } = touch;
           longPressTimer.current = setTimeout(() => {
-            setMoveGroupOpen(false);
-            setMenuAgent({ agent, x: clientX, y: clientY });
+            openContextMenu(agent, clientX, clientY);
           }, 450);
         }}
         onTouchEnd={() => {
@@ -429,7 +541,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onTouchMove={() => {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
         }}
-        className={`rounded-[14px] px-2 py-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
+        className={`w-full max-w-[104px] mx-auto rounded-[14px] px-2 py-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
           isSelected
             ? 'bg-[#1c1c1c14] dark:bg-white/10'
             : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
@@ -460,8 +572,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             />
           )}
         </div>
-        <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate max-w-full text-center px-1">
-          {agent.name}
+        <span className="flex items-center justify-center gap-1 max-w-full px-1">
+          <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate text-center">
+            {agent.name}
+          </span>
+          {groupKey === 'running' && (
+            <TypingDots testId={`sidebar-typing-dots-${agent.id}`} />
+          )}
         </span>
       </div>
     );
@@ -503,16 +620,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          setMoveGroupOpen(false);
-          setMenuAgent({ agent, x: e.clientX, y: e.clientY });
+          openContextMenu(agent, e.clientX, e.clientY);
         }}
         onTouchStart={(e) => {
           const touch = e.touches[0];
           if (!touch) return;
           const { clientX, clientY } = touch;
           longPressTimer.current = setTimeout(() => {
-            setMoveGroupOpen(false);
-            setMenuAgent({ agent, x: clientX, y: clientY });
+            openContextMenu(agent, clientX, clientY);
           }, 450);
         }}
         onTouchEnd={() => {
@@ -566,10 +681,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </p>
         </div>
 
+        {groupKey === 'running' && (
+          <TypingDots testId={`sidebar-typing-dots-${agent.id}`} />
+        )}
         {groupKey === 'pending' && (
           <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
         )}
-        {isUnread && groupKey !== 'pending' && (
+        {isUnread && groupKey !== 'pending' && groupKey !== 'running' && (
           <span
             data-testid={`sidebar-unread-dot-${agent.id}`}
             className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0"
@@ -648,7 +766,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
         </button>
 
-        <div className="relative">
+        <div ref={newMenuContainerRef} className="relative">
           <button
             type="button"
             data-testid="sidebar-new-btn"
@@ -663,8 +781,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           {!isCompact && newMenuOpen && (
             <div
               data-testid="sidebar-new-dropdown"
-              className="absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
-              onMouseLeave={() => setNewMenuOpen(false)}
+              style={{ '--rok-pop-origin': '100% 0%' } as React.CSSProperties}
+              className="rok-spring-pop origin-top-right absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
             >
               <button
                 type="button"
@@ -830,9 +948,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   data-testid="sidebar-pinned-grid"
                   data-cols={Math.min(4, Math.max(1, officialSections.pinned.length))}
                   style={{
-                    gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, officialSections.pinned.length))}, minmax(0, 1fr))`,
+                    gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, officialSections.pinned.length))}, minmax(0, 104px))`,
                   }}
-                  className="grid gap-2 px-1 pb-2"
+                  className="grid justify-center gap-2 px-1 pb-2"
                 >
                   {officialSections.pinned.map(renderPinnedTile)}
                 </div>
@@ -1424,25 +1542,31 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       {menuAgent && (
         <div
           className="fixed inset-0 z-50"
-          onClick={() => setMenuAgent(null)}
+          onClick={() => closeContextMenu()}
           onContextMenu={(e) => {
             e.preventDefault();
-            setMenuAgent(null);
+            closeContextMenu();
           }}
         >
           <div
+            ref={contextMenuRef}
+            data-testid="sidebar-context-menu"
+            data-state={menuClosing ? 'closing' : 'open'}
             style={{
-              left: Math.min(menuAgent.x, (typeof window !== 'undefined' ? window.innerWidth : 400) - 210),
-              top: Math.min(menuAgent.y, (typeof window !== 'undefined' ? window.innerHeight : 600) - 240),
-            }}
-            className="fixed w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 text-[14px]"
+              left: menuPos.left,
+              top: menuPos.top,
+              '--rok-pop-origin': '0% 0%',
+            } as React.CSSProperties}
+            className={`fixed w-48 max-h-[calc(100vh-16px)] overflow-y-auto bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 text-[14px] ${
+              menuClosing ? 'rok-pop-spring-exit pointer-events-none' : 'rok-pop-spring'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => {
                 void togglePin(menuAgent.agent.id);
-                setMenuAgent(null);
+                closeContextMenu();
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
             >
@@ -1472,7 +1596,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             {moveGroupOpen && (
               <div
                 data-testid="sidebar-menu-move-group-list"
-                className="mx-2 my-1 py-1 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
+                className="mx-2 my-1 py-1 max-h-44 overflow-y-auto rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
               >
                 {sidebarSections.map((sec) => {
                   const inSec = (sec.agentIds ?? []).includes(menuAgent.agent.id);
@@ -1484,7 +1608,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                       data-testid={`sidebar-move-to-section-${sec.id}`}
                       onClick={() => {
                         void handleToggleAgentInSection(menuAgent.agent.id, sec.id);
-                        setMenuAgent(null);
+                        closeContextMenu();
                         setMoveGroupOpen(false);
                       }}
                       className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
@@ -1500,7 +1624,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     data-testid="sidebar-move-to-others"
                     onClick={() => {
                       void handleRemoveAgentFromAllSections(menuAgent.agent.id);
-                      setMenuAgent(null);
+                      closeContextMenu();
                       setMoveGroupOpen(false);
                     }}
                     className="w-full px-2.5 py-1.5 text-left text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
@@ -1513,7 +1637,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   data-testid="sidebar-move-new-section"
                   onClick={() => {
                     const targetId = menuAgent.agent.id;
-                    setMenuAgent(null);
+                    closeContextMenu(true);
                     setMoveGroupOpen(false);
                     openNewSectionModal([targetId]);
                   }}
@@ -1533,7 +1657,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   ? api.markAgentRead(menuAgent.agent.id)
                   : api.setAgentUnread(menuAgent.agent.id, true)
                 ).then(() => loadAgents());
-                setMenuAgent(null);
+                closeContextMenu();
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
             >
@@ -1551,7 +1675,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 void api
                   .setAgentNotifyOnUpdates(menuAgent.agent.id, next)
                   .then(() => loadAgents());
-                setMenuAgent(null);
+                closeContextMenu();
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
             >
@@ -1572,7 +1696,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 void api
                   .setAgentHiddenFromSidebar(menuAgent.agent.id, true)
                   .then(() => loadAgents());
-                setMenuAgent(null);
+                closeContextMenu();
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
             >
@@ -1584,7 +1708,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               type="button"
               onClick={() => {
                 setConfirmDeleteAgent(menuAgent.agent);
-                setMenuAgent(null);
+                closeContextMenu(true);
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
             >

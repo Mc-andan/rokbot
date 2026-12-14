@@ -64,6 +64,7 @@ import {
   isEntryDeletable,
   normaliseTranscriptEntry,
   parseRokBotConnectUri,
+  parseRokBotInAppUri,
 } from '../src/index.js';
 
 describe('@rokbot/protocol schemas and golden fixtures', () => {
@@ -449,5 +450,82 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
       expect(voiceAttachmentEntry.durationMs).toBe(3100);
       expect(voiceAttachmentEntry.peaks).toEqual([0.2, 0.8]);
     }
+  });
+
+  it('supports Phase A media dimensions/sizeBytes, approval metadata fields, and grokbot:// / rokbot:// deep links', () => {
+    const imgMsg = TranscriptEntrySchema.parse({
+      kind: 'message',
+      id: 'img-meta-1',
+      timestampMs: 4000,
+      role: 'user',
+      content: 'photo',
+      attachments: [{ sizeBytes: 120400, width: 1280, height: 720, durationMs: 0 }],
+    });
+    if (imgMsg.kind === 'message') {
+      expect(imgMsg.attachments?.[0]?.sizeBytes).toBe(120400);
+      expect(imgMsg.attachments?.[0]?.width).toBe(1280);
+      expect(imgMsg.attachments?.[0]?.height).toBe(720);
+    }
+
+    const ua = TranscriptEntrySchema.parse({
+      kind: 'user-attachment',
+      id: 'ua-meta-1',
+      timestampMs: 4500,
+      file_path: '/tmp/shot.png',
+      file_name: 'shot.png',
+      sizeBytes: 64000,
+      width: 800,
+      height: 600,
+    });
+    if (ua.kind === 'user-attachment') {
+      expect(ua.width).toBe(800);
+      expect(ua.height).toBe(600);
+      expect(ua.sizeBytes).toBe(64000);
+    }
+
+    const normApr = normaliseTranscriptEntry({
+      kind: 'send-message',
+      id: 'apr-meta-1',
+      timestampMs: 5000,
+      message: {
+        type: 'local-tool-permission',
+        ask: {
+          requestId: 'req-meta-1',
+          status: 'pending',
+          title: 'Run rm -rf',
+          command: 'rm -rf ./tmp',
+          caution: 'Destructive filesystem operation',
+          rulePreview: 'allow bash(rm -rf ./tmp)',
+          surface: 'terminal',
+          approvalGroupId: 'grp-batch-1',
+        },
+      },
+    });
+    expect(normApr.kind).toBe('approval');
+    if (normApr.kind === 'approval') {
+      expect(normApr.caution).toBe('Destructive filesystem operation');
+      expect(normApr.rulePreview).toBe('allow bash(rm -rf ./tmp)');
+      expect(normApr.surface).toBe('terminal');
+      expect(normApr.approvalGroupId).toBe('grp-batch-1');
+    }
+
+    expect(parseRokBotInAppUri('grokbot://agent/main?entryId=m-99')).toEqual({
+      kind: 'agent',
+      agentId: 'main',
+      entryId: 'm-99',
+    });
+    expect(parseRokBotInAppUri('rokbot://settings/models')).toEqual({
+      kind: 'settings',
+      anchor: 'models',
+    });
+    expect(parseRokBotInAppUri('rokbot://connectors/accounts')).toEqual({
+      kind: 'connectors',
+      tab: 'accounts',
+    });
+    expect(parseRokBotInAppUri('grokbot://voice/bot-1')).toEqual({
+      kind: 'voice',
+      agentId: 'bot-1',
+    });
+    expect(parseRokBotInAppUri('https://example.com')).toBeNull();
   });
 });

@@ -174,7 +174,7 @@ export const VoiceCallReceiptCard: React.FC<{
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
 
   const receipt = normalizeVoiceCallReceipt(entry);
-  const [expanded, setExpanded] = useState(receipt.turns.length > 0);
+  const [expanded, setExpanded] = useState(false);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
   const [playingFullCall, setPlayingFullCall] = useState(false);
   const [activeTurnIdx, setActiveTurnIdx] = useState(-1);

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { AlertTriangle, ArrowDown, Clock, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
+  ApprovalTranscriptEntry,
   TolerantTranscriptEntry,
   ToolCallTranscriptEntry,
   ToolResultTranscriptEntry,
@@ -14,7 +15,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { BotActivityRow } from './BotActivityRow';
-import { TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
+import { ApprovalStackCard, TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
 
 const FIVE_MIN_MS = 5 * 60 * 1000;
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
@@ -24,9 +25,31 @@ const EMPTY_OPTIMISTIC: OptimisticMessage[] = [];
 
 export type VirtuosoRowItem =
   | RenderRowItem
+  | { kind: 'approval-stack'; id: string; timestampMs: number; approvals: ApprovalTranscriptEntry[] }
+  | { kind: 'queued-divider'; id: string; timestampMs: number }
   | { kind: 'optimistic'; id: string; timestampMs: number; message: OptimisticMessage }
   | { kind: 'outbox'; id: string; timestampMs: number; item: OutboxItem }
   | { kind: 'activity'; id: string; timestampMs: number };
+
+/**
+ * Inserts a `"queued"` divider row immediately before the first queued optimistic message.
+ */
+export function withQueuedDivider(rows: VirtuosoRowItem[]): VirtuosoRowItem[] {
+  const firstQueuedIdx = rows.findIndex(
+    (r) => r.kind === 'optimistic' && Boolean(r.message.queued),
+  );
+  if (firstQueuedIdx < 0) return rows;
+  const firstQueued = rows[firstQueuedIdx]!;
+  return [
+    ...rows.slice(0, firstQueuedIdx),
+    {
+      kind: 'queued-divider',
+      id: '__queued_divider__',
+      timestampMs: getRowTimestampMs(firstQueued),
+    },
+    ...rows.slice(firstQueuedIdx),
+  ];
+}
 
 export function computeNextPrependedCount(
   prev: { firstId: string | null; count: number; prependedCount: number },
@@ -158,6 +181,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const optimistic = useChatStore((s) => s.optimisticByAgent[agentId] ?? EMPTY_OPTIMISTIC);
   const userSentSeq = useChatStore((s) => s.userSentSeqByAgent[agentId] ?? 0);
   const loadOlder = useChatStore((s) => s.loadOlder);
+  const cancelQueuedSend = useChatStore((s) => s.cancelQueuedSend);
 
   const outboxItems = useOutboxStore((s) => s.items);
   const retryOutbox = useOutboxStore((s) => s.retryItem);
@@ -347,9 +371,48 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   const showActivityRow = includeActivityRow || (keepActivityMounted && !hasStreamingEntry && !hasFailedSend);
 
-  // Combine transcript rows + optimistic + outbox + activity row into Virtuoso `data`
+  // Combine transcript rows (stacking consecutive/grouped pending approvals) + optimistic (with queued divider) + outbox + activity row
   const renderItems: VirtuosoRowItem[] = useMemo(() => {
-    const list: VirtuosoRowItem[] = [...transcriptRows];
+    const list: VirtuosoRowItem[] = [];
+    for (let i = 0; i < transcriptRows.length; i += 1) {
+      const row = transcriptRows[i]!;
+      if (row.kind === 'entry' && row.entry.kind === 'approval') {
+        const apr = row.entry as ApprovalTranscriptEntry;
+        const isPending =
+          apr.status === 'pending' &&
+          (!apr.expiresAtMs || Date.now() < apr.expiresAtMs);
+        if (isPending) {
+          const stack: ApprovalTranscriptEntry[] = [apr];
+          let j = i + 1;
+          while (j < transcriptRows.length) {
+            const nextRow = transcriptRows[j]!;
+            if (nextRow.kind !== 'entry' || nextRow.entry.kind !== 'approval') break;
+            const nextApr = nextRow.entry as ApprovalTranscriptEntry;
+            const nextPending =
+              nextApr.status === 'pending' &&
+              (!nextApr.expiresAtMs || Date.now() < nextApr.expiresAtMs);
+            if (!nextPending) break;
+            if (apr.approvalGroupId && nextApr.approvalGroupId && apr.approvalGroupId !== nextApr.approvalGroupId) {
+              break;
+            }
+            stack.push(nextApr);
+            j += 1;
+          }
+          if (stack.length >= 2) {
+            list.push({
+              kind: 'approval-stack',
+              id: `approval-stack-${apr.id}`,
+              timestampMs: apr.timestampMs ?? Date.now(),
+              approvals: stack,
+            });
+            i = j - 1;
+            continue;
+          }
+        }
+      }
+      list.push(row);
+    }
+
     for (const opt of optimistic) {
       list.push({
         kind: 'optimistic',
@@ -358,8 +421,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         message: opt,
       });
     }
+    const withQueued = withQueuedDivider(list);
     for (const item of agentOutbox) {
-      list.push({
+      withQueued.push({
         kind: 'outbox',
         id: `outbox-${item.id}`,
         timestampMs: item.createdAt ?? Date.now(),
@@ -367,13 +431,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       });
     }
     if (showActivityRow) {
-      list.push({
+      withQueued.push({
         kind: 'activity',
         id: '__bot_activity__',
         timestampMs: Date.now(),
       });
     }
-    return list;
+    return withQueued;
   }, [transcriptRows, optimistic, agentOutbox, showActivityRow]);
 
   const [enterAnimationById, setEnterAnimationById] = useState<
@@ -711,20 +775,56 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           itemContent={(virtIdx, item) => {
             const idx = virtIdx - firstItemIndex;
 
+            if (item.kind === 'queued-divider') {
+              return (
+                <div className="px-3 sm:px-5">
+                  <div
+                    data-testid="chat-queued-divider"
+                    className="my-2.5 flex items-center gap-3 text-[11.5px] font-semibold uppercase tracking-wide text-[var(--rok-text-muted)]"
+                  >
+                    <div className="flex-1 h-px bg-[var(--rok-border)]" />
+                    <span>{bi('排队中', 'queued', lang)}</span>
+                    <div className="flex-1 h-px bg-[var(--rok-border)]" />
+                  </div>
+                </div>
+              );
+            }
+
+            if (item.kind === 'approval-stack') {
+              return (
+                <div className="px-3 sm:px-5">
+                  <ApprovalStackCard agentId={agentId} approvals={item.approvals} />
+                </div>
+              );
+            }
+
             if (item.kind === 'optimistic') {
               const opt = item.message;
               return (
                 <div className="px-3 sm:px-5">
                   <div
                     data-testid={`optimistic-msg-${opt.clientNonce}`}
-                    className="flex justify-end my-1.5 opacity-60"
+                    className="flex flex-col items-end my-1.5"
                   >
-                    <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] flex items-end gap-2">
+                    <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] opacity-60 flex items-end gap-2">
                       <span className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap">
                         {opt.prompt}
                       </span>
                       <Clock className="w-3.5 h-3.5 shrink-0 mb-1 opacity-80" />
                     </div>
+                    {opt.queued && (
+                      <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[var(--rok-text-muted)]">
+                        <span>{bi('已排队等待当前回复', 'Queued', lang)}</span>
+                        <button
+                          type="button"
+                          data-testid={`cancel-queued-${opt.clientNonce}`}
+                          onClick={() => cancelQueuedSend(agentId, opt.clientNonce)}
+                          className="underline font-medium hover:text-[var(--rok-danger)] cursor-pointer"
+                        >
+                          {bi('取消发送', 'Cancel', lang)}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -873,6 +973,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
                 {showUnreadDivider && (
                   <div
+                    id="chat-unread-divider"
                     data-testid="chat-unread-divider"
                     className="my-3 flex items-center gap-3 text-[11.5px] font-bold text-[var(--rok-blue-accent)]"
                   >

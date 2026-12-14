@@ -6,21 +6,18 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
-  Download,
   ExternalLink,
-  FileText,
   GitBranch,
   Globe,
-  KeyRound,
   Loader2,
+  MailCheck,
+  Maximize2,
   Monitor,
   MoreHorizontal,
   Pencil,
   RefreshCw,
   Reply,
-  ShieldAlert,
   RotateCcw,
   Smile,
   Sparkles,
@@ -44,12 +41,22 @@ import {
 } from '@rokbot/protocol';
 import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { bi, formatExactClock } from '@/lib/i18n';
+import { useTtsStore } from '@/lib/tts-player';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { Modal } from '@/components/common/Modal';
+import { ApprovalCard, ApprovalStackCard } from './ApprovalCard';
+import {
+  AudioNowPlayingModal,
+  DocumentPreviewModal,
+  FileAttachmentCard,
+  ImageFanPile,
+  detectDocumentPreviewKind,
+} from './AttachmentPreview';
 import {
   AudioWaveformBubble,
   VoiceMemoTranscriptModal,
@@ -67,7 +74,7 @@ import { MessagePopover, ReactionPills, type MessagePopoverAction } from './Mess
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
 import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceiptCard';
 
-export { resolveWidgetOptionLabel, resolveWidgetOptionValue };
+export { ApprovalCard, ApprovalStackCard, resolveWidgetOptionLabel, resolveWidgetOptionValue };
 
 function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
   if (!result) return null;
@@ -140,7 +147,7 @@ const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
       target="_blank"
       rel="noopener noreferrer"
       data-testid="link-preview-card"
-      className="mt-2 block max-w-md rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 transition overflow-hidden no-underline text-left"
+      className="mt-2 block max-w-md rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left"
     >
       <div className="flex items-stretch gap-2.5 p-2.5">
         <div className="flex-1 min-w-0 space-y-0.5">
@@ -410,25 +417,41 @@ function tryParseBoxExecPayload(text: string): ParsedBoxExecPayload | null {
 
 const RawBoxExecCard: React.FC<{ payload: ParsedBoxExecPayload; label?: string }> = ({ payload, label }) => {
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
   const lang = useSessionStore((s) => s.lang);
   const ok = payload.exitCode === undefined || payload.exitCode === 0;
   const output = [payload.stdout, payload.stderr].filter(Boolean).join('\n').trim();
+
+  const handleCopyExec = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const toCopy = output || label || '';
+    if (!toCopy) return;
+    try {
+      await navigator.clipboard?.writeText(toCopy);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div
       data-testid="box-exec-formatted-card"
       className="my-1.5 max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden"
     >
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
-      >
-        <span className="flex items-center gap-2 min-w-0">
+      <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)]">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+        >
           <Terminal className="w-3.5 h-3.5 text-[var(--rok-text-secondary)] shrink-0" />
           <span className="font-mono truncate">{label || 'box_exec'}</span>
           {payload.exitCode !== undefined && (
             <span
-              className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-mono ${
+              data-testid="box-exec-exit-code"
+              className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-mono font-semibold shrink-0 ${
                 ok
                   ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
                   : 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
@@ -437,196 +460,47 @@ const RawBoxExecCard: React.FC<{ payload: ParsedBoxExecPayload; label?: string }
               exit {payload.exitCode}
             </span>
           )}
-        </span>
-        <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`} />
-      </button>
+        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="box-exec-copy-btn"
+            onClick={(e) => void handleCopyExec(e)}
+            aria-label={bi('复制输出', 'Copy output', lang)}
+            className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer transition"
+          >
+            {copied ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-label={bi('展开', 'Toggle', lang)}
+            className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+          >
+            <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`} />
+          </button>
+        </div>
+      </div>
       {expanded && (
-        <pre className="px-3 py-2 border-t border-[var(--rok-border)] text-[12px] font-mono text-[var(--rok-text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-auto m-0">
-          {output || bi('无输出', 'No output', lang)}
-        </pre>
-      )}
-    </div>
-  );
-};
-
-const ApprovalCard: React.FC<{ agentId: string; entry: ApprovalTranscriptEntry }> = ({
-  agentId,
-  entry,
-}) => {
-  const lang = useSessionStore((s) => s.lang);
-  const resolveApproval = useChatStore((s) => s.resolveApproval);
-  const submitSecret = useChatStore((s) => s.submitSecret);
-  const pushToast = useUiStore((s) => s.pushToast);
-  const [now, setNow] = useState(() => Date.now());
-  const [busy, setBusy] = useState(false);
-  const [secretVal, setSecretVal] = useState('');
-
-  useEffect(() => {
-    if (entry.status !== 'pending' || !entry.expiresAtMs) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [entry.status, entry.expiresAtMs]);
-
-  const remainingSec =
-    entry.expiresAtMs && entry.status === 'pending'
-      ? Math.max(0, Math.ceil((entry.expiresAtMs - now) / 1000))
-      : null;
-
-  const isExpired = entry.status === 'expired' || (remainingSec !== null && remainingSec <= 0);
-
-  if (entry.status !== 'pending' || isExpired) {
-    const label =
-      entry.status === 'approved'
-        ? bi('已允许', 'Allowed', lang)
-        : entry.status === 'always-allowed'
-          ? bi('始终允许', 'Always allowed', lang)
-          : entry.status === 'denied'
-            ? bi('已拒绝', 'Denied', lang)
-            : bi('已过期', 'Expired', lang);
-    return (
-      <div
-        data-testid={`approval-card-${entry.id}`}
-        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)]"
-      >
-        <ShieldAlert className="w-4 h-4 text-[var(--rok-text-muted)]" />
-        <span className="font-medium">{entry.title || entry.approvalType}</span>
-        <span>·</span>
-        <span className="font-semibold">{label}</span>
-      </div>
-    );
-  }
-
-  const formatCountdown = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const handleDecision = async (decision: 'deny' | 'allow-once' | 'always') => {
-    setBusy(true);
-    try {
-      await resolveApproval(agentId, entry.id, entry.approvalType, decision);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSecret = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!secretVal) return;
-    setBusy(true);
-    try {
-      await submitSecret(agentId, entry.id, secretVal);
-      setSecretVal('');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const categoryLabel =
-    entry.approvalType === 'local-tool-permission'
-      ? bi('本地工具', 'Local Tool', lang)
-      : entry.approvalType === 'connector-grant'
-        ? bi('连接器授权', 'Connector', lang)
-        : entry.approvalType === 'credential-request'
-          ? bi('凭据请求', 'Credential', lang)
-          : bi('电脑 / 安全审批', 'Computer', lang);
-
-  return (
-    <div
-      data-testid={`approval-card-${entry.id}`}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] p-4 space-y-3"
-      style={{ boxShadow: '0 2px 12px var(--rok-shadow-ambient)' }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-primary)]">
-          <span className="w-6 h-6 rounded-[7px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center">
-            {entry.approvalType === 'credential-request' ? (
-              <KeyRound className="w-3.5 h-3.5" />
-            ) : (
-              <Monitor className="w-3.5 h-3.5" />
-            )}
-          </span>
-          <span>{categoryLabel}</span>
-        </div>
-        {remainingSec !== null && (
-          <span
-            data-testid={`approval-countdown-${entry.id}`}
-            className="text-[12px] font-mono text-[var(--rok-warning)] flex items-center gap-1"
-          >
-            <Clock className="w-3 h-3" />
-            {formatCountdown(remainingSec)}
-          </span>
-        )}
-      </div>
-
-      <div>
-        <div className="text-[17px] font-bold text-[var(--rok-text-primary)]">
-          {entry.title || bi('需要你的确认', 'Approval required', lang)}
-        </div>
-        {(entry.subtitle || entry.reason) && (
-          <p className="text-[13.5px] text-[var(--rok-text-secondary)] mt-0.5">
-            {entry.subtitle || entry.reason}
-          </p>
-        )}
-      </div>
-
-      {(entry.detail || entry.command) && (
-        <pre className="p-2.5 rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] text-[12.5px] font-mono text-[var(--rok-code-command)] overflow-x-auto whitespace-pre-wrap break-all m-0">
-          {entry.detail || entry.command}
-        </pre>
-      )}
-
-      {entry.approvalType === 'credential-request' ? (
-        <form onSubmit={handleSecret} className="flex gap-2">
-          <input
-            type="password"
-            value={secretVal}
-            onChange={(e) => setSecretVal(e.target.value)}
-            placeholder={bi('输入凭据或密钥…', 'Enter secret…', lang)}
-            className="flex-1 h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
-          />
-          <button
-            type="submit"
-            disabled={busy || !secretVal}
-            className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer"
-          >
-            {bi('提交', 'Submit', lang)}
-          </button>
-        </form>
-      ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            data-testid={`approval-deny-${entry.id}`}
-            disabled={busy}
-            onClick={() => void handleDecision('deny')}
-            className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium hover:opacity-85 cursor-pointer"
-          >
-            {bi('拒绝', 'Deny', lang)}
-          </button>
-          <button
-            type="button"
-            data-testid={`approval-always-${entry.id}`}
-            disabled={busy}
-            onClick={() => void handleDecision('always')}
-            className="h-9 px-3.5 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13px] font-medium hover:opacity-85 cursor-pointer"
-          >
-            {bi('始终允许', 'Always allow', lang)}
-          </button>
-          <button
-            type="button"
-            data-testid={`approval-allow-${entry.id}`}
-            disabled={busy}
-            onClick={() => void handleDecision('allow-once')}
-            className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold hover:opacity-90 cursor-pointer"
-          >
-            {bi('允许一次', 'Allow once', lang)}
-          </button>
+        <div className="border-t border-[var(--rok-border)] divide-y divide-[var(--rok-border)] max-h-64 overflow-auto">
+          {payload.stdout && (
+            <pre className="px-3 py-2 text-[12px] font-mono text-[var(--rok-text-secondary)] whitespace-pre-wrap break-words m-0">
+              {payload.stdout}
+            </pre>
+          )}
+          {payload.stderr && (
+            <pre
+              data-testid="box-exec-stderr"
+              className="px-3 py-2 text-[12px] font-mono text-[var(--rok-danger)] bg-[var(--rok-danger)]/8 whitespace-pre-wrap break-words m-0"
+            >
+              {payload.stderr}
+            </pre>
+          )}
+          {!payload.stdout && !payload.stderr && (
+            <pre className="px-3 py-2 text-[12px] font-mono text-[var(--rok-text-muted)] m-0">
+              {bi('无输出', 'No output', lang)}
+            </pre>
+          )}
         </div>
       )}
     </div>
@@ -661,6 +535,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const editMessage = useChatStore((s) => s.editMessage);
   const regenerateMessage = useChatStore((s) => s.regenerateMessage);
   const branchConversation = useChatStore((s) => s.branchConversation);
+  const markAsUnreadFromEntry = useChatStore((s) => s.markAsUnreadFromEntry);
   const activeUserId = useSessionStore((s) => s.activeAccount?.user?.id ?? null);
   const toggleReaction = useChatStore((s) => s.toggleReaction);
   const retryMessage = useChatStore((s) => s.retryMessage);
@@ -673,11 +548,28 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end'; reactionsOnly?: boolean } | null>(null);
-  const [speaking, setSpeaking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [fullscreenReaderOpen, setFullscreenReaderOpen] = useState(false);
+  const [audioNowPlayingAtt, setAudioNowPlayingAtt] = useState<{
+    src: string;
+    name: string;
+    path?: string;
+    url?: string;
+    mimeType?: string;
+    durationMs?: number;
+    peaks?: number[];
+    transcript?: string;
+  } | null>(null);
+  const [docPreviewAtt, setDocPreviewAtt] = useState<{
+    name: string;
+    mimeType?: string;
+    path?: string;
+    url?: string;
+    streamUrl?: string;
+  } | null>(null);
   const [exchangeTarget, setExchangeTarget] = useState<AgentExchangeTarget | null>(null);
   const [transcriptCache, setTranscriptCache] = useState<Record<string, string>>({});
   const [transcriptModal, setTranscriptModal] = useState<{
@@ -839,7 +731,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             onClick={() => setThinkingOpen((o) => !o)}
             className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium text-[var(--rok-text-secondary)] cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles
+              data-testid={`reasoning-sparkles-${entry.id}`}
+              className={`w-3.5 h-3.5 text-[var(--rok-blue-accent)] ${r.isStreaming ? 'animate-pulse' : ''}`}
+            />
             <span>
               {r.isStreaming
                 ? bi('思考中…', 'Thinking…', lang)
@@ -852,8 +747,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             />
           </button>
           {thinkingOpen && (
-            <div className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)] whitespace-pre-wrap">
-              {text}
+            <div
+              data-testid={`reasoning-body-${entry.id}`}
+              className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)] [&_.rok-prose]:text-[13px] [&_.rok-prose]:leading-[1.55]"
+            >
+              <MarkdownContent content={text} streaming={Boolean(r.isStreaming)} />
             </div>
           )}
         </div>
@@ -918,30 +816,80 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
   if (entry.kind === 'subagent') {
     const sub = entry as SubagentTranscriptEntry;
+    const isRunningSub = sub.status === 'running';
+    const isErrorSub = sub.status === 'error' || sub.status === 'failed' || sub.status === 'cancelled';
+    const statusLabel =
+      sub.status === 'running'
+        ? bi('运行中', 'Running', lang)
+        : sub.status === 'done' || sub.status === 'completed'
+          ? bi('已完成', 'Done', lang)
+          : sub.status === 'cancelled'
+            ? bi('已取消', 'Cancelled', lang)
+            : bi('失败', 'Failed', lang);
+    const peerTarget: AgentExchangeTarget = {
+      agentId,
+      peerAgentId: sub.subagentId || sub.workId,
+      peerName: sub.name || sub.title,
+    };
+
     return (
-      <div data-testid={`subagent-card-${entry.id}`} className="my-1.5">
-        <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setSubagentOpen((o) => !o)}
-            className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium cursor-pointer"
-          >
-            <Bot className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
-            <span>{sub.name || sub.title}</span>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)]">
-              {sub.status}
-            </span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${subagentOpen ? 'rotate-180' : ''}`}
-            />
-          </button>
-          {subagentOpen && sub.summary && (
-            <div className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)]">
-              {sub.summary}
+      <>
+        <div data-testid={`subagent-card-${entry.id}`} className="my-1.5">
+          <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
+            <div className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium">
+              <button
+                type="button"
+                data-testid={`subagent-open-exchange-${entry.id}`}
+                onClick={() => setExchangeTarget(peerTarget)}
+                className="flex items-center gap-2 min-w-0 text-left hover:opacity-80 cursor-pointer transition"
+              >
+                <Bot className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                <span className="truncate">{sub.name || sub.title}</span>
+                <span
+                  data-testid={`subagent-status-${entry.id}`}
+                  className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)] shrink-0"
+                >
+                  {isRunningSub ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)]" />
+                  ) : isErrorSub ? (
+                    <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
+                  ) : (
+                    <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)]" />
+                  )}
+                  <span>{statusLabel}</span>
+                </span>
+              </button>
+              {sub.summary && (
+                <button
+                  type="button"
+                  data-testid={`subagent-expand-${entry.id}`}
+                  onClick={() => setSubagentOpen((o) => !o)}
+                  aria-expanded={subagentOpen}
+                  aria-label={bi('展开摘要', 'Toggle summary', lang)}
+                  className="w-5 h-5 rounded-full hover:bg-[var(--rok-bg-card)] flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform duration-200 ${subagentOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+              )}
             </div>
-          )}
+            {sub.summary && (
+              <div className="rok-collapse-grid" data-open={subagentOpen ? 'true' : 'false'}>
+                <div className="rok-collapse-grid-inner">
+                  <div className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)]">
+                    {sub.summary}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+        <AgentExchangeDrawer
+          target={exchangeTarget}
+          onClose={() => setExchangeTarget(null)}
+        />
+      </>
     );
   }
 
@@ -1014,6 +962,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     url?: string;
     name: string;
     mimeType?: string;
+    sizeBytes?: number;
     transcript?: string;
     durationMs?: number;
     peaks?: number[];
@@ -1030,6 +979,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       mime_type?: string;
       type?: string;
       url?: string;
+      sizeBytes?: number;
       transcript?: string;
       durationMs?: number;
       peaks?: number[];
@@ -1042,6 +992,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       url: buildAttachmentStreamUrl(agentId, { path: ua.file_path, url: ua.url }),
       name: ua.file_name,
       mimeType: mime,
+      sizeBytes: typeof ua.sizeBytes === 'number' ? ua.sizeBytes : undefined,
       transcript: typeof ua.transcript === 'string' ? ua.transcript : undefined,
       durationMs: typeof ua.durationMs === 'number' && Number.isFinite(ua.durationMs) ? ua.durationMs : undefined,
       peaks: readPeaks(ua.peaks),
@@ -1074,6 +1025,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
           name,
           mimeType: mime,
+          sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
           transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
           durationMs:
             typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
@@ -1108,6 +1060,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
           name,
           mimeType: mime,
+          sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
           transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
           durationMs:
             typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
@@ -1181,16 +1134,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   };
 
   const handleReadAloud = async () => {
-    if (!textContent.trim() || speaking) return;
-    setSpeaking(true);
+    if (!textContent.trim()) return;
     try {
-      const res = await api.synthesizeSpeech(textContent, agentId);
-      const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audio}`);
-      await audio.play();
+      await useTtsStore.getState().startReadAloud(agentId, entry.id || 'msg', textContent);
     } catch {
       pushToast(bi('语音合成不可用', 'TTS unavailable', lang), 'warning');
-    } finally {
-      setSpeaking(false);
     }
   };
 
@@ -1442,6 +1390,22 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             icon: <Volume2 className="w-4 h-4" />,
             onSelect: () => void handleReadAloud(),
           },
+          {
+            id: 'fullscreen',
+            label: bi('全屏阅读', 'Open full screen', lang),
+            icon: <Maximize2 className="w-4 h-4" />,
+            onSelect: () => setFullscreenReaderOpen(true),
+          },
+        ]
+      : []),
+    ...(entry.id
+      ? [
+          {
+            id: 'mark-unread',
+            label: bi('标为未读', 'Mark as unread', lang),
+            icon: <MailCheck className="w-4 h-4" />,
+            onSelect: () => markAsUnreadFromEntry(agentId, entry.id!),
+          },
         ]
       : []),
     ...(deletable && entry.id
@@ -1590,29 +1554,49 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     imageAtts.length > 0 ? (
       <div
         data-testid={isUser ? 'user-images-block' : 'after-bubble-images'}
-        className={`grid gap-1.5 ${imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} ${spacingClass}`}
+        className={
+          imageAtts.length >= 3
+            ? spacingClass
+            : `grid gap-1.5 ${imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} ${spacingClass}`
+        }
       >
-        {imageAtts.map((img, i) => (
-          <AttachmentImage
-            key={`${img.path ?? img.url ?? img.name}-${i}`}
+        {imageAtts.length >= 3 ? (
+          <ImageFanPile
             agentId={agentId}
-            path={img.path}
-            src={img.url ? api.transport.assetUrl(img.url) : undefined}
-            name={img.name}
-            onClick={(resolvedSrc) => {
-              const idx = allImages.findIndex(
-                (x) => (img.path && x.path === img.path) || x.name === img.name,
-              );
-              const items =
-                allImages.length > 0
-                  ? allImages.map((x, j) =>
-                      j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
-                    )
-                  : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
-              openLightbox(items, Math.max(0, idx));
+            images={imageAtts}
+            onOpenIndex={(index, resolvedUrls) => {
+              const items: LightboxImageItem[] = imageAtts.map((img, i) => ({
+                id: `${entry.id ?? 'img'}-${i}`,
+                src: resolvedUrls[i] || (img.url ? api.transport.assetUrl(img.url) : ''),
+                name: img.name,
+                path: img.path,
+              }));
+              openLightbox(items, index);
             }}
           />
-        ))}
+        ) : (
+          imageAtts.map((img, i) => (
+            <AttachmentImage
+              key={`${img.path ?? img.url ?? img.name}-${i}`}
+              agentId={agentId}
+              path={img.path}
+              src={img.url ? api.transport.assetUrl(img.url) : undefined}
+              name={img.name}
+              onClick={(resolvedSrc) => {
+                const idx = allImages.findIndex(
+                  (x) => (img.path && x.path === img.path) || x.name === img.name,
+                );
+                const items =
+                  allImages.length > 0
+                    ? allImages.map((x, j) =>
+                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
+                      )
+                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
+                openLightbox(items, Math.max(0, idx));
+              }}
+            />
+          ))
+        )}
       </div>
     ) : null;
 
@@ -1620,7 +1604,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     <>
       {otherAtts.map((att, idx) => {
         const streamUrl = buildAttachmentStreamUrl(agentId, att);
-        if (att.kind === 'audio' || (isVoiceMemo && att.kind !== 'video')) {
+        if (isVoiceMemo && att.kind !== 'video') {
           const cacheKey = att.path || att.url || att.name;
           const cachedTranscript = att.transcript ?? transcriptCache[cacheKey];
           return (
@@ -1631,10 +1615,37 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               isUser={isUser}
               durationMs={att.durationMs}
               peaks={att.peaks}
-              voiceMemo={isVoiceMemo}
+              voiceMemo
               transcript={cachedTranscript}
               lang={lang}
               onOpenTranscript={() => void loadVoiceMemoTranscript(att)}
+              onDownload={streamUrl || att.path ? () => void handleDownloadFile(att) : undefined}
+            />
+          );
+        }
+        if (att.kind === 'audio') {
+          const cacheKey = att.path || att.url || att.name;
+          const cachedTranscript = att.transcript ?? transcriptCache[cacheKey];
+          return (
+            <FileAttachmentCard
+              key={idx}
+              name={att.name}
+              mimeType={att.mimeType}
+              sizeBytes={att.sizeBytes}
+              durationMs={att.durationMs}
+              lang={lang}
+              onOpen={() =>
+                setAudioNowPlayingAtt({
+                  src: streamUrl,
+                  name: att.name,
+                  path: att.path,
+                  url: att.url,
+                  mimeType: att.mimeType,
+                  durationMs: att.durationMs,
+                  peaks: att.peaks,
+                  transcript: cachedTranscript,
+                })
+              }
               onDownload={streamUrl || att.path ? () => void handleDownloadFile(att) : undefined}
             />
           );
@@ -1657,39 +1668,32 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 src={videoSrc}
                 className="max-w-full max-h-[288px] w-full object-contain block bg-black"
               />
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-black/80 text-white text-[12px]">
-                <span className="truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadFile(att)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer shrink-0"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{bi('保存', 'Save', lang)}</span>
-                </button>
-              </div>
             </div>
           );
         }
-        const extBadge = att.name.includes('.')
-          ? att.name.split('.').pop()?.slice(0, 5).toUpperCase()
-          : 'FILE';
+        const docPreviewKind = detectDocumentPreviewKind(att.name, att.mimeType);
         return (
-          <button
+          <FileAttachmentCard
             key={idx}
-            type="button"
-            onClick={() => void handleDownloadFile(att)}
-            className="flex items-center gap-2.5 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-primary)] text-[13px] shadow-xs hover:bg-[var(--rok-bg-surface-2)]/70 transition cursor-pointer max-w-full"
-          >
-            <FileText className="w-4 h-4 shrink-0 text-[var(--rok-text-secondary)]" />
-            <span className="truncate max-w-[200px]">{att.name}</span>
-            {extBadge && (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
-                {extBadge}
-              </span>
-            )}
-            <Download className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)]" />
-          </button>
+            name={att.name}
+            mimeType={att.mimeType}
+            sizeBytes={att.sizeBytes}
+            lang={lang}
+            onOpen={() => {
+              if (docPreviewKind) {
+                setDocPreviewAtt({
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  path: att.path,
+                  url: att.url,
+                  streamUrl: streamUrl || undefined,
+                });
+              } else {
+                void handleDownloadFile(att);
+              }
+            }}
+            onDownload={() => void handleDownloadFile(att)}
+          />
         );
       })}
     </>
@@ -1718,6 +1722,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       onPointerUp={handleRowPointerEnd}
       onPointerCancel={handleRowPointerEnd}
       onWheel={handleRowWheel}
+      style={isHighlighted ? { transformOrigin: isUser ? '100% 50%' : '0% 50%' } : undefined}
       className={`group relative overflow-x-clip flex flex-col ${
         groupedWithPrev ? 'mt-2 mb-0' : 'mt-3 mb-0'
       } rounded-[16px] transition-colors ${multiSelectMode && !deletable ? 'opacity-45' : ''} ${
@@ -2175,6 +2180,100 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           moreLabel={bi('更多表情', 'More reactions', lang)}
         />
       )}
+
+      {/* Audio Now Playing Modal */}
+      {audioNowPlayingAtt && (
+        <AudioNowPlayingModal
+          open={Boolean(audioNowPlayingAtt)}
+          onClose={() => setAudioNowPlayingAtt(null)}
+          src={audioNowPlayingAtt.src}
+          name={audioNowPlayingAtt.name}
+          durationMs={audioNowPlayingAtt.durationMs}
+          peaks={audioNowPlayingAtt.peaks}
+          lang={lang}
+          onOpenTranscript={() =>
+            void loadVoiceMemoTranscript({
+              kind: 'audio',
+              path: audioNowPlayingAtt.path,
+              url: audioNowPlayingAtt.url,
+              name: audioNowPlayingAtt.name,
+              mimeType: audioNowPlayingAtt.mimeType,
+              transcript: audioNowPlayingAtt.transcript,
+            })
+          }
+          onDownload={() =>
+            void handleDownloadFile({
+              path: audioNowPlayingAtt.path,
+              url: audioNowPlayingAtt.url,
+              name: audioNowPlayingAtt.name,
+              mimeType: audioNowPlayingAtt.mimeType,
+            })
+          }
+        />
+      )}
+
+      {/* Unified Document Preview Modal (PDF / HTML / Markdown / CSV / Text) */}
+      {docPreviewAtt && (
+        <DocumentPreviewModal
+          open={Boolean(docPreviewAtt)}
+          onClose={() => setDocPreviewAtt(null)}
+          agentId={agentId}
+          name={docPreviewAtt.name}
+          mimeType={docPreviewAtt.mimeType}
+          path={docPreviewAtt.path}
+          streamUrl={docPreviewAtt.streamUrl}
+          lang={lang}
+          onDownload={() =>
+            void handleDownloadFile({
+              path: docPreviewAtt.path,
+              url: docPreviewAtt.url,
+              name: docPreviewAtt.name,
+              mimeType: docPreviewAtt.mimeType,
+            })
+          }
+        />
+      )}
+
+      {/* Fullscreen Message Reader Modal */}
+      <Modal
+        open={fullscreenReaderOpen}
+        onClose={() => setFullscreenReaderOpen(false)}
+        title={senderLabel || (isUser ? bi('我的消息', 'My message', lang) : currentAgent?.name || 'RokBot')}
+        maxWidthClass="max-w-3xl"
+        testId="message-fullscreen-modal"
+      >
+        <div className="p-5 space-y-4">
+          <div className="max-h-[68vh] overflow-y-auto select-text">
+            {isUser ? (
+              <div className="text-[17px] leading-[26px] whitespace-pre-wrap break-words">
+                <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
+              </div>
+            ) : (
+              <MarkdownContent content={textContent} highlightQuery={highlightQuery} />
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--rok-border-subtle)]">
+            <button
+              type="button"
+              data-testid="fullscreen-reader-speak"
+              onClick={() => void handleReadAloud()}
+              className="h-9 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Volume2 className="w-4 h-4" />
+              <span>{bi('朗读', 'Read aloud', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="fullscreen-reader-copy"
+              onClick={() => void handleCopy()}
+              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-4 h-4" />
+              <span>{bi('复制', 'Copy', lang)}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Voice Memo Transcript Modal */}
       <VoiceMemoTranscriptModal

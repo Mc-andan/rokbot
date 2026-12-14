@@ -1,12 +1,19 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { SmilePlus } from 'lucide-react';
+import { Search, SmilePlus } from 'lucide-react';
+import { bi } from '@/lib/i18n';
 import {
+  EMOJI_CATALOG,
+  EMOJI_CATEGORIES,
   PICKER_REACTIONS,
   QUICK_REACTIONS,
   computePopoverPosition,
+  readRecentEmojis,
+  recordRecentEmoji,
+  type EmojiCategoryId,
   type Rect,
 } from '@/lib/reactions';
+import { useSessionStore } from '@/stores/session-store';
 
 export interface MessagePopoverAction {
   id: string;
@@ -47,8 +54,12 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
   reactionsOnly = false,
   testId = 'message-popover',
 }) => {
+  const lang = useSessionStore((s) => s.lang);
   const ref = useRef<HTMLDivElement>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [emojiSearch, setEmojiSearch] = useState('');
+  const [emojiTab, setEmojiTab] = useState<EmojiCategoryId>('all');
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => readRecentEmojis());
   const [pos, setPos] = useState<{ left: number; top: number; placement: 'below' | 'above' }>(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
@@ -62,7 +73,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
     const height = el?.offsetHeight || 300;
     const width = el?.offsetWidth || POPOVER_WIDTH;
     setPos(computePopoverPosition(anchor, { width, height }, { width: vw, height: vh }, { align }));
-  }, [anchor, align, pickerOpen]);
+  }, [anchor, align, pickerOpen, emojiSearch, emojiTab]);
 
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -79,6 +90,22 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
 
   const active = new Set(activeEmojis);
 
+  const visiblePickerEmojis = useMemo(() => {
+    const q = emojiSearch.trim().toLowerCase();
+    if (q) {
+      return EMOJI_CATALOG.filter(
+        (item) => item.emoji.includes(q) || item.keywords.toLowerCase().includes(q),
+      ).map((item) => item.emoji);
+    }
+    if (emojiTab === 'recent') {
+      return recentEmojis;
+    }
+    if (emojiTab === 'all') {
+      return [...PICKER_REACTIONS];
+    }
+    return EMOJI_CATALOG.filter((item) => item.category === emojiTab).map((item) => item.emoji);
+  }, [emojiSearch, emojiTab, recentEmojis]);
+
   const emojiButton = (emoji: string, size: 'lg' | 'md') => (
     <button
       key={emoji}
@@ -87,6 +114,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
       aria-label={emoji}
       aria-pressed={active.has(emoji)}
       onClick={() => {
+        setRecentEmojis(recordRecentEmoji(emoji));
         onReact(emoji);
         onClose();
       }}
@@ -149,10 +177,61 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
 
         {pickerOpen && (
           <div
-            data-testid="reaction-picker"
-            className="rok-pop-glass rok-pop-spring rounded-[18px] p-2 grid grid-cols-7 gap-0.5 justify-items-center"
+            data-testid="reaction-picker-panel"
+            className="rok-pop-glass rok-pop-spring rounded-[18px] p-2 space-y-2"
           >
-            {PICKER_REACTIONS.map((e) => emojiButton(e, 'md'))}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="emoji-picker-search"
+                value={emojiSearch}
+                onChange={(e) => setEmojiSearch(e.target.value)}
+                placeholder={bi('搜索表情…', 'Search emojis…', lang)}
+                className="w-full h-7 pl-7 pr-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] text-[var(--rok-text-primary)] placeholder:text-[var(--rok-text-muted)] outline-none"
+              />
+            </div>
+
+            {!emojiSearch.trim() && (
+              <div
+                role="tablist"
+                data-testid="emoji-picker-tabs"
+                className="flex items-center gap-1 overflow-x-auto rok-no-scrollbar"
+              >
+                {EMOJI_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    role="tab"
+                    data-testid={`emoji-tab-${cat.id}`}
+                    aria-selected={emojiTab === cat.id}
+                    onClick={() => setEmojiTab(cat.id)}
+                    className={`h-6 px-2 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer transition ${
+                      emojiTab === cat.id
+                        ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                        : 'text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
+                    }`}
+                  >
+                    {lang === 'zh' ? cat.labelZh : cat.labelEn}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div
+              data-testid="reaction-picker"
+              className="grid grid-cols-7 gap-0.5 justify-items-center min-h-[36px]"
+            >
+              {visiblePickerEmojis.length > 0 ? (
+                visiblePickerEmojis.map((e) => emojiButton(e, 'md'))
+              ) : (
+                <div className="col-span-7 py-3 text-[12px] text-[var(--rok-text-muted)] text-center">
+                  {emojiTab === 'recent'
+                    ? bi('暂无最近使用的表情', 'No recent emojis yet', lang)
+                    : bi('未找到匹配表情', 'No matching emojis', lang)}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

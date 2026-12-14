@@ -241,6 +241,11 @@ describe('VoiceCallReceiptCard replay & VoiceCallOverlay alignment', () => {
     );
 
     expect(screen.getByTestId('voice-call-receipt-vc-1')).toHaveTextContent('Voice call · 01:35');
+    // Default collapsed compact pill (expanded = false initially)
+    expect(screen.queryByTestId('voice-call-turns-vc-1')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('voice-call-toggle-vc-1'));
+    expect(screen.getByTestId('voice-call-turns-vc-1')).toBeInTheDocument();
+
     const btn0 = screen.getByTestId('voice-replay-btn-call-99-0');
     const btn1 = screen.getByTestId('voice-replay-btn-call-99-1');
     expect(btn0.className).toContain('w-[22px]');
@@ -391,6 +396,11 @@ describe('Composer inline ghost completion, suggestions strip & LRU cache', () =
 
     render(<Composer agent={bot} />);
 
+    // Focus-gated: suggestions hidden before focus, appear when composer input is focused
+    expect(screen.queryByTestId('suggestions-bar')).not.toBeInTheDocument();
+    const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+    fireEvent.focus(input);
+
     // Bolt (phrase) vs Sparkle (ai) chip distinction
     await waitFor(() => expect(screen.getByTestId('suggestion-chip-0')).toBeInTheDocument());
     expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-type', 'phrase');
@@ -403,7 +413,6 @@ describe('Composer inline ghost completion, suggestions strip & LRU cache', () =
     expect(readSuggestionsDismissedAt('host-test', 'bot-comp')).toBeGreaterThan(0);
 
     // Inline ghost completion triggers at 2 chars
-    const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: 'De', selectionStart: 2, selectionEnd: 2 } });
 
     await waitFor(() => expect(screen.getByTestId('composer-ghost-text')).toBeInTheDocument(), {

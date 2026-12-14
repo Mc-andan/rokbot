@@ -55,9 +55,12 @@ const BaseTranscriptFields = {
 
 export const TranscriptAttachmentSchema = z
   .object({
-    transcript: z.string().optional(),
+    sizeBytes: z.number().nonnegative().optional(),
     durationMs: z.number().nonnegative().optional(),
+    width: z.number().nonnegative().optional(),
+    height: z.number().nonnegative().optional(),
     peaks: z.array(z.number()).optional(),
+    transcript: z.string().optional(),
   })
   .passthrough();
 export type TranscriptAttachment = z.infer<typeof TranscriptAttachmentSchema>;
@@ -140,9 +143,11 @@ export const UserAttachmentTranscriptEntrySchema = z.object({
   mime_type: z.string().optional(),
   type: z.string().optional(),
   sizeBytes: z.number().nonnegative().optional(),
-  transcript: z.string().optional(),
   durationMs: z.number().nonnegative().optional(),
+  width: z.number().nonnegative().optional(),
+  height: z.number().nonnegative().optional(),
   peaks: z.array(z.number()).optional(),
+  transcript: z.string().optional(),
 }).passthrough();
 export type UserAttachmentTranscriptEntry = z.infer<typeof UserAttachmentTranscriptEntrySchema>;
 
@@ -230,6 +235,10 @@ export const ApprovalTranscriptEntrySchema = z.object({
   detail: z.string().optional(),
   reason: z.string().optional(),
   command: z.string().optional(),
+  caution: z.string().optional(),
+  rulePreview: z.string().optional(),
+  surface: z.string().optional(),
+  approvalGroupId: z.string().optional(),
   expiresAtMs: z.number().nonnegative().optional(),
   decisionAtMs: z.number().nonnegative().optional(),
   actions: z.array(ApprovalActionSchema).optional(),

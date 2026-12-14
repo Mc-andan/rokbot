@@ -280,15 +280,17 @@ describe('UI components', () => {
 
     render(<Composer agent={bot} />);
 
-    // Running + empty -> Stop button visible
+    // Running + empty -> Stop button visible; focus composer to surface focus-gated suggestions
     expect(screen.getByTestId('composer-stop-btn')).toBeInTheDocument();
+    const input = screen.getByTestId('composer-input');
+    fireEvent.focus(input);
     await waitFor(() => expect(screen.getByText('总结一下')).toBeInTheDocument());
 
-    // Typing `@` shows mention menu
-    const input = screen.getByTestId('composer-input');
+    // Typing `@` shows mention menu; Stop remains accessible while typing during isRunning
     fireEvent.change(input, { target: { value: '@Rev' } });
     expect(screen.getByTestId('composer-mention-menu')).toBeInTheDocument();
     expect(screen.getByTestId('composer-send-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('composer-stop-btn')).toBeInTheDocument();
 
     // Typing `/` shows plugin slash menu
     fireEvent.change(input, { target: { value: '/git' } });

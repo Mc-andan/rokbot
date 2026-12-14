@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { AlertTriangle, ArrowDown, Clock, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
@@ -7,24 +7,125 @@ import type {
   ToolResultTranscriptEntry,
 } from '@rokbot/protocol';
 import { bi, formatChatDividerTime } from '@/lib/i18n';
-import { isEntryRenderable, useChatStore } from '@/stores/chat-store';
+import { isEntryRenderable, useChatStore, type OptimisticMessage } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
+import type { OutboxItem } from '@/storage/local-cache';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { BotActivityRow } from './BotActivityRow';
 import { TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
 
+const FIVE_MIN_MS = 5 * 60 * 1000;
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 const BASE_FIRST_INDEX = 100_000;
 const EMPTY_ENTRIES: TolerantTranscriptEntry[] = [];
-const EMPTY_OPTIMISTIC: never[] = [];
+const EMPTY_OPTIMISTIC: OptimisticMessage[] = [];
+
+export type VirtuosoRowItem =
+  | RenderRowItem
+  | { kind: 'optimistic'; id: string; timestampMs: number; message: OptimisticMessage }
+  | { kind: 'outbox'; id: string; timestampMs: number; item: OutboxItem }
+  | { kind: 'activity'; id: string; timestampMs: number };
+
+export function computeNextPrependedCount(
+  prev: { firstId: string | null; count: number; prependedCount: number },
+  currentRows: ReadonlyArray<{ id: string }>,
+): { firstId: string | null; count: number; prependedCount: number } {
+  if (currentRows.length === 0) {
+    return { firstId: null, count: 0, prependedCount: 0 };
+  }
+  const curFirstId = currentRows[0]!.id;
+  if (!prev.firstId || prev.count === 0) {
+    return { firstId: curFirstId, count: currentRows.length, prependedCount: 0 };
+  }
+  if (curFirstId === prev.firstId) {
+    return { firstId: curFirstId, count: currentRows.length, prependedCount: prev.prependedCount };
+  }
+  const shiftedIdx = currentRows.findIndex((r) => r.id === prev.firstId);
+  if (shiftedIdx > 0 && currentRows.length >= prev.count + shiftedIdx) {
+    return {
+      firstId: curFirstId,
+      count: currentRows.length,
+      prependedCount: prev.prependedCount + shiftedIdx,
+    };
+  }
+  return { firstId: curFirstId, count: currentRows.length, prependedCount: 0 };
+}
+
+function getRowTimestampMs(item: VirtuosoRowItem): number {
+  if (item.kind === 'entry') return item.entry.timestampMs ?? 0;
+  return item.timestampMs;
+}
+
+function getRowId(item: VirtuosoRowItem): string {
+  if (item.kind === 'entry') return item.entry.id ?? '';
+  return item.id;
+}
+
+const NON_GROUPABLE_KINDS = new Set([
+  'approval',
+  'form',
+  'handoff',
+  'subagent',
+  'reasoning',
+  'context-compaction',
+  'turn-ended',
+  'voice-call',
+  'voice-call-receipt',
+]);
+
+function getBubbleGroupKey(item: VirtuosoRowItem | undefined): { side: 'user' | 'assistant'; key: string } | null {
+  if (!item) return null;
+  if (item.kind === 'optimistic' || item.kind === 'outbox') {
+    return { side: 'user', key: 'user' };
+  }
+  if (item.kind !== 'entry') return null;
+  const e = item.entry;
+  if (NON_GROUPABLE_KINDS.has(e.kind)) return null;
+
+  const raw = e as {
+    role?: string;
+    fromAgent?: unknown;
+    toAgent?: unknown;
+    author?: { id?: string; name?: string };
+    authorId?: string;
+    senderId?: string;
+    senderName?: string;
+    authorName?: string;
+  };
+
+  if (raw.fromAgent || raw.toAgent) return null;
+
+  if (e.kind === 'user-attachment' || (e.kind === 'message' && raw.role === 'user')) {
+    return { side: 'user', key: 'user' };
+  }
+
+  if (e.kind === 'message' || e.kind === 'send-message' || e.kind === 'agent-message') {
+    const speaker =
+      raw.author?.id ||
+      raw.authorId ||
+      raw.senderId ||
+      raw.author?.name ||
+      raw.senderName ||
+      raw.authorName ||
+      'assistant';
+    return { side: 'assistant', key: speaker };
+  }
+  return null;
+}
 
 interface TranscriptListProps {
   agentId: string;
   agentName?: string;
   avatarStyle?: string;
+  avatarShape?: string;
+  avatarColor?: string;
+  avatarUrl?: string | null;
+  avatarDataUrl?: string | null;
   isRunning?: boolean;
+  isComposingMessage?: boolean;
+  needsUser?: boolean;
   isGroup: boolean;
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
@@ -35,7 +136,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   agentId,
   agentName = 'RokBot',
   avatarStyle,
+  avatarShape,
+  avatarColor,
+  avatarUrl,
+  avatarDataUrl,
   isRunning = false,
+  isComposingMessage = false,
+  needsUser = false,
   isGroup,
   highlightQuery = '',
   onOpenToolDrawer,
@@ -49,6 +156,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const loadingOlder = useChatStore((s) => s.loadingOlderByAgent[agentId] ?? false);
   const unreadDividerEntryId = useChatStore((s) => s.unreadDividerEntryIdByAgent[agentId] ?? null);
   const optimistic = useChatStore((s) => s.optimisticByAgent[agentId] ?? EMPTY_OPTIMISTIC);
+  const userSentSeq = useChatStore((s) => s.userSentSeqByAgent[agentId] ?? 0);
   const loadOlder = useChatStore((s) => s.loadOlder);
 
   const outboxItems = useOutboxStore((s) => s.items);
@@ -58,15 +166,24 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
-  const [atBottom, setAtBottom] = useState(true);
-  const [unseenCount, setUnseenCount] = useState(0);
+  const scrollerElRef = useRef<HTMLElement | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const lastUserUpIntentAtRef = useRef(0);
+
+  const [scrollMode, setScrollMode] = useState<'pinned-bottom' | 'free'>('pinned-bottom');
+  const scrollModeRef = useRef<'pinned-bottom' | 'free'>('pinned-bottom');
+  const updateScrollMode = useCallback((next: 'pinned-bottom' | 'free') => {
+    scrollModeRef.current = next;
+    setScrollMode(next);
+  }, []);
+
+  const [unviewedArrivalIds, setUnviewedArrivalIds] = useState<string[]>([]);
   const [highlightedEntryId, setHighlightedEntryId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpLoadAttemptsRef = useRef<{ targetId: string | null; count: number }>({
     targetId: null,
     count: 0,
   });
-  const prevLenRef = useRef(0);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
   const agentOutbox = useMemo(
@@ -75,7 +192,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   );
 
   // Pair tool-call + tool-result and group consecutive tool-calls
-  const { renderItems, allImages } = useMemo(() => {
+  const { transcriptRows, allImages } = useMemo(() => {
     const visible = entries.filter(isEntryRenderable);
     const resultMap = new Map<string, ToolResultTranscriptEntry>();
     for (const e of visible) {
@@ -110,7 +227,6 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         continue;
       }
 
-      // Collect images for lightbox gallery
       if (e.kind === 'user-attachment') {
         const ua = e as { id: string; file_path: string; file_name: string; mimeType?: string };
         if (
@@ -145,24 +261,263 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       items.push({ kind: 'entry', entry: e });
     }
 
-    return { renderItems: items, allImages: images };
+    return { transcriptRows: items, allImages: images };
   }, [entries]);
 
-  // Track unseen count when scrolled up
-  React.useEffect(() => {
-    if (atBottom) {
-      setUnseenCount(0);
-    } else if (renderItems.length > prevLenRef.current) {
-      setUnseenCount((c) => c + (renderItems.length - prevLenRef.current));
-    }
-    prevLenRef.current = renderItems.length;
-  }, [renderItems.length, atBottom]);
+  // Track prependedCount separately so firstItemIndex ONLY decrements on prepend (loadOlder)
+  const prependTrackerRef = useRef<{
+    agentId: string;
+    rowsRef: RenderRowItem[] | null;
+    firstId: string | null;
+    count: number;
+    prependedCount: number;
+  }>({
+    agentId,
+    rowsRef: null,
+    firstId: null,
+    count: 0,
+    prependedCount: 0,
+  });
 
-  // Keep Virtuoso firstItemIndex decreasing as older messages prepend
-  const firstItemIndex = Math.max(0, BASE_FIRST_INDEX - renderItems.length);
+  const prependedCount = useMemo(() => {
+    const tracker = prependTrackerRef.current;
+    if (tracker.agentId !== agentId) {
+      tracker.agentId = agentId;
+      tracker.rowsRef = null;
+      tracker.firstId = null;
+      tracker.count = 0;
+      tracker.prependedCount = 0;
+    }
+    if (tracker.rowsRef === transcriptRows) {
+      return tracker.prependedCount;
+    }
+    const keyed = transcriptRows.map((r) => ({
+      id: r.kind === 'entry' ? (r.entry.id ?? `${r.entry.kind}-${r.entry.seq ?? 0}`) : r.id,
+    }));
+    const next = computeNextPrependedCount(
+      { firstId: tracker.firstId, count: tracker.count, prependedCount: tracker.prependedCount },
+      keyed,
+    );
+    tracker.rowsRef = transcriptRows;
+    tracker.firstId = next.firstId;
+    tracker.count = next.count;
+    tracker.prependedCount = next.prependedCount;
+    return next.prependedCount;
+  }, [agentId, transcriptRows]);
+
+  const firstItemIndex = Math.max(0, BASE_FIRST_INDEX - prependedCount);
+
+  const hasFailedSend =
+    agentOutbox.length > 0 || optimistic.some((o) => o.status === 'failed');
+  const hasStreamingEntry = entries.some((e) => {
+    const rec = e as { isStreaming?: boolean; streaming?: boolean };
+    return rec.isStreaming === true || rec.streaming === true;
+  });
+  const lastEntry = entries[entries.length - 1];
+  const hasTurnError =
+    !isRunning && lastEntry?.kind === 'turn-ended' && (lastEntry as { status?: string }).status === 'error';
+
+  const includeActivityRow =
+    !hasFailedSend &&
+    !hasStreamingEntry &&
+    (isRunning || isComposingMessage || needsUser || hasTurnError);
+
+  // Combine transcript rows + optimistic + outbox + activity row into Virtuoso `data`
+  const renderItems: VirtuosoRowItem[] = useMemo(() => {
+    const list: VirtuosoRowItem[] = [...transcriptRows];
+    for (const opt of optimistic) {
+      list.push({
+        kind: 'optimistic',
+        id: `opt-${opt.clientNonce}`,
+        timestampMs: opt.timestampMs,
+        message: opt,
+      });
+    }
+    for (const item of agentOutbox) {
+      list.push({
+        kind: 'outbox',
+        id: `outbox-${item.id}`,
+        timestampMs: item.createdAt ?? Date.now(),
+        item,
+      });
+    }
+    if (includeActivityRow) {
+      list.push({
+        kind: 'activity',
+        id: '__bot_activity__',
+        timestampMs: Date.now(),
+      });
+    }
+    return list;
+  }, [transcriptRows, optimistic, agentOutbox, includeActivityRow]);
+
+  // Reset scroll state when switching chats
+  useEffect(() => {
+    updateScrollMode('pinned-bottom');
+    setUnviewedArrivalIds([]);
+  }, [agentId, updateScrollMode]);
+
+  // Track unviewed tail arrivals when scrolled up (`free`)
+  const prevTailRef = useRef<{ agentId: string; lastId: string | null; count: number }>({
+    agentId,
+    lastId: null,
+    count: 0,
+  });
+
+  useEffect(() => {
+    const prev = prevTailRef.current;
+    const ids = transcriptRows
+      .map((r) => (r.kind === 'entry' ? r.entry.id ?? '' : r.id))
+      .filter(Boolean);
+
+    if (prev.agentId !== agentId) {
+      prevTailRef.current = {
+        agentId,
+        lastId: ids[ids.length - 1] ?? null,
+        count: ids.length,
+      };
+      return;
+    }
+
+    if (scrollModeRef.current === 'pinned-bottom') {
+      setUnviewedArrivalIds([]);
+    } else if (ids.length > prev.count && prev.lastId) {
+      const prevTailIdx = ids.lastIndexOf(prev.lastId);
+      if (prevTailIdx >= 0 && prevTailIdx < ids.length - 1) {
+        const newlyArrived = ids.slice(prevTailIdx + 1);
+        if (newlyArrived.length > 0) {
+          setUnviewedArrivalIds((cur) => {
+            const seen = new Set(cur);
+            const merged = [...cur];
+            for (const id of newlyArrived) {
+              if (!seen.has(id)) {
+                seen.add(id);
+                merged.push(id);
+              }
+            }
+            return merged;
+          });
+        }
+      }
+    }
+    prevTailRef.current = {
+      agentId,
+      lastId: ids[ids.length - 1] ?? null,
+      count: ids.length,
+    };
+  }, [agentId, transcriptRows]);
+
+  const pinScrollToBottomSync = useCallback(() => {
+    const el = scrollerElRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+    if (renderItems.length > 0) {
+      virtuosoRef.current?.scrollToIndex({
+        index: renderItems.length - 1,
+        align: 'end',
+        behavior: 'auto',
+      });
+    }
+  }, [renderItems.length]);
+
+  // Force-scroll synchronously on user send even if scrolled up
+  useLayoutEffect(() => {
+    if (userSentSeq === 0) return;
+    updateScrollMode('pinned-bottom');
+    setUnviewedArrivalIds([]);
+    pinScrollToBottomSync();
+  }, [userSentSeq, updateScrollMode, pinScrollToBottomSync]);
+
+  useEffect(() => {
+    const onUserSent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
+      if (detail?.agentId && detail.agentId !== agentId) return;
+      updateScrollMode('pinned-bottom');
+      setUnviewedArrivalIds([]);
+      pinScrollToBottomSync();
+      requestAnimationFrame(pinScrollToBottomSync);
+    };
+    window.addEventListener('rokbot:user-sent', onUserSent);
+    return () => window.removeEventListener('rokbot:user-sent', onUserSent);
+  }, [agentId, updateScrollMode, pinScrollToBottomSync]);
+
+  // Attach user-scroll detection & ResizeObserver re-pinning to Virtuoso scroller
+  const attachScroller = useCallback(
+    (el: HTMLElement | Window | null) => {
+      const htmlEl = el instanceof HTMLElement ? el : null;
+      if (scrollerElRef.current === htmlEl) return;
+      scrollerElRef.current = htmlEl;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const el = scrollerElRef.current;
+    if (!el) return;
+
+    lastScrollTopRef.current = el.scrollTop;
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < -1) {
+        lastUserUpIntentAtRef.current = Date.now();
+      }
+    };
+    const onTouchMove = () => {
+      lastUserUpIntentAtRef.current = Date.now();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') {
+        lastUserUpIntentAtRef.current = Date.now();
+      }
+    };
+    const onScroll = () => {
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
+      lastScrollTopRef.current = el.scrollTop;
+
+      if (distFromBottom <= 16) {
+        if (scrollModeRef.current !== 'pinned-bottom') {
+          updateScrollMode('pinned-bottom');
+        }
+        setUnviewedArrivalIds([]);
+      } else if (scrolledUp && distFromBottom > 24) {
+        updateScrollMode('free');
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('keydown', onKeyDown);
+    el.addEventListener('scroll', onScroll, { passive: true });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (scrollModeRef.current === 'pinned-bottom') {
+          el.scrollTop = el.scrollHeight;
+          lastScrollTopRef.current = el.scrollTop;
+        }
+      });
+      ro.observe(el);
+      const listContainer = el.firstElementChild;
+      if (listContainer instanceof HTMLElement) {
+        ro.observe(listContainer);
+      }
+    }
+
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('keydown', onKeyDown);
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [renderItems.length > 0, updateScrollMode]);
 
   // Trigger a 1.5s highlight pulse on a jumped entry
-  const triggerHighlight = React.useCallback((entryId: string) => {
+  const triggerHighlight = useCallback((entryId: string) => {
     setHighlightedEntryId(entryId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => {
@@ -183,10 +538,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     const targetIdx = renderItems.findIndex((r) =>
       r.kind === 'entry'
         ? r.entry.id === pendingJumpEntryId
-        : r.id === pendingJumpEntryId || r.calls.some((c) => c.call.id === pendingJumpEntryId),
+        : r.kind === 'tool-group'
+          ? r.id === pendingJumpEntryId || r.calls.some((c) => c.call.id === pendingJumpEntryId)
+          : false,
     );
 
     if (targetIdx >= 0) {
+      updateScrollMode('free');
       virtuosoRef.current?.scrollToIndex({
         index: targetIdx,
         align: 'center',
@@ -198,7 +556,6 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       return;
     }
 
-    // Entry is above the current window -> load older pages up to 12 attempts
     if (nextBeforeSeq !== null && !loadingOlder) {
       if (jumpLoadAttemptsRef.current.targetId !== pendingJumpEntryId) {
         jumpLoadAttemptsRef.current = { targetId: pendingJumpEntryId, count: 0 };
@@ -224,6 +581,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     agentId,
     setPendingJumpEntryId,
     triggerHighlight,
+    updateScrollMode,
   ]);
 
   if (loadingInitial && renderItems.length === 0) {
@@ -236,22 +594,38 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   return (
     <div data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col">
-      {renderItems.length === 0 && optimistic.length === 0 && agentOutbox.length === 0 ? (
+      {renderItems.length === 0 ? (
         <div className="flex-1 pt-[56px] flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">
           {bi('发送一条消息开始对话', 'Send a message to start the conversation', lang)}
         </div>
       ) : (
         <Virtuoso
           ref={virtuosoRef}
+          scrollerRef={attachScroller}
           className="flex-1 rok-transcript-fade"
           data={renderItems}
           firstItemIndex={firstItemIndex}
           initialTopMostItemIndex={Math.max(0, renderItems.length - 1)}
           alignToBottom
-          followOutput={(isAtBottom) => (isAtBottom ? 'smooth' : false)}
+          followOutput={() => (scrollModeRef.current === 'pinned-bottom' ? 'auto' : false)}
+          atBottomThreshold={20}
           atBottomStateChange={(bottom) => {
-            setAtBottom(bottom);
-            if (bottom) setUnseenCount(0);
+            if (bottom) {
+              updateScrollMode('pinned-bottom');
+              setUnviewedArrivalIds([]);
+            } else if (scrollModeRef.current === 'pinned-bottom') {
+              const recentUserUp = Date.now() - lastUserUpIntentAtRef.current < 350;
+              if (recentUserUp) {
+                updateScrollMode('free');
+              } else {
+                // Height growth while pinned-bottom -> keep pinned synchronously
+                const el = scrollerElRef.current;
+                if (el) {
+                  el.scrollTop = el.scrollHeight;
+                  lastScrollTopRef.current = el.scrollTop;
+                }
+              }
+            }
           }}
           startReached={() => {
             if (nextBeforeSeq !== null && !loadingOlder) {
@@ -268,37 +642,50 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                 )}
               </div>
             ),
-            Footer: () => (
-              <div className="pb-3 space-y-1.5">
-                {optimistic.map((opt) => (
+            Footer: () => <div className="h-4" />,
+          }}
+          itemContent={(virtIdx, item) => {
+            const idx = virtIdx - firstItemIndex;
+
+            if (item.kind === 'optimistic') {
+              const opt = item.message;
+              return (
+                <div className="px-3 sm:px-5">
                   <div
-                    key={opt.clientNonce}
                     data-testid={`optimistic-msg-${opt.clientNonce}`}
                     className="flex justify-end my-1.5 opacity-60"
                   >
-                    <div className="max-w-[78%] rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] flex items-end gap-2">
-                      <span className="text-[15px] whitespace-pre-wrap">{opt.prompt}</span>
-                      <Clock className="w-3.5 h-3.5 shrink-0 mb-0.5 opacity-80" />
+                    <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] flex items-end gap-2">
+                      <span className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap">
+                        {opt.prompt}
+                      </span>
+                      <Clock className="w-3.5 h-3.5 shrink-0 mb-1 opacity-80" />
                     </div>
                   </div>
-                ))}
+                </div>
+              );
+            }
 
-                {agentOutbox.map((item) => (
+            if (item.kind === 'outbox') {
+              const outboxItem = item.item;
+              return (
+                <div className="px-3 sm:px-5">
                   <div
-                    key={item.id}
-                    data-testid={`outbox-msg-${item.clientNonce}`}
+                    data-testid={`outbox-msg-${outboxItem.clientNonce}`}
                     className="flex flex-col items-end my-1.5"
                   >
-                    <div className="max-w-[78%] rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] opacity-85">
-                      <div className="text-[15px] whitespace-pre-wrap">{item.prompt}</div>
+                    <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] opacity-85">
+                      <div className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap">
+                        {outboxItem.prompt}
+                      </div>
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--rok-danger)]">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{item.lastError || bi('发送失败', 'Failed to send', lang)}</span>
+                      <span>{outboxItem.lastError || bi('发送失败', 'Failed to send', lang)}</span>
                       <button
                         type="button"
-                        data-testid={`outbox-retry-${item.clientNonce}`}
-                        onClick={() => void retryOutbox(item.id, true)}
+                        data-testid={`outbox-retry-${outboxItem.clientNonce}`}
+                        onClick={() => void retryOutbox(outboxItem.id, true)}
                         className="underline font-semibold flex items-center gap-1 cursor-pointer"
                       >
                         <RefreshCw className="w-3 h-3" />
@@ -306,7 +693,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => discardOutbox(item.id)}
+                        onClick={() => discardOutbox(outboxItem.id)}
                         className="text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
                         aria-label={bi('丢弃', 'Discard', lang)}
                       >
@@ -314,39 +701,35 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                       </button>
                     </div>
                   </div>
-                ))}
+                </div>
+              );
+            }
 
-                {isRunning && (
-                  <div
-                    data-testid="chat-progress-indicator"
-                    className="px-3 sm:px-5 pt-1 flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]"
-                  >
-                    <RokBotLivingAvatar
-                      id={agentId}
-                      name={agentName}
-                      avatarStyle={avatarStyle}
-                      size={22}
-                      thinking
-                    />
-                    <span className="animate-pulse">
-                      {bi('正在一点点推进…', 'Making steady progress…', lang)}
-                    </span>
-                  </div>
-                )}
-              </div>
-            ),
-          }}
-          itemContent={(virtIdx, item) => {
-            const idx = virtIdx - firstItemIndex;
+            if (item.kind === 'activity') {
+              return (
+                <BotActivityRow
+                  agentId={agentId}
+                  agentName={agentName}
+                  avatarStyle={avatarStyle}
+                  avatarShape={avatarShape}
+                  avatarColor={avatarColor}
+                  avatarUrl={avatarUrl}
+                  avatarDataUrl={avatarDataUrl}
+                  entries={entries}
+                  isRunning={isRunning}
+                  isComposingMessage={isComposingMessage}
+                  needsUser={needsUser}
+                  hasFailedSend={hasFailedSend}
+                  lang={lang}
+                />
+              );
+            }
+
             const prev = idx > 0 ? renderItems[idx - 1] : undefined;
-            const curTs =
-              item.kind === 'tool-group' ? item.timestampMs : (item.entry.timestampMs ?? 0);
-            const prevTs =
-              prev === undefined
-                ? 0
-                : prev.kind === 'tool-group'
-                  ? prev.timestampMs
-                  : (prev.entry.timestampMs ?? 0);
+            const next = idx < renderItems.length - 1 ? renderItems[idx + 1] : undefined;
+            const curTs = getRowTimestampMs(item);
+            const prevTs = prev ? getRowTimestampMs(prev) : 0;
+            const nextTs = next ? getRowTimestampMs(next) : 0;
 
             const showTimeDivider =
               curTs > 0 &&
@@ -359,9 +742,40 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               unreadDividerEntryId && entryId === unreadDividerEntryId,
             );
 
-            // Group author header: show speaker attribution on every member reply bubble in group chats
+            // 5-min bubble grouping
+            const curGroup = getBubbleGroupKey(item);
+            const prevGroup = getBubbleGroupKey(prev);
+            const nextGroup = getBubbleGroupKey(next);
+            const nextId = next ? getRowId(next) : undefined;
+            const nextHasUnreadDivider = Boolean(unreadDividerEntryId && nextId === unreadDividerEntryId);
+            const nextHasTimeDivider =
+              next !== undefined &&
+              nextTs > 0 &&
+              (nextTs - curTs > FIFTEEN_MIN_MS ||
+                new Date(nextTs).toDateString() !== new Date(curTs).toDateString());
+
+            const groupedWithPrev = Boolean(
+              !showTimeDivider &&
+                !showUnreadDivider &&
+                curGroup &&
+                prevGroup &&
+                curGroup.side === prevGroup.side &&
+                curGroup.key === prevGroup.key &&
+                (curTs === 0 || prevTs === 0 || Math.abs(curTs - prevTs) <= FIVE_MIN_MS),
+            );
+            const groupedWithNext = Boolean(
+              !nextHasTimeDivider &&
+                !nextHasUnreadDivider &&
+                curGroup &&
+                nextGroup &&
+                curGroup.side === nextGroup.side &&
+                curGroup.key === nextGroup.key &&
+                (curTs === 0 || nextTs === 0 || Math.abs(nextTs - curTs) <= FIVE_MIN_MS),
+            );
+
+            // Group author header: show speaker attribution on first bubble of each group run
             let showAuthorHeader = false;
-            if (isGroup && item.kind === 'entry') {
+            if (isGroup && item.kind === 'entry' && !groupedWithPrev) {
               const raw = item.entry as {
                 role?: string;
                 author?: { id?: string; name?: string };
@@ -411,6 +825,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   allImages={allImages}
                   isGroup={isGroup}
                   showAuthorHeader={showAuthorHeader}
+                  groupedWithPrev={groupedWithPrev}
+                  groupedWithNext={groupedWithNext}
                   isHighlighted={
                     Boolean(highlightedEntryId) &&
                     (entryId === highlightedEntryId ||
@@ -426,6 +842,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                       (r) => r.kind === 'entry' && r.entry.id === targetId,
                     );
                     if (targetIdx >= 0) {
+                      updateScrollMode('free');
                       virtuosoRef.current?.scrollToIndex({
                         index: targetIdx,
                         align: 'center',
@@ -443,25 +860,47 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         />
       )}
 
-      {/* Jump-to-bottom pill */}
-      {!atBottom && renderItems.length > 0 && (
+      {/* Jump-to-bottom / "N 条新消息" New Arrivals pill */}
+      {scrollMode === 'free' && renderItems.length > 0 && (
         <button
           type="button"
           data-testid="chat-jump-to-bottom"
           onClick={() => {
+            if (unviewedArrivalIds.length > 0) {
+              const firstArrivalId = unviewedArrivalIds[0]!;
+              const targetIdx = renderItems.findIndex((r) => getRowId(r) === firstArrivalId);
+              setUnviewedArrivalIds([]);
+              if (targetIdx >= 0) {
+                virtuosoRef.current?.scrollToIndex({
+                  index: targetIdx,
+                  align: 'center',
+                  behavior: 'smooth',
+                });
+                triggerHighlight(firstArrivalId);
+                if (targetIdx >= renderItems.length - 2) {
+                  updateScrollMode('pinned-bottom');
+                }
+                return;
+              }
+            }
+            updateScrollMode('pinned-bottom');
+            setUnviewedArrivalIds([]);
             virtuosoRef.current?.scrollToIndex({
               index: renderItems.length - 1,
               align: 'end',
               behavior: 'smooth',
             });
-            setUnseenCount(0);
           }}
-          className="absolute bottom-3 right-4 h-10 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)]"
+          className="absolute bottom-3 right-4 h-9 px-3.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition"
         >
-          <ArrowDown className="w-4 h-4" />
-          {unseenCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)] text-white text-[11px] font-bold">
-              {unseenCount}
+          <ArrowDown className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+          {unviewedArrivalIds.length > 0 && (
+            <span data-testid="chat-new-arrivals-label" className="text-[var(--rok-blue-accent)]">
+              {bi(
+                `${unviewedArrivalIds.length} 条新消息`,
+                `${unviewedArrivalIds.length} new ${unviewedArrivalIds.length === 1 ? 'message' : 'messages'}`,
+                lang,
+              )}
             </span>
           )}
         </button>

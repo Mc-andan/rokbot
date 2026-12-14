@@ -10,16 +10,42 @@
   --rok-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --rok-ease-spring-bouncy: cubic-bezier(0.22, 1.28, 0.36, 1);
   --rok-dur-spring: 280ms;
+
+  /* SandPalette light overrides */
+  --rok-bg-paper: #FCFCFC;
+  --rok-bg-chrome: #F7F7F7;
+  --rok-user-bubble: #0B0B0B;
+  --rok-user-bubble-text: #FFFFFF;
+  --rok-quaternary-fill: rgba(116, 116, 128, 0.08);
+  --rok-stroke-soft: rgba(0, 0, 0, 0.08);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
+  --rok-bg-paper: #141414;
+  --rok-bg-chrome: #1E1E1E;
+  --rok-user-bubble: #5C5C5C;
+  --rok-user-bubble-text: #FFFFFF;
+  --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
+  --rok-stroke-soft: rgba(255, 255, 255, 0.10);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
+    --rok-bg-paper: #141414;
+    --rok-bg-chrome: #1E1E1E;
+    --rok-user-bubble: #5C5C5C;
+    --rok-user-bubble-text: #FFFFFF;
+    --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
+    --rok-stroke-soft: rgba(255, 255, 255, 0.10);
   }
+}
+
+[data-user-bubble="blue"],
+[data-theme="dark"][data-user-bubble="blue"] {
+  --rok-user-bubble: #006CEB;
+  --rok-user-bubble-text: #FFFFFF;
 }
 
 html,
@@ -243,10 +269,11 @@ body,
   }
 }
 
-/* Markdown & Code blocks */
+/* Markdown & Code blocks (17/24 prose +0.01em, minimal CodeBlock, clean Blockquote, hairline TableCard) */
 .rok-prose {
-  font-size: 15px;
-  line-height: 1.6;
+  font-size: 17px;
+  line-height: 24px;
+  letter-spacing: 0.01em;
   word-break: break-word;
 }
 
@@ -265,15 +292,29 @@ body,
 .rok-prose h1,
 .rok-prose h2,
 .rok-prose h3,
-.rok-prose h4 {
-  font-weight: 700;
+.rok-prose h4,
+.rok-prose h5,
+.rok-prose h6 {
+  font-weight: 600;
   margin: 0.85em 0 0.4em;
   line-height: 1.3;
 }
 
-.rok-prose h1 { font-size: 1.25em; }
-.rok-prose h2 { font-size: 1.12em; }
-.rok-prose h3 { font-size: 1.04em; }
+.rok-prose h1,
+.rok-prose h2,
+.rok-prose h3 {
+  font-size: 20px;
+  line-height: 25px;
+}
+.rok-prose h4 {
+  font-size: 17px;
+  line-height: 24px;
+}
+.rok-prose h5,
+.rok-prose h6 {
+  font-size: 15px;
+  line-height: 24px;
+}
 
 .rok-prose ul,
 .rok-prose ol {
@@ -285,11 +326,11 @@ body,
 .rok-prose ol { list-style-type: decimal; }
 
 .rok-prose blockquote {
-  margin: 0.6em 0;
-  padding: 0.45em 0.9em;
-  border-left: 3px solid var(--rok-blue-accent);
-  background-color: color-mix(in srgb, var(--rok-blue-accent) 6%, var(--rok-bg-surface-2));
-  border-radius: 0 10px 10px 0;
+  margin: 0.55em 0;
+  padding: 0.1em 0 0.1em 0.85em;
+  border-left: 3px solid var(--rok-text-muted);
+  background-color: transparent;
+  border-radius: 0;
   color: var(--rok-text-secondary);
 }
 
@@ -309,9 +350,8 @@ body,
 .rok-prose .katex-display {
   margin: 0.65em 0;
   padding: 0.65em 0.9em;
-  border-radius: 12px;
-  background-color: var(--rok-bg-code-block);
-  border: 1px solid var(--rok-border-subtle);
+  border-radius: 8px;
+  background-color: var(--rok-quaternary-fill);
   overflow-x: auto;
   overflow-y: hidden;
 }
@@ -324,21 +364,42 @@ body,
 
 .rok-prose code:not(pre code) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.87em;
-  background-color: var(--rok-bg-code-block);
-  border: 1px solid var(--rok-border-subtle);
-  padding: 0.12em 0.38em;
-  border-radius: 6px;
+  font-size: 0.93em;
+  background-color: transparent;
+  border: none;
+  padding: 0;
 }
 
-/* Elevated GFM Table Card matching rokbot-web-desktop.png */
-.rok-table-card {
-  margin: 0.75em 0;
-  background-color: var(--rok-bg-card);
-  border: 1px solid var(--rok-border-subtle);
-  border-radius: 16px;
-  box-shadow: 0 2px 12px var(--rok-shadow-ambient);
+/* Minimal CodeBlock: quaternaryFill, r=8px, no header bar, no border, soft-wrap */
+.rok-code-block {
+  position: relative;
+  margin: 0.6em 0;
+  border-radius: 8px;
+  background-color: var(--rok-quaternary-fill);
+  border: none;
   overflow: hidden;
+}
+
+.rok-code-block pre {
+  margin: 0;
+  padding: 10px 42px 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--rok-text-secondary);
+}
+
+/* Standalone GFM Table Card: hairline strokeSoft, no zebra striping, tabular-nums */
+.rok-table-card {
+  margin: 0.5em 0;
+  background-color: var(--rok-bg-card);
+  border: 1px solid var(--rok-stroke-soft);
+  border-radius: 16px;
+  overflow: hidden;
+  max-width: 100%;
 }
 
 .rok-table-wrap {
@@ -349,15 +410,21 @@ body,
 .rok-table-wrap table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 14px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
 }
 
 .rok-table-wrap th,
 .rok-table-wrap td {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--rok-border-subtle);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rok-stroke-soft);
   text-align: left;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rok-table-wrap tr {
+  background-color: transparent;
 }
 
 .rok-table-wrap tr:last-child td {
@@ -367,7 +434,8 @@ body,
 .rok-table-wrap th {
   position: sticky;
   top: 0;
-  background-color: var(--rok-table-header-bg);
+  background-color: var(--rok-bg-card);
+  border-bottom: 1px solid var(--rok-stroke-soft);
   font-weight: 600;
   color: var(--rok-text-secondary);
   font-size: 12.5px;
@@ -555,4 +623,65 @@ body,
 /* Optional Bot accent tinting in chat when botColorInChatEnabled is active */
 [data-bot-color-in-chat="1"] [data-testid="group-speaker-header"] {
   color: var(--rok-blue-accent);
+}
+
+/* Living Bot Activity Shimmer Sweep & Poke Bounce */
+@keyframes rok-activity-shimmer-sweep {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+.rok-activity-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--rok-text-muted) 0%,
+    var(--rok-text-muted) 35%,
+    var(--rok-text-primary) 50%,
+    var(--rok-text-muted) 65%,
+    var(--rok-text-muted) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: rok-activity-shimmer-sweep 1.8s linear infinite;
+}
+
+@keyframes rok-poke-bounce {
+  0% {
+    transform: scale(1) rotate(0deg);
+  }
+  28% {
+    transform: scale(1.22, 0.86) rotate(-8deg);
+  }
+  56% {
+    transform: scale(0.92, 1.12) rotate(6deg);
+  }
+  80% {
+    transform: scale(1.05) rotate(-2deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.rok-poke-bounce {
+  animation: rok-poke-bounce 420ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rok-activity-shimmer {
+    animation: none !important;
+    background: none;
+    color: var(--rok-text-secondary);
+    -webkit-background-clip: initial;
+    background-clip: initial;
+  }
+  .rok-poke-bounce {
+    animation: none !important;
+  }
 }

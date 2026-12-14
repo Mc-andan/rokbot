@@ -64,12 +64,12 @@ export const OnboardingTour: React.FC = () => {
     },
     {
       icon: <Monitor className="w-7 h-7 text-[var(--rok-blue-accent)]" />,
-      titleZh: 'Bot 详情、Webhook 与独立云电脑',
-      titleEn: 'Bot Detail, Webhooks & Cloud Computer',
+      titleZh: 'Bot 详情、例行任务与独立云电脑',
+      titleEn: 'Bot Detail, Routines & Cloud Computer',
       descZh:
-        '点击右上角进入 Bot 详情，可随时查看模型与上下文、配置入站/出站 Webhook 自动化触发，或在需要时打开 Bot 的独立云电脑屏幕。',
+        '点击右上角进入 Bot 详情，可随时查看记忆与上下文、配置定时或 Webhook 触发的例行任务，或在需要时打开 Bot 的独立云电脑屏幕。',
       descEn:
-        'Open Bot Detail anytime to manage memory, inbound/outbound HMAC Webhooks, or inspect and take control of the Bot Cloud Computer.',
+        'Open Bot Detail anytime to manage memory, schedule or webhook-triggered Routines, or inspect and take control of the Bot Cloud Computer.',
       actionLabelZh: '',
       actionLabelEn: '',
       onAction: undefined as (() => void) | undefined,

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -11,9 +13,10 @@ import {
   Globe,
   Hand,
   HardDrive,
-  History,
   Lock,
   Monitor,
+  Pause,
+  Pencil,
   Play,
   Plug,
   Plus,
@@ -21,7 +24,6 @@ import {
   Trash2,
   Undo2,
   Upload,
-  Webhook,
 } from 'lucide-react';
 import type {
   AutomationSummary,
@@ -31,17 +33,15 @@ import type {
   InstalledConnector,
   LibraryFile,
   ToolPermissionLevel,
-  WorkflowSummary,
 } from '@rokbot/protocol';
-import { bi, formatBytes, formatListTime } from '@/lib/i18n';
+import { bi, formatBytes } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import {
   api,
+  type AutomationWebhookCredentialResponse,
   type ContextOverviewItem,
-  type WebhookDeliveryLog,
-  type WebhookRecord,
 } from '@/transport';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
@@ -55,51 +55,510 @@ function bytesToBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
+type RoutineItem = AutomationSummary & {
+  triggerType?: 'cron' | 'webhook';
+  webhook?: { id: string } | null;
+};
+
+function resolveRoutineTriggerType(r: RoutineItem): 'cron' | 'webhook' {
+  if (r.triggerType === 'webhook' || r.schedule?.kind === 'webhook') return 'webhook';
+  return 'cron';
+}
+
+function resolveRoutineCron(r: RoutineItem): string {
+  return (r.schedule?.cron || r.cron || '').trim();
+}
+
 export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const pushToast = useUiStore((s) => s.pushToast);
-  const [automations, setAutomations] = useState<AutomationSummary[]>([]);
-  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
-  const [creating, setCreating] = useState(false);
+
+  const [routines, setRoutines] = useState<RoutineItem[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [formMode, setFormMode] = useState<'closed' | 'create' | 'edit'>('closed');
+  const [editingId, setEditingId] = useState<string | null>(null);
+
   const [name, setName] = useState('');
+  const [triggerType, setTriggerType] = useState<'cron' | 'webhook'>('cron');
   const [cron, setCron] = useState('0 9 * * *');
   const [prompt, setPrompt] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const [webhookCred, setWebhookCred] = useState<AutomationWebhookCredentialResponse | null>(null);
+  const [credLoading, setCredLoading] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
+  const [showHeader, setShowHeader] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = () => {
-    void api.getAgentAutomations(agentId).then(setAutomations).catch(() => setAutomations([]));
-    void api.getAgentWorkflows(agentId).then(setWorkflows).catch(() => setWorkflows([]));
+    void api
+      .getAgentAutomations(agentId)
+      .then((list) => setRoutines(Array.isArray(list) ? list : []))
+      .catch(() => setRoutines([]));
   };
 
-  useEffect(load, [agentId]);
+  useEffect(() => {
+    setSelectedId(null);
+    setFormMode('closed');
+    load();
+  }, [agentId]);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !prompt.trim()) return;
-    try {
-      await api.createAgentAutomation(agentId, {
-        name: name.trim(),
-        cron: cron.trim() || '0 9 * * *',
-        prompt: prompt.trim(),
-        enabled: true,
+  const selectedRoutine = routines.find((r) => r.id === selectedId) ?? null;
+  const selectedTriggerType = selectedRoutine ? resolveRoutineTriggerType(selectedRoutine) : null;
+
+  useEffect(() => {
+    setShowSecret(false);
+    setShowHeader(false);
+    setWebhookCred(null);
+    if (!selectedRoutine || selectedTriggerType !== 'webhook') return;
+    let cancelled = false;
+    setCredLoading(true);
+    void api
+      .getAutomationWebhookCredential(agentId, selectedRoutine.id)
+      .then((cred) => {
+        if (!cancelled) setWebhookCred(cred);
+      })
+      .catch(() => {
+        if (!cancelled) setWebhookCred(null);
+      })
+      .finally(() => {
+        if (!cancelled) setCredLoading(false);
       });
-      setName('');
-      setPrompt('');
-      setCreating(false);
-      load();
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, selectedRoutine?.id, selectedTriggerType]);
+
+  const resolveGatewayFullUrl = (pathOrUrl: string): string => {
+    if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+    const base =
+      activeAccount?.gatewayUrl?.replace(/\/+$/, '') ||
+      (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : 'http://127.0.0.1:18081');
+    return `${base}${pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`}`;
+  };
+
+  const copyText = async (key: string, value: string, labelZh: string, labelEn: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1500);
+      pushToast(bi(`已复制${labelZh}`, `Copied ${labelEn}`, lang), 'success');
+    } catch {
+      pushToast(bi('无法访问剪贴板', 'Clipboard unavailable', lang), 'warning');
     }
   };
+
+  const openCreateForm = () => {
+    setFormMode('create');
+    setEditingId(null);
+    setName('');
+    setTriggerType('cron');
+    setCron('0 9 * * *');
+    setPrompt('');
+  };
+
+  const openEditForm = (routine: RoutineItem) => {
+    setFormMode('edit');
+    setEditingId(routine.id);
+    setName(routine.name);
+    setTriggerType(resolveRoutineTriggerType(routine));
+    setCron(resolveRoutineCron(routine) || '0 9 * * *');
+    setPrompt(routine.prompt);
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !prompt.trim()) return;
+    setSaving(true);
+    try {
+      const payload = {
+        name: name.trim(),
+        triggerType,
+        ...(triggerType === 'cron' ? { cron: cron.trim() || '0 9 * * *' } : { cron: '' }),
+        prompt: prompt.trim(),
+        schedule:
+          triggerType === 'webhook'
+            ? { kind: 'webhook' as const }
+            : { kind: 'cron' as const, cron: cron.trim() || '0 9 * * *' },
+      };
+
+      if (formMode === 'edit' && editingId) {
+        const updated = await api.updateAgentAutomation(agentId, editingId, payload);
+        setRoutines((prev) => prev.map((r) => (r.id === editingId ? updated : r)));
+        setSelectedId(updated.id);
+        setFormMode('closed');
+        pushToast(bi('例行任务已更新', 'Routine updated', lang), 'success');
+      } else {
+        const created = await api.createAgentAutomation(agentId, {
+          ...payload,
+          enabled: true,
+        });
+        setRoutines((prev) => (prev.some((r) => r.id === created.id) ? prev : [...prev, created]));
+        setFormMode('closed');
+        if (resolveRoutineTriggerType(created) === 'webhook' || triggerType === 'webhook') {
+          setSelectedId(created.id);
+        }
+        pushToast(bi('例行任务已创建', 'Routine created', lang), 'success');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const renderForm = () => (
+    <form
+      data-testid="routine-form"
+      onSubmit={handleSubmitForm}
+      className="p-3.5 rounded-[14px] bg-[var(--rok-bg-surface-2)]/75 border border-[var(--rok-border-subtle)] space-y-2.5"
+    >
+      <input
+        type="text"
+        required
+        data-testid="routine-name-input"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder={bi('任务名称', 'Routine name', lang)}
+        className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] outline-none"
+      />
+
+      {/* Trigger type toggle: 定时计划 vs Webhook 触发 */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+        <button
+          type="button"
+          data-testid="routine-trigger-cron"
+          onClick={() => setTriggerType('cron')}
+          className={`h-7 rounded-[7px] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+            triggerType === 'cron'
+              ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+              : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span>{bi('定时计划', 'Schedule', lang)}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="routine-trigger-webhook"
+          onClick={() => setTriggerType('webhook')}
+          className={`h-7 rounded-[7px] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+            triggerType === 'webhook'
+              ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+              : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+          }`}
+        >
+          <Globe className="w-3.5 h-3.5" />
+          <span>{bi('Webhook 触发', 'Webhook', lang)}</span>
+        </button>
+      </div>
+
+      {triggerType === 'cron' && (
+        <input
+          type="text"
+          data-testid="routine-cron-input"
+          value={cron}
+          onChange={(e) => setCron(e.target.value)}
+          placeholder="0 9 * * *"
+          className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] font-mono outline-none"
+        />
+      )}
+
+      <textarea
+        rows={3}
+        required
+        data-testid="routine-prompt-input"
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        placeholder={bi('指令提示词…', 'Instructions…', lang)}
+        className="w-full p-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[13px] outline-none"
+      />
+
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setFormMode('closed')}
+          className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
+        >
+          {bi('取消', 'Cancel', lang)}
+        </button>
+        <button
+          type="submit"
+          data-testid="routine-submit-btn"
+          disabled={saving || !name.trim() || !prompt.trim()}
+          className="h-7 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          {saving ? bi('保存中…', 'Saving…', lang) : bi('保存', 'Save', lang)}
+        </button>
+      </div>
+    </form>
+  );
+
+  // 1:1 RoutineDetail view
+  if (selectedRoutine && formMode === 'closed') {
+    const isWebhook = selectedTriggerType === 'webhook';
+    const rawUrl = webhookCred?.url || webhookCred?.webhookUrl || (selectedRoutine.webhook?.id ? `/webhooks/trigger/${selectedRoutine.webhook.id}` : '');
+    const fullUrl = rawUrl ? resolveGatewayFullUrl(rawUrl) : '';
+    const secretVal = webhookCred?.secret || webhookCred?.key || '';
+    const headerVal = webhookCred?.header || (secretVal ? `Authorization: Bearer ${secretVal}` : '');
+    const maskedSecret = secretVal ? '••••••••••••••••••••••••' : '••••••••';
+    const maskedHeader = secretVal ? 'Authorization: Bearer ••••••••••••' : 'Authorization: Bearer ••••••••';
+
+    return (
+      <div data-testid="routine-detail" className="space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            data-testid="routine-detail-back-btn"
+            onClick={() => setSelectedId(null)}
+            className="flex items-center gap-1 text-[14px] font-semibold text-[var(--rok-text-primary)] hover:opacity-80 min-w-0 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span className="truncate">{selectedRoutine.name}</span>
+          </button>
+          <span
+            className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+              selectedRoutine.enabled
+                ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+            }`}
+          >
+            {selectedRoutine.enabled ? bi('运行中', 'Active', lang) : bi('已暂停', 'Paused', lang)}
+          </span>
+        </div>
+
+        {/* 指令 */}
+        <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1.5">
+          <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
+            {bi('指令', 'Instructions', lang)}
+          </div>
+          <p className="text-[13.5px] leading-relaxed text-[var(--rok-text-primary)] whitespace-pre-wrap m-0">
+            {selectedRoutine.prompt}
+          </p>
+        </div>
+
+        {/* 何时运行 */}
+        <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1.5">
+          <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
+            {bi('何时运行', 'When it runs', lang)}
+          </div>
+          <div className="flex items-center gap-2 text-[13.5px] text-[var(--rok-text-primary)]">
+            {isWebhook ? (
+              <>
+                <Globe className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+                <span>{bi('当 Webhook 被触发时', 'When webhook is triggered', lang)}</span>
+              </>
+            ) : (
+              <>
+                <Clock className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
+                <span className="font-mono">{resolveRoutineCron(selectedRoutine) || '0 9 * * *'}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Conditional Webhook card ONLY when triggerType === 'webhook' */}
+        {isWebhook && (
+          <div
+            data-testid="routine-webhook-card"
+            className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3"
+          >
+            <div className="text-[12.5px] font-bold text-[var(--rok-text-primary)]">Webhook</div>
+
+            {credLoading ? (
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('加载 Webhook 凭据…', 'Loading webhook credentials…', lang)}
+              </div>
+            ) : (
+              <>
+                {/* POST 到 */}
+                <div className="space-y-1">
+                  <div className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('POST 到', 'POST to', lang)}
+                  </div>
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11.5px]">
+                    <code
+                      data-testid="routine-webhook-url"
+                      className="flex-1 font-mono truncate text-[var(--rok-text-primary)]"
+                    >
+                      {fullUrl || '—'}
+                    </code>
+                    {fullUrl && (
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-copy-url"
+                        onClick={() => void copyText('wh-url', fullUrl, '触发地址', 'URL')}
+                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        aria-label={bi('复制地址', 'Copy URL', lang)}
+                      >
+                        {copiedKey === 'wh-url' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 密钥 */}
+                <div className="space-y-1">
+                  <div className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('密钥', 'Secret', lang)}
+                  </div>
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11.5px]">
+                    <code
+                      data-testid="routine-webhook-secret"
+                      className="flex-1 font-mono truncate text-[var(--rok-text-primary)]"
+                    >
+                      {showSecret ? secretVal || '—' : maskedSecret}
+                    </code>
+                    <button
+                      type="button"
+                      data-testid="routine-webhook-toggle-secret"
+                      onClick={() => setShowSecret((v) => !v)}
+                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={showSecret ? bi('隐藏密钥', 'Hide secret', lang) : bi('显示密钥', 'Show secret', lang)}
+                    >
+                      {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                    {secretVal && (
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-copy-secret"
+                        onClick={() => void copyText('wh-secret', secretVal, '密钥', 'secret')}
+                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        aria-label={bi('复制密钥', 'Copy secret', lang)}
+                      >
+                        {copiedKey === 'wh-secret' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 标头 Authorization: Bearer <key> */}
+                <div className="space-y-1">
+                  <div className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('标头', 'Header', lang)}
+                  </div>
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11.5px]">
+                    <code
+                      data-testid="routine-webhook-header"
+                      className="flex-1 font-mono truncate text-[var(--rok-text-primary)]"
+                    >
+                      {showHeader ? headerVal || '—' : maskedHeader}
+                    </code>
+                    <button
+                      type="button"
+                      data-testid="routine-webhook-toggle-header"
+                      onClick={() => setShowHeader((v) => !v)}
+                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={showHeader ? bi('隐藏标头', 'Hide header', lang) : bi('显示标头', 'Show header', lang)}
+                    >
+                      {showHeader ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                    {headerVal && (
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-copy-header"
+                        onClick={() => void copyText('wh-header', headerVal, '标头', 'header')}
+                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        aria-label={bi('复制标头', 'Copy header', lang)}
+                      >
+                        {copiedKey === 'wh-header' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-[11.5px] leading-relaxed text-[var(--rok-text-muted)] m-0">
+                  {bi(
+                    '发送方使用此密钥进行身份验证：在 Webhook 请求中加入 “Authorization: Bearer <key>” 请求头',
+                    'Senders authenticate with this key by including an "Authorization: Bearer <key>" header in the webhook request.',
+                    lang,
+                  )}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Bottom action bar: 暂停 / 测试 / 编辑 / 删除 */}
+        <div className="grid grid-cols-4 gap-1.5 pt-1">
+          <button
+            type="button"
+            data-testid="routine-action-toggle"
+            onClick={() =>
+              void api
+                .setAgentAutomationEnabled(agentId, selectedRoutine.id, !selectedRoutine.enabled)
+                .then(() => {
+                  setRoutines((prev) =>
+                    prev.map((r) =>
+                      r.id === selectedRoutine.id ? { ...r, enabled: !r.enabled } : r,
+                    ),
+                  );
+                  load();
+                })
+            }
+            className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            {selectedRoutine.enabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            <span>{selectedRoutine.enabled ? bi('暂停', 'Pause', lang) : bi('恢复', 'Resume', lang)}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="routine-action-test"
+            onClick={() =>
+              void api.runAgentAutomationNow(agentId, selectedRoutine.id).then(() =>
+                pushToast(bi('已触发测试运行', 'Test triggered', lang), 'success'),
+              )
+            }
+            className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>{bi('测试', 'Test', lang)}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="routine-action-edit"
+            onClick={() => openEditForm(selectedRoutine)}
+            className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>{bi('编辑', 'Edit', lang)}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="routine-action-delete"
+            onClick={() =>
+              void api.deleteAgentAutomation(agentId, selectedRoutine.id).then(() => {
+                setSelectedId(null);
+                load();
+                pushToast(bi('已删除例行任务', 'Routine deleted', lang), 'info');
+              })
+            }
+            className="h-9 rounded-[12px] bg-[var(--rok-danger)]/10 hover:bg-[var(--rok-danger)]/20 text-[var(--rok-danger)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{bi('删除', 'Delete', lang)}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="detail-routines-tab" className="space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-          {bi('定时任务', 'Automations', lang)}
+          {bi('例行任务', 'Routines', lang)}
         </h3>
         <button
           type="button"
-          onClick={() => setCreating((c) => !c)}
+          data-testid="routine-create-btn"
+          onClick={() => (formMode === 'create' ? setFormMode('closed') : openCreateForm())}
           className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -107,129 +566,68 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         </button>
       </div>
 
-      {creating && (
-        <form
-          onSubmit={handleCreate}
-          className="p-3 rounded-[14px] bg-[var(--rok-bg-surface-2)] space-y-2"
-        >
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={bi('任务名称', 'Name', lang)}
-            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[13px] outline-none"
-          />
-          <input
-            type="text"
-            value={cron}
-            onChange={(e) => setCron(e.target.value)}
-            placeholder="0 9 * * *"
-            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[13px] font-mono outline-none"
-          />
-          <textarea
-            rows={2}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder={bi('执行提示词…', 'Prompt…', lang)}
-            className="w-full p-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[13px] outline-none"
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setCreating(false)}
-              className="h-7 px-3 rounded-full text-xs"
-            >
-              {bi('取消', 'Cancel', lang)}
-            </button>
-            <button
-              type="submit"
-              className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold"
-            >
-              {bi('保存', 'Save', lang)}
-            </button>
-          </div>
-        </form>
-      )}
+      {formMode !== 'closed' && renderForm()}
 
-      {automations.length === 0 ? (
+      {routines.length === 0 ? (
         <div className="text-[13px] text-[var(--rok-text-muted)] py-2">
-          {bi('暂无定时任务', 'No automations yet', lang)}
+          {bi('暂无例行任务', 'No routines yet', lang)}
         </div>
       ) : (
         <div className="space-y-2">
-          {automations.map((a) => (
-            <div
-              key={a.id}
-              className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[13.5px] truncate">{a.name}</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void api.runAgentAutomationNow(agentId, a.id).then(() =>
-                        pushToast(bi('已触发运行', 'Triggered', lang), 'success'),
-                      )
-                    }
-                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center"
-                    title={bi('立即运行', 'Run now', lang)}
+          {routines.map((r) => {
+            const isWebhook = resolveRoutineTriggerType(r) === 'webhook';
+            return (
+              <div
+                key={r.id}
+                data-testid={`routine-item-${r.id}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setFormMode('closed');
+                  setSelectedId(r.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setFormMode('closed');
+                    setSelectedId(r.id);
+                  }
+                }}
+                className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/55 transition space-y-1.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[13.5px] truncate">{r.name}</span>
+                  <span
+                    className={`text-[10.5px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
+                      r.enabled
+                        ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                        : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                    }`}
                   >
-                    <Play className="w-3.5 h-3.5" />
-                  </button>
-                  <RokBotSwitch
-                    size="sm"
-                    checked={a.enabled}
-                    onChange={(checked) =>
-                      void api
-                        .setAgentAutomationEnabled(agentId, a.id, checked)
-                        .then(load)
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void api.deleteAgentAutomation(agentId, a.id).then(load)}
-                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    {r.enabled ? bi('已启用', 'Active', lang) : bi('已暂停', 'Paused', lang)}
+                  </span>
                 </div>
+                <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--rok-text-muted)]">
+                  {isWebhook ? (
+                    <>
+                      <Globe className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                      <span>{bi('当 Webhook 被触发时', 'When webhook is triggered', lang)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span className="font-mono">{resolveRoutineCron(r) || '0 9 * * *'}</span>
+                    </>
+                  )}
+                </div>
+                <p className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2 m-0">
+                  {r.prompt}
+                </p>
               </div>
-              <div className="text-[11.5px] font-mono text-[var(--rok-text-muted)]">{a.cron}</div>
-              <p className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
-                {a.prompt}
-              </p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-
-      <div className="pt-2">
-        <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)] mb-2">
-          {bi('技能与工作流', 'Skills & Workflows', lang)}
-        </h3>
-        {workflows.length === 0 ? (
-          <div className="text-[13px] text-[var(--rok-text-muted)]">
-            {bi('暂无已绑定技能', 'No workflows bound', lang)}
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            {workflows.map((w) => (
-              <div
-                key={w.id}
-                className="px-3 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between text-[13.5px]"
-              >
-                <span className="font-medium truncate">{w.name}</span>
-                {w.publishedByCurrentUser && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
-                    {bi('已发布', 'Published', lang)}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </div>
   );
 };
@@ -918,441 +1316,6 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               );
             })}
           </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-const WEBHOOK_EVENTS = [
-  'message.created',
-  'reply.completed',
-  'approval.requested',
-  'task.completed',
-] as const;
-
-export const WebhookSubTab: React.FC<{ agentId?: string }> = ({ agentId }) => {
-  const lang = useSessionStore((s) => s.lang);
-  const activeAccount = useSessionStore((s) => s.activeAccount);
-  const agents = useRosterStore((s) => s.agents);
-  const pushToast = useUiStore((s) => s.pushToast);
-
-  const [webhooks, setWebhooks] = useState<WebhookRecord[]>([]);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [direction, setDirection] = useState<'inbound' | 'outbound' | 'both'>('both');
-  const [targetUrl, setTargetUrl] = useState('');
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(agentId ?? '');
-  const [selectedEvents, setSelectedEvents] = useState<string[]>([...WEBHOOK_EVENTS]);
-  const [saving, setSaving] = useState(false);
-  const [revealedSecret, setRevealedSecret] = useState<{
-    id: string;
-    name: string;
-    secret: string;
-    inboundUrl: string;
-  } | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [openLogsId, setOpenLogsId] = useState<string | null>(null);
-  const [logsById, setLogsById] = useState<Record<string, WebhookDeliveryLog[]>>({});
-  const [testingId, setTestingId] = useState<string | null>(null);
-
-  const load = useCallback(() => {
-    void api
-      .listWebhooks(agentId)
-      .then(setWebhooks)
-      .catch(() => setWebhooks([]));
-  }, [agentId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const resolveInboundFullUrl = (inboundPath: string): string => {
-    const base =
-      activeAccount?.gatewayUrl?.replace(/\/+$/, '') ||
-      (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
-        ? window.location.origin
-        : 'http://127.0.0.1:18081');
-    return `${base}${inboundPath.startsWith('/') ? inboundPath : `/${inboundPath}`}`;
-  };
-
-  const copyText = async (key: string, text: string, labelZh: string, labelEn: string) => {
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1500);
-      pushToast(bi(`已复制${labelZh}`, `Copied ${labelEn}`, lang), 'success');
-    } catch {
-      pushToast(bi('无法访问剪贴板', 'Clipboard unavailable', lang), 'warning');
-    }
-  };
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setSaving(true);
-    try {
-      const targetAgent = agentId ?? (selectedAgentId || null);
-      const res = await api.createWebhook({
-        name: name.trim(),
-        ...(targetAgent ? { agentId: targetAgent } : {}),
-        direction,
-        ...(direction !== 'inbound' && targetUrl.trim() ? { targetUrl: targetUrl.trim() } : {}),
-        events: selectedEvents.length > 0 ? selectedEvents : [...WEBHOOK_EVENTS],
-        enabled: true,
-      });
-      setRevealedSecret({
-        id: res.id,
-        name: res.webhook.name,
-        secret: res.secret,
-        inboundUrl: res.webhook.inboundUrl,
-      });
-      setName('');
-      setTargetUrl('');
-      setCreating(false);
-      load();
-      pushToast(bi('Webhook 已创建', 'Webhook created', lang), 'success');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('创建失败', 'Create failed', lang), 'danger');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleTest = async (wh: WebhookRecord) => {
-    setTestingId(wh.id);
-    try {
-      const res = await api.testWebhook(wh.id);
-      pushToast(
-        res.ok
-          ? bi(`测试成功 (${res.delivery?.statusCode ?? 200})`, `Test OK (${res.delivery?.statusCode ?? 200})`, lang)
-          : res.delivery?.error || bi('测试投递失败', 'Test delivery failed', lang),
-        res.ok ? 'success' : 'danger',
-      );
-      load();
-      if (openLogsId === wh.id) {
-        const logs = await api.getWebhookLogs(wh.id).catch(() => []);
-        setLogsById((prev) => ({ ...prev, [wh.id]: logs }));
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : bi('测试失败', 'Test failed', lang), 'danger');
-    } finally {
-      setTestingId(null);
-    }
-  };
-
-  const handleToggleLogs = async (webhookId: string) => {
-    if (openLogsId === webhookId) {
-      setOpenLogsId(null);
-      return;
-    }
-    setOpenLogsId(webhookId);
-    const logs = await api.getWebhookLogs(webhookId).catch(() => []);
-    setLogsById((prev) => ({ ...prev, [webhookId]: logs }));
-  };
-
-  return (
-    <div data-testid="detail-webhook-tab" className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
-          <Webhook className="w-3.5 h-3.5" />
-          <span>
-            {bi('Webhook 自动化触发与回调', 'Webhooks (Inbound & Outbound HMAC)', lang)} ({webhooks.length})
-          </span>
-        </div>
-        <button
-          type="button"
-          data-testid="webhook-create-toggle-btn"
-          onClick={() => setCreating((c) => !c)}
-          className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{bi('新建', 'New', lang)}</span>
-        </button>
-      </div>
-
-      {revealedSecret && (
-        <div
-          data-testid="webhook-secret-once-banner"
-          className="p-3.5 rounded-[14px] bg-[var(--rok-blue-accent)]/8 border border-[var(--rok-blue-accent)]/30 space-y-2 text-xs"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-[var(--rok-blue-accent)]">
-              {bi(`「${revealedSecret.name}」HMAC 签名密钥（仅显示一次）`, `HMAC Secret for "${revealedSecret.name}" (shown once)`, lang)}
-            </span>
-            <button
-              type="button"
-              onClick={() => setRevealedSecret(null)}
-              className="text-[11px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-            >
-              {bi('关闭', 'Dismiss', lang)}
-            </button>
-          </div>
-          <div className="flex items-center gap-2 bg-[var(--rok-bg-card)] px-2.5 py-1.5 rounded-lg border border-[var(--rok-border-subtle)]">
-            <code className="flex-1 font-mono text-[11px] break-all">{revealedSecret.secret}</code>
-            <button
-              type="button"
-              data-testid="webhook-copy-secret-btn"
-              onClick={() =>
-                void copyText('secret', revealedSecret.secret, ' HMAC 密钥', 'HMAC secret')
-              }
-              className="h-6 px-2 rounded bg-[var(--rok-bg-surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              {copiedKey === 'secret' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              <span>{bi('复制', 'Copy', lang)}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {creating && (
-        <form
-          data-testid="webhook-create-form"
-          onSubmit={handleCreate}
-          className="p-3.5 rounded-[14px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-2.5"
-        >
-          <input
-            type="text"
-            required
-            data-testid="webhook-name-input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={bi('Webhook 名称，如 CI 构建通知', 'Webhook name', lang)}
-            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-xs outline-none"
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select
-              data-testid="webhook-direction-select"
-              value={direction}
-              onChange={(e) => setDirection(e.target.value as typeof direction)}
-              className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-xs outline-none"
-            >
-              <option value="both">{bi('双向 (Inbound + Outbound)', 'Both (Inbound & Outbound)', lang)}</option>
-              <option value="inbound">{bi('仅入站触发 (Inbound)', 'Inbound only', lang)}</option>
-              <option value="outbound">{bi('仅出站推送 (Outbound)', 'Outbound only', lang)}</option>
-            </select>
-
-            {!agentId && (
-              <select
-                value={selectedAgentId}
-                onChange={(e) => setSelectedAgentId(e.target.value)}
-                className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-xs outline-none"
-              >
-                <option value="">{bi('全局 Webhook (不绑定 Bot)', 'Global Webhook', lang)}</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {direction !== 'inbound' && (
-            <input
-              type="url"
-              required={direction === 'outbound'}
-              data-testid="webhook-target-url-input"
-              value={targetUrl}
-              onChange={(e) => setTargetUrl(e.target.value)}
-              placeholder="https://hooks.example.com/rokbot"
-              className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-xs font-mono outline-none"
-            />
-          )}
-
-          <div className="flex flex-wrap gap-1.5">
-            {WEBHOOK_EVENTS.map((ev) => {
-              const active = selectedEvents.includes(ev);
-              return (
-                <button
-                  key={ev}
-                  type="button"
-                  onClick={() =>
-                    setSelectedEvents((prev) =>
-                      prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev],
-                    )
-                  }
-                  className={`h-6 px-2 rounded-full text-[10.5px] font-mono cursor-pointer transition ${
-                    active
-                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                      : 'bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)]'
-                  }`}
-                >
-                  {ev}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setCreating(false)}
-              className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
-            >
-              {bi('取消', 'Cancel', lang)}
-            </button>
-            <button
-              type="submit"
-              data-testid="webhook-create-submit-btn"
-              disabled={saving || !name.trim()}
-              className="h-7 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? bi('创建中…', 'Creating…', lang) : bi('创建', 'Create', lang)}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {webhooks.length === 0 ? (
-        <div className="p-4 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-center text-xs text-[var(--rok-text-muted)]">
-          {bi('暂无 Webhook 配置，点击「新建」创建入站或出站签名 Webhook。', 'No webhooks yet. Click New to create an inbound/outbound HMAC webhook.', lang)}
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {webhooks.map((wh) => {
-            const fullInboundUrl = resolveInboundFullUrl(wh.inboundUrl);
-            const logs = logsById[wh.id] ?? [];
-            const logsOpen = openLogsId === wh.id;
-            return (
-              <div
-                key={wh.id}
-                data-testid={`webhook-card-${wh.id}`}
-                className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[13.5px] font-semibold truncate">{wh.name}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-mono">
-                        {wh.direction}
-                      </span>
-                      {wh.lastStatus !== null && (
-                        <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                            wh.lastStatus >= 200 && wh.lastStatus < 300
-                              ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
-                              : 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
-                          }`}
-                        >
-                          HTTP {wh.lastStatus}
-                        </span>
-                      )}
-                    </div>
-                    {wh.targetUrl && (
-                      <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate mt-0.5">
-                        → {wh.targetUrl}
-                      </div>
-                    )}
-                  </div>
-                  <RokBotSwitch
-                    size="sm"
-                    testId={`webhook-toggle-${wh.id}`}
-                    checked={wh.enabled}
-                    onChange={(checked) =>
-                      void api.updateWebhook(wh.id, { enabled: checked }).then(() => load())
-                    }
-                  />
-                </div>
-
-                {(wh.direction === 'inbound' || wh.direction === 'both') && (
-                  <div className="flex items-center gap-1.5 bg-[var(--rok-bg-surface-2)]/60 px-2.5 py-1.5 rounded-lg text-[11px]">
-                    <span className="text-[var(--rok-text-muted)] shrink-0">Inbound:</span>
-                    <code className="flex-1 font-mono truncate">{wh.inboundUrl}</code>
-                    <button
-                      type="button"
-                      data-testid={`webhook-copy-url-${wh.id}`}
-                      onClick={() => void copyText(`url-${wh.id}`, fullInboundUrl, '触发地址', 'trigger URL')}
-                      className="h-6 px-2 rounded bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      {copiedKey === `url-${wh.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      <span>{bi('复制 URL', 'Copy URL', lang)}</span>
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid={`webhook-test-${wh.id}`}
-                      disabled={testingId === wh.id}
-                      onClick={() => void handleTest(wh)}
-                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Play className="w-3 h-3" />
-                      <span>{testingId === wh.id ? '…' : bi('测试', 'Test', lang)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`webhook-logs-btn-${wh.id}`}
-                      onClick={() => void handleToggleLogs(wh.id)}
-                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <History className="w-3 h-3" />
-                      <span>{bi('日志', 'Logs', lang)}</span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid={`webhook-delete-${wh.id}`}
-                    onClick={() =>
-                      void api.deleteWebhook(wh.id).then(() => {
-                        load();
-                        pushToast(bi('已删除 Webhook', 'Webhook deleted', lang), 'info');
-                      })
-                    }
-                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
-                    aria-label={bi('删除', 'Delete', lang)}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {logsOpen && (
-                  <div
-                    data-testid={`webhook-logs-panel-${wh.id}`}
-                    className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-1.5 max-h-44 overflow-y-auto"
-                  >
-                    {logs.length === 0 ? (
-                      <div className="text-[11px] text-[var(--rok-text-muted)] py-2 text-center">
-                        {bi('暂无投递日志', 'No delivery logs yet', lang)}
-                      </div>
-                    ) : (
-                      logs.map((log) => (
-                        <div
-                          key={log.id}
-                          className="p-2 rounded-lg bg-[var(--rok-bg-surface-2)]/50 text-[11px] space-y-0.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 font-mono font-semibold">
-                              <span className={log.ok ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'}>
-                                {log.statusCode}
-                              </span>
-                              {log.latencyMs !== null && (
-                                <span className="text-[var(--rok-text-muted)]">{log.latencyMs}ms</span>
-                              )}
-                              {log.signatureValid !== null && (
-                                <span className="text-[10px] px-1 rounded bg-[var(--rok-bg-card)]">
-                                  HMAC:{log.signatureValid ? '✓' : '✗'}
-                                </span>
-                              )}
-                            </span>
-                            <span className="text-[10px] text-[var(--rok-text-muted)]">
-                              {formatListTime(log.receivedAtMs, lang)}
-                            </span>
-                          </div>
-                          {log.error && <div className="text-[var(--rok-danger)]">{log.error}</div>}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
         </div>
       )}
     </div>

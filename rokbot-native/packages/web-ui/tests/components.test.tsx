@@ -1027,7 +1027,7 @@ describe('UI components', () => {
     refreshSpy.mockRestore();
   });
 
-  it('Round 16/19: BotDetailPanel omits upfront Computer card & botDetail.sections slot, mounts Webhook drill-down', async () => {
+  it('Round 16/19 & Wave 1: BotDetailPanel omits upfront Computer card, botDetail.sections & standalone Webhook tab, mounts Routine Detail with conditional Webhook', async () => {
     const bot = makeAgent('bot-r16', 'Automator');
     useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-r16' });
     useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
@@ -1076,44 +1076,61 @@ describe('UI components', () => {
       tools: [],
       plugins: [],
     });
-    const listWhSpy = vi.spyOn(api, 'listWebhooks').mockResolvedValue([]);
-    const createWhSpy = vi.spyOn(api, 'createWebhook').mockResolvedValue({
-      ok: true,
-      id: 'wh-1',
-      secret: 'sec_hmac_once_123',
-      webhook: {
-        id: 'wh-1',
-        agentId: 'bot-r16',
-        automationId: null,
-        name: 'CI Hook',
-        direction: 'both',
-        targetUrl: 'https://example.com/hook',
-        events: ['reply.completed'],
-        enabled: true,
-        inboundUrl: '/webhooks/trigger/wh-1',
-        lastDeliveryAtMs: null,
-        lastStatus: null,
-        createdAtMs: 1000,
-      },
+
+    const listAutomationsSpy = vi.spyOn(api, 'getAgentAutomations').mockResolvedValue([]);
+    const createAutomationSpy = vi.spyOn(api, 'createAgentAutomation').mockResolvedValue({
+      id: 'auto-wh-1',
+      agentId: 'bot-r16',
+      name: 'CI Build Hook',
+      prompt: 'Summarize CI failure',
+      enabled: true,
+      triggerType: 'webhook',
+      schedule: { kind: 'webhook' },
+      cron: '',
+      webhook: { id: 'wh-1' },
+    });
+    const credSpy = vi.spyOn(api, 'getAutomationWebhookCredential').mockResolvedValue({
+      automationId: 'auto-wh-1',
+      webhookId: 'wh-1',
+      url: '/webhooks/trigger/wh-1',
+      webhookUrl: '/webhooks/trigger/wh-1',
+      secret: 'sec_bearer_token_123',
+      key: 'sec_bearer_token_123',
+      header: 'Authorization: Bearer sec_bearer_token_123',
+      hasSecret: true,
     });
 
     render(<BotDetailPanel />);
     expect(screen.queryByTestId('bot-screen-preview-card')).not.toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-computer')).toBeInTheDocument();
-    expect(screen.getByTestId('detail-tab-webhook')).toBeInTheDocument();
+    expect(screen.queryByTestId('detail-tab-webhook')).not.toBeInTheDocument();
+    expect(screen.getByTestId('detail-tab-routines')).toBeInTheDocument();
     expect(screen.queryByTestId('plugin-slot-botDetail.sections')).not.toBeInTheDocument();
     expect(screen.queryByText('42')).not.toBeInTheDocument();
 
-    // Drill down into Webhook
-    await userEvent.click(screen.getByTestId('detail-tab-webhook'));
-    await waitFor(() => expect(listWhSpy).toHaveBeenCalledWith('bot-r16'));
-    await userEvent.click(screen.getByTestId('webhook-create-toggle-btn'));
-    await userEvent.type(screen.getByTestId('webhook-name-input'), 'CI Hook');
-    await userEvent.type(screen.getByTestId('webhook-target-url-input'), 'https://example.com/hook');
-    await userEvent.click(screen.getByTestId('webhook-create-submit-btn'));
+    // Drill down into Routines (例行任务) and create a Webhook-triggered routine
+    await userEvent.click(screen.getByTestId('detail-tab-routines'));
+    await waitFor(() => expect(listAutomationsSpy).toHaveBeenCalledWith('bot-r16'));
+    await userEvent.click(screen.getByTestId('routine-create-btn'));
+    await userEvent.type(screen.getByTestId('routine-name-input'), 'CI Build Hook');
+    await userEvent.click(screen.getByTestId('routine-trigger-webhook'));
+    expect(screen.queryByTestId('routine-cron-input')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByTestId('routine-prompt-input'), 'Summarize CI failure');
+    await userEvent.click(screen.getByTestId('routine-submit-btn'));
 
-    await waitFor(() => expect(createWhSpy).toHaveBeenCalled());
-    expect(screen.getByTestId('webhook-secret-once-banner')).toHaveTextContent('sec_hmac_once_123');
+    await waitFor(() => expect(createAutomationSpy).toHaveBeenCalled());
+    // Transitions straight into RoutineDetail and renders conditional Webhook card with Authorization: Bearer
+    await waitFor(() => expect(screen.getByTestId('routine-detail')).toBeInTheDocument());
+    await waitFor(() => expect(credSpy).toHaveBeenCalledWith('bot-r16', 'auto-wh-1'));
+    expect(screen.getByTestId('routine-webhook-card')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('routine-webhook-toggle-header'));
+    expect(screen.getByTestId('routine-webhook-header')).toHaveTextContent(
+      'Authorization: Bearer sec_bearer_token_123',
+    );
+    expect(screen.getByTestId('routine-action-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('routine-action-test')).toBeInTheDocument();
+    expect(screen.getByTestId('routine-action-edit')).toBeInTheDocument();
+    expect(screen.getByTestId('routine-action-delete')).toBeInTheDocument();
 
     vi.restoreAllMocks();
   });

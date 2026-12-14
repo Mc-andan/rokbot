@@ -451,7 +451,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             showPendingDot={groupKey === 'pending'}
             thinking={groupKey === 'running'}
             dimmed={offline}
-            size={52}
+            size={80}
+            className="max-w-full h-auto"
           />
           {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
             <span
@@ -786,7 +787,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
       )}
 
-      {/* Sidebar list: 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
+      {/* Sidebar list: standalone top PinnedTileGrid + 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
       <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
         {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
@@ -809,7 +810,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               </button>
             )}
           </div>
-        ) : isGrouped ? (
+        ) : (
           <>
             {officialSections.pinned.length > 0 && (
               <section
@@ -831,119 +832,103 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   pinnedDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
                 }`}
               >
-                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-2 px-1 pb-2">
+                <div
+                  data-testid="sidebar-pinned-grid"
+                  data-cols={Math.min(4, Math.max(1, officialSections.pinned.length))}
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, officialSections.pinned.length))}, minmax(0, 1fr))`,
+                  }}
+                  className="grid gap-2 px-1 pb-2"
+                >
                   {officialSections.pinned.map(renderPinnedTile)}
                 </div>
               </section>
             )}
-            {(['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
-              const items = grouped[groupKey].filter((a) => !pinnedIdSet.has(a.id));
-              const isPendingDropZone = groupKey === 'pending';
-              if (items.length === 0 && !isPendingDropZone) return null;
-              const collapsed = collapsedSections[groupKey];
-              const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
 
-              return (
-                <section
-                  key={groupKey}
-                  data-testid={`sidebar-group-${groupKey}`}
-                  onDragOver={
-                    isPendingDropZone
-                      ? (e) => {
-                          e.preventDefault();
-                          setPendingDropOver(true);
-                        }
-                      : undefined
-                  }
-                  onDragLeave={isPendingDropZone ? () => setPendingDropOver(false) : undefined}
-                  onDrop={
-                    isPendingDropZone
-                      ? (e) => {
-                          e.preventDefault();
-                          setPendingDropOver(false);
-                          const droppedId = e.dataTransfer?.getData('text/plain');
-                          if (droppedId) {
-                            void api
-                              .setAgentUnread(droppedId, true)
-                              .then(() => loadAgents())
-                              .catch(() => undefined);
-                          }
-                        }
-                      : undefined
-                  }
-                  className={`mb-1 rounded-[12px] transition-colors ${
-                    isPendingDropZone && pendingDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    data-testid={`sidebar-group-toggle-${groupKey}`}
-                    aria-expanded={!collapsed}
-                    title={label}
-                    onClick={() => toggleSection(groupKey)}
-                    className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-medium text-[#8e8e93] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                  >
-                    <span className="truncate whitespace-nowrap min-w-0">
-                      {label}
-                      {collapsed && items.length > 0 ? ` · ${items.length}` : ''}
-                    </span>
-                    {items.length > 0 && (
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                          collapsed ? '-rotate-90' : ''
-                        }`}
-                      />
-                    )}
-                  </button>
+            {isGrouped ? (
+              <>
+                {(['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
+                  const items = grouped[groupKey].filter((a) => !pinnedIdSet.has(a.id));
+                  const isPendingDropZone = groupKey === 'pending';
+                  if (items.length === 0 && !isPendingDropZone) return null;
+                  const collapsed = collapsedSections[groupKey];
+                  const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
 
-                  {!collapsed && (
-                    <div className="space-y-0.5">
-                      {items.length > 0 ? (
-                        items.map((agent) => renderAgentRow(agent, groupKey))
-                      ) : (
-                        <div
-                          data-testid="sidebar-pending-drop-hint"
-                          className={`mx-1 px-2.5 py-2 rounded-[12px] text-[12.5px] text-[#8e8e93] transition ${
-                            pendingDropOver ? 'bg-[#1c1c1c10] text-[var(--rok-text-primary)]' : ''
-                          }`}
-                        >
-                          {bi('将 Bot 拖到这里', 'Drag a Bot here', lang)}
+                  return (
+                    <section
+                      key={groupKey}
+                      data-testid={`sidebar-group-${groupKey}`}
+                      onDragOver={
+                        isPendingDropZone
+                          ? (e) => {
+                              e.preventDefault();
+                              setPendingDropOver(true);
+                            }
+                          : undefined
+                      }
+                      onDragLeave={isPendingDropZone ? () => setPendingDropOver(false) : undefined}
+                      onDrop={
+                        isPendingDropZone
+                          ? (e) => {
+                              e.preventDefault();
+                              setPendingDropOver(false);
+                              const droppedId = e.dataTransfer?.getData('text/plain');
+                              if (droppedId) {
+                                void api
+                                  .setAgentUnread(droppedId, true)
+                                  .then(() => loadAgents())
+                                  .catch(() => undefined);
+                              }
+                            }
+                          : undefined
+                      }
+                      className={`mb-1 rounded-[12px] transition-colors ${
+                        isPendingDropZone && pendingDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`sidebar-group-toggle-${groupKey}`}
+                        aria-expanded={!collapsed}
+                        title={label}
+                        onClick={() => toggleSection(groupKey)}
+                        className="w-full min-w-0 flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-left text-[12px] font-medium text-[#8e8e93] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                      >
+                        <span className="truncate whitespace-nowrap min-w-0">
+                          {label}
+                          {collapsed && items.length > 0 ? ` · ${items.length}` : ''}
+                        </span>
+                        {items.length > 0 && (
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                              collapsed ? '-rotate-90' : ''
+                            }`}
+                          />
+                        )}
+                      </button>
+
+                      {!collapsed && (
+                        <div className="space-y-0.5">
+                          {items.length > 0 ? (
+                            items.map((agent) => renderAgentRow(agent, groupKey))
+                          ) : (
+                            <div
+                              data-testid="sidebar-pending-drop-hint"
+                              className={`mx-1 px-2.5 py-2 rounded-[12px] text-[12.5px] text-[#8e8e93] transition ${
+                                pendingDropOver ? 'bg-[#1c1c1c10] text-[var(--rok-text-primary)]' : ''
+                              }`}
+                            >
+                              {bi('将 Bot 拖到这里', 'Drag a Bot here', lang)}
+                            </div>
+                          )}
                         </div>
                       )}
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-          </>
-        ) : (
-          <div data-testid="sidebar-official-groups" className="space-y-1 pt-0.5">
-            {/* Direct 2-column Pinned Bot grid (no "置顶" label/count pill) */}
-            {officialSections.pinned.length > 0 && (
-              <section
-                data-testid="sidebar-section-pinned"
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setPinnedDropOver(true);
-                }}
-                onDragLeave={() => setPinnedDropOver(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setPinnedDropOver(false);
-                  const id = e.dataTransfer?.getData('text/plain');
-                  if (id && !pinnedIds.includes(id)) {
-                    void togglePin(id);
-                  }
-                }}
-                className={`mb-1 pt-1 rounded-[14px] transition-colors ${
-                  pinnedDropOver ? 'bg-[#1c1c1c0a] dark:bg-white/6' : ''
-                }`}
-              >
-                <div data-testid="sidebar-pinned-grid" className="grid grid-cols-2 gap-2 px-1 pb-2">
-                  {officialSections.pinned.map(renderPinnedTile)}
-                </div>
-              </section>
-            )}
+                    </section>
+                  );
+                })}
+              </>
+            ) : (
+              <div data-testid="sidebar-official-groups" className="space-y-1 pt-0.5">
 
             {/* Custom Bot Sections from hostSettings.sidebarSections */}
             {officialSections.custom.map(({ section, items }, secIndex) => {
@@ -1196,7 +1181,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 </section>
               );
             })()}
-          </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 

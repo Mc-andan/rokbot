@@ -20,7 +20,6 @@ import {
   Trash2,
   Upload,
   Wand2,
-  Webhook,
   Wrench,
   X,
 } from 'lucide-react';
@@ -50,7 +49,6 @@ import {
   ContextSubTab,
   LibrarySubTab,
   RoutinesSubTab,
-  WebhookSubTab,
 } from './BotDetailSubTabs';
 
 interface StudioShapeItem {
@@ -545,14 +543,12 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         : normalizedTab === 'memory'
           ? bi('记忆', 'Memory', lang)
           : normalizedTab === 'routines'
-            ? bi('定时任务', 'Routines', lang)
+            ? bi('例行任务', 'Routines', lang)
             : normalizedTab === 'tools'
               ? bi('工具与权限', 'Tools & Permissions', lang)
               : normalizedTab === 'notifications'
                 ? bi('通知', 'Notifications', lang)
-                : normalizedTab === 'webhook'
-                  ? 'Webhook'
-                  : bi('电脑', 'Computer', lang)
+                : bi('电脑', 'Computer', lang)
     : localSubView === 'model'
       ? bi('模型', 'Model', lang)
       : localSubView === 'usage'
@@ -616,9 +612,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     { id: 'files', label: bi('文件', 'Files', lang), icon: <FolderOpen className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'skills', label: bi('技能', 'Skills', lang), icon: <Wand2 className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'memory', label: bi('记忆', 'Memory', lang), icon: <Brain className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
-    { id: 'routines', label: bi('定时任务', 'Routines', lang), icon: <Clock className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
+    { id: 'routines', label: bi('例行任务', 'Routines', lang), icon: <Clock className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'tools', label: bi('工具与权限', 'Tools & Permissions', lang), icon: <Wrench className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
-    { id: 'webhook', label: 'Webhook', icon: <Webhook className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
     { id: 'notifications', label: bi('通知', 'Notifications', lang), icon: <Bell className="w-4 h-4 text-[var(--rok-text-secondary)]" /> },
   ];
 
@@ -1176,8 +1171,6 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         )}
 
         {normalizedTab === 'memory' && <ContextSubTab agentId={agent.id} />}
-
-        {normalizedTab === 'webhook' && <WebhookSubTab agentId={agent.id} />}
 
         {normalizedTab === 'computer' && (
           <div className="space-y-4">

@@ -34,6 +34,7 @@ import type {
   SendPromptResponse,
   SuggestionsResponse,
   SuggestionsSettings,
+  TolerantTranscriptEntry,
   ToolPermissionLevel,
   TranscriptWindowRequest,
   TranscriptWindowResponse,
@@ -371,6 +372,24 @@ export interface WebhookTestDelivery {
   ok: boolean;
   latencyMs?: number | null;
   error?: string | null;
+}
+
+export interface AutomationWebhookCredentialResponse {
+  automationId: string;
+  webhookId?: string;
+  url?: string;
+  webhookUrl?: string;
+  secret?: string;
+  key?: string;
+  header?: string;
+  hasSecret?: boolean;
+}
+
+export interface AgentExchangeResponse {
+  ok?: boolean;
+  entries?: TolerantTranscriptEntry[];
+  items?: TolerantTranscriptEntry[];
+  peer?: AgentSummary;
 }
 
 export interface FreeModelPreset {
@@ -892,16 +911,45 @@ export class RokBotApi {
     return this.transport.rpc('handBackForeverBox', { id });
   }
 
-  // Automations, Workflows, Subagents
-  getAgentAutomations(id: string): Promise<AutomationSummary[]> {
+  // Automations, Workflows, Subagents, Agent Exchange
+  getAgentAutomations(id: string): Promise<Array<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }>> {
     return this.transport.rpc('getAgentAutomations', { id });
   }
 
   createAgentAutomation(
     id: string,
-    automation: { name: string; cron: string; prompt: string; enabled?: boolean },
-  ): Promise<AutomationSummary> {
+    automation: {
+      name: string;
+      triggerType?: 'cron' | 'webhook';
+      cron?: string;
+      prompt: string;
+      enabled?: boolean;
+      schedule?: { kind: 'cron' | 'webhook'; cron?: string };
+    },
+  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }> {
     return this.transport.rpc('createAgentAutomation', { id, automation });
+  }
+
+  updateAgentAutomation(
+    id: string,
+    automationId: string,
+    automation: {
+      name?: string;
+      triggerType?: 'cron' | 'webhook';
+      cron?: string;
+      prompt?: string;
+      enabled?: boolean;
+      schedule?: { kind: 'cron' | 'webhook'; cron?: string };
+    },
+  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }> {
+    return this.transport.rpc('updateAgentAutomation', { id, automationId, automation });
+  }
+
+  getAutomationWebhookCredential(
+    id: string,
+    automationId: string,
+  ): Promise<AutomationWebhookCredentialResponse> {
+    return this.transport.rpc('getAutomationWebhookCredential', { id, automationId });
   }
 
   deleteAgentAutomation(id: string, automationId: string): Promise<null> {
@@ -914,6 +962,18 @@ export class RokBotApi {
 
   setAgentAutomationEnabled(id: string, automationId: string, enabled: boolean): Promise<null> {
     return this.transport.rpc('setAgentAutomationEnabled', { id, automationId, enabled });
+  }
+
+  getAgentExchange(
+    id: string,
+    peerAgentId: string,
+    limit?: number,
+  ): Promise<AgentExchangeResponse> {
+    return this.transport.rpc('getAgentExchange', {
+      id,
+      peerAgentId,
+      ...(limit !== undefined ? { limit } : {}),
+    });
   }
 
   getAgentWorkflows(id: string): Promise<WorkflowSummary[]> {

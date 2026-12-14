@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -56,7 +56,9 @@ import {
   resolveWidgetOptionLabel,
   resolveWidgetOptionValue,
 } from './InteractiveFormCard';
-import { MarkdownContent } from './MarkdownContent';
+import { MarkdownContent, splitMarkdownTableSegments } from './MarkdownContent';
+import { AgentExchangeDrawer, type AgentExchangeTarget } from './AgentExchangeDrawer';
+import { renderTextWithBotChips } from './InlineBotChip';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
 import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceiptCard';
@@ -174,25 +176,25 @@ const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
   );
 };
 
-function renderHighlightedSegment(segment: string, query?: string): React.ReactNode {
-  const q = query?.trim();
-  if (!q) return segment;
-  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(${escaped})`, 'gi');
-  if (!re.test(segment)) return segment;
-  return segment.split(re).map((chunk, i) =>
-    chunk.toLowerCase() === q.toLowerCase() ? (
-      <mark
-        key={i}
-        data-testid="chat-find-mark"
-        className="bg-[#FEF08A] dark:bg-[#854D0E]/70 text-inherit rounded-[3px] px-0.5"
-      >
-        {chunk}
-      </mark>
-    ) : (
-      <React.Fragment key={i}>{chunk}</React.Fragment>
-    ),
-  );
+export function computeDampedLeftPeek(rawLeftPx: number): number {
+  if (rawLeftPx <= 0) return 0;
+  if (rawLeftPx <= 56) return rawLeftPx;
+  return Math.min(82, 56 + Math.sqrt(rawLeftPx - 56) * 3.2);
+}
+
+function resolvePeerRef(raw: unknown): { id?: string; name?: string } | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? { id: trimmed, name: trimmed } : null;
+  }
+  if (typeof raw === 'object') {
+    const rec = raw as { id?: unknown; name?: unknown };
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : undefined;
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+    if (id || name) return { id, name };
+  }
+  return null;
 }
 
 const UserTextWithMentions: React.FC<{ text: string; highlightQuery?: string }> = ({
@@ -200,50 +202,7 @@ const UserTextWithMentions: React.FC<{ text: string; highlightQuery?: string }> 
   highlightQuery,
 }) => {
   const agents = useRosterStore((s) => s.agents);
-  const byName = React.useMemo(() => {
-    const m = new Map<string, (typeof agents)[number]>();
-    for (const a of agents) {
-      m.set(a.name.toLowerCase(), a);
-    }
-    return m;
-  }, [agents]);
-
-  const parts = text.split(/(@[^\s@]+)/g);
-  return (
-    <>
-      {parts.map((part, idx) => {
-        if (part.startsWith('@') && part.length > 1) {
-          const matched = byName.get(part.slice(1).toLowerCase());
-          if (matched) {
-            return (
-              <span
-                key={idx}
-                data-testid={`mention-chip-${matched.id}`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 mx-0.5 rounded-full bg-white/15 align-middle text-[13.5px] font-semibold"
-              >
-                <RokBotLivingAvatar
-                  id={matched.id}
-                  name={matched.name}
-                  avatarStyle={(matched as { avatarStyle?: string }).avatarStyle}
-                  avatarShape={(matched as { avatarShape?: string }).avatarShape}
-                  avatarColor={(matched as { avatarColor?: string }).avatarColor}
-                  avatarUrl={matched.avatarUrl}
-                  avatarDataUrl={matched.avatarDataUrl}
-                  size={16}
-                />
-                <span>{matched.name}</span>
-              </span>
-            );
-          }
-        }
-        return (
-          <React.Fragment key={idx}>
-            {renderHighlightedSegment(part, highlightQuery)}
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
+  return <>{renderTextWithBotChips(text, agents, { highlightQuery, inUserBubble: true })}</>;
 };
 
 export interface ToolGroupItem {
@@ -264,6 +223,8 @@ interface EntryCardProps {
   allImages: LightboxImageItem[];
   isGroup?: boolean;
   showAuthorHeader: boolean;
+  groupedWithPrev?: boolean;
+  groupedWithNext?: boolean;
   isHighlighted?: boolean;
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
@@ -608,6 +569,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   allImages,
   isGroup = false,
   showAuthorHeader,
+  groupedWithPrev = false,
+  groupedWithNext = false,
   isHighlighted = false,
   highlightQuery = '',
   onOpenToolDrawer,
@@ -643,6 +606,17 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const [editDraft, setEditDraft] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [exchangeTarget, setExchangeTarget] = useState<AgentExchangeTarget | null>(null);
+  const [swipeX, setSwipeX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+  const swipeStartRef = useRef<{ x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
+  const wheelResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
+    };
+  }, []);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
   const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean })
@@ -1293,40 +1267,144 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
-  const hasUserTextBubble = Boolean(quotedTarget || editing || textContent);
+  const hasUserTextBubble = Boolean(editing || textContent);
 
-  const renderAttachmentsBlock = (standaloneUser: boolean) => (
+  const rawInterBot = entry as { fromAgent?: unknown; toAgent?: unknown };
+  const fromRef = resolvePeerRef(rawInterBot.fromAgent);
+  const toRef = resolvePeerRef(rawInterBot.toAgent);
+  const interBotAttr = fromRef
+    ? { direction: 'from' as const, peer: fromRef }
+    : toRef
+      ? { direction: 'to' as const, peer: toRef }
+      : null;
+  const interBotPeerAgent = interBotAttr
+    ? agents.find(
+        (a) =>
+          (interBotAttr.peer.id && a.id === interBotAttr.peer.id) ||
+          (interBotAttr.peer.name && a.name === interBotAttr.peer.name),
+      )
+    : undefined;
+  const interBotPeerId =
+    interBotPeerAgent?.id ?? interBotAttr?.peer.id ?? interBotAttr?.peer.name ?? '';
+  const interBotPeerName =
+    interBotPeerAgent?.name ?? interBotAttr?.peer.name ?? interBotAttr?.peer.id ?? '';
+
+  // 5-min asymmetric sender-edge bubble corners (20px outer / 8px tucked inner)
+  const bubbleCornersClass = isUser
+    ? groupedWithPrev && groupedWithNext
+      ? 'rounded-[20px] rounded-tr-[8px] rounded-br-[8px]'
+      : !groupedWithPrev && groupedWithNext
+        ? 'rounded-[20px] rounded-br-[8px]'
+        : groupedWithPrev && !groupedWithNext
+          ? 'rounded-[20px] rounded-tr-[8px]'
+          : 'rounded-[20px]'
+    : groupedWithPrev && groupedWithNext
+      ? 'rounded-[20px] rounded-tl-[8px] rounded-bl-[8px]'
+      : !groupedWithPrev && groupedWithNext
+        ? 'rounded-[20px] rounded-bl-[8px]'
+        : groupedWithPrev && !groupedWithNext
+          ? 'rounded-[20px] rounded-tl-[8px]'
+          : 'rounded-[20px]';
+
+  const parsedExecPayload =
+    !isUser && !isStreaming && textContent ? tryParseBoxExecPayload(textContent) : null;
+  const markdownSegments =
+    !isUser && !editing && textContent && !parsedExecPayload && !isStreaming
+      ? splitMarkdownTableSegments(textContent)
+      : null;
+
+  const isInsideHorizScroll = (target: EventTarget | null): boolean => {
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(target.closest('.rok-table-wrap, pre, input, textarea, select'));
+  };
+
+  const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (multiSelectMode || editing || e.button !== 0 || isInsideHorizScroll(e.target)) return;
+    swipeStartRef.current = { x: e.clientX, y: e.clientY, locked: null };
+  };
+
+  const handleRowPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      start.locked = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
+    }
+    if (start.locked !== 'h') return;
+    setIsSwiping(true);
+    if (dx < 0) {
+      setSwipeX(-computeDampedLeftPeek(-dx));
+    } else if (deletable) {
+      setSwipeX(Math.min(54, dx * 0.72));
+    }
+  };
+
+  const handleRowPointerEnd = () => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || start.locked !== 'h') {
+      setIsSwiping(false);
+      return;
+    }
+    if (swipeX >= 34 && deletable) {
+      handleQuote();
+    }
+    setIsSwiping(false);
+    setSwipeX(0);
+  };
+
+  const handleRowWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (multiSelectMode || editing || isInsideHorizScroll(e.target)) return;
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 3) return;
+    // Trackpad swipe-left (deltaX > 0) reveals timestamp on the right
+    if (e.deltaX > 0) {
+      setIsSwiping(true);
+      setSwipeX((cur) => {
+        const nextRaw = Math.max(0, -cur + e.deltaX * 0.65);
+        return -computeDampedLeftPeek(nextRaw);
+      });
+      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
+      wheelResetTimerRef.current = setTimeout(() => {
+        setIsSwiping(false);
+        setSwipeX(0);
+      }, 220);
+    }
+  };
+
+  const renderImagesBlock = (spacingClass: string) =>
+    imageAtts.length > 0 ? (
+      <div
+        data-testid={isUser ? 'user-images-block' : 'after-bubble-images'}
+        className={`grid gap-1.5 ${imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} ${spacingClass}`}
+      >
+        {imageAtts.map((img, i) => (
+          <AttachmentImage
+            key={`${img.path ?? img.url ?? img.name}-${i}`}
+            agentId={agentId}
+            path={img.path}
+            src={img.url ? api.transport.assetUrl(img.url) : undefined}
+            name={img.name}
+            onClick={(resolvedSrc) => {
+              const idx = allImages.findIndex(
+                (x) => (img.path && x.path === img.path) || x.name === img.name,
+              );
+              const items =
+                allImages.length > 0
+                  ? allImages.map((x, j) =>
+                      j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
+                    )
+                  : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
+              openLightbox(items, Math.max(0, idx));
+            }}
+          />
+        ))}
+      </div>
+    ) : null;
+
+  const renderOtherAttachmentsBlock = () => (
     <>
-      {imageAtts.length > 0 && (
-        <div
-          className={`grid gap-1.5 ${
-            imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-          } ${!standaloneUser && textContent ? 'mb-2' : ''}`}
-        >
-          {imageAtts.map((img, i) => (
-            <AttachmentImage
-              key={`${img.path ?? img.url ?? img.name}-${i}`}
-              agentId={agentId}
-              path={img.path}
-              src={img.url ? api.transport.assetUrl(img.url) : undefined}
-              name={img.name}
-              onClick={(resolvedSrc) => {
-                const idx = allImages.findIndex(
-                  (x) => (img.path && x.path === img.path) || x.name === img.name,
-                );
-                const items =
-                  allImages.length > 0
-                    ? allImages.map((x, j) =>
-                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
-                      )
-                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
-                openLightbox(items, Math.max(0, idx));
-              }}
-            />
-          ))}
-        </div>
-      )}
-
       {otherAtts.map((att, idx) => {
         const streamUrl = buildAttachmentStreamUrl(agentId, att);
         if (att.kind === 'audio' && streamUrl) {
@@ -1396,6 +1474,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     </>
   );
 
+  const replySwipeProgress = swipeX > 0 ? Math.min(1, swipeX / 34) : 0;
+  const timestampPeekPx = swipeX < 0 ? Math.abs(swipeX) : 0;
+
   return (
     <div
       data-testid={`transcript-entry-${entry.id}`}
@@ -1410,14 +1491,95 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         e.preventDefault();
         setContextMenu({ anchor: pointAnchor(e.clientX, e.clientY), align: 'start' });
       }}
-      className={`group flex items-end gap-2 my-1.5 rounded-[16px] transition-all ${
-        isUser ? 'justify-end' : 'justify-start'
-      } ${multiSelectMode && !deletable ? 'opacity-45' : ''} ${
+      onPointerDown={handleRowPointerDown}
+      onPointerMove={handleRowPointerMove}
+      onPointerUp={handleRowPointerEnd}
+      onPointerCancel={handleRowPointerEnd}
+      onWheel={handleRowWheel}
+      className={`group relative overflow-x-clip flex flex-col ${
+        groupedWithPrev ? 'mt-2 mb-0' : 'mt-3 mb-0'
+      } rounded-[16px] transition-colors ${multiSelectMode && !deletable ? 'opacity-45' : ''} ${
         isHighlighted
           ? 'ring-2 ring-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/8 px-1.5 py-1 rok-anchor-highlight'
           : ''
       }`}
     >
+      {/* Centered inter-bot attribution pill: 消息来自 [xs avatar Bot] / 联系了 [xs avatar Bot] */}
+      {interBotAttr && interBotPeerName && (
+        <div className="flex justify-center mb-2">
+          <button
+            type="button"
+            data-testid={`interbot-pill-${interBotAttr.direction}-${entry.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setExchangeTarget({
+                agentId,
+                peerAgentId: interBotPeerId,
+                peerName: interBotPeerName,
+              });
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] text-[var(--rok-text-secondary)] cursor-pointer transition"
+          >
+            <span>
+              {interBotAttr.direction === 'from'
+                ? bi('消息来自', 'Message from', lang)
+                : bi('联系了', 'Contacted', lang)}
+            </span>
+            <RokBotLivingAvatar
+              id={interBotPeerId || interBotPeerName}
+              name={interBotPeerName}
+              avatarStyle={(interBotPeerAgent as { avatarStyle?: string } | undefined)?.avatarStyle}
+              avatarShape={(interBotPeerAgent as { avatarShape?: string } | undefined)?.avatarShape}
+              avatarColor={(interBotPeerAgent as { avatarColor?: string } | undefined)?.avatarColor}
+              avatarUrl={interBotPeerAgent?.avatarUrl}
+              avatarDataUrl={interBotPeerAgent?.avatarDataUrl}
+              size={16}
+            />
+            <span className="font-semibold text-[var(--rok-text-primary)]">
+              {interBotPeerName}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Right-swipe reply cue */}
+      {replySwipeProgress > 0 && (
+        <div
+          aria-hidden="true"
+          style={{
+            opacity: replySwipeProgress,
+            transform: `translateY(-50%) scale(${0.4 + 0.6 * replySwipeProgress})`,
+          }}
+          className="pointer-events-none absolute left-1 top-1/2 w-7 h-7 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-blue-accent)]"
+        >
+          <Reply className="w-3.5 h-3.5" />
+        </div>
+      )}
+
+      {/* Swipe-left right-margin timestamp peek */}
+      {entry.timestampMs && (
+        <div
+          data-testid="row-timestamp-peek"
+          aria-hidden={timestampPeekPx < 8}
+          style={{
+            opacity: Math.min(1, timestampPeekPx / 36),
+            transition: isSwiping ? 'none' : 'opacity 435ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+          className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[11.5px] text-[var(--rok-text-muted)] tabular-nums select-none"
+        >
+          {formatExactClock(entry.timestampMs, timeZone)}
+        </div>
+      )}
+
+      <div
+        style={{
+          transform: swipeX !== 0 ? `translateX(${swipeX}px)` : undefined,
+          transition: isSwiping ? 'none' : 'transform 435ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+        className={`flex items-end gap-2 w-full ${
+          isUser ? 'justify-end' : 'justify-start'
+        }`}
+      >
       {multiSelectMode && (
         <button
           type="button"
@@ -1516,118 +1678,215 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             </div>
           )}
 
-          {isUser && attachments.length > 0 && renderAttachmentsBlock(true)}
+          {isUser && renderImagesBlock('mb-1')}
+          {isUser && otherAtts.length > 0 && renderOtherAttachmentsBlock()}
 
-          {(!isUser || hasUserTextBubble) && (
-            <div
-              data-bot-color={!isUser && effectiveBotColorInChat ? botColorHex : undefined}
+          {/* ReplyQuote OUTSIDE above bubble */}
+          {quotedTarget && (
+            <button
+              type="button"
+              data-testid={`reply-quote-${entry.id}`}
+              onClick={() => replyToId && onJumpToEntry?.(replyToId)}
               style={
                 !isUser && effectiveBotColorInChat && botColorHex
-                  ? {
-                      borderWidth: 1,
-                      borderStyle: 'solid',
-                      borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
-                    }
+                  ? { borderLeftColor: botColorHex }
                   : undefined
               }
-              className={`max-w-full min-w-0 rounded-[var(--rok-radius-bubble)] px-3.5 py-2.5 ${
-                isUser
-                  ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
-                  : 'bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]'
-              }`}
+              className="mb-1 max-w-[252px] text-left pl-2.5 pr-2 py-1 rounded-[10px] bg-[var(--rok-bg-surface-2)]/75 border-l-2 border-[var(--rok-blue-accent)] text-[12px] text-[var(--rok-text-secondary)] line-clamp-2 cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition"
             >
-              {quotedTarget && (
-                <button
-                  type="button"
-                  onClick={() => replyToId && onJumpToEntry?.(replyToId)}
-                  style={
-                    !isUser && effectiveBotColorInChat && botColorHex
-                      ? { borderLeftColor: botColorHex }
-                      : undefined
-                  }
-                  className="w-full text-left mb-2 pl-2.5 border-l-2 border-[var(--rok-blue-accent)] text-[12px] opacity-80 line-clamp-2 cursor-pointer"
-                >
-                  {quotedExcerpt || '[Message]'}
-                </button>
+              {quotedExcerpt || '[Message]'}
+            </button>
+          )}
+
+          {isUser ? (
+            hasUserTextBubble && (
+              <div
+                className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
+              >
+                {editing ? (
+                  <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
+                    <textarea
+                      data-testid={`edit-message-input-${entry.id}`}
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      rows={3}
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditing(false);
+                        } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveEdit(true);
+                        }
+                      }}
+                      className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
+                    />
+                    <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                      <button
+                        type="button"
+                        data-testid={`edit-message-cancel-${entry.id}`}
+                        disabled={editBusy}
+                        onClick={() => setEditing(false)}
+                        className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+                      >
+                        {bi('取消', 'Cancel', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`edit-message-save-only-${entry.id}`}
+                        disabled={editBusy || !editDraft.trim()}
+                        onClick={() => void handleSaveEdit(false)}
+                        className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
+                      >
+                        {bi('仅保存', 'Save', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`edit-message-save-rerun-${entry.id}`}
+                        disabled={editBusy || !editDraft.trim()}
+                        onClick={() => void handleSaveEdit(true)}
+                        className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+                      >
+                        {bi('保存并重新生成', 'Save & Rerun', lang)}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  textContent && (
+                    <div className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap break-words">
+                      <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
+                    </div>
+                  )
+                )}
+                {isEdited && !editing && (
+                  <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                    {bi('已编辑', 'edited', lang)}
+                  </div>
+                )}
+              </div>
+            )
+          ) : (
+            <>
+              {otherAtts.length > 0 && (
+                <div className="mb-1.5 space-y-1.5">{renderOtherAttachmentsBlock()}</div>
               )}
 
-              {!isUser && attachments.length > 0 && renderAttachmentsBlock(false)}
-
               {editing ? (
-                <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
-                  <textarea
-                    data-testid={`edit-message-input-${entry.id}`}
-                    value={editDraft}
-                    onChange={(e) => setEditDraft(e.target.value)}
-                    rows={3}
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setEditing(false);
-                      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSaveEdit(true);
-                      }
-                    }}
-                    className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
-                  />
-                  <div className="flex items-center justify-end gap-1.5 text-[12px]">
-                    <button
-                      type="button"
-                      data-testid={`edit-message-cancel-${entry.id}`}
-                      disabled={editBusy}
-                      onClick={() => setEditing(false)}
-                      className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
-                    >
-                      {bi('取消', 'Cancel', lang)}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`edit-message-save-only-${entry.id}`}
-                      disabled={editBusy || !editDraft.trim()}
-                      onClick={() => void handleSaveEdit(false)}
-                      className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
-                    >
-                      {bi('仅保存', 'Save', lang)}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`edit-message-save-rerun-${entry.id}`}
-                      disabled={editBusy || !editDraft.trim()}
-                      onClick={() => void handleSaveEdit(true)}
-                      className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
-                    >
-                      {bi('保存并重新生成', 'Save & Rerun', lang)}
-                    </button>
+                <div
+                  className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                >
+                  <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
+                    <textarea
+                      data-testid={`edit-message-input-${entry.id}`}
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      rows={3}
+                      autoFocus
+                      className="w-full p-2 rounded-[10px] bg-black/5 dark:bg-white/10 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-[var(--rok-border)]"
+                    />
+                    <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                      <button
+                        type="button"
+                        data-testid={`edit-message-cancel-${entry.id}`}
+                        disabled={editBusy}
+                        onClick={() => setEditing(false)}
+                        className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] cursor-pointer"
+                      >
+                        {bi('取消', 'Cancel', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`edit-message-save-only-${entry.id}`}
+                        disabled={editBusy || !editDraft.trim()}
+                        onClick={() => void handleSaveEdit(false)}
+                        className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] cursor-pointer disabled:opacity-40"
+                      >
+                        {bi('仅保存', 'Save', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`edit-message-save-rerun-${entry.id}`}
+                        disabled={editBusy || !editDraft.trim()}
+                        onClick={() => void handleSaveEdit(true)}
+                        className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        {bi('保存并重新生成', 'Save & Rerun', lang)}
+                      </button>
+                    </div>
                   </div>
                 </div>
+              ) : parsedExecPayload ? (
+                <RawBoxExecCard payload={parsedExecPayload} />
+              ) : markdownSegments && markdownSegments.length > 0 ? (
+                <div className="max-w-full min-w-0 space-y-1.5">
+                  {markdownSegments.map((seg, segIdx) =>
+                    seg.type === 'table' ? (
+                      <MarkdownContent
+                        key={`tbl-${segIdx}`}
+                        content={seg.content}
+                        highlightQuery={highlightQuery}
+                      />
+                    ) : (
+                      <div
+                        key={`md-${segIdx}`}
+                        data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
+                        style={
+                          effectiveBotColorInChat && botColorHex
+                            ? {
+                                borderWidth: 1,
+                                borderStyle: 'solid',
+                                borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
+                              }
+                            : undefined
+                        }
+                        className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                      >
+                        <MarkdownContent
+                          content={seg.content}
+                          highlightQuery={highlightQuery}
+                        />
+                        {isEdited && segIdx === markdownSegments.length - 1 && (
+                          <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                            {bi('已编辑', 'edited', lang)}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  )}
+                </div>
               ) : (
-                textContent &&
-                (isUser ? (
-                  <div className="text-[15.5px] leading-[1.45] whitespace-pre-wrap break-words">
-                    <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
-                  </div>
-                ) : (() => {
-                  const parsedExec = !isStreaming ? tryParseBoxExecPayload(textContent) : null;
-                  if (parsedExec) {
-                    return <RawBoxExecCard payload={parsedExec} />;
-                  }
-                  return (
+                textContent && (
+                  <div
+                    data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
+                    style={
+                      effectiveBotColorInChat && botColorHex
+                        ? {
+                            borderWidth: 1,
+                            borderStyle: 'solid',
+                            borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
+                          }
+                        : undefined
+                    }
+                    className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                  >
                     <MarkdownContent
                       content={textContent}
                       streaming={isStreaming}
                       highlightQuery={highlightQuery}
                     />
-                  );
-                })())
+                    {isEdited && (
+                      <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                        {bi('已编辑', 'edited', lang)}
+                      </div>
+                    )}
+                  </div>
+                )
               )}
-              {isEdited && !editing && (
-                <div className="mt-1 text-[10.5px] opacity-65 text-right">
-                  {bi('已编辑', 'edited', lang)}
-                </div>
-              )}
-            </div>
+
+              {/* AfterBubbleImages OUTSIDE below assistant bubble */}
+              {renderImagesBlock('mt-1.5')}
+            </>
           )}
           {previewUrl && !editing && <LinkPreviewCard url={previewUrl} />}
           <ReactionPills
@@ -1672,6 +1931,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           </div>
         )}
       </div>
+      </div>
+
+      {/* Inter-Bot Exchange Drawer */}
+      <AgentExchangeDrawer
+        target={exchangeTarget}
+        onClose={() => setExchangeTarget(null)}
+      />
 
       {/* Anchored action popover */}
       {contextMenu && (

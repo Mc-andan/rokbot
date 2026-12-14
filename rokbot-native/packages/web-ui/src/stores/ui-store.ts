@@ -16,8 +16,7 @@ export type RightPanelTab =
   | 'computer'
   | 'canvas'
   | 'library'
-  | 'context'
-  | 'webhook';
+  | 'context';
 
 export type ConnectorsTab = 'catalog' | 'cua' | 'accounts' | 'permissions';
 

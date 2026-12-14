@@ -5,9 +5,12 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { Check, ChevronDown, Copy, Sparkles } from 'lucide-react';
+import type { AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { resolveEffectiveTheme } from '@/lib/theme';
+import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { renderTextWithBotChips } from './InlineBotChip';
 
 type ShikiHighlighter = {
   codeToHtml: (code: string, options: { lang: string; theme: string }) => string;
@@ -78,7 +81,6 @@ export function extractThinkingBlocks(content: string, streaming: boolean): Extr
   }
 
   const thinkingBlocks: Array<{ text: string; isStreamingOpen: boolean }> = [];
-  // Replace closed <think>...</think> and <thinking>...</thinking> blocks
   let body = content.replace(
     /<think(?:ing)?>([\s\S]*?)<\/think(?:ing)?>/gi,
     (_full, inner: string) => {
@@ -88,7 +90,6 @@ export function extractThinkingBlocks(content: string, streaming: boolean): Extr
     },
   );
 
-  // Handle unclosed <think> at tail while streaming
   if (streaming) {
     const openMatch = /<think(?:ing)?>([\s\S]*)$/i.exec(body);
     if (openMatch) {
@@ -99,6 +100,82 @@ export function extractThinkingBlocks(content: string, streaming: boolean): Extr
   }
 
   return { thinkingBlocks, body: body.trim() };
+}
+
+export interface MarkdownSegment {
+  type: 'markdown' | 'table';
+  content: string;
+}
+
+const GFM_TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+
+/**
+ * Splits markdown into prose segments and standalone GFM table segments (ignoring fenced code blocks)
+ * so tables can be extracted outside the assistant text bubble into standalone TableCard containers.
+ */
+export function splitMarkdownTableSegments(markdown: string): MarkdownSegment[] {
+  if (!markdown || !markdown.includes('|')) {
+    return markdown ? [{ type: 'markdown', content: markdown }] : [];
+  }
+
+  const lines = markdown.split('\n');
+  const segments: MarkdownSegment[] = [];
+  let proseBuf: string[] = [];
+  let inFence = false;
+  let fenceMarker = '';
+
+  const flushProse = () => {
+    const joined = proseBuf.join('\n').trim();
+    if (joined) segments.push({ type: 'markdown', content: joined });
+    proseBuf = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (!inFence) {
+      const openFence = /^(```+|~~~+)/.exec(trimmed);
+      if (openFence) {
+        inFence = true;
+        fenceMarker = openFence[1]![0]!;
+        proseBuf.push(line);
+        continue;
+      }
+    } else {
+      if (
+        (fenceMarker === '`' && /^```+\s*$/.test(trimmed)) ||
+        (fenceMarker === '~' && /^~~~+\s*$/.test(trimmed))
+      ) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      proseBuf.push(line);
+      continue;
+    }
+
+    const nextLine = i + 1 < lines.length ? lines[i + 1]! : '';
+    if (line.includes('|') && GFM_TABLE_SEP_RE.test(nextLine)) {
+      flushProse();
+      const tableLines = [line, nextLine];
+      let j = i + 2;
+      while (j < lines.length) {
+        const row = lines[j]!;
+        if (!row.trim() || !row.includes('|')) break;
+        if (/^\s*(?:```|~~~)/.test(row)) break;
+        tableLines.push(row);
+        j += 1;
+      }
+      segments.push({ type: 'table', content: tableLines.join('\n') });
+      i = j - 1;
+      continue;
+    }
+
+    proseBuf.push(line);
+  }
+
+  flushProse();
+  return segments;
 }
 
 let highlighterPromise: Promise<ShikiHighlighter | null> | null = null;
@@ -179,40 +256,36 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   };
 
   return (
-    <div
-      data-testid="markdown-code-block"
-      className="my-2.5 rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-code-block)] overflow-hidden shadow-[0_1px_4px_var(--rok-shadow-ambient)]"
-    >
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[var(--rok-bg-code-header)] border-b border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-secondary)]">
-        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--rok-bg-card)]/75 border border-[var(--rok-border-subtle)] font-mono text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rok-text-primary)]">
-          {language || normLang || 'code'}
+    <div data-testid="markdown-code-block" className="rok-code-block group/code">
+      <button
+        type="button"
+        data-testid="markdown-code-copy-btn"
+        data-copied={copied ? 'true' : undefined}
+        onClick={() => void handleCopy()}
+        title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+        aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+          copied
+            ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] opacity-100'
+            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 opacity-75 group-hover/code:opacity-100'
+        }`}
+      >
+        {copied ? (
+          <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+        ) : (
+          <Copy className="w-3.5 h-3.5" />
+        )}
+        <span className="sr-only">
+          {copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}
         </span>
-        <button
-          type="button"
-          data-testid="markdown-code-copy-btn"
-          onClick={() => void handleCopy()}
-          className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full transition cursor-pointer ${
-            copied
-              ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
-              : 'hover:bg-[var(--rok-bg-card)] hover:text-[var(--rok-text-primary)]'
-          }`}
-          aria-label="Copy code"
-        >
-          {copied ? (
-            <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
-          )}
-          <span className="font-medium">{copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
-        </button>
-      </div>
+      </button>
       {highlightedHtml ? (
         <div
-          className="p-3.5 overflow-x-auto text-[13px] leading-[1.55] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0"
+          className="text-[14px] leading-[20px] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!py-2.5 [&>pre]:!pl-3 [&>pre]:!pr-10 [&>pre]:!whitespace-pre-wrap [&>pre]:!break-words"
           dangerouslySetInnerHTML={{ __html: highlightedHtml }}
         />
       ) : (
-        <pre className="p-3.5 overflow-x-auto text-[13px] leading-[1.55] m-0 font-mono text-[var(--rok-text-primary)]">
+        <pre>
           <code>{code}</code>
         </pre>
       )}
@@ -259,35 +332,31 @@ const ThinkingAccordion: React.FC<{ text: string; isStreamingOpen: boolean }> = 
   );
 };
 
-function highlightNode(node: React.ReactNode, query: string): React.ReactNode {
-  const q = query.trim();
-  if (!q) return node;
+function transformInlineNode(
+  node: React.ReactNode,
+  agents: readonly AgentSummary[],
+  query: string,
+): React.ReactNode {
   if (typeof node === 'string') {
-    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(${escaped})`, 'gi');
-    if (!re.test(node)) return node;
-    const parts = node.split(re);
-    return parts.map((part, i) =>
-      part.toLowerCase() === q.toLowerCase() ? (
-        <mark
-          key={i}
-          data-testid="chat-find-mark"
-          className="bg-[#FEF08A] dark:bg-[#854D0E]/70 text-inherit rounded-[3px] px-0.5"
-        >
-          {part}
-        </mark>
-      ) : (
-        <React.Fragment key={i}>{part}</React.Fragment>
-      ),
-    );
+    return renderTextWithBotChips(node, agents, { highlightQuery: query, inUserBubble: false });
   }
   if (Array.isArray(node)) {
     return node.map((child, idx) => (
-      <React.Fragment key={idx}>{highlightNode(child, q)}</React.Fragment>
+      <React.Fragment key={idx}>{transformInlineNode(child, agents, query)}</React.Fragment>
     ));
   }
-  if (React.isValidElement<{ children?: React.ReactNode }>(node) && node.props.children) {
-    return React.cloneElement(node, undefined, highlightNode(node.props.children, q));
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    // Do not transform inside inline <code> or <pre>
+    if (node.type === 'code' || node.type === 'pre') {
+      return node;
+    }
+    if (node.props.children !== undefined) {
+      return React.cloneElement(
+        node,
+        undefined,
+        transformInlineNode(node.props.children, agents, query),
+      );
+    }
   }
   return node;
 }
@@ -297,6 +366,7 @@ export const MarkdownContent: React.FC<{
   streaming?: boolean;
   highlightQuery?: string;
 }> = ({ content, streaming = false, highlightQuery = '' }) => {
+  const agents = useRosterStore((s) => s.agents);
   const { thinkingBlocks, body } = useMemo(
     () => extractThinkingBlocks(content, streaming),
     [content, streaming],
@@ -317,10 +387,16 @@ export const MarkdownContent: React.FC<{
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
           components={{
-            p: ({ children }) => <p>{hq ? highlightNode(children, hq) : children}</p>,
-            li: ({ children }) => <li>{hq ? highlightNode(children, hq) : children}</li>,
+            p: ({ children }) => <p>{transformInlineNode(children, agents, hq)}</p>,
+            li: ({ children }) => <li>{transformInlineNode(children, agents, hq)}</li>,
             blockquote: ({ children }) => (
-              <blockquote>{hq ? highlightNode(children, hq) : children}</blockquote>
+              <blockquote>{transformInlineNode(children, agents, hq)}</blockquote>
+            ),
+            td: ({ children, ...props }) => (
+              <td {...props}>{transformInlineNode(children, agents, hq)}</td>
+            ),
+            th: ({ children, ...props }) => (
+              <th {...props}>{transformInlineNode(children, agents, hq)}</th>
             ),
             input: ({ type, checked, ...props }) => {
               if (type === 'checkbox') {
@@ -365,7 +441,7 @@ export const MarkdownContent: React.FC<{
             pre: ({ children }) => <>{children}</>,
             a: ({ href, children }) => (
               <a href={href} target="_blank" rel="noopener noreferrer">
-                {hq ? highlightNode(children, hq) : children}
+                {hq ? transformInlineNode(children, [], hq) : children}
               </a>
             ),
           }}

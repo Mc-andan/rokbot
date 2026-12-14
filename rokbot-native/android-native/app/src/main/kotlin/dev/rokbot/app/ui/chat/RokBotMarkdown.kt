@@ -1,5 +1,7 @@
 package dev.rokbot.app.ui.chat
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -13,44 +15,67 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.m3.markdownColor
-import com.mikepenz.markdown.m3.markdownTypography
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.BotHues
+import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.dampedSpring
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.RokBotSandTokens
+import dev.rokbot.app.ui.theme.SandChatType
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 enum class TableAlign {
     LEFT, CENTER, RIGHT
@@ -76,10 +101,30 @@ sealed interface MarkdownBlock {
     data object ThematicBreak : MarkdownBlock
 }
 
+sealed interface ProseElement {
+    data class Heading(val level: Int, val text: String) : ProseElement
+    data class BulletItem(val indentLevel: Int, val text: String) : ProseElement
+    data class OrderedItem(val indentLevel: Int, val marker: String, val text: String) : ProseElement
+    data class Paragraph(val text: String) : ProseElement
+}
+
+sealed interface RichSegment {
+    data class BubbleBlocks(val blocks: List<MarkdownBlock>) : RichSegment
+    data class StandaloneTable(val table: MarkdownBlock.Table) : RichSegment
+}
+
+/** Shared lock toggled while user drags horizontally inside a TableCard so parent swipes yield. */
+val LocalTableHorizontalDragLock = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
 private val TASK_LINE_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
 private val THINK_OPEN_REGEX = Regex("^<(think|thinking)>\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val THINK_CLOSE_REGEX = Regex("</(think|thinking)>", RegexOption.IGNORE_CASE)
 private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$")
+private val HEADING_LINE_REGEX = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$")
+private val BULLET_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
+private val ORDERED_LINE_REGEX = Regex("^(\\s*)(\\d{1,3}[.)])\\s+(.*)$")
+private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+private val MENTION_TOKEN_REGEX = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
 
 object RokBotMarkdownParser {
     fun parseBlocks(raw: String): List<MarkdownBlock> {
@@ -255,6 +300,75 @@ object RokBotMarkdownParser {
         return out
     }
 
+    /** Segments blocks so GFM tables render as standalone TableCards outside the text bubble. */
+    fun segmentForBubbleAndTables(blocks: List<MarkdownBlock>): List<RichSegment> {
+        if (blocks.isEmpty()) return emptyList()
+        val out = mutableListOf<RichSegment>()
+        val buf = mutableListOf<MarkdownBlock>()
+        for (b in blocks) {
+            if (b is MarkdownBlock.Table) {
+                if (buf.isNotEmpty()) {
+                    out.add(RichSegment.BubbleBlocks(buf.toList()))
+                    buf.clear()
+                }
+                out.add(RichSegment.StandaloneTable(b))
+            } else {
+                buf.add(b)
+            }
+        }
+        if (buf.isNotEmpty()) {
+            out.add(RichSegment.BubbleBlocks(buf.toList()))
+        }
+        return out
+    }
+
+    /** Splits prose markdown into headings, bullet/ordered lists, and paragraphs so rich inline overlays never collapse structure. */
+    fun parseProseElements(markdown: String): List<ProseElement> {
+        if (markdown.isBlank()) return emptyList()
+        val lines = markdown.replace("\r\n", "\n").split('\n')
+        val out = mutableListOf<ProseElement>()
+        val paraBuf = mutableListOf<String>()
+
+        fun flushPara() {
+            val text = paraBuf.joinToString("\n").trim('\n')
+            if (text.isNotBlank()) {
+                out.add(ProseElement.Paragraph(text))
+            }
+            paraBuf.clear()
+        }
+
+        for (line in lines) {
+            if (line.isBlank()) {
+                flushPara()
+                continue
+            }
+            val hMatch = HEADING_LINE_REGEX.matchEntire(line)
+            if (hMatch != null) {
+                flushPara()
+                val level = hMatch.groupValues[1].length.coerceIn(1, 6)
+                out.add(ProseElement.Heading(level = level, text = hMatch.groupValues[2].trim()))
+                continue
+            }
+            val bMatch = BULLET_LINE_REGEX.matchEntire(line)
+            if (bMatch != null) {
+                flushPara()
+                val indent = (bMatch.groupValues[1].length / 2).coerceIn(0, 4)
+                out.add(ProseElement.BulletItem(indentLevel = indent, text = bMatch.groupValues[2].trim()))
+                continue
+            }
+            val oMatch = ORDERED_LINE_REGEX.matchEntire(line)
+            if (oMatch != null) {
+                flushPara()
+                val indent = (oMatch.groupValues[1].length / 2).coerceIn(0, 4)
+                out.add(ProseElement.OrderedItem(indentLevel = indent, marker = oMatch.groupValues[2], text = oMatch.groupValues[3].trim()))
+                continue
+            }
+            paraBuf.add(line)
+        }
+        flushPara()
+        return out
+    }
+
     private fun isThematicBreak(trimmed: String): Boolean {
         if (trimmed.length < 3) return false
         val ch = trimmed.first()
@@ -300,8 +414,6 @@ object RokBotMarkdownParser {
     }
 }
 
-private val ASSISTANT_MENTION_REGEX = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
-
 @Composable
 fun RokBotMarkdown(
     content: String,
@@ -309,15 +421,42 @@ fun RokBotMarkdown(
     isStreaming: Boolean = false,
     entryId: String = "",
     allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
     isGroupChat: Boolean = false,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val blocks = remember(content) { RokBotMarkdownParser.parseBlocks(content) }
+    RokBotMarkdownBlocks(
+        blocks = blocks,
+        textColor = textColor,
+        isStreaming = isStreaming,
+        entryId = entryId,
+        allAgents = allAgents,
+        gatewayUrl = gatewayUrl,
+        isGroupChat = isGroupChat,
+        onClickBotChip = onClickBotChip,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun RokBotMarkdownBlocks(
+    blocks: List<MarkdownBlock>,
+    textColor: Color,
+    isStreaming: Boolean = false,
+    entryId: String = "",
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    isGroupChat: Boolean = false,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     val findHighlights = LocalChatFindHighlights.current
     val findQuery = findHighlights.query.trim()
     val isActiveFindEntry = entryId.isNotBlank() && findHighlights.activeEntryId == entryId
-
-    val blocks = remember(content) { RokBotMarkdownParser.parseBlocks(content) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -328,77 +467,104 @@ fun RokBotMarkdown(
             when (block) {
                 is MarkdownBlock.Prose -> {
                     val proseText = if (isStreaming && isLast) "${block.markdown} ▍" else block.markdown
-                    val hasFindHit = findQuery.isNotEmpty() && proseText.contains(findQuery, ignoreCase = true)
-                    val hasGroupMention = isGroupChat && ASSISTANT_MENTION_REGEX.containsMatchIn(proseText)
-                    val hasInlineMath = INLINE_MATH_REGEX.containsMatchIn(proseText)
-
-                    if (hasFindHit || hasGroupMention || hasInlineMath) {
-                        val styledProse = remember(
-                            proseText, textColor, colors.blueAccent, colors.bgSurface2, colors.isDark,
-                            findQuery, isActiveFindEntry, findHighlights.activeOccurrenceIndex, allAgents, isGroupChat
-                        ) {
-                            val base = formatInlineText(
-                                raw = proseText,
-                                textColor = textColor,
-                                accentColor = colors.blueAccent,
-                                codeBg = colors.bgSurface2,
-                                highlightMentions = isGroupChat,
-                                allAgents = allAgents,
-                                isDark = colors.isDark
-                            )
-                            if (hasFindHit) {
-                                applyFindHighlights(
-                                    base = base,
-                                    query = findQuery,
-                                    isActiveEntry = isActiveFindEntry,
-                                    activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
-                                )
-                            } else {
-                                base
+                    val elements = remember(proseText) { RokBotMarkdownParser.parseProseElements(proseText) }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        elements.forEach { el ->
+                            when (el) {
+                                is ProseElement.Heading -> {
+                                    val hStyle = when {
+                                        el.level <= 3 -> SandChatType.h1ToH3(textColor)
+                                        el.level == 4 -> SandChatType.h4(textColor)
+                                        else -> SandChatType.h5ToH6(textColor)
+                                    }
+                                    SandRichInlineText(
+                                        raw = el.text,
+                                        style = hStyle,
+                                        textColor = textColor,
+                                        allAgents = allAgents,
+                                        gatewayUrl = gatewayUrl,
+                                        findQuery = findQuery,
+                                        isActiveFindEntry = isActiveFindEntry,
+                                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                        onClickBotChip = onClickBotChip,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = if (el.level <= 3) 2.dp else 0.dp)
+                                    )
+                                }
+                                is ProseElement.BulletItem -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (el.indentLevel * 14).dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = if (el.indentLevel > 0) "◦" else "•",
+                                            style = SandChatType.body(textColor.copy(alpha = 0.72f)),
+                                            modifier = Modifier.padding(end = 8.dp)
+                                        )
+                                        SandRichInlineText(
+                                            raw = el.text,
+                                            style = SandChatType.body(textColor),
+                                            textColor = textColor,
+                                            allAgents = allAgents,
+                                            gatewayUrl = gatewayUrl,
+                                            findQuery = findQuery,
+                                            isActiveFindEntry = isActiveFindEntry,
+                                            activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                            onClickBotChip = onClickBotChip,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                is ProseElement.OrderedItem -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (el.indentLevel * 14).dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = el.marker,
+                                            style = SandChatType.body(textColor.copy(alpha = 0.78f)).copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            modifier = Modifier.padding(end = 8.dp)
+                                        )
+                                        SandRichInlineText(
+                                            raw = el.text,
+                                            style = SandChatType.body(textColor),
+                                            textColor = textColor,
+                                            allAgents = allAgents,
+                                            gatewayUrl = gatewayUrl,
+                                            findQuery = findQuery,
+                                            isActiveFindEntry = isActiveFindEntry,
+                                            activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                            onClickBotChip = onClickBotChip,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                is ProseElement.Paragraph -> {
+                                    SandRichInlineText(
+                                        raw = el.text,
+                                        style = SandChatType.body(textColor),
+                                        textColor = textColor,
+                                        allAgents = allAgents,
+                                        gatewayUrl = gatewayUrl,
+                                        findQuery = findQuery,
+                                        isActiveFindEntry = isActiveFindEntry,
+                                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                        onClickBotChip = onClickBotChip,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
-                        Text(
-                            text = styledProse,
-                            fontSize = 15.5.sp,
-                            lineHeight = 23.sp,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Markdown(
-                            content = proseText,
-                            colors = markdownColor(
-                                text = textColor,
-                                codeBackground = colors.bgCodeBlock,
-                                inlineCodeBackground = colors.bgSurface2,
-                                dividerColor = colors.border
-                            ),
-                            typography = markdownTypography(
-                                paragraph = LocalTextStyle.current.copy(
-                                    color = textColor,
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 23.sp
-                                ),
-                                h1 = LocalTextStyle.current.copy(
-                                    color = textColor,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 27.sp
-                                ),
-                                h2 = LocalTextStyle.current.copy(
-                                    color = textColor,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 25.sp
-                                ),
-                                h3 = LocalTextStyle.current.copy(
-                                    color = textColor,
-                                    fontSize = 16.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 23.sp
-                                )
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
 
@@ -414,7 +580,7 @@ fun RokBotMarkdown(
                 }
 
                 is MarkdownBlock.Table -> {
-                    GfmTableCard(
+                    StandaloneTableCard(
                         table = block,
                         textColor = textColor,
                         findQuery = findQuery,
@@ -427,9 +593,12 @@ fun RokBotMarkdown(
                     BlockquoteCard(
                         lines = block.lines,
                         textColor = textColor,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
                         findQuery = findQuery,
                         isActiveFindEntry = isActiveFindEntry,
-                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                        onClickBotChip = onClickBotChip
                     )
                 }
 
@@ -437,9 +606,12 @@ fun RokBotMarkdown(
                     TaskListCard(
                         items = block.items,
                         textColor = textColor,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
                         findQuery = findQuery,
                         isActiveFindEntry = isActiveFindEntry,
-                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                        onClickBotChip = onClickBotChip
                     )
                 }
 
@@ -457,7 +629,7 @@ fun RokBotMarkdown(
                 is MarkdownBlock.ThematicBreak -> {
                     HorizontalDivider(
                         thickness = RokBotSize.divider,
-                        color = colors.border,
+                        color = sand.strokeSoft,
                         modifier = Modifier.padding(vertical = 2.dp)
                     )
                 }
@@ -466,6 +638,364 @@ fun RokBotMarkdown(
     }
 }
 
+internal data class MentionTarget(
+    val id: String,
+    val display: String,
+    val agent: AgentSummary?,
+    val isEveryone: Boolean
+)
+
+/**
+ * Renders inline Markdown + clickable 12dp avatar-tinted Bot chips (including `@everyone` & 1:1 chats)
+ * + clickable Markdown links + plain 0.93x inline code + inline math + find-in-chat highlights.
+ */
+@Composable
+fun SandRichInlineText(
+    raw: String,
+    style: TextStyle,
+    textColor: Color,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    findQuery: String = "",
+    isActiveFindEntry: Boolean = false,
+    activeOccurrenceIndex: Int = 0,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    isUserBubble: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val mentionTargets = remember { mutableStateMapOf<String, MentionTarget>() }
+
+    val chipTextSize = (style.fontSize.value * 0.84f).coerceIn(12f, 15f).sp
+    val chipTextStyle = remember(chipTextSize) {
+        TextStyle(fontSize = chipTextSize, fontWeight = FontWeight.SemiBold)
+    }
+
+    val linkColor = if (isUserBubble) Color(0xFF93C5FD) else sand.blueAccent
+    val inlineCodeSize = (style.fontSize.value * 0.93f).sp
+
+    val built = remember(
+        raw, textColor, linkColor, inlineCodeSize, allAgents, colors.isDark,
+        findQuery, isActiveFindEntry, activeOccurrenceIndex, isUserBubble
+    ) {
+        val localTargets = LinkedHashMap<String, MentionTarget>()
+        val base = buildInlineAnnotatedString(
+            raw = raw,
+            textColor = textColor,
+            linkColor = linkColor,
+            inlineCodeSize = inlineCodeSize,
+            allAgents = allAgents,
+            outTargets = localTargets,
+            onOpenUrl = { url ->
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        )
+        val highlighted = if (findQuery.isNotEmpty()) {
+            applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
+        } else base
+        highlighted to localTargets
+    }
+
+    val annotated = built.first
+    val targets = built.second
+
+    val inlineContent = remember(targets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
+        targets.mapValues { (_, target) ->
+            val measuredW = textMeasurer.measure(
+                text = AnnotatedString(target.display),
+                style = chipTextStyle
+            ).size.width
+            val extraPx = with(density) { (12.dp + 4.dp + 12.dp).toPx() }
+            val totalW = with(density) { (measuredW + extraPx).toSp() }
+            val totalH = with(density) { 22.dp.toSp() }
+
+            InlineTextContent(
+                Placeholder(
+                    width = totalW,
+                    height = totalH,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                InlineBotChipView(
+                    target = target,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    isUserBubble = isUserBubble,
+                    bubbleTextColor = textColor,
+                    fontSize = chipTextSize,
+                    onClick = {
+                        target.agent?.let { bot -> onClickBotChip?.invoke(bot) }
+                    }
+                )
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = style,
+        inlineContent = inlineContent,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun InlineBotChipView(
+    target: MentionTarget,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    isUserBubble: Boolean,
+    bubbleTextColor: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val hue = target.agent?.let { BotHues.forAgent(it, colors.isDark) }
+
+    val chipBg = when {
+        isUserBubble -> bubbleTextColor.copy(alpha = 0.16f)
+        hue != null -> hue.pale
+        else -> sand.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+    }
+    val chipInk = when {
+        isUserBubble -> bubbleTextColor
+        hue != null -> hue.strong
+        else -> sand.blueAccent
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = chipBg,
+            modifier = Modifier
+                .clip(RoundedCornerShape(RokBotRadius.pill))
+                .then(
+                    if (target.agent != null) Modifier.clickable(onClick = onClick) else Modifier
+                )
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 1.5.dp, bottom = 1.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (target.agent != null) {
+                    AgentAvatar(
+                        agent = target.agent,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        size = 12.dp,
+                        showRunningDot = false
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(chipInk.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = chipInk,
+                            modifier = Modifier.size(9.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = target.display,
+                    color = chipInk,
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    lineHeight = fontSize
+                )
+            }
+        }
+    }
+}
+
+private fun buildInlineAnnotatedString(
+    raw: String,
+    textColor: Color,
+    linkColor: Color,
+    inlineCodeSize: androidx.compose.ui.unit.TextUnit,
+    allAgents: List<AgentSummary>,
+    outTargets: MutableMap<String, MentionTarget>,
+    onOpenUrl: (String) -> Unit
+): AnnotatedString = buildAnnotatedString {
+    val sortedAgentsByNameLen = allAgents
+        .filter { it.name.isNotBlank() }
+        .sortedByDescending { it.name.length }
+
+    var i = 0
+    val n = raw.length
+    var mentionCounter = 0
+
+    while (i < n) {
+        // 1. Markdown Link [label](url)
+        if (raw[i] == '[') {
+            val lm = MD_LINK_REGEX.matchAt(raw, i)
+            if (lm != null) {
+                val label = lm.groupValues[1]
+                val url = lm.groupValues[2]
+                withLink(
+                    LinkAnnotation.Url(
+                        url = url,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline
+                            )
+                        ),
+                        linkInteractionListener = { onOpenUrl(url) }
+                    )
+                ) {
+                    append(label)
+                }
+                i = lm.range.last + 1
+                continue
+            }
+        }
+
+        // 2. Bold **...**
+        if (raw.startsWith("**", i)) {
+            val end = raw.indexOf("**", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = textColor)) {
+                    append(raw.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+
+        // 3. Strikethrough ~~...~~
+        if (raw.startsWith("~~", i)) {
+            val end = raw.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = textColor.copy(alpha = 0.7f))) {
+                    append(raw.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+
+        // 4. Plain 0.93x inline code (NO blue pill!)
+        if (raw[i] == '`') {
+            val end = raw.indexOf('`', i + 1)
+            if (end > i + 1) {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = inlineCodeSize,
+                        color = textColor
+                    )
+                ) {
+                    append(raw.substring(i + 1, end))
+                }
+                i = end + 1
+                continue
+            }
+        }
+
+        // 5. Inline Math $...$
+        if (raw[i] == '$' && i + 1 < n && !raw[i + 1].isWhitespace()) {
+            val match = INLINE_MATH_REGEX.matchAt(raw, i)
+            if (match != null) {
+                val expr = prettifyMathExpression(match.groupValues[1])
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        color = textColor
+                    )
+                ) {
+                    append(expr)
+                }
+                i = match.range.last + 1
+                continue
+            }
+        }
+
+        // 6. Italic *...*
+        if (raw[i] == '*' && (i + 1 < n && raw[i + 1] != ' ')) {
+            val end = raw.indexOf('*', i + 1)
+            if (end > i + 1) {
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = textColor)) {
+                    append(raw.substring(i + 1, end))
+                }
+                i = end + 1
+                continue
+            }
+        }
+
+        // 7. Clickable 12dp avatar-tinted inline Bot chips (including @everyone & 1:1 chats)
+        if (raw[i] == '@' && (i == 0 || !raw[i - 1].isLetterOrDigit())) {
+            val afterAt = raw.substring(i + 1)
+            // First try exact agent name prefix (handles multi-word names cleanly)
+            val nameMatch = sortedAgentsByNameLen.firstOrNull { ag ->
+                afterAt.startsWith(ag.name, ignoreCase = true) &&
+                    (afterAt.length == ag.name.length || !afterAt[ag.name.length].isLetterOrDigit())
+            }
+            if (nameMatch != null) {
+                val display = "@${nameMatch.name}"
+                val key = "bot_chip_${mentionCounter++}"
+                outTargets[key] = MentionTarget(key, display, nameMatch, isEveryone = false)
+                appendInlineContent(id = key, alternateText = display)
+                i += 1 + nameMatch.name.length
+                continue
+            }
+            val tokenMatch = MENTION_TOKEN_REGEX.matchAt(raw, i)
+            if (tokenMatch != null) {
+                val token = tokenMatch.value
+                val handle = token.drop(1)
+                val isEveryone = handle.equals("everyone", ignoreCase = true) ||
+                    handle.equals("all", ignoreCase = true) ||
+                    handle == "所有人"
+                val matchedBot = if (!isEveryone) {
+                    allAgents.find {
+                        it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
+                    }
+                } else null
+                if (isEveryone || matchedBot != null) {
+                    val display = matchedBot?.name?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: token
+                    val key = "bot_chip_${mentionCounter++}"
+                    outTargets[key] = MentionTarget(key, display, matchedBot, isEveryone = isEveryone)
+                    appendInlineContent(id = key, alternateText = display)
+                    i = tokenMatch.range.last + 1
+                    continue
+                }
+            }
+        }
+
+        withStyle(SpanStyle(color = textColor)) {
+            append(raw[i])
+        }
+        i++
+    }
+}
+
+/**
+ * Minimal CodeBlock: quaternaryFill, r = 8.dp, NO header bar, NO border, 8v/12h pad,
+ * 14/20 textSecondary soft-wrapping + top-right 34x34.dp icon copy.
+ */
 @Composable
 private fun CodeBlockCard(
     lang: String,
@@ -476,6 +1006,7 @@ private fun CodeBlockCard(
     activeOccurrenceIndex: Int = 0
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
@@ -488,168 +1019,215 @@ private fun CodeBlockCard(
     }
 
     val displayCode = if (showStreamingCursor) "$code ▍" else code
-    val highlighted = remember(displayCode, lang, colors.isDark, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
-        val base = CodeHighlighter.highlight(displayCode, lang, colors.isDark)
+    val baseStyle = SandChatType.codeBlock(colors.textSecondary)
+    val highlighted = remember(displayCode, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.textSecondary) {
+        val base = AnnotatedString(displayCode)
         if (findQuery.isNotEmpty()) {
             applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
         } else base
     }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.bgCodeBlock,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(sand.quaternaryFill)
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.bgCodeHeader)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.bgCard,
-                    border = BorderStroke(0.8.dp, colors.border)
-                ) {
-                    Text(
-                        text = lang.ifBlank { "text" },
-                        color = colors.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    onClick = {
-                        copyToClipboard(context, code)
-                        copied = true
-                        Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Transparent
-                ) {
-                    AnimatedContent(targetState = copied, label = "copy_icon") { isCopied ->
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy code",
-                                tint = if (isCopied) colors.success else colors.textSecondary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (isCopied) tr("已复制", "Copied") else tr("复制", "Copy"),
-                                color = if (isCopied) colors.success else colors.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(12.dp)
-            ) {
-                Text(
-                    text = highlighted,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 19.sp
+        Text(
+            text = highlighted,
+            style = baseStyle,
+            softWrap = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 42.dp, top = 8.dp, bottom = 8.dp)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 2.dp, end = 2.dp)
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    copyToClipboard(context, code)
+                    copied = true
+                    Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(targetState = copied, label = "code_copy_icon") { isCopied ->
+                Icon(
+                    imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy code",
+                    tint = if (isCopied) colors.success else colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
     }
 }
 
+/**
+ * Standalone TableCard rendered outside the assistant text bubble:
+ * - Hairline strokeSoft rules, NO zebra striping
+ * - 248/240.dp column cap
+ * - tabular-nums
+ * - 26x4.dp bottom scroll track
+ * - Horizontal nested-scroll lock preventing chat/back swipe interception
+ */
 @Composable
-private fun GfmTableCard(
+fun StandaloneTableCard(
     table: MarkdownBlock.Table,
     textColor: Color,
     findQuery: String = "",
     isActiveFindEntry: Boolean = false,
-    activeOccurrenceIndex: Int = 0
+    activeOccurrenceIndex: Int = 0,
+    modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val scrollState = rememberScrollState()
+    val horizontalLock = LocalTableHorizontalDragLock.current
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+
+    val horizontalScrollSink = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset = Offset(x = available.x, y = 0f)
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                return Velocity(x = available.x, y = 0f)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { horizontalLock?.value = false }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                // Header Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .background(colors.tableHeaderBg)
-                ) {
-                    for (c in 0 until colCount) {
-                        if (c > 0) {
-                            VerticalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+        color = colors.bgPaper,
+        border = BorderStroke(0.6.dp, sand.strokeSoft),
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent(PointerEventPass.Initial)
+                        val primary = down.changes.firstOrNull { it.pressed } ?: continue
+                        val start = primary.position
+                        var lockedHere = false
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = ev.changes.firstOrNull { it.id == primary.id }
+                            if (ch == null || !ch.pressed) {
+                                if (lockedHere) horizontalLock?.value = false
+                                break
+                            }
+                            val dx = abs(ch.position.x - start.x)
+                            val dy = abs(ch.position.y - start.y)
+                            if (!lockedHere && dx > slop * 0.5f && dx >= dy) {
+                                lockedHere = true
+                                horizontalLock?.value = true
+                            }
                         }
-                        val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                        val cellText = table.headers.getOrElse(c) { "" }
-                        val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
-                            if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
-                        }
-                        TableCellBox(
-                            text = styled,
-                            textColor = textColor,
-                            isHeader = true,
-                            align = align
-                        )
                     }
                 }
-                HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
-
-                // Body Rows
-                table.rows.forEachIndexed { rIdx, row ->
-                    if (rIdx > 0) {
-                        HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
-                    }
+            }
+            .nestedScroll(horizontalScrollSink)
+    ) {
+        Column(modifier = Modifier.background(sand.bgCard)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+            ) {
+                Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                    // Header Row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
-                            .background(if (rIdx % 2 == 1) colors.bgSurface2.copy(alpha = 0.35f) else Color.Transparent)
                     ) {
                         for (c in 0 until colCount) {
                             if (c > 0) {
-                                VerticalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                                VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                             }
                             val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                            val cellText = row.getOrElse(c) { "" }
-                            val styled = formatInlineText(cellText, textColor, colors.blueAccent, colors.bgSurface2).let {
+                            val cellText = table.headers.getOrElse(c) { "" }
+                            val styled = formatTableCellText(cellText, textColor).let {
                                 if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
                             }
                             TableCellBox(
                                 text = styled,
                                 textColor = textColor,
-                                isHeader = false,
+                                isHeader = true,
                                 align = align
                             )
                         }
                     }
+                    HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+
+                    // Body Rows (NO zebra striping!)
+                    table.rows.forEachIndexed { rIdx, row ->
+                        if (rIdx > 0) {
+                            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            for (c in 0 until colCount) {
+                                if (c > 0) {
+                                    VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                }
+                                val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
+                                val cellText = row.getOrElse(c) { "" }
+                                val styled = formatTableCellText(cellText, textColor).let {
+                                    if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
+                                }
+                                TableCellBox(
+                                    text = styled,
+                                    textColor = textColor,
+                                    isHeader = false,
+                                    align = align
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (scrollState.maxValue > 0) {
+                val fraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .height(4.dp)
+                ) {
+                    val trackW = maxWidth
+                    val thumbW = 26.dp
+                    val travel = (trackW - thumbW).coerceAtLeast(0.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(sand.strokeSoft.copy(alpha = 0.5f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset(x = travel * fraction)
+                            .width(thumbW)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(sand.textTertiary)
+                    )
                 }
             }
         }
@@ -670,29 +1248,22 @@ private fun TableCellBox(
     }
     Box(
         modifier = Modifier
-            .widthIn(min = 96.dp, max = 260.dp)
+            .widthIn(min = 72.dp, max = if (isHeader) 248.dp else 240.dp)
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 13.5.sp,
+            fontSize = 14.sp,
             fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = textAlign,
-            lineHeight = 19.sp
+            lineHeight = 20.sp,
+            style = TextStyle(fontFeatureSettings = "tnum")
         )
     }
 }
 
-private fun formatInlineText(
-    raw: String,
-    textColor: Color,
-    accentColor: Color,
-    codeBg: Color,
-    highlightMentions: Boolean = false,
-    allAgents: List<AgentSummary> = emptyList(),
-    isDark: Boolean = false
-): AnnotatedString {
+private fun formatTableCellText(raw: String, textColor: Color): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
         val n = raw.length
@@ -707,74 +1278,13 @@ private fun formatInlineText(
                     continue
                 }
             }
-            if (raw.startsWith("~~", i)) {
-                val end = raw.indexOf("~~", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = textColor.copy(alpha = 0.7f))) {
-                        append(raw.substring(i + 2, end))
-                    }
-                    i = end + 2
-                    continue
-                }
-            }
             if (raw[i] == '`') {
                 val end = raw.indexOf('`', i + 1)
                 if (end > i + 1) {
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg, color = accentColor)) {
-                        append(" ${raw.substring(i + 1, end)} ")
-                    }
-                    i = end + 1
-                    continue
-                }
-            }
-            if (raw[i] == '$' && i + 1 < n && !raw[i + 1].isWhitespace()) {
-                val match = INLINE_MATH_REGEX.matchAt(raw, i)
-                if (match != null) {
-                    val expr = prettifyMathExpression(match.groupValues[1])
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Serif,
-                            fontStyle = FontStyle.Italic,
-                            background = codeBg.copy(alpha = 0.72f),
-                            color = accentColor
-                        )
-                    ) {
-                        append(" $expr ")
-                    }
-                    i = match.range.last + 1
-                    continue
-                }
-            }
-            if (raw[i] == '*' && (i + 1 < n && raw[i + 1] != ' ')) {
-                val end = raw.indexOf('*', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = textColor)) {
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = textColor)) {
                         append(raw.substring(i + 1, end))
                     }
                     i = end + 1
-                    continue
-                }
-            }
-            if (highlightMentions && raw[i] == '@' && (i == 0 || !raw[i - 1].isLetterOrDigit())) {
-                val match = ASSISTANT_MENTION_REGEX.matchAt(raw, i)
-                if (match != null) {
-                    val token = match.value
-                    val handle = token.drop(1)
-                    val matchedBot = allAgents.find {
-                        it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
-                    }
-                    val display = matchedBot?.name?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: token
-                    val hue = matchedBot?.let { BotHues.forAgent(it, isDark) }
-                    withStyle(
-                        SpanStyle(
-                            color = hue?.strong ?: accentColor,
-                            fontWeight = FontWeight.SemiBold,
-                            background = hue?.pale ?: accentColor.copy(alpha = 0.12f)
-                        )
-                    ) {
-                        append(" $display ")
-                    }
-                    i = match.range.last + 1
                     continue
                 }
             }
@@ -786,38 +1296,45 @@ private fun formatInlineText(
     }
 }
 
+/** Clean Blockquote: 3.dp textTertiary vertical bar, no box. */
 @Composable
 private fun BlockquoteCard(
     lines: List<String>,
     textColor: Color,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
     findQuery: String,
     isActiveFindEntry: Boolean,
-    activeOccurrenceIndex: Int
+    activeOccurrenceIndex: Int,
+    onClickBotChip: ((AgentSummary) -> Unit)?
 ) {
-    val colors = RokBotPalette
+    val sand = RokBotSandTokens
     val joined = lines.joinToString("\n")
-    val styled = remember(joined, textColor, colors.blueAccent, colors.bgSurface2, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
-        val base = formatInlineText(joined, textColor.copy(alpha = 0.88f), colors.blueAccent, colors.bgSurface2)
-        if (findQuery.isNotEmpty()) applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex) else base
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp, topStart = 4.dp, bottomStart = 4.dp))
-            .background(colors.bgSurface2.copy(alpha = 0.55f))
+            .padding(vertical = 2.dp)
     ) {
         Box(
             modifier = Modifier
-                .width(3.5.dp)
+                .width(3.dp)
                 .fillMaxHeight()
-                .background(colors.blueAccent.copy(alpha = 0.78f))
+                .clip(RoundedCornerShape(2.dp))
+                .background(sand.textTertiary)
         )
-        Text(
-            text = styled,
-            fontSize = 14.5.sp,
-            lineHeight = 21.sp,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        Spacer(Modifier.width(10.dp))
+        SandRichInlineText(
+            raw = joined,
+            style = SandChatType.body(textColor.copy(alpha = 0.86f)),
+            textColor = textColor.copy(alpha = 0.86f),
+            allAgents = allAgents,
+            gatewayUrl = gatewayUrl,
+            findQuery = findQuery,
+            isActiveFindEntry = isActiveFindEntry,
+            activeOccurrenceIndex = activeOccurrenceIndex,
+            onClickBotChip = onClickBotChip,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -826,25 +1343,21 @@ private fun BlockquoteCard(
 private fun TaskListCard(
     items: List<TaskItem>,
     textColor: Color,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
     findQuery: String,
     isActiveFindEntry: Boolean,
-    activeOccurrenceIndex: Int
+    activeOccurrenceIndex: Int,
+    onClickBotChip: ((AgentSummary) -> Unit)?
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         items.forEach { task ->
-            val styled = remember(task.text, task.checked, textColor, colors.blueAccent, colors.bgSurface2, findQuery, isActiveFindEntry, activeOccurrenceIndex) {
-                val base = formatInlineText(
-                    raw = task.text,
-                    textColor = if (task.checked) textColor.copy(alpha = 0.65f) else textColor,
-                    accentColor = colors.blueAccent,
-                    codeBg = colors.bgSurface2
-                )
-                if (findQuery.isNotEmpty()) applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex) else base
-            }
+            val ink = if (task.checked) textColor.copy(alpha = 0.65f) else textColor
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
@@ -852,10 +1365,10 @@ private fun TaskListCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(5.dp),
-                    color = if (task.checked) colors.blueAccent else Color.Transparent,
-                    border = BorderStroke(1.2.dp, if (task.checked) colors.blueAccent else colors.textMuted.copy(alpha = 0.6f)),
+                    color = if (task.checked) sand.blueAccent else Color.Transparent,
+                    border = BorderStroke(1.2.dp, if (task.checked) sand.blueAccent else colors.textMuted.copy(alpha = 0.6f)),
                     modifier = Modifier
-                        .padding(top = 3.dp)
+                        .padding(top = 4.dp)
                         .size(17.dp)
                 ) {
                     if (task.checked) {
@@ -869,11 +1382,18 @@ private fun TaskListCard(
                         }
                     }
                 }
-                Text(
-                    text = styled,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    textDecoration = if (task.checked) TextDecoration.LineThrough else TextDecoration.None,
+                SandRichInlineText(
+                    raw = task.text,
+                    style = SandChatType.body(ink).copy(
+                        textDecoration = if (task.checked) TextDecoration.LineThrough else TextDecoration.None
+                    ),
+                    textColor = ink,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    findQuery = findQuery,
+                    isActiveFindEntry = isActiveFindEntry,
+                    activeOccurrenceIndex = activeOccurrenceIndex,
+                    onClickBotChip = onClickBotChip,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -886,30 +1406,25 @@ private fun DisplayMathCard(
     expression: String,
     textColor: Color
 ) {
-    val colors = RokBotPalette
+    val sand = RokBotSandTokens
     val formatted = remember(expression) { prettifyMathExpression(expression) }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.bgSurface2.copy(alpha = 0.62f),
-        border = BorderStroke(RokBotSize.divider, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(sand.quaternaryFill)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = formatted,
-                color = textColor,
-                fontSize = 15.5.sp,
-                fontFamily = FontFamily.Serif,
-                fontStyle = FontStyle.Italic,
-                lineHeight = 22.sp
-            )
-        }
+        Text(
+            text = formatted,
+            color = textColor,
+            fontSize = 16.sp,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            lineHeight = 22.sp
+        )
     }
 }
 
@@ -919,6 +1434,7 @@ private fun ThinkingAccordionCard(
     isStreaming: Boolean
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     var expanded by remember { mutableStateOf(false) }
     val springSpec = remember { RokBotMotion.dampedSpring<androidx.compose.ui.unit.IntSize>() }
     val fadeSpec = remember { RokBotMotion.dampedSpring<Float>() }
@@ -927,8 +1443,7 @@ private fun ThinkingAccordionCard(
         Surface(
             onClick = { expanded = !expanded },
             shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.toolBubble,
-            border = BorderStroke(RokBotSize.divider, colors.borderSubtle)
+            color = sand.quaternaryFill
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -938,7 +1453,7 @@ private fun ThinkingAccordionCard(
                 Icon(
                     imageVector = Icons.Rounded.Psychology,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = sand.blueAccent,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
@@ -960,20 +1475,17 @@ private fun ThinkingAccordionCard(
             enter = expandVertically(animationSpec = springSpec) + fadeIn(animationSpec = fadeSpec),
             exit = shrinkVertically(animationSpec = springSpec) + fadeOut(animationSpec = fadeSpec)
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.toolBubble.copy(alpha = 0.78f),
-                border = BorderStroke(RokBotSize.divider, colors.borderSubtle),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(sand.quaternaryFill)
             ) {
                 Text(
                     text = content,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(12.dp)
+                    style = SandChatType.codeBlock(colors.textSecondary),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }

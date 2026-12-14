@@ -1,5 +1,9 @@
 package dev.rokbot.app.ui.detail
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AutomationItem
+import dev.rokbot.app.data.model.AutomationWebhookCredential
 import dev.rokbot.app.data.model.ContextInspectionResponse
 import dev.rokbot.app.data.model.ForeverBoxStatus
 import dev.rokbot.app.data.model.ModelGetResponse
@@ -140,7 +146,6 @@ fun BotDetailScreen(
     var avatarEditorTab by remember { mutableStateOf<AvatarEditorTab?>(null) }
     var showInstructionsDialog by remember { mutableStateOf(false) }
     var showRoutinesSheet by remember { mutableStateOf(false) }
-    var showWebhooksSheet by remember { mutableStateOf(false) }
     var showSkillsSheet by remember { mutableStateOf(false) }
     var showModelRouteSheet by remember { mutableStateOf(false) }
     var showMembersSheet by remember { mutableStateOf(false) }
@@ -430,13 +435,6 @@ fun BotDetailScreen(
                     leadingIcon = Icons.Rounded.Schedule,
                     onClick = { showRoutinesSheet = true }
                 )
-                InsetDivider()
-                InsetNavRow(
-                    title = "Webhooks",
-                    subtitle = tr("配置入站/出站回调与签名日志", "Configure inbound/outbound HMAC webhooks"),
-                    leadingIcon = Icons.Rounded.Webhook,
-                    onClick = { showWebhooksSheet = true }
-                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -696,20 +694,11 @@ fun BotDetailScreen(
     if (showRoutinesSheet) {
         RoutinesCrudSheet(
             agentId = agentId,
+            gatewayUrl = effectiveGatewayUrl,
             automations = automations,
             repository = repository,
             onAutomationsChanged = { automations = it },
             onDismiss = { showRoutinesSheet = false }
-        )
-    }
-
-    if (showWebhooksSheet) {
-        WebhookManagerSheet(
-            repository = repository,
-            gatewayUrl = effectiveGatewayUrl,
-            agentId = agentId,
-            agentName = agent.name,
-            onDismiss = { showWebhooksSheet = false }
         )
     }
 
@@ -968,10 +957,20 @@ private fun GroupMembersPickerSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun buildAbsoluteWebhookUrl(gatewayUrl: String?, pathOrUrl: String): String {
+    val clean = pathOrUrl.trim()
+    if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+    val base = gatewayUrl?.trim()?.trimEnd('/').orEmpty()
+    if (base.isEmpty()) return clean
+    val rel = if (clean.startsWith("/")) clean else "/$clean"
+    return "$base$rel"
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun RoutinesCrudSheet(
     agentId: String,
+    gatewayUrl: String?,
     automations: List<AutomationItem>,
     repository: ChatRepository,
     onAutomationsChanged: (List<AutomationItem>) -> Unit,
@@ -982,6 +981,8 @@ private fun RoutinesCrudSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    var detailRoutineId by remember { mutableStateOf<String?>(null) }
+    var fallbackDetailRoutine by remember { mutableStateOf<AutomationItem?>(null) }
     var editing by remember { mutableStateOf<AutomationItem?>(null) }
     var creating by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<AutomationItem?>(null) }
@@ -1003,8 +1004,22 @@ private fun RoutinesCrudSheet(
         context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
     }
 
+    fun copyToClipboard(label: String, value: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+        ok("已复制 $label", "Copied $label")
+    }
+
     suspend fun refresh(fallback: List<AutomationItem>) {
-        onAutomationsChanged(runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(fallback))
+        val next = runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(fallback)
+        onAutomationsChanged(next)
+        detailRoutineId?.let { id ->
+            next.find { it.id == id }?.let { fallbackDetailRoutine = it }
+        }
+    }
+
+    val activeDetail = detailRoutineId?.let { id ->
+        automations.find { it.id == id } ?: fallbackDetailRoutine?.takeIf { it.id == id }
     }
 
     ModalBottomSheet(
@@ -1012,129 +1027,176 @@ private fun RoutinesCrudSheet(
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 580.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = tr("例行任务", "Routines"),
-                    color = colors.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { creating = true },
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(tr("新建", "Add"))
-                }
+        if (activeDetail != null) {
+            BackHandler {
+                detailRoutineId = null
+                fallbackDetailRoutine = null
             }
-
-            if (automations.isEmpty()) {
-                Text(tr("暂无例行任务", "No routines configured"), color = colors.textMuted, modifier = Modifier.padding(vertical = 20.dp))
-            } else {
-                automations.forEach { auto ->
-                    val isToggling = auto.id in togglingIds
-                    val isRunning = auto.id in runningIds
-                    val isDeleting = auto.id in deletingIds
-                    val isRowBusy = isToggling || isRunning || isDeleting
-
-                    InsetGroup {
-                        InsetToggleRow(
-                            title = auto.name,
-                            subtitle = "${describeRoutineCron(auto.cron, isZh)} · ${auto.prompt}",
-                            checked = auto.enabled,
-                            enabled = !isRowBusy,
-                            onCheckedChange = { enabled ->
-                                togglingIds = togglingIds + auto.id
-                                scope.launch {
-                                    runCatching { repository.api.setAgentAutomationEnabled(agentId, auto.id, enabled) }
-                                        .onSuccess {
-                                            if (enabled) ok("已启用「${auto.name}」", "Enabled \"${auto.name}\"")
-                                            else ok("已暂停「${auto.name}」", "Paused \"${auto.name}\"")
-                                        }
-                                        .onFailure { fail(it, "切换失败", "Couldn't update routine") }
-                                    refresh(automations)
-                                    togglingIds = togglingIds - auto.id
-                                }
+            RoutineDetailContent(
+                agentId = agentId,
+                gatewayUrl = gatewayUrl,
+                routine = activeDetail,
+                repository = repository,
+                isToggling = activeDetail.id in togglingIds,
+                isRunning = activeDetail.id in runningIds,
+                isDeleting = activeDetail.id in deletingIds,
+                onBack = {
+                    detailRoutineId = null
+                    fallbackDetailRoutine = null
+                },
+                onToggleEnabled = { enabled ->
+                    togglingIds = togglingIds + activeDetail.id
+                    scope.launch {
+                        runCatching { repository.api.setAgentAutomationEnabled(agentId, activeDetail.id, enabled) }
+                            .onSuccess {
+                                fallbackDetailRoutine = activeDetail.copy(enabled = enabled)
+                                if (enabled) ok("已启用「${activeDetail.name}」", "Enabled \"${activeDetail.name}\"")
+                                else ok("已暂停「${activeDetail.name}」", "Paused \"${activeDetail.name}\"")
                             }
-                        )
-                        if (isRowBusy) {
-                            LinearProgressIndicator(
-                                color = colors.blueAccent,
-                                trackColor = colors.bgSurface2,
+                            .onFailure { fail(it, "切换失败", "Couldn't update routine") }
+                        refresh(automations)
+                        togglingIds = togglingIds - activeDetail.id
+                    }
+                },
+                onTestRun = {
+                    runningIds = runningIds + activeDetail.id
+                    scope.launch {
+                        runCatching { repository.api.runAgentAutomationNow(agentId, activeDetail.id) }
+                            .onSuccess { ok("已触发执行「${activeDetail.name}」", "Triggered \"${activeDetail.name}\"") }
+                            .onFailure { fail(it, "触发失败", "Run failed") }
+                        refresh(automations)
+                        runningIds = runningIds - activeDetail.id
+                    }
+                },
+                onEdit = { editing = activeDetail },
+                onDelete = { pendingDelete = activeDetail },
+                onCopy = ::copyToClipboard
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = tr("例行任务", "Routines"),
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { creating = true },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("新建", "Add"))
+                    }
+                }
+
+                if (automations.isEmpty()) {
+                    Text(
+                        tr("暂无例行任务", "No routines configured"),
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(vertical = 20.dp)
+                    )
+                } else {
+                    automations.forEach { auto ->
+                        val isToggling = auto.id in togglingIds
+                        val isRunning = auto.id in runningIds
+                        val isDeleting = auto.id in deletingIds
+                        val isRowBusy = isToggling || isRunning || isDeleting
+                        val isWebhook = auto.triggerType.equals("webhook", ignoreCase = true)
+                        val scheduleLabel = if (isWebhook) {
+                            tr("🌐 当 Webhook 被触发时", "🌐 When webhook is triggered")
+                        } else {
+                            describeRoutineCron(auto.cron, isZh)
+                        }
+
+                        InsetGroup {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .height(2.dp)
-                            )
-                        }
-                        InsetDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                enabled = !isRowBusy,
-                                onClick = {
-                                    runningIds = runningIds + auto.id
-                                    scope.launch {
-                                        runCatching { repository.api.runAgentAutomationNow(agentId, auto.id) }
-                                            .onSuccess { ok("已触发执行「${auto.name}」", "Triggered \"${auto.name}\"") }
-                                            .onFailure { fail(it, "触发失败", "Run failed") }
-                                        runningIds = runningIds - auto.id
+                                    .clickable {
+                                        haptics.tick()
+                                        fallbackDetailRoutine = auto
+                                        detailRoutineId = auto.id
                                     }
-                                },
-                                shape = RoundedCornerShape(RokBotRadius.pill)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (isRunning) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = colors.textPrimary
+                                Icon(
+                                    imageVector = if (isWebhook) Icons.Rounded.Public else Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = if (auto.enabled) colors.blueAccent else colors.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = auto.name,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "$scheduleLabel · ${auto.prompt}",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(
-                                    if (isRunning) tr("触发中…", "Running…") else tr("立即运行", "Run Now"),
-                                    fontSize = 12.sp
+                                Spacer(Modifier.width(8.dp))
+                                RokBotSwitch(
+                                    checked = auto.enabled,
+                                    enabled = !isRowBusy,
+                                    onCheckedChange = { enabled ->
+                                        togglingIds = togglingIds + auto.id
+                                        scope.launch {
+                                            runCatching { repository.api.setAgentAutomationEnabled(agentId, auto.id, enabled) }
+                                                .onSuccess {
+                                                    if (enabled) ok("已启用「${auto.name}」", "Enabled \"${auto.name}\"")
+                                                    else ok("已暂停「${auto.name}」", "Paused \"${auto.name}\"")
+                                                }
+                                                .onFailure { fail(it, "切换失败", "Couldn't update routine") }
+                                            refresh(automations)
+                                            togglingIds = togglingIds - auto.id
+                                        }
+                                    }
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            OutlinedButton(
-                                enabled = !isRowBusy,
-                                onClick = { editing = auto },
-                                shape = RoundedCornerShape(RokBotRadius.pill)
-                            ) {
-                                Text(tr("编辑", "Edit"), fontSize = 12.sp)
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(
-                                enabled = !isRowBusy,
-                                onClick = { pendingDelete = auto }
-                            ) {
-                                Text(
-                                    if (isDeleting) tr("删除中…", "Deleting…") else tr("删除", "Delete"),
-                                    color = if (isRowBusy) colors.textMuted else colors.danger,
-                                    fontSize = 12.sp
+                            if (isRowBusy) {
+                                LinearProgressIndicator(
+                                    color = colors.blueAccent,
+                                    trackColor = colors.bgSurface2,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .height(2.dp)
                                 )
                             }
                         }
                     }
                 }
+                Spacer(Modifier.height(20.dp))
             }
-            Spacer(Modifier.height(20.dp))
         }
     }
 
@@ -1152,6 +1214,10 @@ private fun RoutinesCrudSheet(
                         runCatching { repository.api.deleteAgentAutomation(agentId, target.id) }
                             .onSuccess {
                                 ok("已删除「${target.name}」", "Deleted \"${target.name}\"")
+                                if (detailRoutineId == target.id) {
+                                    detailRoutineId = null
+                                    fallbackDetailRoutine = null
+                                }
                                 refresh(automations.filterNot { it.id == target.id })
                             }
                             .onFailure { fail(it, "删除失败", "Delete failed") }
@@ -1167,16 +1233,22 @@ private fun RoutinesCrudSheet(
 
     if (creating || editing != null) {
         val target = editing
+        val initialTrigger = target?.triggerType?.trim()?.lowercase()?.takeIf { it == "webhook" } ?: "cron"
         var name by remember(target) { mutableStateOf(target?.name ?: "") }
-        var cron by remember(target) { mutableStateOf(target?.cron ?: "0 9 * * *") }
+        var triggerType by remember(target) { mutableStateOf(initialTrigger) }
+        var cron by remember(target) { mutableStateOf(target?.cron?.takeIf { it.isNotBlank() } ?: "0 9 * * *") }
         var prompt by remember(target) { mutableStateOf(target?.prompt ?: "") }
         var saving by remember(target) { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { if (!saving) { creating = false; editing = null } },
             containerColor = colors.bgCard,
             title = { Text(if (target == null) tr("新建例行任务", "New Routine") else tr("编辑例行任务", "Edit Routine"), color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -1185,47 +1257,89 @@ private fun RoutinesCrudSheet(
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    // Human-readable cron preset chips (Daily, Weekdays, Weekly, Hourly)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        ROUTINE_CRON_PRESETS.forEach { preset ->
-                            val selected = cron.trim() == preset.cron
-                            Surface(
-                                onClick = {
-                                    if (!saving) {
-                                        haptics.tick()
-                                        cron = preset.cron
-                                    }
-                                },
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = if (selected) colors.accent else colors.bgSurface2,
-                                border = BorderStroke(RokBotSize.border, if (selected) colors.accent else colors.border)
+
+                    RokBotSegmentedTabs(
+                        items = listOf("cron", "webhook"),
+                        selectedIndex = if (triggerType == "webhook") 1 else 0,
+                        onSelect = { idx ->
+                            if (!saving) {
+                                triggerType = if (idx == 1) "webhook" else "cron"
+                            }
+                        },
+                        labelProvider = { mode ->
+                            if (mode == "webhook") {
+                                if (isZh) "Webhook 触发" else "Webhook Trigger"
+                            } else {
+                                if (isZh) "定时计划" else "Schedule"
+                            }
+                        }
+                    )
+
+                    if (triggerType == "cron") {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ROUTINE_CRON_PRESETS.forEach { preset ->
+                                val selected = cron.trim() == preset.cron
+                                Surface(
+                                    onClick = {
+                                        if (!saving) {
+                                            haptics.tick()
+                                            cron = preset.cron
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = if (selected) colors.accent else colors.bgSurface2,
+                                    border = BorderStroke(RokBotSize.border, if (selected) colors.accent else colors.border)
+                                ) {
+                                    Text(
+                                        text = if (isZh) preset.labelZh else preset.labelEn,
+                                        color = if (selected) colors.accentText else colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = cron,
+                            onValueChange = { cron = it },
+                            label = { Text("Cron (e.g. 0 9 * * *)") },
+                            singleLine = true,
+                            enabled = !saving,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bgSurface2,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Icon(Icons.Rounded.Public, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = if (isZh) preset.labelZh else preset.labelEn,
-                                    color = if (selected) colors.accentText else colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    text = tr(
+                                        "创建后将自动生成专属 Webhook 地址与 Bearer 密钥。",
+                                        "A dedicated Webhook URL and Bearer secret will be generated."
+                                    ),
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp
                                 )
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = cron,
-                        onValueChange = { cron = it },
-                        label = { Text("Cron (e.g. 0 9 * * *)") },
-                        singleLine = true,
-                        enabled = !saving,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
                     OutlinedTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
-                        label = { Text(tr("提示词 *", "Prompt *")) },
+                        label = { Text(tr("指令 / 提示词 *", "Instructions *")) },
                         minLines = 3,
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth()
@@ -1235,20 +1349,43 @@ private fun RoutinesCrudSheet(
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && cron.isNotBlank() && prompt.isNotBlank() && !saving,
+                    enabled = name.isNotBlank() && prompt.isNotBlank() && (triggerType == "webhook" || cron.isNotBlank()) && !saving,
                     onClick = {
                         saving = true
+                        val effectiveCron = if (triggerType == "webhook") "" else cron.trim()
                         scope.launch {
                             runCatching {
                                 if (target == null) {
-                                    repository.api.createAgentAutomation(agentId, name.trim(), cron.trim(), prompt.trim())
+                                    repository.api.createAgentAutomation(
+                                        agentId = agentId,
+                                        name = name.trim(),
+                                        cron = effectiveCron,
+                                        prompt = prompt.trim(),
+                                        triggerType = triggerType
+                                    )
                                 } else {
-                                    repository.api.updateAgentAutomation(agentId, target.id, name.trim(), cron.trim(), prompt.trim(), target.enabled)
+                                    repository.api.updateAgentAutomation(
+                                        agentId = agentId,
+                                        automationId = target.id,
+                                        name = name.trim(),
+                                        cron = effectiveCron,
+                                        prompt = prompt.trim(),
+                                        enabled = target.enabled,
+                                        triggerType = triggerType
+                                    )
                                 }
-                            }.onSuccess {
-                                refresh(automations)
+                            }.onSuccess { resultItem ->
                                 if (target == null) ok("已创建「${name.trim()}」", "Created \"${name.trim()}\"")
                                 else ok("已保存「${name.trim()}」", "Saved \"${name.trim()}\"")
+                                if (target == null && (triggerType == "webhook" || resultItem.triggerType == "webhook")) {
+                                    fallbackDetailRoutine = resultItem.copy(
+                                        triggerType = resultItem.triggerType.ifBlank { triggerType }
+                                    )
+                                    detailRoutineId = resultItem.id
+                                } else if (detailRoutineId == resultItem.id) {
+                                    fallbackDetailRoutine = resultItem
+                                }
+                                refresh(automations)
                                 creating = false
                                 editing = null
                             }.onFailure { err ->
@@ -1263,6 +1400,339 @@ private fun RoutinesCrudSheet(
                 TextButton(enabled = !saving, onClick = { creating = false; editing = null }) { Text(tr("取消", "Cancel")) }
             }
         )
+    }
+}
+
+@Composable
+private fun RoutineDetailContent(
+    agentId: String,
+    gatewayUrl: String?,
+    routine: AutomationItem,
+    repository: ChatRepository,
+    isToggling: Boolean,
+    isRunning: Boolean,
+    isDeleting: Boolean,
+    onBack: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onTestRun: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onCopy: (label: String, value: String) -> Unit
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val isWebhook = routine.triggerType.equals("webhook", ignoreCase = true)
+    val isBusy = isToggling || isRunning || isDeleting
+
+    var credential by remember(routine.id, isWebhook) { mutableStateOf<AutomationWebhookCredential?>(null) }
+    var credLoading by remember(routine.id, isWebhook) { mutableStateOf(false) }
+    var credError by remember(routine.id, isWebhook) { mutableStateOf<String?>(null) }
+    var showSecret by remember(routine.id) { mutableStateOf(false) }
+    var showHeader by remember(routine.id) { mutableStateOf(false) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(routine.id, isWebhook, reloadKey) {
+        if (isWebhook) {
+            credLoading = true
+            credError = null
+            runCatching { repository.api.getAutomationWebhookCredential(agentId, routine.id) }
+                .onSuccess { credential = it }
+                .onFailure { credError = it.message ?: if (isZh) "无法获取 Webhook 凭据" else "Couldn't load webhook credentials" }
+            credLoading = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 640.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header with Back + Title
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = tr("返回", "Back"),
+                    tint = colors.textPrimary
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = routine.name,
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (routine.enabled) tr("运行中", "Active") else tr("已暂停", "Paused"),
+                    color = if (routine.enabled) colors.success else colors.textMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        // Active Toggle
+        InsetGroup {
+            InsetToggleRow(
+                title = tr("启用", "Active"),
+                subtitle = if (routine.enabled) tr("任务处于激活状态", "Routine is active") else tr("任务已暂停触发", "Routine is paused"),
+                checked = routine.enabled,
+                enabled = !isBusy,
+                onCheckedChange = onToggleEnabled
+            )
+        }
+
+        // Instructions (指令)
+        SectionLabel(tr("指令", "Instructions"))
+        InsetGroup {
+            Text(
+                text = routine.prompt.ifBlank { "—" },
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            )
+        }
+
+        // When it runs (何时运行)
+        SectionLabel(tr("何时运行", "When it runs"))
+        InsetGroup {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isWebhook) Icons.Rounded.Public else Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = colors.blueAccent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isWebhook) {
+                            tr("🌐 当 Webhook 被触发时", "🌐 When webhook is triggered")
+                        } else {
+                            describeRoutineCron(routine.cron, isZh)
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (!routine.lastStatus.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tr("上次状态：${routine.lastStatus}", "Last status: ${routine.lastStatus}"),
+                            color = colors.textMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Conditional Webhook section ONLY when triggerType == "webhook"
+        if (isWebhook) {
+            SectionLabel("Webhook")
+            InsetGroup {
+                if (credLoading && credential == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(tr("正在加载 Webhook 凭据…", "Loading webhook credentials…"), color = colors.textSecondary, fontSize = 13.sp)
+                    }
+                } else if (credError != null && credential == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(credError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { reloadKey++ }) {
+                            Text(tr("重试", "Retry"), color = colors.blueAccent)
+                        }
+                    }
+                } else if (credential != null) {
+                    val cred = credential!!
+                    val fullPostUrl = buildAbsoluteWebhookUrl(gatewayUrl, cred.resolvedUrl)
+                    val rawKey = cred.resolvedKey
+                    val rawHeader = cred.resolvedHeader
+
+                    // POST 到
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("POST 到", "POST to"), color = colors.textSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = fullPostUrl,
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        IconButton(onClick = { onCopy(if (isZh) "Webhook 地址" else "POST URL", fullPostUrl) }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    InsetDivider()
+
+                    // 密钥
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("密钥", "Secret"), color = colors.textSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (showSecret) rawKey else "••••••••••••••••••••",
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { showSecret = !showSecret }) {
+                            Icon(
+                                imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = tr("显示/隐藏", "Show/hide"),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = { onCopy(if (isZh) "密钥" else "Secret", rawKey) }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    InsetDivider()
+
+                    // 标头 (Authorization: Bearer <key>)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("标头", "Header"), color = colors.textSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (showHeader) rawHeader else "Authorization: Bearer ••••••••••••••••",
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { showHeader = !showHeader }) {
+                            Icon(
+                                imageVector = if (showHeader) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = tr("显示/隐藏", "Show/hide"),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = { onCopy(if (isZh) "Authorization 标头" else "Header", rawHeader) }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            Text(
+                text = tr(
+                    "向以上地址发送 HTTP POST 请求并携带 Authorization: Bearer <密钥> 标头即可触发此例行任务。",
+                    "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine."
+                ),
+                color = colors.textMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+
+        // Bottom action bar: 暂停/恢复 · 测试 · 编辑 · 删除
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = { onToggleEnabled(!routine.enabled) },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    if (routine.enabled) tr("暂停", "Pause") else tr("恢复", "Resume"),
+                    fontSize = 12.5.sp
+                )
+            }
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = onTestRun,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                if (isRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(if (isRunning) tr("测试中…", "Testing…") else tr("测试", "Test"), fontSize = 12.5.sp)
+            }
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = onEdit,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(tr("编辑", "Edit"), fontSize = 12.5.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                enabled = !isBusy,
+                onClick = onDelete,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    if (isDeleting) tr("删除中…", "Deleting…") else tr("删除", "Delete"),
+                    color = if (isBusy) colors.textMuted else colors.danger,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
     }
 }
 

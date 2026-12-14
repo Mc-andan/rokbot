@@ -1,6 +1,10 @@
 package dev.rokbot.app
 
 import android.content.Context
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AutomationItem
@@ -12,11 +16,14 @@ import dev.rokbot.app.data.repo.HomeGroupKey
 import dev.rokbot.app.ui.home.CreateBotColors
 import dev.rokbot.app.ui.home.CreateBotShapes
 import dev.rokbot.app.ui.home.CreateBotSwatches
+import dev.rokbot.app.ui.home.GroupAvatarGeometry
 import dev.rokbot.app.ui.home.HomeSearchFilter
 import dev.rokbot.app.ui.home.RoutineSearchRecord
 import dev.rokbot.app.ui.home.SearchScoring
+import dev.rokbot.app.ui.home.computeSandMenuOffset
 import dev.rokbot.app.ui.home.computeUnreadJumpTargets
 import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
+import dev.rokbot.app.ui.home.isMainBot
 import dev.rokbot.app.ui.home.reorderSections
 import dev.rokbot.app.ui.theme.AvatarHelpers
 import org.junit.Assert.*
@@ -156,13 +163,51 @@ class HomeSearchAndSectionTest {
     }
 
     @Test
-    fun `CreateBotSheet uses canonical named colors and organic shapes without Tailwind hexes`() {
+    fun `CreateBotSheet uses 12 spectrum-ordered named colors and 13 organic shapes`() {
         assertEquals(12, CreateBotSwatches.size)
-        assertEquals(14, CreateBotShapes.size)
+        assertEquals(13, CreateBotShapes.size)
+        assertEquals(
+            listOf("black", "brown", "red", "orange", "yellow", "lemon", "green", "cyan", "blue", "violet", "magenta", "gray"),
+            CreateBotSwatches.map { it.id }
+        )
         assertTrue(CreateBotColors.none { (id, _) -> id.startsWith("#") })
         for (swatch in CreateBotSwatches) {
             assertEquals(swatch.id, AvatarHelpers.canonicalColorId(swatch.id))
         }
+    }
+
+    @Test
+    fun `GroupAvatarGeometry and AndroidSandMenuOverlay placement math are exact`() {
+        assertEquals(68f, GroupAvatarGeometry.itemDiameter(100.dp, 2).value, 0.01f)
+        assertEquals(58f, GroupAvatarGeometry.itemDiameter(100.dp, 3).value, 0.01f)
+        assertEquals(56.28f, GroupAvatarGeometry.itemDiameter(100.dp, 4).value, 0.01f)
+        assertEquals(2f * (96f / 36f), GroupAvatarGeometry.cutoutDp(96.dp).value, 0.01f)
+
+        assertTrue(isMainBot(AgentSummary(id = "main", origin = "user")))
+        assertTrue(isMainBot(AgentSummary(id = "bot-1", origin = "system")))
+        assertFalse(isMainBot(AgentSummary(id = "bot-2", origin = "user")))
+
+        // Auto-flip below when room below is sufficient
+        val (belowOffset, placedBelow) = computeSandMenuOffset(
+            containerSize = IntSize(1080, 2000),
+            anchorLocal = Rect(100f, 200f, 980f, 360f),
+            menuSize = IntSize(500, 400),
+            gapPx = 20f,
+            edgeMarginPx = 24f
+        )
+        assertTrue(placedBelow)
+        assertEquals(380, belowOffset.y)
+
+        // Auto-flip above when anchor is near bottom edge
+        val (aboveOffset, placedBelowBottom) = computeSandMenuOffset(
+            containerSize = IntSize(1080, 2000),
+            anchorLocal = Rect(100f, 1700f, 980f, 1860f),
+            menuSize = IntSize(500, 400),
+            gapPx = 20f,
+            edgeMarginPx = 24f
+        )
+        assertFalse(placedBelowBottom)
+        assertEquals(IntOffset(290, 1280), aboveOffset)
     }
 
     @Test

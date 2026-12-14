@@ -983,12 +983,20 @@ class HostApiService(
         })
     }
 
-    suspend fun createAgentAutomation(agentId: String, name: String, cron: String, prompt: String): AutomationItem {
+    suspend fun createAgentAutomation(
+        agentId: String,
+        name: String,
+        cron: String = "",
+        prompt: String,
+        triggerType: String = "cron"
+    ): AutomationItem {
+        val cleanTrigger = triggerType.trim().lowercase().takeIf { it == "webhook" } ?: "cron"
         return rpc("createAgentAutomation", buildJsonObject {
             put("id", agentId)
             putJsonObject("automation") {
                 put("name", name)
-                put("cron", cron)
+                put("triggerType", cleanTrigger)
+                put("cron", if (cleanTrigger == "webhook") "" else cron)
                 put("prompt", prompt)
                 put("enabled", true)
             }
@@ -1001,18 +1009,54 @@ class HostApiService(
         name: String? = null,
         cron: String? = null,
         prompt: String? = null,
-        enabled: Boolean? = null
+        enabled: Boolean? = null,
+        triggerType: String? = null
     ): AutomationItem {
+        val cleanTrigger = triggerType?.trim()?.lowercase()?.takeIf { it == "cron" || it == "webhook" }
         return rpc("updateAgentAutomation", buildJsonObject {
             put("id", agentId)
             putJsonObject("automation") {
                 put("id", automationId)
                 if (name != null) put("name", name)
-                if (cron != null) put("cron", cron)
+                if (cleanTrigger != null) put("triggerType", cleanTrigger)
+                if (cron != null) put("cron", if (cleanTrigger == "webhook") "" else cron)
                 if (prompt != null) put("prompt", prompt)
                 if (enabled != null) put("enabled", enabled)
             }
         })
+    }
+
+    suspend fun getAutomationWebhookCredential(
+        agentId: String,
+        automationId: String
+    ): AutomationWebhookCredential {
+        return rpc("getAutomationWebhookCredential", buildJsonObject {
+            put("id", agentId)
+            put("automationId", automationId)
+        })
+    }
+
+    suspend fun getAgentExchange(
+        agentId: String,
+        peerAgentId: String,
+        limit: Int = 60
+    ): List<TranscriptEntry> {
+        val raw = rpcRaw("getAgentExchange", buildJsonObject {
+            put("id", agentId)
+            put("peerAgentId", peerAgentId)
+            put("limit", limit.coerceIn(1, 200))
+        })
+        if (raw.isBlank() || raw.trim() == "null") return emptyList()
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> (elem["entries"] as? JsonArray)
+                ?: (elem["items"] as? JsonArray)
+                ?: (elem["messages"] as? JsonArray)
+                ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<TranscriptEntry>(it) }.getOrNull() }
     }
 
     suspend fun deleteAgentAutomation(agentId: String, automationId: String) {

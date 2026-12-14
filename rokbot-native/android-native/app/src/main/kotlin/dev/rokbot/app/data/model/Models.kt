@@ -682,13 +682,37 @@ data class SearchConversationResponse(
 data class AutomationItem(
     val id: String = "",
     val name: String = "",
+    val triggerType: String = "cron",
     val cron: String = "",
     val enabled: Boolean = true,
     val prompt: String = "",
     val lastRunAt: Long? = null,
     val nextRunAt: Long? = null,
+    val lastStatus: String? = null,
     val agentId: String? = null
 )
+
+@Serializable
+data class AutomationWebhookCredential(
+    val automationId: String = "",
+    val webhookId: String = "",
+    val url: String = "",
+    val webhookUrl: String = "",
+    val secret: String = "",
+    val key: String = "",
+    val header: String = ""
+) {
+    val resolvedUrl: String
+        get() = webhookUrl.ifBlank { url }
+
+    val resolvedKey: String
+        get() = key.ifBlank { secret }
+
+    val resolvedHeader: String
+        get() = header.ifBlank {
+            resolvedKey.takeIf { it.isNotBlank() }?.let { "Authorization: Bearer $it" }.orEmpty()
+        }
+}
 
 @Serializable
 data class WorkflowItem(

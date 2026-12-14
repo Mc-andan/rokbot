@@ -1,8 +1,16 @@
 package dev.rokbot.app.ui.plugins
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,9 +18,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,33 +28,43 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.rokbot.app.data.model.ConnectorInfo
+import dev.rokbot.app.data.model.CuaDriverStatus
 import dev.rokbot.app.data.model.MarketplacePluginItem
 import dev.rokbot.app.data.model.PluginRegistryItem
 import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.CircleIconButton
-import dev.rokbot.app.ui.components.RokBotSwitch
+import dev.rokbot.app.ui.components.InsetDivider
+import dev.rokbot.app.ui.components.InsetGroup
+import dev.rokbot.app.ui.components.InsetNavRow
+import dev.rokbot.app.ui.components.SectionLabel
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.connectors.BUILTIN_CONNECTOR_CATALOG
+import dev.rokbot.app.ui.connectors.ConnectorSheet
+import dev.rokbot.app.ui.connectors.CustomMcpInstallSheet
+import dev.rokbot.app.ui.connectors.DeviceToolsBannerCard
+import dev.rokbot.app.ui.connectors.UnifiedSheetTarget
+import dev.rokbot.app.ui.connectors.iconForConnector
+import dev.rokbot.app.ui.connectors.listBotCustomPermissionConnectorIds
+import dev.rokbot.app.ui.connectors.listConnectorsStrict
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.parseHexColorOrNull
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 
 private const val SAMPLE_CUSTOM_MANIFEST_JSON = """{
   "id": "custom-focus-banner",
@@ -69,7 +87,7 @@ private const val SAMPLE_CUSTOM_MANIFEST_JSON = """{
           "type": "stat_grid",
           "title": { "zh": "工作区专注面板", "en": "Workspace Focus" },
           "items": [
-            { "label": { "zh": "核心目标", "en": "Goal" }, "value": "Ship R16", "tone": "accent" },
+            { "label": { "zh": "核心目标", "en": "Goal" }, "value": "Ship", "tone": "accent" },
             { "label": { "zh": "状态", "en": "Status" }, "value": "On Track", "tone": "success" }
           ]
         }
@@ -78,45 +96,149 @@ private const val SAMPLE_CUSTOM_MANIFEST_JSON = """{
   }
 }"""
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal sealed interface UnifiedCatalogRow {
+    val rowKey: String
+    val title: String
+    val subtitle: String
+    val categoryId: String
+    val isInstalled: Boolean
+    val isEnabled: Boolean
+    val needsAuth: Boolean
+    val isDeviceOrLocal: Boolean
+    val isExtension: Boolean
+    val sheetTarget: UnifiedSheetTarget
+
+    data class ConnectorRow(
+        val connector: ConnectorInfo,
+        override val title: String,
+        override val subtitle: String,
+        override val categoryId: String,
+        val hasCustomPerm: Boolean
+    ) : UnifiedCatalogRow {
+        override val rowKey: String get() = "conn:${connector.id}"
+        override val isInstalled: Boolean get() = connector.installed
+        override val isEnabled: Boolean get() = connector.enabled
+        override val needsAuth: Boolean get() = connector.installed && connector.requiresAuth && !connector.connected && connector.accounts.isEmpty()
+        override val isDeviceOrLocal: Boolean get() = connector.transport == "stdio" || connector.category == "local"
+        override val isExtension: Boolean get() = false
+        override val sheetTarget: UnifiedSheetTarget get() = UnifiedSheetTarget.Connector(connector)
+    }
+
+    data class PluginRowItem(
+        val plugin: MarketplacePluginItem,
+        override val title: String,
+        override val subtitle: String
+    ) : UnifiedCatalogRow {
+        override val rowKey: String get() = "plug:${plugin.id}"
+        override val categoryId: String get() = plugin.category.ifBlank { "extensions" }
+        override val isInstalled: Boolean get() = plugin.installed
+        override val isEnabled: Boolean get() = plugin.enabled
+        override val needsAuth: Boolean get() = false
+        override val isDeviceOrLocal: Boolean get() = plugin.id == "cua-driver" || plugin.id == "cua"
+        override val isExtension: Boolean get() = true
+        override val sheetTarget: UnifiedSheetTarget get() = UnifiedSheetTarget.Plugin(plugin)
+    }
+}
+
+private data class MarketplaceShelf(
+    val id: String,
+    val titleZh: String,
+    val titleEn: String,
+    val rows: List<UnifiedCatalogRow>
+)
+
+private enum class MarketplaceRoute {
+    HOME,
+    YOURS,
+    SHELF
+}
+
+/**
+ * Public entry point kept compatible with `SettingsHomeScreen.kt`.
+ */
 @Composable
 fun PluginMarketplaceScreen(
     repository: ChatRepository,
     onBack: () -> Unit,
     onOpenConnectors: (() -> Unit)? = null
 ) {
+    UnifiedMarketplaceScreen(
+        repository = repository,
+        initialAgentId = null,
+        onBack = onBack
+    )
+}
+
+@Composable
+internal fun UnifiedMarketplaceScreen(
+    repository: ChatRepository,
+    initialAgentId: String? = null,
+    onBack: () -> Unit
+) {
+    val homeState by repository.homeState.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
 
+    var route by remember { mutableStateOf(MarketplaceRoute.HOME) }
+    var activeShelf by remember { mutableStateOf<MarketplaceShelf?>(null) }
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("all") }
-    var installedOnly by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<MarketplacePluginItem>>(emptyList()) }
-    var categories by remember { mutableStateOf(listOf("all", "ui", "productivity", "development", "automation", "ai")) }
+
+    var liveConnectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
+    var catalogConnectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
+    var cuaStatus by remember { mutableStateOf(CuaDriverStatus()) }
+    var pluginItems by remember { mutableStateOf<List<MarketplacePluginItem>>(emptyList()) }
     var registries by remember { mutableStateOf<List<PluginRegistryItem>>(emptyList()) }
+    var customPermissionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var busyPluginId by remember { mutableStateOf<String?>(null) }
 
-    var configuringPlugin by remember { mutableStateOf<MarketplacePluginItem?>(null) }
-    var showCustomDialog by remember { mutableStateOf(false) }
+    var activeSheet by remember { mutableStateOf<UnifiedSheetTarget?>(null) }
+    var showPlusMenu by remember { mutableStateOf(false) }
+    var showCustomMcpSheet by remember { mutableStateOf(false) }
+    var showCustomPluginDialog by remember { mutableStateOf(false) }
     var showRegistriesDialog by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
             isLoading = true
-            runCatching {
-                repository.api.listPluginMarketplace(query = "", category = "all")
-            }.onSuccess { res ->
-                items = res.items
-                if (res.categories.isNotEmpty()) categories = res.categories
-                registries = res.registries
+            val connDef = async { runCatching { repository.api.listConnectorsStrict(context) } }
+            val mcpDef = async { runCatching { repository.api.listAvailableMcpServers() }.getOrDefault(emptyList()) }
+            val cuaDef = async { runCatching { repository.api.getCuaDriverStatus() }.getOrDefault(CuaDriverStatus()) }
+            val plugDef = async { runCatching { repository.api.listPluginMarketplace(query = "", category = "all") } }
+
+            val connRes = connDef.await()
+            val mcpList = mcpDef.await()
+            val cua = cuaDef.await()
+            val plugRes = plugDef.await()
+
+            connRes.onSuccess { live ->
+                liveConnectors = live
                 loadError = null
             }.onFailure { err ->
-                loadError = err.message ?: (if (isZh) "无法加载插件市场" else "Failed to load plugin marketplace")
+                if (plugRes.isFailure) {
+                    loadError = err.message?.takeIf { it.isNotBlank() }
+                        ?: if (isZh) "无法从 Host 加载插件与连接器" else "Could not load plugins & connectors"
+                } else {
+                    loadError = null
+                }
+            }
+            catalogConnectors = mcpList
+            cuaStatus = cua
+            plugRes.onSuccess { res ->
+                pluginItems = res.items
+                registries = res.registries
+            }
+            if (!initialAgentId.isNullOrBlank()) {
+                val hostCustom = repository.api.listBotCustomPermissionConnectorIds(context, initialAgentId)
+                val toolCustom = liveConnectors
+                    .filter { c -> c.tools.any { t -> t.disabled || (t.permission.isNotBlank() && t.permission != "ask") } }
+                    .map { it.id.lowercase() }
+                customPermissionIds = customPermissionIds + hostCustom + toolCustom
             }
             isLoading = false
         }
@@ -124,265 +246,447 @@ fun PluginMarketplaceScreen(
 
     LaunchedEffect(Unit) { reload() }
 
-    val filteredItems = remember(items, searchQuery, selectedCategory, installedOnly) {
-        val q = searchQuery.trim().lowercase()
-        items.filter { item ->
-            if (installedOnly && !item.installed) return@filter false
-            if (selectedCategory != "all" && !item.category.equals(selectedCategory, ignoreCase = true)) {
-                return@filter false
+    val allRows = remember(liveConnectors, catalogConnectors, pluginItems, isZh, initialAgentId, customPermissionIds) {
+        val liveById = liveConnectors.associateBy { it.id.lowercase() }
+        val seenIds = HashSet<String>()
+        val rows = mutableListOf<UnifiedCatalogRow>()
+
+        liveConnectors.forEach { c ->
+            seenIds.add(c.id.lowercase())
+            val cat = BUILTIN_CONNECTOR_CATALOG.find { it.id.equals(c.id, ignoreCase = true) }?.category
+                ?: c.category.ifBlank { if (c.transport == "stdio") "local" else "developer" }
+            rows.add(
+                UnifiedCatalogRow.ConnectorRow(
+                    connector = c.copy(installed = true),
+                    title = c.name.ifBlank { c.id },
+                    subtitle = c.description.ifBlank { c.url.orEmpty() },
+                    categoryId = cat,
+                    hasCustomPerm = initialAgentId != null && c.id.lowercase() in customPermissionIds
+                )
+            )
+        }
+        catalogConnectors.forEach { c ->
+            if (seenIds.add(c.id.lowercase())) {
+                val cat = BUILTIN_CONNECTOR_CATALOG.find { it.id.equals(c.id, ignoreCase = true) }?.category
+                    ?: c.category.ifBlank { if (c.transport == "stdio") "local" else "developer" }
+                rows.add(
+                    UnifiedCatalogRow.ConnectorRow(
+                        connector = c,
+                        title = c.name.ifBlank { c.id },
+                        subtitle = c.description.ifBlank { c.url.orEmpty() },
+                        categoryId = cat,
+                        hasCustomPerm = initialAgentId != null && c.id.lowercase() in customPermissionIds
+                    )
+                )
             }
-            if (q.isNotEmpty()) {
-                val hay = "${item.id} ${item.name.zh} ${item.name.en} ${item.description.zh} ${item.description.en} ${item.category}".lowercase()
-                if (!hay.contains(q)) return@filter false
+        }
+        BUILTIN_CONNECTOR_CATALOG.forEach { entry ->
+            if (seenIds.add(entry.id.lowercase())) {
+                val live = liveById[entry.id.lowercase()]
+                val info = live ?: ConnectorInfo(
+                    id = entry.id,
+                    name = entry.name,
+                    description = if (isZh) entry.descZh else entry.descEn,
+                    transport = entry.transport,
+                    category = entry.category,
+                    url = entry.defaultUrl.ifBlank { null },
+                    connected = false,
+                    enabled = false,
+                    installed = false,
+                    requiresAuth = entry.isOAuthApp,
+                    oauthProvider = if (entry.isOAuthApp) entry.id else null
+                )
+                rows.add(
+                    UnifiedCatalogRow.ConnectorRow(
+                        connector = info,
+                        title = info.name,
+                        subtitle = info.description,
+                        categoryId = entry.category,
+                        hasCustomPerm = initialAgentId != null && info.id.lowercase() in customPermissionIds
+                    )
+                )
             }
-            true
+        }
+        pluginItems.filter { it.id != "cua-driver" && it.id != "cua" }.forEach { p ->
+            rows.add(
+                UnifiedCatalogRow.PluginRowItem(
+                    plugin = p,
+                    title = p.name.resolve(isZh),
+                    subtitle = p.description.resolve(isZh)
+                )
+            )
+        }
+
+        if (initialAgentId != null) {
+            rows.sortedByDescending { row ->
+                when (row) {
+                    is UnifiedCatalogRow.ConnectorRow -> when {
+                        row.hasCustomPerm -> 3
+                        row.connector.connected -> 2
+                        row.isInstalled -> 1
+                        else -> 0
+                    }
+                    is UnifiedCatalogRow.PluginRowItem -> if (row.isInstalled) 1 else 0
+                }
+            }
+        } else {
+            rows
         }
     }
 
-    val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
+    val needsAuthRows = remember(allRows) { allRows.filter { it.needsAuth } }
+    val shelves = remember(allRows) { buildPreviewShelves(allRows) }
+    val categoryChips = remember {
+        listOf(
+            "all" to ("全部" to "All"),
+            "device" to ("设备" to "Device"),
+            "extensions" to ("扩展" to "Extensions"),
+            "productivity" to ("效率" to "Productivity"),
+            "developer" to ("开发" to "Developer"),
+            "knowledge" to ("知识" to "Knowledge"),
+            "communication" to ("沟通" to "Messaging"),
+            "local" to ("本地 MCP" to "Local MCP"),
+            "ui" to ("界面 UI" to "UI"),
+            "automation" to ("自动化" to "Automation"),
+            "ai" to ("AI" to "AI")
+        )
+    }
 
-    Scaffold(containerColor = pageBg) { innerPadding ->
-        Column(
+    val filteredRows = remember(allRows, searchQuery, selectedCategory) {
+        val q = searchQuery.trim().lowercase()
+        allRows.filter { row ->
+            val catOk = when (selectedCategory.lowercase()) {
+                "all" -> true
+                "device" -> row.isDeviceOrLocal
+                "extensions" -> row.isExtension
+                else -> row.categoryId.equals(selectedCategory, ignoreCase = true)
+            }
+            val qOk = q.isEmpty() ||
+                row.title.lowercase().contains(q) ||
+                row.subtitle.lowercase().contains(q) ||
+                row.rowKey.lowercase().contains(q)
+            catOk && qOk
+        }
+    }
+
+    if (route != MarketplaceRoute.HOME) {
+        BackHandler {
+            if (route == MarketplaceRoute.SHELF) {
+                activeShelf = null
+                route = MarketplaceRoute.HOME
+            } else {
+                route = MarketplaceRoute.HOME
+            }
+        }
+    }
+
+    Scaffold(containerColor = colors.bgPaper) { innerPadding ->
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                val forward = targetState != MarketplaceRoute.HOME
+                (slideInHorizontally { if (forward) it / 4 else -it / 4 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { if (forward) -it / 4 else it / 4 } + fadeOut())
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-        ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CircleIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = tr("返回", "Back"),
-                    onClick = onBack
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tr("插件市场与扩展", "Plugin Marketplace"),
-                        color = colors.textPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = tr("UI 主题、斜杠命令、工具与自定义清单", "UI extensions, slash commands & custom manifests"),
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                CircleIconButton(
-                    icon = Icons.Rounded.Source,
-                    contentDescription = tr("插件源", "Registries"),
-                    onClick = { showRegistriesDialog = true }
-                )
-                Spacer(Modifier.width(6.dp))
-                CircleIconButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = tr("自定义插件", "Custom Plugin"),
-                    onClick = { showCustomDialog = true }
-                )
-            }
-
-            // Distinction banner: Plugins vs Connectors
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.blueAccent.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
-                border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.28f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Extension,
-                        contentDescription = null,
-                        tint = colors.blueAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = tr(
-                            "扩展原生界面、主题与斜杠命令；MCP/OAuth 请在「连接应用」管理。",
-                            "Extend UI, themes & slash commands. Use Connect Apps for MCP/OAuth."
-                        ),
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (onOpenConnectors != null) {
-                        TextButton(
-                            onClick = onOpenConnectors,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(tr("连接应用", "Connectors"), color = colors.blueAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Search bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(tr("搜索插件名称、能力或分类…", "Search plugins, tools or categories…")) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            // Category chips + Installed toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = installedOnly,
-                    onClick = { installedOnly = !installedOnly },
-                    label = { Text(tr("已安装", "Installed"), fontSize = 12.sp) },
-                    leadingIcon = if (installedOnly) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                    } else null,
-                    shape = RoundedCornerShape(RokBotRadius.pill)
-                )
-                categories.forEach { cat ->
-                    val label = when (cat.lowercase()) {
-                        "all" -> tr("全部", "All")
-                        "ui" -> tr("界面 UI", "UI")
-                        "productivity" -> tr("效率", "Productivity")
-                        "development" -> tr("开发", "Dev")
-                        "automation" -> tr("自动化", "Automation")
-                        "ai" -> "AI"
-                        else -> cat
-                    }
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(label, fontSize = 12.sp) },
-                        shape = RoundedCornerShape(RokBotRadius.pill)
-                    )
-                }
-            }
-
-            if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-            }
-
-            if (loadError != null) {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.card),
-                    color = colors.danger.copy(alpha = 0.1f),
-                    border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                .padding(innerPadding),
+            label = "marketplace_route"
+        ) { currentRoute ->
+            when (currentRoute) {
+                MarketplaceRoute.HOME -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
                     ) {
-                        Text(loadError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { reload() }) {
-                            Text(tr("重试", "Retry"), color = colors.blueAccent)
+                        // Top bar: X + Title + top-right "Yours" / "已安装" pill
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircleIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = tr("关闭", "Close"),
+                                onClick = onBack
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (initialAgentId != null) tr("工具与权限", "Tools & Permissions")
+                                    else tr("插件与应用", "Plugins & Apps"),
+                                    color = colors.textPrimary,
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (initialAgentId != null) {
+                                    val botName = homeState.agents.find { it.id == initialAgentId }?.name ?: initialAgentId
+                                    Text(botName, color = colors.textSecondary, fontSize = 12.sp)
+                                }
+                            }
+                            YoursPillButton(
+                                needsAuthCount = needsAuthRows.size,
+                                onClick = {
+                                    haptics.tick()
+                                    route = MarketplaceRoute.YOURS
+                                }
+                            )
+                        }
+
+                        // Search bar
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text(tr("搜索应用、MCP、设备或扩展…", "Search apps, MCP, device or extensions…")) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // Horizontal category chips (All / Device / Extensions + categories)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            categoryChips.forEach { (id, labels) ->
+                                val selected = selectedCategory == id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedCategory = id
+                                    },
+                                    label = { Text(if (isZh) labels.first else labels.second, fontSize = 12.sp) },
+                                    shape = RoundedCornerShape(RokBotRadius.pill)
+                                )
+                            }
+                        }
+
+                        if (isLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                        }
+
+                        if (loadError != null) {
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.card),
+                                color = colors.danger.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                                border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(loadError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { reload() }) {
+                                        Text(tr("重试", "Retry"), color = colors.blueAccent)
+                                    }
+                                }
+                            }
+                        }
+
+                        val isAllRestingView = searchQuery.isBlank() && selectedCategory == "all"
+
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isAllRestingView) {
+                                item(key = "device_tools_banner") {
+                                    DeviceToolsBannerCard(
+                                        status = cuaStatus,
+                                        onOpenDetail = { activeSheet = UnifiedSheetTarget.DeviceCua(cuaStatus) },
+                                        onToggle = { enabled ->
+                                            scope.launch {
+                                                val ok = runCatching { repository.api.toggleCuaDriver(enabled) }.getOrDefault(false)
+                                                if (ok) {
+                                                    haptics.confirm()
+                                                    cuaStatus = cuaStatus.copy(enabled = enabled, installed = true)
+                                                } else {
+                                                    haptics.reject()
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (isZh) "操作失败，请检查桌面端连接" else "Failed to toggle CUA driver",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
+                                item(key = "settings_panel_slots") {
+                                    PluginSlotHost(
+                                        slotName = "settings.panel",
+                                        repository = repository
+                                    )
+                                }
+
+                                shelves.forEach { shelf ->
+                                    item(key = "shelf_hdr_${shelf.id}") {
+                                        ShelfHeaderRow(
+                                            title = if (isZh) shelf.titleZh else shelf.titleEn,
+                                            onViewAll = {
+                                                haptics.tick()
+                                                activeShelf = shelf
+                                                route = MarketplaceRoute.SHELF
+                                            }
+                                        )
+                                    }
+                                    items(
+                                        items = shelf.rows.take(4),
+                                        key = { "shelf:${shelf.id}:${it.rowKey}" }
+                                    ) { row ->
+                                        PluginRow(
+                                            row = row,
+                                            onClick = { activeSheet = row.sheetTarget }
+                                        )
+                                    }
+                                }
+                            } else {
+                                if (selectedCategory == "device" && searchQuery.isBlank()) {
+                                    item(key = "device_tools_banner_cat") {
+                                        DeviceToolsBannerCard(
+                                            status = cuaStatus,
+                                            onOpenDetail = { activeSheet = UnifiedSheetTarget.DeviceCua(cuaStatus) },
+                                            onToggle = { enabled ->
+                                                scope.launch {
+                                                    val ok = runCatching { repository.api.toggleCuaDriver(enabled) }.getOrDefault(false)
+                                                    if (ok) {
+                                                        haptics.confirm()
+                                                        cuaStatus = cuaStatus.copy(enabled = enabled, installed = true)
+                                                    } else {
+                                                        haptics.reject()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                if (filteredRows.isEmpty() && !isLoading) {
+                                    item(key = "empty_filter") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 48.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = tr("未找到匹配的应用或插件", "No matching apps or extensions"),
+                                                color = colors.textMuted,
+                                                fontSize = 14.sp
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = filteredRows,
+                                        key = { "filtered:${it.rowKey}" }
+                                    ) { row ->
+                                        PluginRow(
+                                            row = row,
+                                            onClick = { activeSheet = row.sheetTarget }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item(key = "settings_panel_slots") {
-                    PluginSlotHost(
-                        slotName = "settings.panel",
-                        repository = repository
-                    )
+                MarketplaceRoute.SHELF -> {
+                    val shelf = activeShelf
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircleIconButton(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = tr("返回", "Back"),
+                                onClick = {
+                                    activeShelf = null
+                                    route = MarketplaceRoute.HOME
+                                }
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = shelf?.let { if (isZh) it.titleZh else it.titleEn }.orEmpty(),
+                                color = colors.textPrimary,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            YoursPillButton(
+                                needsAuthCount = needsAuthRows.size,
+                                onClick = { route = MarketplaceRoute.YOURS }
+                            )
+                        }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(
+                                items = shelf?.rows.orEmpty(),
+                                key = { "fullshelf:${it.rowKey}" }
+                            ) { row ->
+                                PluginRow(
+                                    row = row,
+                                    onClick = { activeSheet = row.sheetTarget }
+                                )
+                            }
+                        }
+                    }
                 }
 
-                items(filteredItems, key = { it.id }) { item ->
-                    MarketplacePluginCard(
-                        item = item,
-                        isBusy = busyPluginId == item.id,
-                        onInstall = {
-                            busyPluginId = item.id
-                            scope.launch {
-                                runCatching { repository.api.installMarketplacePlugin(item.id) }
-                                    .onSuccess {
-                                        haptics.confirm()
-                                        Toast.makeText(
-                                            context,
-                                            if (isZh) "已安装 ${item.name.resolve(true)}" else "Installed ${item.name.resolve(false)}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        repository.refreshPluginRuntime()
-                                        reload()
-                                    }
-                                    .onFailure { err ->
-                                        haptics.reject()
-                                        Toast.makeText(context, err.message ?: (if (isZh) "安装失败" else "Install failed"), Toast.LENGTH_SHORT).show()
-                                    }
-                                busyPluginId = null
-                            }
+                MarketplaceRoute.YOURS -> {
+                    PluginsYoursScreen(
+                        allRows = allRows,
+                        cuaStatus = cuaStatus,
+                        showPlusMenu = showPlusMenu,
+                        onShowPlusMenuChange = { showPlusMenu = it },
+                        onBack = { route = MarketplaceRoute.HOME },
+                        onOpenRow = { activeSheet = it.sheetTarget },
+                        onOpenCua = { activeSheet = UnifiedSheetTarget.DeviceCua(cuaStatus) },
+                        onAddCustomMcp = {
+                            showPlusMenu = false
+                            showCustomMcpSheet = true
                         },
-                        onToggle = { enabled ->
-                            busyPluginId = item.id
-                            scope.launch {
-                                runCatching { repository.api.toggleMarketplacePlugin(item.id, enabled) }
-                                    .onSuccess {
-                                        haptics.confirm()
-                                        repository.refreshPluginRuntime()
-                                        reload()
-                                    }
-                                    .onFailure { err ->
-                                        haptics.reject()
-                                        Toast.makeText(context, err.message ?: (if (isZh) "操作失败" else "Failed"), Toast.LENGTH_SHORT).show()
-                                    }
-                                busyPluginId = null
-                            }
+                        onAddCustomPlugin = {
+                            showPlusMenu = false
+                            showCustomPluginDialog = true
                         },
-                        onConfigure = { configuringPlugin = item },
-                        onUninstall = {
-                            busyPluginId = item.id
-                            scope.launch {
-                                runCatching { repository.api.uninstallMarketplacePlugin(item.id) }
-                                    .onSuccess {
-                                        haptics.confirm()
-                                        Toast.makeText(
-                                            context,
-                                            if (isZh) "已卸载 ${item.name.resolve(true)}" else "Uninstalled ${item.name.resolve(false)}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        repository.refreshPluginRuntime()
-                                        reload()
-                                    }
-                                    .onFailure { err ->
-                                        haptics.reject()
-                                        Toast.makeText(context, err.message ?: (if (isZh) "卸载失败" else "Uninstall failed"), Toast.LENGTH_SHORT).show()
-                                    }
-                                busyPluginId = null
-                            }
+                        onManageRegistries = {
+                            showPlusMenu = false
+                            showRegistriesDialog = true
                         }
                     )
                 }
@@ -390,38 +694,49 @@ fun PluginMarketplaceScreen(
         }
     }
 
-    configuringPlugin?.let { plugin ->
-        PluginConfigSheet(
-            plugin = plugin,
-            onDismiss = { configuringPlugin = null },
-            onSave = { configObj ->
+    activeSheet?.let { sheetTarget ->
+        ConnectorSheet(
+            target = sheetTarget,
+            repository = repository,
+            agents = homeState.agents.filter { !it.isGroup },
+            initialAgentId = initialAgentId,
+            onDismiss = { activeSheet = null },
+            onRefresh = { reload() },
+            onCustomPermissionSaved = { cid ->
+                customPermissionIds = customPermissionIds + cid.lowercase()
+            }
+        )
+    }
+
+    if (showCustomMcpSheet) {
+        CustomMcpInstallSheet(
+            onDismiss = { showCustomMcpSheet = false },
+            onInstall = { name, url, transport, desc ->
                 scope.launch {
-                    runCatching { repository.api.updatePluginConfig(plugin.id, configObj) }
-                        .onSuccess {
-                            haptics.confirm()
-                            configuringPlugin = null
-                            Toast.makeText(context, if (isZh) "配置已保存" else "Configuration saved", Toast.LENGTH_SHORT).show()
-                            repository.refreshPluginRuntime()
-                            reload()
-                        }
-                        .onFailure { err ->
-                            haptics.reject()
-                            Toast.makeText(context, err.message ?: (if (isZh) "保存失败" else "Save failed"), Toast.LENGTH_LONG).show()
-                        }
+                    val res = repository.api.installCustomMcpConnector(name, url, transport, desc)
+                    res.onSuccess {
+                        haptics.confirm()
+                        showCustomMcpSheet = false
+                        Toast.makeText(context, if (isZh) "已添加 $name" else "Added $name", Toast.LENGTH_SHORT).show()
+                        reload()
+                    }.onFailure { err ->
+                        haptics.reject()
+                        Toast.makeText(context, (if (isZh) "添加失败: " else "Add failed: ") + (err.message ?: ""), Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         )
     }
 
-    if (showCustomDialog) {
+    if (showCustomPluginDialog) {
         CustomPluginManifestDialog(
-            onDismiss = { showCustomDialog = false },
+            onDismiss = { showCustomPluginDialog = false },
             onCreate = { manifestJson ->
                 scope.launch {
                     runCatching { repository.api.createCustomPlugin(manifestJson, enabled = true) }
                         .onSuccess { res ->
                             haptics.confirm()
-                            showCustomDialog = false
+                            showCustomPluginDialog = false
                             Toast.makeText(
                                 context,
                                 if (isZh) "已安装自定义插件 ${res.id}" else "Installed custom plugin ${res.id}",
@@ -468,311 +783,435 @@ fun PluginMarketplaceScreen(
     }
 }
 
+/**
+ * 5-section `PluginsYoursScreen`:
+ * 1. Needs auth -> 2. Connected Apps & MCP -> 3. Device & Desktop CUA ->
+ * 4. Installed Extensions & Custom MCP / Plugin Studio + `+` -> 5. Admin-disabled.
+ */
 @Composable
-private fun MarketplacePluginCard(
-    item: MarketplacePluginItem,
-    isBusy: Boolean,
-    onInstall: () -> Unit,
-    onToggle: (Boolean) -> Unit,
-    onConfigure: () -> Unit,
-    onUninstall: () -> Unit
+private fun PluginsYoursScreen(
+    allRows: List<UnifiedCatalogRow>,
+    cuaStatus: CuaDriverStatus,
+    showPlusMenu: Boolean,
+    onShowPlusMenuChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onOpenRow: (UnifiedCatalogRow) -> Unit,
+    onOpenCua: () -> Unit,
+    onAddCustomMcp: () -> Unit,
+    onAddCustomPlugin: () -> Unit,
+    onManageRegistries: () -> Unit
 ) {
     val colors = RokBotPalette
-    val isZh = LocalIsChinese.current
-    val accentHint = remember(item.themeTokens) {
-        parseHexColorOrNull(item.themeTokens["--rok-blue-accent"] ?: item.themeTokens["accentHex"])
-    }
 
-    Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
-        color = colors.bgCard,
-        border = BorderStroke(
-            if (item.installed && item.enabled) 1.3.dp else RokBotSize.border,
-            if (item.installed && item.enabled) colors.blueAccent.copy(alpha = 0.45f) else colors.border
-        ),
-        modifier = Modifier.fillMaxWidth()
+    val installed = remember(allRows) { allRows.filter { it.isInstalled } }
+    // 1. Needs auth
+    val needsAuth = remember(installed) { installed.filter { it.needsAuth } }
+    // 5. Admin-disabled (installed but disabled)
+    val disabled = remember(installed) { installed.filter { !it.isEnabled && !it.needsAuth } }
+    // 3. Device & Desktop CUA
+    val deviceRows = remember(installed) { installed.filter { it.isEnabled && !it.needsAuth && it.isDeviceOrLocal } }
+    // 4. Installed Extensions & Custom
+    val extensionRows = remember(installed) { installed.filter { it.isEnabled && !it.needsAuth && !it.isDeviceOrLocal && it.isExtension } }
+    // 2. Connected Apps & MCP
+    val connectedApps = remember(installed) { installed.filter { it.isEnabled && !it.needsAuth && !it.isDeviceOrLocal && !it.isExtension } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = (accentHint ?: colors.blueAccent).copy(alpha = 0.14f),
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = resolvePluginIcon(item.icon),
-                            contentDescription = null,
-                            tint = accentHint ?: colors.blueAccent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = item.name.resolve(isZh),
-                            color = colors.textPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.bgSurface2
-                        ) {
-                            Text(
-                                text = "v${item.version}",
-                                color = colors.textMuted,
-                                fontSize = 10.5.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "${item.author.ifBlank { "RokBot" }} · ${item.category}",
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-
-                if (item.installed) {
-                    RokBotSwitch(
-                        checked = item.enabled,
-                        enabled = !isBusy,
-                        onCheckedChange = onToggle
-                    )
-                }
-            }
-
-            Text(
-                text = item.description.resolve(isZh),
-                color = colors.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 18.sp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = tr("返回", "Back"),
+                onClick = onBack
             )
-
-            // Capability badges
-            val caps = buildList {
-                if (item.slots.isNotEmpty()) add(tr("${item.slots.size} 个界面插槽", "${item.slots.size} UI slots"))
-                if (item.tools.isNotEmpty()) add(tr("${item.tools.size} 个工具", "${item.tools.size} tools"))
-                if (item.slashCommands.isNotEmpty()) {
-                    add(item.slashCommands.joinToString(" ") { it.command })
-                }
-                if (item.themeTokens.isNotEmpty()) add(tr("主题覆盖", "Theme tokens"))
-            }
-            if (caps.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = tr("已安装", "Yours"),
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Box {
+                CircleIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = tr("添加", "Add"),
+                    onClick = { onShowPlusMenuChange(true) }
+                )
+                DropdownMenu(
+                    expanded = showPlusMenu,
+                    onDismissRequest = { onShowPlusMenuChange(false) },
+                    containerColor = colors.bgCard
                 ) {
-                    caps.forEach { cap ->
+                    DropdownMenuItem(
+                        text = { Text(tr("添加自定义 MCP", "Add Custom MCP")) },
+                        leadingIcon = { Icon(Icons.Rounded.AddLink, contentDescription = null) },
+                        onClick = onAddCustomMcp
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("导入自定义插件清单", "Custom Plugin Studio")) },
+                        leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+                        onClick = onAddCustomPlugin
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("第三方插件源", "Plugin Registries")) },
+                        leadingIcon = { Icon(Icons.Rounded.Source, contentDescription = null) },
+                        onClick = onManageRegistries
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // ① Needs auth
+            if (needsAuth.isNotEmpty()) {
+                item(key = "yours_hdr_auth") {
+                    SectionLabel(tr("需要授权", "Needs auth"))
+                }
+                items(needsAuth, key = { "yours_auth:${it.rowKey}" }) { row ->
+                    PluginRow(row = row, onClick = { onOpenRow(row) })
+                }
+            }
+
+            // ② Connected Apps & MCP
+            item(key = "yours_hdr_apps") {
+                SectionLabel(tr("已连接应用与 MCP", "Connected Apps & MCP"))
+            }
+            if (connectedApps.isEmpty()) {
+                item(key = "yours_empty_apps") {
+                    Text(
+                        text = tr("尚未连接外部应用或 MCP", "No connected apps or MCP yet"),
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(connectedApps, key = { "yours_apps:${it.rowKey}" }) { row ->
+                    PluginRow(row = row, onClick = { onOpenRow(row) })
+                }
+            }
+
+            // ③ Device & Desktop CUA
+            item(key = "yours_hdr_device") {
+                SectionLabel(tr("设备与桌面 CUA", "Device & Desktop CUA"))
+            }
+            item(key = "yours_cua_row") {
+                Surface(
+                    onClick = onOpenCua,
+                    shape = RoundedCornerShape(RokBotRadius.card),
+                    color = colors.bgCard,
+                    border = BorderStroke(RokBotSize.border, colors.border),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            color = colors.bgSurface2
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.blueAccent.copy(alpha = 0.14f),
+                            modifier = Modifier.size(44.dp)
                         ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.DesktopMac, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Desktop CUA", color = colors.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = cap,
+                                text = cuaStatus.machineName.ifBlank { tr("桌面键鼠与屏幕操控", "Desktop screen & input control") },
                                 color = colors.textSecondary,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = if (cuaStatus.enabled) tr("已启用", "On") else tr("已停用", "Off"),
+                            color = if (cuaStatus.enabled) colors.success else colors.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
+            items(deviceRows, key = { "yours_dev:${it.rowKey}" }) { row ->
+                PluginRow(row = row, onClick = { onOpenRow(row) })
+            }
 
-            // Action row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (!item.installed) {
-                    Button(
-                        onClick = onInstall,
-                        enabled = !isBusy,
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.accentText
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp), color = colors.accentText)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(tr("安装插件", "Install"), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                    }
-                } else {
-                    if (item.configSchema.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onConfigure,
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            border = BorderStroke(RokBotSize.border, colors.border),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(tr("配置", "Configure"), fontSize = 13.sp)
-                        }
-                    }
-                    if (!item.builtin) {
-                        OutlinedButton(
-                            onClick = onUninstall,
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
-                            modifier = if (item.configSchema.isEmpty()) Modifier.fillMaxWidth() else Modifier.weight(1f)
-                        ) {
-                            Text(tr("卸载", "Uninstall"), fontSize = 13.sp)
-                        }
-                    }
+            // ④ Installed Extensions & Custom MCP / Plugin Studio + '+'
+            item(key = "yours_hdr_ext") {
+                SectionLabel(tr("已安装扩展与自定义", "Installed Extensions & Custom"))
+            }
+            items(extensionRows, key = { "yours_ext:${it.rowKey}" }) { row ->
+                PluginRow(row = row, onClick = { onOpenRow(row) })
+            }
+            item(key = "yours_studio_actions") {
+                InsetGroup {
+                    InsetNavRow(
+                        title = tr("添加自定义 MCP 服务器", "Add Custom MCP Server"),
+                        subtitle = tr("连接 HTTP / SSE 自建工具端点", "Connect custom HTTP or SSE endpoints"),
+                        leadingIcon = Icons.Rounded.AddLink,
+                        titleColor = colors.blueAccent,
+                        onClick = onAddCustomMcp
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("Plugin Studio · 导入自定义清单", "Plugin Studio · Custom Manifest"),
+                        subtitle = tr("粘贴 JSON 扩展主题、插槽或斜杠命令", "Import JSON for UI slots, themes & slash commands"),
+                        leadingIcon = Icons.Rounded.Code,
+                        onClick = onAddCustomPlugin
+                    )
+                }
+            }
+
+            // ⑤ Admin-disabled
+            if (disabled.isNotEmpty()) {
+                item(key = "yours_hdr_disabled") {
+                    SectionLabel(tr("管理员已停用 / 已暂停", "Admin-disabled"))
+                }
+                items(disabled, key = { "yours_dis:${it.rowKey}" }) { row ->
+                    PluginRow(row = row, onClick = { onOpenRow(row) })
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PluginConfigSheet(
-    plugin: MarketplacePluginItem,
-    onDismiss: () -> Unit,
-    onSave: (JsonObject) -> Unit
+private fun YoursPillButton(
+    needsAuthCount: Int,
+    onClick: () -> Unit
 ) {
     val colors = RokBotPalette
-    val isZh = LocalIsChinese.current
-    val textValues = remember(plugin) {
-        mutableStateMapOf<String, String>().apply {
-            plugin.configSchema.forEach { f ->
-                if (f.type != "boolean") {
-                    val cur = (plugin.config[f.key] as? JsonPrimitive)?.contentOrNull
-                        ?: (f.defaultValue as? JsonPrimitive)?.contentOrNull
-                        ?: f.options.firstOrNull().orEmpty()
-                    put(f.key, cur)
-                }
-            }
-        }
-    }
-    val boolValues = remember(plugin) {
-        mutableStateMapOf<String, Boolean>().apply {
-            plugin.configSchema.forEach { f ->
-                if (f.type == "boolean") {
-                    val cur = (plugin.config[f.key] as? JsonPrimitive)?.booleanOrNull
-                        ?: (f.defaultValue as? JsonPrimitive)?.booleanOrNull
-                        ?: false
-                    put(f.key, cur)
-                }
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border)
     ) {
-        Column(
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (needsAuthCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.warning)
+                )
+            }
+            Text(
+                text = tr("已安装", "Yours"),
+                color = colors.textPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShelfHeaderRow(
+    title: String,
+    onViewAll: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f)
+        )
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .clip(RoundedCornerShape(RokBotRadius.pill))
+                .clickable(onClick = onViewAll)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${plugin.name.resolve(isZh)} · ${tr("配置", "Configure")}",
-                color = colors.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                text = tr("查看全部", "View all"),
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
             )
-
-            plugin.configSchema.forEach { field ->
-                when (field.type) {
-                    "boolean" -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = field.label.resolve(isZh),
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            RokBotSwitch(
-                                checked = boolValues[field.key] == true,
-                                onCheckedChange = { boolValues[field.key] = it }
-                            )
-                        }
-                    }
-                    "select" -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(field.label.resolve(isZh), color = colors.textSecondary, fontSize = 12.5.sp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                field.options.forEach { opt ->
-                                    FilterChip(
-                                        selected = textValues[field.key] == opt,
-                                        onClick = { textValues[field.key] = opt },
-                                        label = { Text(opt, fontSize = 12.sp) },
-                                        shape = RoundedCornerShape(RokBotRadius.pill)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        OutlinedTextField(
-                            value = textValues[field.key].orEmpty(),
-                            onValueChange = { textValues[field.key] = it },
-                            label = { Text(field.label.resolve(isZh)) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(RokBotRadius.input),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            Button(
-                onClick = {
-                    val cfg = buildJsonObject {
-                        plugin.configSchema.forEach { f ->
-                            if (f.type == "boolean") {
-                                put(f.key, boolValues[f.key] == true)
-                            } else {
-                                put(f.key, textValues[f.key].orEmpty())
-                            }
-                        }
-                    }
-                    onSave(cfg)
-                },
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = colors.accentText
-                ),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
-            ) {
-                Text(tr("保存配置", "Save Configuration"), fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(24.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
+}
+
+/** Clean 72.dp `PluginRow` used across shelves, search results, and `PluginsYoursScreen`. */
+@Composable
+private fun PluginRow(
+    row: UnifiedCatalogRow,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val icon: ImageVector
+    val tint: Color
+    when (row) {
+        is UnifiedCatalogRow.ConnectorRow -> {
+            icon = iconForConnector(row.connector.id, row.connector.transport)
+            tint = if (row.connector.connected) colors.blueAccent else colors.textPrimary
+        }
+        is UnifiedCatalogRow.PluginRowItem -> {
+            icon = resolvePluginIcon(row.plugin.icon)
+            tint = parseHexColorOrNull(
+                row.plugin.themeTokens["--rok-blue-accent"] ?: row.plugin.themeTokens["accentHex"]
+            ) ?: colors.blueAccent
+        }
+    }
+
+    val statusLabel: String
+    val statusColor: Color
+    when {
+        row.needsAuth -> {
+            statusLabel = tr("需授权", "Needs auth")
+            statusColor = colors.warning
+        }
+        row is UnifiedCatalogRow.ConnectorRow && row.connector.connected -> {
+            statusLabel = tr("已连接", "Connected")
+            statusColor = colors.success
+        }
+        row.isInstalled && row.isEnabled -> {
+            statusLabel = tr("已启用", "Enabled")
+            statusColor = colors.success
+        }
+        row.isInstalled -> {
+            statusLabel = tr("已停用", "Disabled")
+            statusColor = colors.textMuted
+        }
+        else -> {
+            statusLabel = tr("获取", "Get")
+            statusColor = colors.blueAccent
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tint.copy(alpha = 0.12f),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = row.title,
+                    color = colors.textPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (row.subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = row.subtitle,
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = statusLabel,
+                color = statusColor,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+private fun buildPreviewShelves(allRows: List<UnifiedCatalogRow>): List<MarketplaceShelf> {
+    if (allRows.isEmpty()) return emptyList()
+    val shelves = mutableListOf<MarketplaceShelf>()
+
+    val forYouIds = setOf("github", "notion", "google-calendar", "mcp-filesystem", "workspace-metrics", "prompt-studio")
+    val forYou = (allRows.filter {
+        val rawId = it.rowKey.substringAfter(':')
+        rawId in forYouIds || it.isInstalled
+    } + allRows).distinctBy { it.rowKey }
+    shelves.add(MarketplaceShelf("for_you", "为你推荐", "For You", forYou))
+
+    val team = allRows.filter { it.categoryId in setOf("productivity", "knowledge", "communication") }
+    if (team.isNotEmpty()) shelves.add(MarketplaceShelf("team", "团队协作", "Team", team))
+
+    val featured = allRows.filter {
+        val rawId = it.rowKey.substringAfter(':')
+        rawId in setOf("github", "linear", "figma", "slack", "vercel", "supabase", "mcp-playwright") || it.isExtension
+    }
+    if (featured.isNotEmpty()) shelves.add(MarketplaceShelf("featured", "精选", "Featured", featured))
+
+    val popular = allRows.filter {
+        it.categoryId in setOf("developer", "communication", "local")
+    }
+    if (popular.isNotEmpty()) shelves.add(MarketplaceShelf("popular", "热门", "Popular", popular))
+
+    val extensions = allRows.filter { it.isExtension }
+    if (extensions.isNotEmpty()) shelves.add(MarketplaceShelf("extensions", "扩展插件", "Extensions", extensions))
+
+    val localMcp = allRows.filter { it.isDeviceOrLocal }
+    if (localMcp.isNotEmpty()) shelves.add(MarketplaceShelf("local_mcp", "本地 MCP 与设备", "Local MCP & Device", localMcp))
+
+    return shelves
 }
 
 @Composable

@@ -11,6 +11,12 @@ import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
+import {
+  HiddenCallButton,
+  VoiceCallFeedbackSheet,
+  VoiceCallHostContext,
+  VoiceCallOverlay,
+} from '@/components/chat/VoiceCallOverlay';
 import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
@@ -94,6 +100,7 @@ export const WorkspacePage: React.FC = () => {
   const connectorsOpen = useUiStore((s) => s.connectorsOpen);
   const computerModal = useUiStore((s) => s.computerModal);
   const pluginStudioOpen = useUiStore((s) => s.pluginStudioOpen);
+  const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
@@ -274,10 +281,11 @@ export const WorkspacePage: React.FC = () => {
   };
 
   return (
+    <VoiceCallHostContext.Provider value={true}>
     <div
       data-testid="workspace-page"
       data-bot-color-in-chat={botColorInChatEnabled ? '1' : '0'}
-      className="h-full w-full flex flex-col bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] overflow-hidden"
+      className="relative h-full w-full flex flex-col bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] overflow-hidden"
     >
       {/* Global disk pressure & tray banners */}
       {boxDiskPressure && (
@@ -588,6 +596,13 @@ export const WorkspacePage: React.FC = () => {
       </div>
 
       {/* Modals & overlays */}
+      {voiceCallAgentId && ((isCompact && mobileView !== 'chat') || !selectedAgentId) && (
+        <div className="pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-40">
+          <HiddenCallButton />
+        </div>
+      )}
+      <VoiceCallOverlay hiddenByNav={isCompact && mobileView !== 'chat'} />
+      <VoiceCallFeedbackSheet />
       <NewBotDialog />
       <NewGroupDialog />
       <SearchDialog />
@@ -603,5 +618,6 @@ export const WorkspacePage: React.FC = () => {
         {pluginStudioOpen && <LazyPluginStudioModal />}
       </Suspense>
     </div>
+    </VoiceCallHostContext.Provider>
   );
 };

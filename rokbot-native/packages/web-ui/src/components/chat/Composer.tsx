@@ -207,7 +207,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
 
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
+  const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
+  const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1282,19 +1284,31 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 <Disc className="w-4 h-4 text-[#DC2626] shrink-0" />
                 <span className="text-[var(--rok-text-primary)]">{bi('教它做一项任务', 'Teach it a task', lang)}</span>
               </button>
-              <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
-              <button
-                type="button"
-                data-testid="composer-voice-call-btn"
-                onClick={() => {
-                  setAttachOpen(false);
-                  setVoiceCallAgentId(agent.id);
-                }}
-                className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
-              >
-                <Phone className="w-4 h-4 text-[var(--rok-success)] shrink-0" />
-                <span className="text-[var(--rok-text-primary)]">{bi('语音通话', 'Voice call', lang)}</span>
-              </button>
+              {!agent.isGroup && (
+                <>
+                  <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
+                  <button
+                    type="button"
+                    data-testid="composer-voice-call-btn"
+                    onClick={() => {
+                      setAttachOpen(false);
+                      setVoiceCallAgentId(agent.id);
+                      setVoiceCallMeta({ voiceCallMinimized: false });
+                      window.dispatchEvent(
+                        new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: agent.id } }),
+                      );
+                    }}
+                    className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
+                  >
+                    <Phone className="w-4 h-4 text-[var(--rok-success)] shrink-0" />
+                    <span className="text-[var(--rok-text-primary)]">
+                      {voiceCallAgentId === agent.id
+                        ? bi('回到语音通话', 'Return to voice call', lang)
+                        : bi('语音通话', 'Voice call', lang)}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

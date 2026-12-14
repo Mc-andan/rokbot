@@ -43,7 +43,6 @@ import {
 } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
-import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import {
   BotToolsSubTab,
   CanvasSubTab,
@@ -936,10 +935,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </section>
             )}
 
-            {/* 5. Plugin Slots: botDetail.sections */}
-            <PluginSlotRenderer slot="botDetail.sections" agentId={agent.id} />
-
-            {/* 6. Sub-page Drill-Down List (includes 电脑 > and Webhook >) */}
+            {/* 5. Sub-page Drill-Down List (includes 电脑 > and Webhook >) */}
             <section className="space-y-1.5">
               <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
                 {bi('能力与设置', 'Workspace & Settings', lang)}

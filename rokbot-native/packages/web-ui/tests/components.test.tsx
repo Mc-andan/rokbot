@@ -29,6 +29,7 @@ import { SettingsModal } from '@/components/settings/SettingsModal';
 import { ConnectorsModal } from '@/components/workspace/ConnectorsModal';
 import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
+import { WorkspacePage } from '@/components/workspace/WorkspacePage';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import {
@@ -1000,7 +1001,7 @@ describe('UI components', () => {
     refreshSpy.mockRestore();
   });
 
-  it('Round 16: BotDetailPanel omits upfront Computer card, mounts Webhook drill-down & botDetail.sections plugin slot', async () => {
+  it('Round 16/19: BotDetailPanel omits upfront Computer card & botDetail.sections slot, mounts Webhook drill-down', async () => {
     const bot = makeAgent('bot-r16', 'Automator');
     useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-r16' });
     useUiStore.setState({ rightPanelTab: 'detail', rightPanelOpen: true });
@@ -1074,8 +1075,8 @@ describe('UI components', () => {
     expect(screen.queryByTestId('bot-screen-preview-card')).not.toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-computer')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-webhook')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId('plugin-slot-botDetail.sections')).toBeInTheDocument());
-    expect(screen.getByText('42')).toBeInTheDocument();
+    expect(screen.queryByTestId('plugin-slot-botDetail.sections')).not.toBeInTheDocument();
+    expect(screen.queryByText('42')).not.toBeInTheDocument();
 
     // Drill down into Webhook
     await userEvent.click(screen.getByTestId('detail-tab-webhook'));
@@ -1396,6 +1397,127 @@ describe('UI components', () => {
         .toasts.filter((t) => t.message === '插件已安装并启用');
       expect(installToasts).toHaveLength(1);
     });
+
+    vi.restoreAllMocks();
+  });
+
+  it('Round 19: Sidebar omits home.banner, ChatPane omits chat.banner (keeps chat.header.actions), and WorkspacePage does not auto-popup OnboardingTour', async () => {
+    const bot = makeAgent('bot-r19', 'PureBot');
+    useRosterStore.setState({
+      agents: [bot],
+      selectedAgentId: 'bot-r19',
+      hydrateFromCache: vi.fn(),
+      loadAgents: vi.fn().mockResolvedValue(undefined),
+    });
+    useChatStore.setState({
+      entriesByAgent: { 'bot-r19': [] },
+      draftByAgent: {},
+      openChat: vi.fn().mockResolvedValue(undefined),
+    });
+    useUiStore.setState({ onboardingOpen: false, rightPanelOpen: false });
+    useSessionStore.setState({
+      authenticated: true,
+      activeAccount: {
+        id: 'acc-r19',
+        gatewayUrl: 'http://localhost:18990',
+        deviceId: 'dev-r19',
+        label: 'Admin',
+        user: { id: 'u-admin', username: 'admin', displayName: 'Admin', role: 'admin' },
+        pairedAt: 1000,
+      },
+      refreshHostContext: vi.fn().mockResolvedValue(undefined),
+    });
+
+    vi.spyOn(api.transport, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: false,
+      aiEnabled: false,
+      quickPhrases: [],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      completionCandidates: [],
+      learningEnabled: false,
+      localCompletionEnabled: false,
+      suggestions: [],
+      items: [],
+      source: 'disabled',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-r19',
+      requestId: 'r19',
+      historyId: 'h19',
+    });
+    vi.spyOn(api, 'getPluginRuntime').mockResolvedValue({
+      ok: true,
+      themeTokens: {},
+      slots: {
+        'home.banner': [
+          {
+            pluginId: 'workspace-metrics',
+            pluginName: { zh: '工作区实时指标', en: 'Workspace Metrics' },
+            slotDefId: 'metrics-home',
+            slot: 'home.banner',
+            title: { zh: '工作区概览', en: 'Overview' },
+            kind: 'widget',
+            widget: { type: 'stat_grid', items: [{ label: { zh: '消息', en: 'Msgs' }, value: 99 }] },
+          },
+        ],
+        'chat.banner': [
+          {
+            pluginId: 'ui-aurora-theme',
+            pluginName: { zh: '极光主题引擎', en: 'Aurora UI Theme' },
+            slotDefId: 'aurora-chat-banner',
+            slot: 'chat.banner',
+            title: { zh: '极光主题已开启', en: 'Aurora Active' },
+            kind: 'badge',
+            badgeText: { zh: '极光冰蓝', en: 'Aurora Cyan' },
+          },
+        ],
+        'chat.header.actions': [
+          {
+            pluginId: 'markdown-exporter',
+            pluginName: { zh: '导出 Markdown', en: 'Export Markdown' },
+            slotDefId: 'export-md',
+            slot: 'chat.header.actions',
+            title: { zh: '导出', en: 'Export' },
+            kind: 'button',
+            actionId: 'export',
+          },
+        ],
+        'chat.composer.actions': [],
+        'botDetail.sections': [],
+        'settings.panel': [],
+        'message.card': [],
+      },
+      slashCommands: [],
+      tools: [],
+      plugins: [],
+    });
+
+    const { unmount } = render(
+      <>
+        <Sidebar />
+        <ChatPane />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('plugin-slot-chat.header.actions')).toBeInTheDocument());
+    expect(screen.queryByTestId('plugin-slot-home.banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('plugin-slot-chat.banner')).not.toBeInTheDocument();
+    expect(screen.queryByText('工作区概览')).not.toBeInTheDocument();
+    expect(screen.queryByText('极光主题已开启')).not.toBeInTheDocument();
+    unmount();
+
+    // WorkspacePage must NOT auto-popup OnboardingTour even when onboarding is uncompleted
+    render(<WorkspacePage />);
+    expect(screen.getByTestId('workspace-page')).toBeInTheDocument();
+    expect(useUiStore.getState().onboardingOpen).toBe(false);
+    expect(screen.queryByTestId('onboarding-tour-modal')).not.toBeInTheDocument();
+
+    // Replayable on demand (e.g. from Settings -> About)
+    useUiStore.getState().setOnboardingOpen(true);
+    await waitFor(() => expect(screen.getByTestId('onboarding-tour-modal')).toBeInTheDocument());
 
     vi.restoreAllMocks();
   });

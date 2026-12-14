@@ -715,13 +715,6 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       <VoiceCallOverlay />
 
-      {/* Plugin chat.banner slot */}
-      <PluginSlotRenderer
-        slot="chat.banner"
-        agentId={agent.id}
-        className={findOpen ? 'px-4 py-1.5 shrink-0' : 'pt-[54px] px-4 pb-1 shrink-0'}
-      />
-
       {/* Transcript */}
       <TranscriptList
         agentId={agent.id}

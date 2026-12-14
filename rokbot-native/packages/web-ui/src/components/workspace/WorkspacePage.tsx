@@ -12,7 +12,7 @@ import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
-import { isOnboardingCompleted, OnboardingTour } from '@/components/common/OnboardingTour';
+import { OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { PluginSandboxedDrawer } from '@/components/plugins/PluginSlotRenderer';
 import { NewBotDialog } from './NewBotDialog';
@@ -93,19 +93,9 @@ export const WorkspacePage: React.FC = () => {
   const connectorsOpen = useUiStore((s) => s.connectorsOpen);
   const computerModal = useUiStore((s) => s.computerModal);
   const pluginStudioOpen = useUiStore((s) => s.pluginStudioOpen);
-  const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
-  const authenticated = useSessionStore((s) => s.authenticated);
-  const activeAccount = useSessionStore((s) => s.activeAccount);
-
-  // Auto-show skippable 4-step OnboardingTour once per account/browser
-  useEffect(() => {
-    if (authenticated && activeAccount && !isOnboardingCompleted(activeAccount.id)) {
-      setOnboardingOpen(true);
-    }
-  }, [authenticated, activeAccount, setOnboardingOpen]);
 
   const width = useWindowWidth();
   const isCompact = width < 600;

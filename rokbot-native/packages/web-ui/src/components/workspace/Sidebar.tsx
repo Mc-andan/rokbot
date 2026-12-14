@@ -40,7 +40,6 @@ import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { Modal } from '@/components/common/Modal';
-import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 
 const MAX_SECTION_TITLE_LEN = 32;
 
@@ -789,7 +788,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
       {/* Sidebar list: 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
       <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
-        <PluginSlotRenderer slot="home.banner" className="mb-2" />
         {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
             data-testid="sidebar-empty"

@@ -1114,7 +1114,7 @@ private fun RoutinesCrudSheet(
                         val isRowBusy = isToggling || isRunning || isDeleting
                         val isWebhook = auto.triggerType.equals("webhook", ignoreCase = true)
                         val scheduleLabel = if (isWebhook) {
-                            tr("🌐 当 Webhook 被触发时", "🌐 When webhook is triggered")
+                            tr("当 Webhook 被触发时", "When webhook is triggered")
                         } else {
                             describeRoutineCron(auto.cron, isZh)
                         }
@@ -1524,7 +1524,7 @@ private fun RoutineDetailContent(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isWebhook) {
-                            tr("🌐 当 Webhook 被触发时", "🌐 When webhook is triggered")
+                            tr("当 Webhook 被触发时", "When webhook is triggered")
                         } else {
                             describeRoutineCron(routine.cron, isZh)
                         },

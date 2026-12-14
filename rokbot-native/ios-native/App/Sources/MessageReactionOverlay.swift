@@ -314,7 +314,7 @@ struct MessageActionOverlay: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .onAppear {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) { appeared = true }
+            withAnimation(RokBotMotion.sheet) { appeared = true }
         }
         .sheet(isPresented: $showMore) {
             EmojiPickerSheet(
@@ -576,7 +576,8 @@ struct EmojiPickerSheet: View {
                         .background(p.bgSurface2)
                         .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RokBotTactileButtonStyle())
+                .accessibilityLabel(L10n.t("关闭", "Close"))
             }
             .padding(.horizontal, 16)
 
@@ -601,7 +602,8 @@ struct EmojiPickerSheet: View {
                             .background(p.accent)
                             .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .accessibilityLabel(L10n.t("使用表情 \(custom)", "Use emoji \(custom)"))
                 } else if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
@@ -610,7 +612,8 @@ struct EmojiPickerSheet: View {
                             .font(.system(size: 15))
                             .foregroundStyle(p.textMuted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .accessibilityLabel(L10n.t("清空搜索", "Clear search"))
                 }
             }
             .padding(.horizontal, 12)

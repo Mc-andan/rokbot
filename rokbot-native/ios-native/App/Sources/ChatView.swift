@@ -374,6 +374,7 @@ private struct ChatContentView: View {
                                 .overlay(Circle().stroke(p.border, lineWidth: 1))
                                 .shadow(color: Color.black.opacity(0.12), radius: 4, y: 2)
                         }
+                        .buttonStyle(RokBotTactileButtonStyle())
                         .padding(.trailing, 16)
                         .padding(.bottom, 12)
                     }
@@ -501,6 +502,7 @@ private struct ChatContentView: View {
             // Focus-gated Suggestions Strip (Quick Phrases + AI Suggestions OR typing Local-Match chips)
             if !vm.isMultiSelectMode && editingEntry == nil {
                 focusGatedSuggestionsStrip(palette: p)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Group @Bot quick-mention strip (when composer not showing suggestions or @ popup)
@@ -508,6 +510,7 @@ private struct ChatContentView: View {
                 let members = session.home.groupMembers(for: agent)
                 if !members.isEmpty {
                     groupMentionStrip(members: members, palette: p)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
 
@@ -516,6 +519,11 @@ private struct ChatContentView: View {
                 composerBar(palette: p)
             }
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: shouldShowSuggestionsStrip)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.quote)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.attachments.count)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: editingEntry?.id)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: effectiveGhostCompletion.isEmpty)
         .background(p.bgPaper.ignoresSafeArea())
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
@@ -723,6 +731,7 @@ private struct ChatContentView: View {
                 },
                 onDismiss: { lightboxSession = nil }
             )
+            .presentationBackground(.clear)
         }
         .confirmationDialog(
             L10n.t("开始新对话？", "Start fresh conversation?"),
@@ -1002,7 +1011,7 @@ private struct ChatContentView: View {
                 .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RokBotTactileButtonStyle())
             .accessibilityLabel(L10n.t("返回", "Back"))
 
             Button {
@@ -1042,7 +1051,7 @@ private struct ChatContentView: View {
                 .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RokBotTactileButtonStyle())
 
             if shouldShowTaskCapsule {
                 taskProgressCapsuleButton(palette: p)
@@ -1078,7 +1087,7 @@ private struct ChatContentView: View {
                         .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                         .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RokBotTactileButtonStyle())
                 .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
                 .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
             }
@@ -1129,7 +1138,7 @@ private struct ChatContentView: View {
             .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RokBotTactileButtonStyle())
         .accessibilityLabel(L10n.t("任务进度", "Task progress"))
     }
 
@@ -1774,6 +1783,7 @@ private struct ChatContentView: View {
                 .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Quote preview strip
@@ -1793,13 +1803,14 @@ private struct ChatContentView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(p.textMuted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RokBotTactileButtonStyle())
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Attachments tray with real image & video poster thumbnails
@@ -1818,6 +1829,7 @@ private struct ChatContentView: View {
                                         .foregroundStyle(p.textPrimary)
                                         .background(p.bgCard.clipShape(Circle()))
                                 }
+                                .buttonStyle(RokBotTactileButtonStyle())
                                 .offset(x: 4, y: -4)
                             }
                         }
@@ -1825,6 +1837,7 @@ private struct ChatContentView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
                 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Tap-to-accept Ghost Completion chip (`⇥ Accept` + dismiss)
@@ -1912,6 +1925,7 @@ private struct ChatContentView: View {
                             .background(p.bgSurface2)
                             .clipShape(Circle())
                     }
+                    .buttonStyle(RokBotTactileButtonStyle())
                     .accessibilityLabel(L10n.t("添加附件", "Add attachment"))
                 }
 
@@ -1971,6 +1985,10 @@ private struct ChatContentView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
         }
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.quote)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.attachments.count)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: editingEntry?.id)
+        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: effectiveGhostCompletion.isEmpty)
     }
 
     private func acceptEffectiveGhostCompletion() {
@@ -2074,6 +2092,7 @@ private struct ChatContentView: View {
                         .background(trimmed.isEmpty ? p.textMuted.opacity(0.4) : sendBg)
                         .clipShape(Circle())
                 }
+                .buttonStyle(RokBotTactileButtonStyle())
                 .disabled(trimmed.isEmpty)
                 .accessibilityLabel(L10n.t("保存编辑", "Save edit"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
@@ -2096,6 +2115,7 @@ private struct ChatContentView: View {
                         .background(vm.canSend ? sendBg : p.textMuted.opacity(0.4))
                         .clipShape(Circle())
                 }
+                .buttonStyle(RokBotTactileButtonStyle())
                 .disabled(!vm.canSend)
                 .accessibilityLabel(L10n.t("发送", "Send"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
@@ -2111,6 +2131,7 @@ private struct ChatContentView: View {
                         .background(p.bgSurface2)
                         .clipShape(Circle())
                 }
+                .buttonStyle(RokBotTactileButtonStyle())
                 .accessibilityLabel(L10n.t("停止", "Stop"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             } else {
@@ -2129,6 +2150,7 @@ private struct ChatContentView: View {
                         .background(vm.audioHelper.isRecording ? p.danger : p.bgSurface2)
                         .clipShape(Circle())
                 }
+                .buttonStyle(RokBotTactileButtonStyle())
                 .accessibilityLabel(L10n.t("语音输入", "Voice dictation"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
@@ -2758,8 +2780,14 @@ private struct TranscriptRowView: View {
     @Environment(\.botTint) private var botTint
     @Environment(\.authorTint) private var authorTint
     @State private var dragX: CGFloat = 0
+    @State private var swipeAxisLock: SwipeAxis? = nil
     @State private var hapticFired = false
     @State private var pressed = false
+
+    private enum SwipeAxis {
+        case horizontal
+        case vertical
+    }
 
     private var isMessageLike: Bool {
         guard entry.localSendStatus == nil || entry.localSendStatus == .failed || entry.localSendStatus == .sending else { return false }
@@ -2796,12 +2824,24 @@ private struct TranscriptRowView: View {
                 }
 
                 ZStack(alignment: .leading) {
-                    if dragX > 10 {
-                        Image(systemName: dragX >= 64 ? "arrowshape.turn.up.left.fill" : "arrowshape.turn.up.left")
-                            .font(.system(size: 16))
-                            .foregroundStyle(dragX >= 64 ? (botTint.enabled ? botTint.strong : p.blueAccent) : p.textMuted)
-                            .opacity(min(1, dragX / 64))
-                            .padding(.leading, 4)
+                    if dragX > 6 {
+                        let threshold: CGFloat = 48
+                        let progress = min(1.0, max(0.0, dragX / threshold))
+                        let ready = dragX >= threshold
+                        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+                        ZStack {
+                            Circle()
+                                .fill(ready ? accent : p.bgSurface2)
+                                .frame(width: 30, height: 30)
+                                .overlay(Circle().stroke(ready ? Color.clear : p.border, lineWidth: 1))
+                            Image(systemName: "arrowshape.turn.up.left.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(ready ? (botTint.enabled ? botTint.onSolid : .white) : p.textSecondary)
+                        }
+                        .scaleEffect(ready ? 1.08 : (0.45 + 0.55 * progress))
+                        .opacity(progress)
+                        .animation(RokBotMotion.tactile, value: ready)
+                        .padding(.leading, 4)
                     }
 
                     VStack(alignment: isUserSide ? .trailing : .leading, spacing: 4) {
@@ -2837,27 +2877,41 @@ private struct TranscriptRowView: View {
                     onToggleSelect()
                 }
             }
-            .gesture(
-                DragGesture(minimumDistance: 12)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .local)
                     .onChanged { val in
                         guard !isMultiSelect && deletable else { return }
-                        if val.startLocation.x > 24 && val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 1.5 {
-                            let clamped = min(96, val.translation.width * 0.6)
-                            dragX = clamped
-                            if clamped >= 64 && !hapticFired {
-                                hapticFired = true
-                                RokBotHaptics.swipeThreshold()
-                            } else if clamped < 64 {
-                                hapticFired = false
+                        if swipeAxisLock == nil {
+                            if val.startLocation.x > 24 && val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 1.35 {
+                                swipeAxisLock = .horizontal
+                            } else {
+                                swipeAxisLock = .vertical
+                                return
                             }
                         }
+                        guard swipeAxisLock == .horizontal else { return }
+                        let damped = rokBotRubberBand(max(0, val.translation.width), limit: 68)
+                        dragX = damped
+                        if damped >= 48 && !hapticFired {
+                            hapticFired = true
+                            RokBotHaptics.selection()
+                        } else if damped < 48 {
+                            hapticFired = false
+                        }
                     }
-                    .onEnded { _ in
-                        if dragX >= 64 {
+                    .onEnded { val in
+                        let wasHorizontal = swipeAxisLock == .horizontal
+                        swipeAxisLock = nil
+                        guard wasHorizontal else {
+                            hapticFired = false
+                            return
+                        }
+                        let reached = dragX >= 48 || (dragX > 24 && val.predictedEndTranslation.width >= 72)
+                        if reached {
                             RokBotHaptics.confirm()
                             onQuote()
                         }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        withAnimation(RokBotMotion.swipe) {
                             dragX = 0
                         }
                         hapticFired = false
@@ -4248,6 +4302,8 @@ private struct ZoomableLightboxView: View {
     @State private var showForwardSheet = false
     @State private var replyText = ""
     @State private var isPageZoomed = false
+    @State private var dismissDragY: CGFloat = 0
+    @State private var isDraggingToDismiss = false
     @FocusState private var replyFocused: Bool
 
     init(
@@ -4297,8 +4353,9 @@ private struct ZoomableLightboxView: View {
     }
 
     var body: some View {
+        let backdropOpacity = 1.0 - 0.85 * min(1.0, abs(dismissDragY) / 280.0)
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black.opacity(backdropOpacity).ignoresSafeArea()
 
             if !items.isEmpty {
                 TabView(selection: $currentIndex) {
@@ -4308,6 +4365,7 @@ private struct ZoomableLightboxView: View {
                             image: loadedImages[item.id] ?? item.initialImage,
                             agentId: sourceAgentId,
                             http: http,
+                            dismissDragY: idx == currentIndex ? dismissDragY : 0,
                             onLoaded: { img in
                                 loadedImages[item.id] = img
                             },
@@ -4326,6 +4384,31 @@ private struct ZoomableLightboxView: View {
                                         showChrome.toggle()
                                     }
                                 }
+                            },
+                            onDismissDragChanged: { translationY in
+                                guard idx == currentIndex else { return }
+                                if !isDraggingToDismiss {
+                                    isDraggingToDismiss = true
+                                }
+                                dismissDragY = translationY
+                            },
+                            onDismissDragEnded: { translationY, predictedY in
+                                guard idx == currentIndex else { return }
+                                if abs(translationY) > 130 || abs(predictedY) > 260 {
+                                    RokBotHaptics.lightClick()
+                                    let exitY: CGFloat = translationY >= 0 ? 540 : -540
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        dismissDragY = exitY
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                                        onDismiss()
+                                    }
+                                } else {
+                                    withAnimation(RokBotMotion.sheet) {
+                                        dismissDragY = 0
+                                        isDraggingToDismiss = false
+                                    }
+                                }
                             }
                         )
                         .tag(idx)
@@ -4335,6 +4418,8 @@ private struct ZoomableLightboxView: View {
                 .onChange(of: currentIndex) { _, _ in
                     isPageZoomed = false
                     showMoreMenu = false
+                    dismissDragY = 0
+                    isDraggingToDismiss = false
                 }
             }
 
@@ -4349,7 +4434,7 @@ private struct ZoomableLightboxView: View {
                     .zIndex(8)
             }
 
-            if showChrome {
+            if showChrome && !isDraggingToDismiss {
                 VStack(spacing: 0) {
                     // Top bar: [X] --- [Pencil] --- [...]
                     ZStack(alignment: .topTrailing) {
@@ -4537,6 +4622,7 @@ private struct ZoomableLightboxView: View {
                 .zIndex(10)
             }
         }
+        .animation(.easeOut(duration: 0.14), value: isDraggingToDismiss)
         .sheet(isPresented: $showForwardSheet) {
             forwardTargetSheet
         }
@@ -4697,25 +4783,38 @@ private struct LightboxZoomablePage: View {
     let image: UIImage?
     let agentId: String
     let http: RokBotHTTPClient
+    let dismissDragY: CGFloat
     let onLoaded: (UIImage) -> Void
     let onZoomChanged: (Bool) -> Void
     let onSingleTap: () -> Void
+    let onDismissDragChanged: (CGFloat) -> Void
+    let onDismissDragEnded: (CGFloat, CGFloat) -> Void
 
     @State private var scale: CGFloat = 1.0
     @State private var steadyScale: CGFloat = 1.0
     @State private var offset: CGSize = .zero
     @State private var steadyOffset: CGSize = .zero
+    @State private var dragAxis: LightboxDragAxis? = nil
+
+    private enum LightboxDragAxis {
+        case vertical
+        case horizontal
+    }
 
     var body: some View {
         ZStack {
             if let image {
                 let isZoomed = scale > 1.02
+                let dismissFraction = isZoomed ? 0.0 : min(1.0, abs(dismissDragY) / 260.0)
+                let dismissScale = 1.0 - 0.16 * dismissFraction
+                let cornerRadius: CGFloat = isZoomed ? 0 : (16.0 + 8.0 * dismissFraction)
+
                 let imageView = Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: isZoomed ? 0 : 16, style: .continuous))
-                    .scaleEffect(scale)
-                    .offset(offset)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .scaleEffect(scale * dismissScale)
+                    .offset(x: isZoomed ? offset.width : 0, y: isZoomed ? offset.height : dismissDragY)
                     .gesture(
                         MagnificationGesture()
                             .onChanged { value in
@@ -4757,7 +4856,7 @@ private struct LightboxZoomablePage: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if scale > 1.02 {
+                if isZoomed {
                     imageView.simultaneousGesture(
                         DragGesture()
                             .onChanged { value in
@@ -4778,6 +4877,29 @@ private struct LightboxZoomablePage: View {
                     .tint(.white)
             }
         }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onChanged { value in
+                    guard scale <= 1.02 else { return }
+                    if dragAxis == nil {
+                        if abs(value.translation.height) > abs(value.translation.width) * 1.2 {
+                            dragAxis = .vertical
+                        } else {
+                            dragAxis = .horizontal
+                            return
+                        }
+                    }
+                    guard dragAxis == .vertical else { return }
+                    onDismissDragChanged(value.translation.height)
+                }
+                .onEnded { value in
+                    let wasVertical = dragAxis == .vertical
+                    dragAxis = nil
+                    guard wasVertical, scale <= 1.02 else { return }
+                    onDismissDragEnded(value.translation.height, value.predictedEndTranslation.height)
+                }
+        )
         .task(id: item.id) {
             if image != nil { return }
             if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: agentId, http: http) {

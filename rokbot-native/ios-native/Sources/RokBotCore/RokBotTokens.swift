@@ -849,6 +849,7 @@ public enum RokBotHaptics {
     public static func emojiPop() { trigger(.lightClick) }
     public static func menuSelect() { trigger(.lightClick) }
     public static func tick() { trigger(.tick) }
+    public static func selection() { trigger(.tick) }
     public static func swipeThreshold() { trigger(.tick) }
     public static func switchToggle() { trigger(.tick) }
     public static func bellToggle() { trigger(.tick) }

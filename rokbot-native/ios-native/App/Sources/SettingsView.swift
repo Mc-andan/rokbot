@@ -77,7 +77,7 @@ struct SettingsView: View {
     }
 
     enum SettingsPage: String, Hashable {
-        case account, usage, plugins, connectors, webhooks, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, updates, about
+        case account, usage, plugins, connectors, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, updates, about
     }
 
     private var accountDisplayName: String {
@@ -223,18 +223,6 @@ struct SettingsView: View {
                                     path.append(.plugins)
                                 }
                                 .id("plugins")
-
-                                RokBotDivider()
-
-                                navSubtitleRow(
-                                    title: "Webhook",
-                                    subtitle: L10n.t("入站触发器与出站 HMAC 事件推送", "Inbound triggers & outbound HMAC webhooks"),
-                                    icon: "bolt.horizontal.circle",
-                                    palette: p
-                                ) {
-                                    path.append(.webhooks)
-                                }
-                                .id("webhooks")
                             }
 
                             // 3. Bot
@@ -808,7 +796,6 @@ struct SettingsView: View {
         case .usage: UsageSettingsView(vm: vm)
         case .plugins: PluginMarketplaceView(session: session, embeddedInNavigation: true)
         case .connectors: ConnectorsView(session: session, embeddedInNavigation: true)
-        case .webhooks: WebhookManagerView(session: session, embeddedInNavigation: true)
         case .avatarStyle: AvatarStyleView(session: session)
         case .computers: ComputersSettingsView(vm: vm, session: session)
         case .timezone: TimezoneSettingsView(session: session) { await loadAllMain() }
@@ -2944,55 +2931,12 @@ private struct ModelsSettingsView: View {
     let session: AppSessionViewModel
     @State private var adminPassword = ""
     @State private var needsStepUp = false
+    @State private var isTesting = false
     @State private var testOutput: String?
     @State private var error: String?
-    @State private var presets: [FreeModelPreset] = []
-    @State private var selectedPreset: FreeModelPreset? = nil
 
     var body: some View {
         List {
-            if !presets.isEmpty {
-                Section(L10n.t("免费 / 本地模型一键接入", "Free / Local Model Quick-Connect")) {
-                    ForEach(presets) { preset in
-                        Button {
-                            selectedPreset = preset
-                        } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Text(preset.name)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    if !preset.badge.isEmpty {
-                                        Text(preset.badge)
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .foregroundStyle(.blue)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Color.blue.opacity(0.12))
-                                            .clipShape(Capsule())
-                                    }
-                                    Spacer()
-                                    Text(L10n.t("接入", "Connect"))
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.blue)
-                                }
-                                Text(preset.localizedDescription)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                if !preset.models.isEmpty {
-                                    Text(preset.models.prefix(3).joined(separator: " · "))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.vertical, 3)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
             if needsStepUp {
                 Section(L10n.t("管理员验证", "Admin step-up")) {
                     SecureField(L10n.t("管理员密码", "Admin password"), text: $adminPassword)
@@ -3003,11 +2947,63 @@ private struct ModelsSettingsView: View {
             }
 
             if let cfg = vm.modelConfig?["config"] {
-                let providers = cfg["providers"]?.array ?? []
                 let profiles = cfg["profiles"]?.array ?? []
-                let defaultProfile = cfg["defaultRoute"]?["profileId"]?.text
+                let defaultProfileId = cfg["defaultRoute"]?["profileId"]?.text
+                let activeProfile = profiles.first(where: { $0["id"]?.text == defaultProfileId }) ?? profiles.first
 
-                Section(L10n.t("默认路由", "Default route")) {
+                Section(L10n.t("当前默认模型", "Active Default Model")) {
+                    if let activeProfile {
+                        let activeName = activeProfile["name"]?.text ?? (activeProfile["id"]?.text ?? "")
+                        let activeModel = activeProfile["model"]?.text ?? ""
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(activeName)
+                                .font(.system(size: 15.5, weight: .semibold))
+                            if !activeModel.isEmpty {
+                                Text(activeModel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } else {
+                        Text(L10n.t("未设置默认模型", "No default model configured"))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        guard !isTesting else { return }
+                        isTesting = true
+                        testOutput = nil
+                        error = nil
+                        Task {
+                            defer { isTesting = false }
+                            do {
+                                testOutput = try await vm.testModel(profileId: defaultProfileId)
+                                RokBotHaptics.confirm()
+                            } catch {
+                                RokBotHaptics.reject()
+                                self.error = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(isTesting ? L10n.t("测试中…", "Testing…") : L10n.t("测试默认模型", "Test default model"))
+                            Spacer()
+                            if isTesting {
+                                ProgressView().scaleEffect(0.8)
+                            }
+                        }
+                    }
+                    .disabled(isTesting)
+
+                    if let testOutput {
+                        Text(testOutput)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
                     ForEach(Array(profiles.enumerated()), id: \.offset) { _, prof in
                         let id = prof["id"]?.text ?? ""
                         let name = prof["name"]?.text ?? id
@@ -3024,53 +3020,37 @@ private struct ModelsSettingsView: View {
                             }
                         } label: {
                             HStack {
-                                VStack(alignment: .leading) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(name)
-                                    Text(model).font(.caption).foregroundStyle(.secondary)
+                                        .foregroundStyle(.primary)
+                                    Text(model)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if defaultProfile == id {
+                                if defaultProfileId == id {
                                     Image(systemName: "checkmark")
+                                        .font(.system(size: 13.5, weight: .semibold))
                                 }
                             }
                         }
                     }
-                    Button(L10n.t("测试默认模型", "Test default model")) {
-                        Task {
-                            do {
-                                testOutput = try await vm.testModel(profileId: defaultProfile)
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                        }
-                    }
-                    if let testOutput {
-                        Text(testOutput).font(.caption).foregroundStyle(.secondary)
-                    }
+                } header: {
+                    Text(L10n.t("已配置档案", "Configured Profiles"))
+                } footer: {
+                    Text(L10n.t(
+                        "免费 / 本地模型预设与 API Key 请在 Host 管理后台（/admin/）中配置。",
+                        "Free / local model presets and API keys are configured in Host Admin (/admin/)."
+                    ))
                 }
-
-                Section(L10n.t("供应商", "Providers")) {
-                    ForEach(Array(providers.enumerated()), id: \.offset) { _, prov in
-                        VStack(alignment: .leading) {
-                            Text(prov["name"]?.text ?? prov["id"]?.text ?? "Provider")
-                            Text("\(prov["apiFormat"]?.text ?? "") · \(prov["baseUrl"]?.text ?? "")")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                if let scenarios = cfg["scenarioRoutes"]?.object, !scenarios.isEmpty {
-                    Section(L10n.t("场景路由", "Scenario routes")) {
-                        ForEach(Array(scenarios.keys.sorted()), id: \.self) { key in
-                            HStack {
-                                Text(key)
-                                Spacer()
-                                Text(scenarios[key]?["profileId"]?.text ?? "default")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+            } else if !needsStepUp {
+                Section {
+                    ProgressView()
+                } footer: {
+                    Text(L10n.t(
+                        "免费 / 本地模型预设与 API Key 请在 Host 管理后台（/admin/）中配置。",
+                        "Free / local model presets and API keys are configured in Host Admin (/admin/)."
+                    ))
                 }
             }
 
@@ -3078,23 +3058,10 @@ private struct ModelsSettingsView: View {
                 Text(error).foregroundStyle(.red)
             }
         }
-        .navigationTitle(L10n.t("模型配置", "Models"))
+        .navigationTitle(L10n.t("模型", "Models"))
         .task {
-            await loadPresets()
             await load()
         }
-        .sheet(item: $selectedPreset) { preset in
-            QuickConnectPresetSheet(preset: preset, session: session) {
-                Task {
-                    await load()
-                    await session.refreshAll()
-                }
-            }
-        }
-    }
-
-    private func loadPresets() async {
-        presets = (try? await session.http.getFreeModelPresets()) ?? []
     }
 
     private func load() async {
@@ -3105,106 +3072,6 @@ private struct ModelsSettingsView: View {
         } catch let err as RokBotError where err.statusCode == 403 {
             needsStepUp = true
         } catch {
-            self.error = error.localizedDescription
-        }
-    }
-}
-
-private struct QuickConnectPresetSheet: View {
-    let preset: FreeModelPreset
-    let session: AppSessionViewModel
-    let onConnected: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var apiKey: String = ""
-    @State private var baseUrl: String = ""
-    @State private var selectedModel: String = ""
-    @State private var setAsDefault: Bool = true
-    @State private var connecting: Bool = false
-    @State private var error: String? = nil
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(preset.localizedDescription)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if !preset.docsUrl.isEmpty, let docsURL = URL(string: preset.docsUrl) {
-                        Link(L10n.t("获取 API Key / 查看文档", "Get API Key / Docs"), destination: docsURL)
-                    }
-                }
-
-                Section(L10n.t("接入配置", "Connection")) {
-                    if preset.requiresKey {
-                        SecureField(L10n.t("输入 API Key", "Enter API Key"), text: $apiKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } else {
-                        Text(L10n.t("本地服务免 API Key", "No API Key required for local server"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    TextField("Base URL", text: $baseUrl)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    if !preset.models.isEmpty {
-                        Picker(L10n.t("模型", "Model"), selection: $selectedModel) {
-                            ForEach(preset.models, id: \.self) { m in
-                                Text(m).tag(m)
-                            }
-                        }
-                    }
-
-                    Toggle(L10n.t("设为默认模型", "Set as default model"), isOn: $setAsDefault)
-                        .toggleStyle(RokBotMonochromeToggleStyle())
-                }
-
-                if let error {
-                    Text(error).foregroundStyle(.red).font(.caption)
-                }
-            }
-            .navigationTitle(preset.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("取消", "Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(connecting ? L10n.t("接入中…", "Connecting…") : L10n.t("一键接入", "Connect")) {
-                        Task { await connect() }
-                    }
-                    .disabled(connecting || (preset.requiresKey && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                }
-            }
-            .onAppear {
-                baseUrl = preset.baseUrl
-                selectedModel = preset.models.first ?? ""
-            }
-        }
-    }
-
-    private func connect() async {
-        connecting = true
-        error = nil
-        defer { connecting = false }
-        do {
-            _ = try await session.http.quickConnectModelPreset(
-                presetId: preset.id,
-                apiKey: preset.requiresKey ? apiKey : nil,
-                baseUrl: baseUrl,
-                model: selectedModel.isEmpty ? nil : selectedModel,
-                setAsDefault: setAsDefault
-            )
-            RokBotHaptics.confirm()
-            session.showToast(L10n.t("已接入 \(preset.name)", "Connected \(preset.name)"))
-            onConnected()
-            dismiss()
-        } catch {
-            RokBotHaptics.reject()
             self.error = error.localizedDescription
         }
     }

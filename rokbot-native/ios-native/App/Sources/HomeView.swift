@@ -24,6 +24,8 @@ struct HomeView: View {
     @State private var showFailuresSheet: Bool = false
     @State private var showRePairSheet: Bool = false
     @State private var deleteCandidate: AgentSummary?
+    @State private var openSwipeAgentId: String? = nil
+    @State private var avatarPressed: Bool = false
     @State private var pulseActive: Bool = false
     @State private var failedOutboxCount: Int = 0
 
@@ -137,8 +139,12 @@ struct HomeView: View {
                         .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
                     }
                     .refreshable {
+                        withAnimation(RokBotMotion.swipe) {
+                            openSwipeAgentId = nil
+                        }
                         await session.refreshAll()
                         await refreshFailedOutboxCount()
+                        RokBotHaptics.confirm()
                     }
                 }
             }
@@ -177,7 +183,7 @@ struct HomeView: View {
                             .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RokBotTactileButtonStyle())
                         .contextMenu {
                             Button {
                                 session.isConnectorsPresented = true
@@ -219,7 +225,7 @@ struct HomeView: View {
                             .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RokBotTactileButtonStyle())
                         .accessibilityLabel(L10n.t("搜索", "Search"))
                     }
                     .padding(.horizontal, 16)
@@ -488,16 +494,20 @@ struct HomeView: View {
             .clipShape(Circle())
             .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
             .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+            .scaleEffect(avatarPressed ? 0.95 : 1.0)
+            .animation(RokBotMotion.tactile, value: avatarPressed)
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
             .contentShape(Circle())
             .onTapGesture {
                 RokBotHaptics.lightClick()
                 showAccountSwitcherSheet = true
             }
-            .onLongPressGesture(minimumDuration: 0.45) {
+            .onLongPressGesture(minimumDuration: 0.45, perform: {
                 RokBotHaptics.heavyClick()
                 session.isSettingsPresented = true
-            }
+            }, onPressingChanged: { pressing in
+                avatarPressed = pressing
+            })
             .accessibilityElement()
             .accessibilityLabel(L10n.t("切换账号与设置", "Switch account and settings"))
             .accessibilityHint(L10n.t("轻点切换账号，长按打开设置", "Tap to switch account, long press for Settings"))
@@ -620,47 +630,43 @@ struct HomeView: View {
     }
 
     private func agentRow(agent: AgentSummary, groupKey: HomeGroupKey, home: HomeViewModel, palette p: RokBotPalette) -> some View {
-        AgentListRow(
+        let pinned = home.isPinned(agent.id)
+        return AgentSwipeRow(
             agent: agent,
-            groupKey: groupKey,
-            members: home.memberAvatars(for: agent),
-            draft: home.draftsByAgentId[agent.id],
-            isPinned: home.isPinned(agent.id),
-            isOffline: session.connectionState != .connected || session.isSnapshotStale,
-            pulseActive: pulseActive,
-            globalStyle: session.globalAvatarStyle,
-            timeZone: resolvedTimeZone,
-            http: session.http
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onOpenAgent(agent.id)
-        }
-        .contextMenu {
-            rowMenu(agent: agent, isPinned: home.isPinned(agent.id))
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                deleteCandidate = agent
-            } label: {
-                Label(L10n.t("删除", "Delete"), systemImage: "trash")
-            }
-            Button {
+            isPinned: pinned,
+            openSwipeAgentId: $openSwipeAgentId,
+            onOpen: { onOpenAgent(agent.id) },
+            onTogglePin: {
+                Task { try? await home.togglePin(agent.id) }
+            },
+            onToggleRead: {
                 Task { try? await home.toggleReadState(agent) }
-            } label: {
-                Label(
-                    agent.hasUnread ? L10n.t("标为已读", "Mark read") : L10n.t("标为未读", "Mark unread"),
-                    systemImage: agent.hasUnread ? "envelope.open" : "envelope.badge"
-                )
+            },
+            onDelete: {
+                deleteCandidate = agent
             }
-            .tint(p.blueAccent)
+        ) {
+            AgentListRow(
+                agent: agent,
+                groupKey: groupKey,
+                members: home.memberAvatars(for: agent),
+                draft: home.draftsByAgentId[agent.id],
+                isPinned: pinned,
+                isOffline: session.connectionState != .connected || session.isSnapshotStale,
+                pulseActive: pulseActive,
+                globalStyle: session.globalAvatarStyle,
+                timeZone: resolvedTimeZone,
+                http: session.http
+            )
+        } contextMenuContent: {
+            rowMenu(agent: agent, isPinned: pinned)
         }
     }
 
     private func sectionHeader(group: HomeSectionGroup, collapsed: Bool, palette p: RokBotPalette) -> some View {
         Button {
             RokBotHaptics.tick()
-            withAnimation(.easeInOut(duration: RokBotMotion.durBase)) {
+            withAnimation(RokBotMotion.tactile) {
                 session.home.toggleSection(group.key, rowCount: group.agents.count)
             }
         } label: {
@@ -672,6 +678,7 @@ struct HomeView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.textMuted)
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
+                    .animation(RokBotMotion.tactile, value: collapsed)
                 Spacer()
             }
             .padding(.horizontal, 16)
@@ -679,7 +686,7 @@ struct HomeView: View {
             .padding(.bottom, RokBotPad.sectionLabelBottom)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RokBotRowPressStyle())
         .accessibilityValue(collapsed ? L10n.t("已折叠", "Collapsed") : L10n.t("已展开", "Expanded"))
     }
 
@@ -689,7 +696,7 @@ struct HomeView: View {
         let displayTitle = SidebarSection.normalizeTitle(section.title)
         let headerButton = Button {
             RokBotHaptics.tick()
-            withAnimation(.easeInOut(duration: RokBotMotion.durBase)) {
+            withAnimation(RokBotMotion.tactile) {
                 session.home.toggleCollapsedSectionId(section.id)
             }
         } label: {
@@ -711,6 +718,7 @@ struct HomeView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.textMuted)
                     .rotationEffect(.degrees(collapsed ? -90 : 0))
+                    .animation(RokBotMotion.tactile, value: collapsed)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 16)
@@ -718,7 +726,7 @@ struct HomeView: View {
             .padding(.bottom, RokBotPad.sectionLabelBottom)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RokBotRowPressStyle())
         .accessibilityValue(collapsed ? L10n.t("已折叠", "Collapsed") : L10n.t("已展开", "Expanded"))
 
         if case .custom(let customSec) = section.kind {
@@ -997,7 +1005,7 @@ private struct FailuresButton: View {
             .clipShape(Capsule())
             .overlay(Capsule().stroke(p.danger.opacity(0.35), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RokBotTactileButtonStyle())
         .accessibilityLabel(L10n.t("\(count) 条消息发送失败", "\(count) failed sends"))
     }
 }
@@ -1028,7 +1036,227 @@ private struct HiddenBotsSection: View {
     }
 }
 
-// MARK: - Home Row (Markdown-stripped previews)
+// MARK: - Home Row (1:1 Spring-Damped AgentSwipeRow + Markdown-stripped previews)
+
+private struct AgentSwipeRow<Content: View, MenuContent: View>: View {
+    let agent: AgentSummary
+    let isPinned: Bool
+    @Binding var openSwipeAgentId: String?
+    let onOpen: () -> Void
+    let onTogglePin: () -> Void
+    let onToggleRead: () -> Void
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let contextMenuContent: () -> MenuContent
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var offsetX: CGFloat = 0
+    @State private var dragStartOffset: CGFloat? = nil
+    @State private var axisLock: AxisLock? = nil
+    @State private var leftDetentFired = false
+    @State private var rightDetentFired = false
+
+    private enum AxisLock {
+        case horizontal
+        case vertical
+    }
+
+    private let leftOpenWidth: CGFloat = 144
+    private let leftDetent: CGFloat = -72
+    private let rightDetent: CGFloat = 68
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let revealProgress = min(1.0, max(0.0, -offsetX / leftOpenWidth))
+        let pinProgress = min(1.0, max(0.0, offsetX / rightDetent))
+        let pinReached = offsetX >= rightDetent
+
+        ZStack {
+            // Leading (swipe-right) Pin / Unpin pill
+            if offsetX > 2 {
+                HStack {
+                    VStack(spacing: 3) {
+                        Image(systemName: isPinned ? "pin.slash.fill" : "pin.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(isPinned ? L10n.t("取消置顶", "Unpin") : L10n.t("置顶", "Pin"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 56)
+                    .background(pinReached ? p.blueAccent : p.blueAccent.opacity(0.78))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .scaleEffect(0.72 + 0.28 * pinProgress)
+                    .opacity(pinProgress)
+                    .animation(RokBotMotion.tactile, value: pinReached)
+                    .padding(.leading, 12)
+                    Spacer()
+                }
+            }
+
+            // Trailing (swipe-left) Read/Unread + Delete pills
+            if offsetX < -2 {
+                HStack(spacing: 6) {
+                    Spacer()
+                    Button {
+                        RokBotHaptics.lightClick()
+                        withAnimation(RokBotMotion.swipe) {
+                            offsetX = 0
+                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                        }
+                        onToggleRead()
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: agent.hasUnread ? "envelope.open.fill" : "envelope.badge.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(agent.hasUnread ? L10n.t("已读", "Read") : L10n.t("未读", "Unread"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 64, height: 56)
+                        .background(p.blueAccent)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .scaleEffect(0.72 + 0.28 * revealProgress)
+                    .opacity(revealProgress)
+
+                    Button {
+                        RokBotHaptics.heavyClick()
+                        withAnimation(RokBotMotion.swipe) {
+                            offsetX = 0
+                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                        }
+                        onDelete()
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: "trash.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(L10n.t("删除", "Delete"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 64, height: 56)
+                        .background(p.danger)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .scaleEffect(0.72 + 0.28 * min(1.0, revealProgress * 1.06))
+                    .opacity(revealProgress)
+                }
+                .padding(.trailing, 10)
+            }
+
+            // Foreground row
+            Button {
+                if let openId = openSwipeAgentId {
+                    withAnimation(RokBotMotion.swipe) {
+                        openSwipeAgentId = nil
+                        if openId == agent.id { offsetX = 0 }
+                    }
+                } else {
+                    onOpen()
+                }
+            } label: {
+                content()
+                    .background(p.bgPaper)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(RokBotRowPressStyle())
+            .contextMenu { contextMenuContent() }
+            .offset(x: offsetX)
+        }
+        .clipped()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .onChanged { val in
+                    if axisLock == nil {
+                        let dx = abs(val.translation.width)
+                        let dy = abs(val.translation.height)
+                        if dx > dy * 1.25 {
+                            axisLock = .horizontal
+                            dragStartOffset = offsetX
+                            if openSwipeAgentId != nil && openSwipeAgentId != agent.id {
+                                withAnimation(RokBotMotion.swipe) {
+                                    openSwipeAgentId = nil
+                                }
+                            }
+                        } else {
+                            axisLock = .vertical
+                            if openSwipeAgentId != nil {
+                                withAnimation(RokBotMotion.swipe) {
+                                    openSwipeAgentId = nil
+                                }
+                            }
+                            return
+                        }
+                    }
+                    guard axisLock == .horizontal else { return }
+                    let base = dragStartOffset ?? 0
+                    let raw = base + val.translation.width
+                    let next: CGFloat
+                    if raw < 0 {
+                        next = rokBotRubberBand(raw, limit: leftOpenWidth)
+                        if next <= leftDetent && !leftDetentFired {
+                            leftDetentFired = true
+                            RokBotHaptics.selection()
+                        } else if next > leftDetent {
+                            leftDetentFired = false
+                        }
+                        rightDetentFired = false
+                    } else {
+                        next = rokBotRubberBand(raw, limit: rightDetent)
+                        if next >= rightDetent && !rightDetentFired {
+                            rightDetentFired = true
+                            RokBotHaptics.selection()
+                        } else if next < rightDetent {
+                            rightDetentFired = false
+                        }
+                        leftDetentFired = false
+                    }
+                    offsetX = next
+                }
+                .onEnded { val in
+                    let wasHorizontal = axisLock == .horizontal
+                    let base = dragStartOffset ?? 0
+                    axisLock = nil
+                    dragStartOffset = nil
+                    leftDetentFired = false
+                    rightDetentFired = false
+                    guard wasHorizontal else { return }
+
+                    let predicted = base + val.predictedEndTranslation.width
+                    if offsetX >= rightDetent || (offsetX > 28 && predicted >= rightDetent + 24) {
+                        RokBotHaptics.confirm()
+                        onTogglePin()
+                        withAnimation(RokBotMotion.swipe) {
+                            offsetX = 0
+                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                        }
+                    } else if offsetX <= leftDetent || (offsetX < -24 && predicted <= -leftOpenWidth * 0.65) {
+                        withAnimation(RokBotMotion.swipe) {
+                            offsetX = -leftOpenWidth
+                            openSwipeAgentId = agent.id
+                        }
+                    } else {
+                        withAnimation(RokBotMotion.swipe) {
+                            offsetX = 0
+                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                        }
+                    }
+                }
+        )
+        .onChange(of: openSwipeAgentId) { _, newId in
+            if newId != agent.id && offsetX != 0 {
+                withAnimation(RokBotMotion.swipe) {
+                    offsetX = 0
+                }
+            }
+        }
+    }
+}
 
 private struct AgentListRow: View {
     let agent: AgentSummary
@@ -2006,7 +2234,7 @@ private struct NotificationBellButton: View {
                     .offset(x: -4, y: 4)
             }
         }
-        .scaleEffect(pressed ? 0.92 : 1)
+        .scaleEffect(pressed ? 0.95 : 1)
         .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
         .contentShape(Rectangle())
         .animation(.spring(response: 0.28, dampingFraction: 0.7), value: isGrouped)
@@ -2018,7 +2246,7 @@ private struct NotificationBellButton: View {
             RokBotHaptics.heavyClick()
             onLongPress()
         }, onPressingChanged: { isPressing in
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { pressed = isPressing }
+            withAnimation(RokBotMotion.tactile) { pressed = isPressing }
         })
         .accessibilityElement()
         .accessibilityLabel(isGrouped

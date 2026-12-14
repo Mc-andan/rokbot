@@ -143,6 +143,45 @@ extension View {
     }
 }
 
+// MARK: - Shared Tactile Motion Primitives & Button Styles
+
+extension RokBotMotion {
+    static let tactile = Animation.spring(response: 0.24, dampingFraction: 0.76)
+    static let sheet = Animation.spring(response: 0.34, dampingFraction: 0.84)
+    static let swipe = Animation.spring(response: 0.32, dampingFraction: 0.80)
+}
+
+/// Smooth hyperbolic rubber-band resistance past `limit` (preserves sign, zero hard clamping).
+func rokBotRubberBand(_ delta: CGFloat, limit: CGFloat) -> CGFloat {
+    guard limit > 0 else { return 0 }
+    let absDelta = abs(delta)
+    if absDelta <= limit { return delta }
+    let excess = absDelta - limit
+    let maxOvershoot = limit * 0.45
+    let damped = limit + (maxOvershoot * excess) / (excess + maxOvershoot / 0.55)
+    return delta >= 0 ? damped : -damped
+}
+
+struct RokBotTactileButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.95
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .animation(RokBotMotion.tactile, value: configuration.isPressed)
+    }
+}
+
+struct RokBotRowPressStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.985
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .animation(RokBotMotion.tactile, value: configuration.isPressed)
+    }
+}
+
 // MARK: - Circle Icon Button (UX_SPEC §1.3 & §10)
 
 struct CircleIconButton: View {
@@ -168,7 +207,7 @@ struct CircleIconButton: View {
                 .shadow(color: p.shadowAmbient, radius: 4, y: 2)
                 .contentShape(Rectangle().size(width: RokBotSize.minTouchTarget, height: RokBotSize.minTouchTarget))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RokBotTactileButtonStyle())
         .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
         .accessibilityLabel(accessibilityLabel)
     }

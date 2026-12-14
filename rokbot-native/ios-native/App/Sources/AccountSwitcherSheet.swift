@@ -172,7 +172,7 @@ struct AccountSwitcherSheet: View {
                         if session.isPaired {
                             RokBotDivider()
                             Button {
-                                RokBotHaptics.lightClick()
+                                RokBotHaptics.heavyClick()
                                 showSignOutConfirm = true
                             } label: {
                                 HStack(spacing: 12) {
@@ -189,7 +189,7 @@ struct AccountSwitcherSheet: View {
                                 .frame(minHeight: RokBotSize.rowMin)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(RokBotRowPressStyle())
                         }
                     }
                 }
@@ -288,6 +288,7 @@ struct AccountSwitcherSheet: View {
             }
             .alert(L10n.t("退出当前账号？", "Sign out of current account?"), isPresented: $showSignOutConfirm) {
                 Button(L10n.t("退出登录", "Sign Out"), role: .destructive) {
+                    RokBotHaptics.confirm()
                     Task {
                         await session.signOut(revokeOnHost: false)
                         dismiss()
@@ -371,17 +372,19 @@ struct AccountSwitcherSheet: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RokBotRowPressStyle())
             .disabled(active || isSwitching)
 
             Menu {
                 Button {
+                    RokBotHaptics.lightClick()
                     renameDraft = entry.effectiveTitle
                     renamingAccount = entry
                 } label: {
                     Label(L10n.t("修改备注", "Rename"), systemImage: "pencil")
                 }
                 Button(role: .destructive) {
+                    RokBotHaptics.heavyClick()
                     removingAccount = entry
                 } label: {
                     Label(L10n.t("移除账号", "Remove"), systemImage: "trash")

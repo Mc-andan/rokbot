@@ -12,6 +12,8 @@ public final class ConnectorsViewModel {
     public private(set) var healthResults: [String: ConnectorHealthResult] = [:]
     public private(set) var isLoading: Bool = false
     public private(set) var isMutating: Bool = false
+    public private(set) var busyCatalogIds: Set<String> = []
+    public private(set) var authorizingConnectorId: String? = nil
     public private(set) var errorMessage: String?
 
     public var selectedCategory: ConnectorCategory? = nil // nil = All
@@ -113,8 +115,12 @@ public final class ConnectorsViewModel {
 
     public func installFromCatalog(_ item: ConnectorCatalogItem, customURL: String? = nil, instructions: String? = nil) async {
         isMutating = true
+        busyCatalogIds.insert(item.id)
         errorMessage = nil
-        defer { isMutating = false }
+        defer {
+            isMutating = false
+            busyCatalogIds.remove(item.id)
+        }
         var payload: [String: JSONValue] = [
             "id": .string(item.id),
             "catalogId": .string(item.id),
@@ -215,6 +221,52 @@ public final class ConnectorsViewModel {
         } catch {
             session.showToast(error.localizedDescription)
         }
+    }
+
+    public func beginOAuthAuthorization(
+        connectorId: String,
+        accountKey: String? = nil,
+        redirectUri: String? = "rokbot://oauth/callback"
+    ) async -> ConnectorOAuthStartResponse? {
+        authorizingConnectorId = connectorId
+        defer { authorizingConnectorId = nil }
+        do {
+            return try await http.authorizeConnector(
+                id: connectorId,
+                returnTo: "client",
+                accountKey: accountKey,
+                redirectUri: redirectUri
+            )
+        } catch {
+            // Host may not have OAuth Client ID configured — return manual fallback descriptor.
+            return ConnectorOAuthStartResponse(
+                authorizationUrl: nil,
+                stateId: nil,
+                redirectUri: redirectUri,
+                requiresManualConfig: true,
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    public func completeOAuthCallback(_ callbackURL: URL, connectorId: String) async -> Bool {
+        let parsed = RokBotOAuthCallbackParser.parse(callbackURL)
+        guard parsed.isSuccess else {
+            if !parsed.isCancelled {
+                session.showToast(parsed.errorDescription ?? parsed.error ?? L10n.t("授权未完成", "Authorization failed"))
+            }
+            return false
+        }
+        if let code = parsed.code, !code.isEmpty, let state = parsed.state, !state.isEmpty {
+            do {
+                try await http.completeConnectorOAuth(state: state, code: code)
+            } catch {
+                // Server callback may have already exchanged the token when using /connectors/oauth/callback.
+            }
+        }
+        await loadAll()
+        session.showToast(L10n.t("OAuth 授权成功", "Connected via OAuth"))
+        return true
     }
 
     public func removeAccount(connectorId: String, accountId: String) async {

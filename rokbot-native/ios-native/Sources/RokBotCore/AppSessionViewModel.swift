@@ -220,6 +220,7 @@ public final class AppSessionViewModel {
         }
     }
     public var pendingJumpEntryId: String?
+    public var pendingChatSearchAgentId: String?
     public var isSettingsPresented: Bool = false
     public var settingsDeepLinkAnchor: String?
     public var isAboutOnlyPresented: Bool = false

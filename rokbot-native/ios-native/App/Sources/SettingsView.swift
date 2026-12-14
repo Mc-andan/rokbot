@@ -4,6 +4,7 @@ import PhotosUI
 import RokBotCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Helpers (Language Variant, Friendly Sound Labels)
 
@@ -959,8 +960,11 @@ private struct InputSuggestionsView: View {
     @State private var mutationError: String? = nil
 
     @State private var newPhraseText = ""
-    @State private var editingPhrase: QuickPhrase? = nil
+    @State private var inlineEditingId: String? = nil
     @State private var editDraft = ""
+    @State private var isReordering = false
+    @State private var undoToast: (phrase: QuickPhrase, index: Int)? = nil
+    @State private var undoDismissTask: Task<Void, Never>? = nil
     @State private var showClearHabitsConfirm = false
 
     private var cacheKey: String {
@@ -1212,93 +1216,175 @@ private struct InputSuggestionsView: View {
                         .disabled(!canAdd)
                     }
 
-                    // Quick Phrases Card List (Blue ⚡ bolt icon + inline Up/Down/Edit/Delete)
-                    RokBotCardGroup {
-                        if settings.quickPhrases.isEmpty {
+                    // Quick Phrases Card List (Blue ⚡ bolt icon + inline edit + .onMove drag-to-reorder + swipe-to-delete with Undo)
+                    HStack {
+                        Text(L10n.t("长按或点击排序拖拽调整顺序，左滑可删除", "Drag to reorder or swipe left to delete"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.textMuted)
+                        Spacer()
+                        if settings.quickPhrases.count > 1 {
+                            Button {
+                                RokBotHaptics.tick()
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isReordering.toggle()
+                                }
+                            } label: {
+                                Text(isReordering ? L10n.t("完成排序", "Done") : L10n.t("拖拽排序", "Reorder"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.blueAccent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+
+                    if settings.quickPhrases.isEmpty {
+                        RokBotCardGroup {
                             Text(L10n.t("暂未添加常用语", "No quick phrases yet"))
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(p.textMuted)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 22)
-                        } else {
-                            ForEach(Array(settings.quickPhrases.enumerated()), id: \.element.id) { idx, phrase in
-                                if idx > 0 { RokBotDivider() }
-                                let isFirst = idx == 0
-                                let isLast = idx == settings.quickPhrases.count - 1
-                                HStack(spacing: 6) {
+                        }
+                    } else {
+                        List {
+                            ForEach(settings.quickPhrases) { phrase in
+                                let isInlineEditing = inlineEditingId == phrase.id
+                                HStack(spacing: 8) {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 14))
                                         .foregroundStyle(p.blueAccent)
                                         .frame(width: 20)
 
-                                    Text(phrase.text)
+                                    if isInlineEditing {
+                                        TextField(
+                                            L10n.t("常用语内容", "Quick phrase"),
+                                            text: Binding(
+                                                get: { editDraft },
+                                                set: { editDraft = String($0.prefix(maxQuickPhraseLength)) }
+                                            )
+                                        )
                                         .font(.system(size: 14.5))
                                         .foregroundStyle(p.textPrimary)
-                                        .lineLimit(2)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .submitLabel(.done)
+                                        .onSubmit {
+                                            Task { await saveEditedPhrase(phrase) }
+                                        }
 
-                                    Button {
-                                        Task { await reorderPhrase(at: idx, delta: -1) }
-                                    } label: {
-                                        Image(systemName: "chevron.up")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(p.textSecondary.opacity((!isFirst && writesEnabled) ? 1.0 : 0.28))
-                                            .frame(width: 34, height: 40)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!writesEnabled || isFirst)
-                                    .accessibilityLabel(L10n.t("上移", "Move up"))
+                                        Button {
+                                            Task { await saveEditedPhrase(phrase) }
+                                        } label: {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 20))
+                                                .foregroundStyle(p.success)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isMutating || editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                                    Button {
-                                        Task { await reorderPhrase(at: idx, delta: 1) }
-                                    } label: {
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(p.textSecondary.opacity((!isLast && writesEnabled) ? 1.0 : 0.28))
-                                            .frame(width: 34, height: 40)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!writesEnabled || isLast)
-                                    .accessibilityLabel(L10n.t("下移", "Move down"))
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            inlineEditingId = nil
+                                            editDraft = ""
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 20))
+                                                .foregroundStyle(p.textMuted)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Text(phrase.text)
+                                            .font(.system(size: 14.5))
+                                            .foregroundStyle(p.textPrimary)
+                                            .lineLimit(2)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                guard writesEnabled else { return }
+                                                RokBotHaptics.lightClick()
+                                                editDraft = phrase.text
+                                                inlineEditingId = phrase.id
+                                            }
 
-                                    Button {
-                                        RokBotHaptics.lightClick()
-                                        editDraft = phrase.text
-                                        editingPhrase = phrase
-                                    } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(p.textPrimary.opacity(writesEnabled ? 1.0 : 0.35))
-                                            .frame(width: 34, height: 40)
+                                        Button {
+                                            RokBotHaptics.lightClick()
+                                            editDraft = phrase.text
+                                            inlineEditingId = phrase.id
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(p.textPrimary.opacity(writesEnabled ? 1.0 : 0.35))
+                                                .frame(width: 34, height: 38)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(!writesEnabled)
+                                        .accessibilityLabel(L10n.t("编辑", "Edit"))
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(!writesEnabled)
-                                    .accessibilityLabel(L10n.t("编辑", "Edit"))
-
-                                    Button {
-                                        Task { await deletePhrase(phrase) }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(p.danger.opacity(writesEnabled ? 1.0 : 0.35))
-                                            .frame(width: 34, height: 40)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!writesEnabled)
-                                    .accessibilityLabel(L10n.t("删除", "Delete"))
                                 }
-                                .padding(.leading, 12)
-                                .padding(.trailing, 6)
-                                .frame(minHeight: 52)
+                                .listRowBackground(p.bgCard)
+                                .listRowSeparatorTint(p.border)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        Task { await deletePhraseWithUndo(phrase) }
+                                    } label: {
+                                        Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                                    }
+                                    .disabled(!writesEnabled)
+                                }
+                            }
+                            .onMove { source, destination in
+                                Task { await movePhrases(from: source, to: destination) }
                             }
                         }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .scrollDisabled(true)
+                        .environment(\.editMode, .constant(isReordering ? .active : .inactive))
+                        .frame(height: CGFloat(max(1, settings.quickPhrases.count)) * 56.0)
+                        .background(p.bgCard)
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
+                                .stroke(p.border, lineWidth: RokBotSize.border)
+                        )
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 32)
+                .padding(.bottom, undoToast != nil ? 84 : 32)
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .overlay(alignment: .bottom) {
+            if let undo = undoToast {
+                HStack(spacing: 12) {
+                    Text(L10n.t("已删除「\(undo.phrase.text)」", "Deleted \"\(undo.phrase.text)\""))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.accentText)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        Task { await restoreDeletedPhrase(undo) }
+                    } label: {
+                        Text(L10n.t("撤销", "Undo"))
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(p.blueAccent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(p.bgCard)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(p.accent)
+                .clipShape(Capsule())
+                .shadow(color: p.shadowAmbient, radius: 10, y: 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: undoToast?.phrase.id)
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture()
@@ -1314,48 +1400,6 @@ private struct InputSuggestionsView: View {
                 "将删除 Host 上为每个 Bot 学到的常用说法和点选记录，常用语不受影响。",
                 "Deletes the habits and pick history learned for every Bot on your Host. Quick phrases are kept."
             ))
-        }
-        .sheet(item: $editingPhrase) { phrase in
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    TextField(
-                        L10n.t("常用语内容", "Quick phrase"),
-                        text: Binding(
-                            get: { editDraft },
-                            set: { editDraft = String($0.prefix(maxQuickPhraseLength)) }
-                        )
-                    )
-                    .font(.system(size: 15))
-                    .padding(12)
-                    .background(p.bgCard)
-                    .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous).stroke(p.border, lineWidth: 1))
-
-                    HStack {
-                        Spacer()
-                        Text("\(editDraft.count)/\(maxQuickPhraseLength)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(p.textMuted)
-                    }
-                    Spacer()
-                }
-                .padding(16)
-                .background(p.bgPaper.ignoresSafeArea())
-                .navigationTitle(L10n.t("编辑常用语", "Edit Quick Phrase"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(L10n.t("取消", "Cancel")) { editingPhrase = nil }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(L10n.t("保存", "Save")) {
-                            Task { await saveEditedPhrase(phrase) }
-                        }
-                        .disabled(isMutating || editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-            .presentationDetents([.height(230)])
         }
     }
 
@@ -1476,7 +1520,8 @@ private struct InputSuggestionsView: View {
         let cleaned = normalizePhraseInput(editDraft)
         guard !cleaned.isEmpty else { return }
         if cleaned == phrase.text {
-            editingPhrase = nil
+            inlineEditingId = nil
+            editDraft = ""
             return
         }
         isMutating = true
@@ -1485,7 +1530,8 @@ private struct InputSuggestionsView: View {
         do {
             let res = try await session.http.updateQuickPhrase(id: phrase.id, text: cleaned)
             RokBotHaptics.confirm()
-            editingPhrase = nil
+            inlineEditingId = nil
+            editDraft = ""
             settings.quickPhrases = res.quickPhrases
             settings.updatedAt = res.updatedAt
             persistCachedSettings(settings)
@@ -1497,13 +1543,11 @@ private struct InputSuggestionsView: View {
         }
     }
 
-    private func reorderPhrase(at index: Int, delta: Int) async {
-        let target = index + delta
-        guard writesEnabled, settings.quickPhrases.indices.contains(index), settings.quickPhrases.indices.contains(target) else { return }
+    private func movePhrases(from source: IndexSet, to destination: Int) async {
+        guard writesEnabled else { return }
         let previous = settings
         var reordered = settings.quickPhrases
-        let item = reordered.remove(at: index)
-        reordered.insert(item, at: target)
+        reordered.move(fromOffsets: source, toOffset: destination)
         settings.quickPhrases = reordered
         isMutating = true
         mutationError = nil
@@ -1525,10 +1569,15 @@ private struct InputSuggestionsView: View {
         }
     }
 
-    private func deletePhrase(_ phrase: QuickPhrase) async {
-        guard writesEnabled else { return }
+    private func deletePhraseWithUndo(_ phrase: QuickPhrase) async {
+        guard writesEnabled,
+              let idx = settings.quickPhrases.firstIndex(where: { $0.id == phrase.id }) else { return }
         let previous = settings
-        settings.quickPhrases.removeAll { $0.id == phrase.id }
+        settings.quickPhrases.remove(at: idx)
+        if inlineEditingId == phrase.id {
+            inlineEditingId = nil
+            editDraft = ""
+        }
         isMutating = true
         mutationError = nil
         defer { isMutating = false }
@@ -1540,12 +1589,48 @@ private struct InputSuggestionsView: View {
             }
             settings.updatedAt = res.updatedAt
             persistCachedSettings(settings)
+
+            undoDismissTask?.cancel()
+            undoToast = (phrase, idx)
+            undoDismissTask = Task {
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled {
+                    undoToast = nil
+                }
+            }
         } catch {
             settings = previous
             RokBotHaptics.reject()
             let msg = L10n.t("删除失败：\(error.localizedDescription)", "Delete failed: \(error.localizedDescription)")
             mutationError = msg
             session.showToast(msg)
+        }
+    }
+
+    private func restoreDeletedPhrase(_ undo: (phrase: QuickPhrase, index: Int)) async {
+        undoDismissTask?.cancel()
+        undoToast = nil
+        isMutating = true
+        mutationError = nil
+        defer { isMutating = false }
+        do {
+            let res = try await session.http.addQuickPhraseResponse(text: undo.phrase.text)
+            var current = res.quickPhrases
+            if let added = current.last, undo.index < current.count - 1 {
+                current.removeLast()
+                current.insert(added, at: max(0, min(undo.index, current.count)))
+                let reordered = try await session.http.reorderQuickPhrases(ids: current.map(\.id))
+                settings.quickPhrases = reordered.quickPhrases.isEmpty ? current : reordered.quickPhrases
+                settings.updatedAt = reordered.updatedAt
+            } else {
+                settings.quickPhrases = current
+                settings.updatedAt = res.updatedAt
+            }
+            persistCachedSettings(settings)
+            RokBotHaptics.confirm()
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
         }
     }
 
@@ -2320,30 +2405,16 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                RokBotCardGroup {
-                    ForEach(Array(AppAppearance.allCases.enumerated()), id: \.element.id) { idx, item in
-                        if idx > 0 { RokBotDivider() }
-                        Button {
-                            RokBotHaptics.tick()
-                            session.setAppearance(item)
-                        } label: {
-                            HStack {
-                                Text(item.displayName)
-                                    .font(.system(size: RokBotType.navRowSize))
-                                    .foregroundStyle(p.textPrimary)
-                                Spacer()
-                                if session.appearance == item {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(p.accent)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: RokBotSize.rowMin)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(L10n.t("主题模式", "Theme"))
+                    .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+                    .foregroundStyle(p.textSecondary)
+                    .padding(.leading, 6)
+
+                // 3 Visual Light / Dark / System Mini-Chat Preview Cards
+                HStack(spacing: 10) {
+                    ForEach(AppAppearance.allCases) { item in
+                        appearancePreviewCard(item, selected: session.appearance == item, palette: p)
                     }
                 }
 
@@ -2376,6 +2447,11 @@ private struct AppearanceSettingsView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
+
+                    RokBotDivider()
+
+                    // Live Bot Color Preview
+                    liveBotColorPreview(enabled: session.botColorInChat, palette: p)
                 }
             }
             .padding(16)
@@ -2383,6 +2459,155 @@ private struct AppearanceSettingsView: View {
         .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(L10n.t("外观", "Appearance"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func appearancePreviewCard(_ item: AppAppearance, selected: Bool, palette p: RokBotPalette) -> some View {
+        Button {
+            RokBotHaptics.tick()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                session.setAppearance(item)
+            }
+        } label: {
+            VStack(spacing: 8) {
+                ZStack {
+                    switch item {
+                    case .light:
+                        miniChatPreviewCanvas(dark: false)
+                    case .dark:
+                        miniChatPreviewCanvas(dark: true)
+                    case .system:
+                        GeometryReader { geo in
+                            HStack(spacing: 0) {
+                                miniChatPreviewCanvas(dark: false)
+                                    .frame(width: geo.size.width / 2)
+                                    .clipped()
+                                miniChatPreviewCanvas(dark: true)
+                                    .frame(width: geo.size.width / 2)
+                                    .clipped()
+                            }
+                        }
+                    }
+                }
+                .frame(height: 108)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(selected ? p.blueAccent : p.border, lineWidth: selected ? 2.2 : 1)
+                )
+
+                HStack(spacing: 4) {
+                    Text(item.displayName)
+                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? p.textPrimary : p.textSecondary)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.blueAccent)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RokBotRowPressStyle())
+    }
+
+    private func miniChatPreviewCanvas(dark: Bool) -> some View {
+        let bg = dark ? Color(rokHex: "#141414") : Color(rokHex: "#FCFCFC")
+        let botBubble = dark ? Color(rokHex: "#242426") : Color(rokHex: "#F1F1F3")
+        let userBubble = dark ? Color(rokHex: "#F3F3F5") : Color(rokHex: "#18181B")
+        let lineCol = dark ? Color.white.opacity(0.35) : Color.black.opacity(0.28)
+        let userLineCol = dark ? Color.black.opacity(0.45) : Color.white.opacity(0.65)
+
+        return ZStack {
+            bg
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 5) {
+                    Circle().fill(Color(rokHex: "#1084FE")).frame(width: 10, height: 10)
+                    RoundedRectangle(cornerRadius: 3).fill(lineCol).frame(width: 34, height: 5)
+                    Spacer()
+                }
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(botBubble)
+                    .frame(width: 66, height: 22)
+                    .overlay(
+                        VStack(alignment: .leading, spacing: 3) {
+                            RoundedRectangle(cornerRadius: 2).fill(lineCol).frame(width: 44, height: 3.5)
+                            RoundedRectangle(cornerRadius: 2).fill(lineCol).frame(width: 28, height: 3.5)
+                        }
+                        .padding(.horizontal, 6),
+                        alignment: .leading
+                    )
+                HStack {
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(userBubble)
+                        .frame(width: 52, height: 18)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2).fill(userLineCol).frame(width: 34, height: 3.5)
+                        )
+                }
+                Spacer()
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(botBubble)
+                    .frame(height: 16)
+            }
+            .padding(8)
+        }
+    }
+
+    private func liveBotColorPreview(enabled: Bool, palette p: RokBotPalette) -> some View {
+        let hue = BotHueTokens.forHue("purple", isDark: scheme == .dark)
+        let userBg = enabled ? hue.strong : p.accent
+        let userText = enabled ? hue.onSolid : p.accentText
+        let badgeBg = enabled ? hue.pale : p.bgSurface2
+        let badgeFg = enabled ? hue.strong : p.textSecondary
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(L10n.t("实时预览", "Live Preview"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(p.textSecondary)
+                Spacer()
+                Text(enabled ? L10n.t("已启用 Bot 主题色", "Bot Tint Active") : L10n.t("经典单色", "Monochrome"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(badgeFg)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(badgeBg)
+                    .clipShape(Capsule())
+            }
+
+            VStack(spacing: 8) {
+                HStack {
+                    Text(L10n.t("需要我帮你整理今天的重点吗？", "Want me to summarize today's highlights?"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Spacer()
+                }
+                HStack {
+                    Spacer()
+                    Text(L10n.t("好的，列出 3 条最关键的。", "Yes, list the top 3 takeaways."))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(userText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(userBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+            .padding(10)
+            .background(p.bgPaper)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.borderSubtle, lineWidth: 1))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .animation(.easeInOut(duration: 0.22), value: enabled)
     }
 }
 
@@ -2672,7 +2897,11 @@ private struct NotificationSoundsView: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var player: AVAudioPlayer?
+    @State private var playingSoundKey: String? = nil
+    @State private var playIndicatorTask: Task<Void, Never>? = nil
     @State private var saving = false
+    @State private var isSendingTestPush = false
+    @State private var testPushStatus: (ok: Bool, message: String)? = nil
     @State private var errorMessage: String? = nil
 
     private let soundKeys = [
@@ -2741,20 +2970,31 @@ private struct NotificationSoundsView: View {
                             Task { await updateSound(key) }
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "music.note")
+                                let isPlayingThis = playingSoundKey == key
+                                Image(systemName: isPlayingThis ? "waveform" : "music.note")
                                     .font(.system(size: 15))
-                                    .foregroundStyle(playSound ? p.textPrimary : p.textMuted)
+                                    .foregroundStyle(isPlayingThis ? p.blueAccent : (playSound ? p.textPrimary : p.textMuted))
                                     .frame(width: 22)
                                 Text(friendlySoundLabel(key))
                                     .font(.system(size: RokBotType.navRowSize))
                                     .foregroundStyle(playSound ? p.textPrimary : p.textMuted)
                                 Spacer()
-                                Text(isSelected ? L10n.t("已选", "Selected") : L10n.t("试听", "Play"))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(p.textSecondary)
-                                Image(systemName: isSelected ? "checkmark" : "play.fill")
+                                if isPlayingThis {
+                                    Text(L10n.t("播放中", "Playing"))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(p.blueAccent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(p.blueAccent.opacity(0.12))
+                                        .clipShape(Capsule())
+                                } else {
+                                    Text(isSelected ? L10n.t("已选", "Selected") : L10n.t("试听", "Play"))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(p.textSecondary)
+                                }
+                                Image(systemName: isPlayingThis ? "speaker.wave.2.fill" : (isSelected ? "checkmark" : "play.fill"))
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(isSelected ? p.accent : p.textMuted)
+                                    .foregroundStyle(isPlayingThis ? p.blueAccent : (isSelected ? p.accent : p.textMuted))
                             }
                             .padding(.horizontal, 16)
                             .frame(minHeight: RokBotSize.rowMin)
@@ -2773,23 +3013,38 @@ private struct NotificationSoundsView: View {
 
                 RokBotCardGroup {
                     Button {
-                        Task { await session.sendTestNotification() }
+                        Task { await runTestPush() }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "bell.badge")
                                 .font(.system(size: 16))
                                 .foregroundStyle(p.textPrimary)
                                 .frame(width: 22)
-                            Text(L10n.t("发送测试通知", "Send test notification"))
+                            Text(isSendingTestPush
+                                 ? L10n.t("正在发送测试通知…", "Sending test notification…")
+                                 : L10n.t("发送测试通知", "Send test notification"))
                                 .font(.system(size: RokBotType.navRowSize))
                                 .foregroundStyle(p.textPrimary)
                             Spacer()
+                            if isSendingTestPush {
+                                ProgressView()
+                                    .scaleEffect(0.8)
+                            } else if let status = testPushStatus {
+                                Text(status.message)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(status.ok ? p.success : p.danger)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background((status.ok ? p.success : p.danger).opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
                         }
                         .padding(.horizontal, 16)
                         .frame(minHeight: RokBotSize.rowMin)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSendingTestPush)
                 }
             }
             .padding(16)
@@ -2833,9 +3088,38 @@ private struct NotificationSoundsView: View {
     }
 
     private func playBundledSound(named name: String) {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "wav") else { return }
-        player = try? AVAudioPlayer(contentsOf: url)
-        player?.play()
+        playIndicatorTask?.cancel()
+        playingSoundKey = name
+        var durationSec: Double = 1.2
+        if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
+           let audio = try? AVAudioPlayer(contentsOf: url) {
+            player = audio
+            if audio.duration > 0 { durationSec = max(0.8, audio.duration) }
+            audio.play()
+        }
+        playIndicatorTask = Task {
+            try? await Task.sleep(for: .seconds(durationSec))
+            if !Task.isCancelled && playingSoundKey == name {
+                playingSoundKey = nil
+            }
+        }
+    }
+
+    private func runTestPush() async {
+        guard !isSendingTestPush else { return }
+        isSendingTestPush = true
+        testPushStatus = nil
+        defer { isSendingTestPush = false }
+        do {
+            _ = try await session.http.sendTestPush()
+            RokBotHaptics.confirm()
+            testPushStatus = (true, L10n.t("已发送 ✓", "Sent ✓"))
+            session.showToast(L10n.t("测试通知已发送", "Test notification sent"))
+        } catch {
+            RokBotHaptics.reject()
+            testPushStatus = (false, L10n.t("发送失败", "Failed"))
+            errorMessage = error.localizedDescription
+        }
     }
 }
 
@@ -2845,6 +3129,12 @@ private struct UsageSettingsView: View {
     @Bindable var vm: SettingsViewModel
     @Environment(\.colorScheme) private var scheme
     @State private var period = "today"
+    @State private var selectedLabel: String? = nil
+
+    private var selectedPoint: UsageHourlyPoint? {
+        guard let selectedLabel else { return nil }
+        return vm.usagePoints.first { $0.label == selectedLabel }
+    }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
@@ -2857,6 +3147,7 @@ private struct UsageSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: period) { _, next in
+                    selectedLabel = nil
                     Task { await vm.loadUsage(period: next) }
                 }
 
@@ -2886,9 +3177,33 @@ private struct UsageSettingsView: View {
 
                 RokBotCardGroup {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.t("Token 分布", "Token usage"))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(p.textPrimary)
+                        HStack {
+                            Text(L10n.t("Token 分布", "Token usage"))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(p.textPrimary)
+                            Spacer()
+                            if let pt = selectedPoint {
+                                HStack(spacing: 8) {
+                                    Text(pt.label)
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(p.textPrimary)
+                                    Text("In \(formatTokens(pt.inputTokens))")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(p.blueAccent)
+                                    Text("Out \(formatTokens(pt.outputTokens))")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(p.warning)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(p.bgSurface2)
+                                .clipShape(Capsule())
+                            } else if !vm.usagePoints.isEmpty {
+                                Text(L10n.t("滑动图表查看明细", "Scrub chart to inspect"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(p.textMuted)
+                            }
+                        }
 
                         if vm.usagePoints.isEmpty {
                             Text(L10n.t("暂无明细数据", "No series data"))
@@ -2900,12 +3215,23 @@ private struct UsageSettingsView: View {
                             Chart {
                                 ForEach(vm.usagePoints) { pt in
                                     BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.inputTokens))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.blueAccent : p.blueAccent.opacity(0.38))
                                     BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.outputTokens))
-                                        .foregroundStyle(p.warning)
+                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.warning : p.warning.opacity(0.38))
+                                }
+                                if let selectedLabel {
+                                    RuleMark(x: .value("Selected", selectedLabel))
+                                        .foregroundStyle(p.textMuted.opacity(0.45))
+                                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                                 }
                             }
-                            .frame(height: 200)
+                            .chartXSelection(value: $selectedLabel)
+                            .onChange(of: selectedLabel) { oldVal, newVal in
+                                if newVal != nil && newVal != oldVal {
+                                    RokBotHaptics.tick()
+                                }
+                            }
+                            .frame(height: 210)
                         }
                     }
                     .padding(16)
@@ -3177,36 +3503,197 @@ private struct GlobalContextSettingsView: View {
 
 private struct GlobalLibrarySettingsView: View {
     let session: AppSessionViewModel
+    @Environment(\.colorScheme) private var scheme
     @State private var selectedAgentId: String = ""
     @State private var files: [JSONValue] = []
+    @State private var isLoading = false
+    @State private var isUploading = false
+    @State private var showImporter = false
+    @State private var showPhotosPicker = false
+    @State private var pickedPhoto: PhotosPickerItem? = nil
+    @State private var fullscreenPreview: LibraryPreviewItem? = nil
+    @State private var sheetPreview: LibraryPreviewItem? = nil
+    @State private var pendingDeleteName: String? = nil
 
     var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
         List {
-            Picker("Bot", selection: $selectedAgentId) {
-                ForEach(session.home.agents) { a in
-                    Text(a.name).tag(a.id)
+            if !session.home.agents.isEmpty {
+                Picker("Bot", selection: $selectedAgentId) {
+                    ForEach(session.home.agents) { a in
+                        Text(a.name).tag(a.id)
+                    }
+                }
+                .onChange(of: selectedAgentId) { _, next in
+                    Task { await reloadFiles(for: next) }
                 }
             }
-            .onChange(of: selectedAgentId) { _, next in
-                Task { files = (try? await session.http.listLibraryFiles(agentId: next)) ?? [] }
-            }
 
-            ForEach(Array(files.enumerated()), id: \.offset) { _, f in
+            if isLoading && files.isEmpty {
                 HStack {
-                    Text(f["name"]?.text ?? "file")
                     Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(f["sizeBytes"]?.int ?? 0), countStyle: .file))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    ProgressView()
+                    Spacer()
+                }
+            } else if files.isEmpty {
+                ContentUnavailableView(
+                    L10n.t("资料库为空", "Library empty"),
+                    systemImage: "folder",
+                    description: Text(L10n.t("点击右上角 + 上传文件或照片", "Tap + to upload files or photos"))
+                )
+            } else {
+                ForEach(Array(files.enumerated()), id: \.offset) { _, f in
+                    let name = f["name"]?.text ?? "file"
+                    let bytes = f["sizeBytes"]?.int ?? 0
+                    let contentType = f["contentType"]?.text
+                    let kind = LibraryFileRouter.previewKind(fileName: name, contentType: contentType)
+
+                    Button {
+                        RokBotHaptics.lightClick()
+                        let item = LibraryPreviewItem(agentId: selectedAgentId, file: f)
+                        switch kind {
+                        case .image, .video:
+                            fullscreenPreview = item
+                        case .audio, .document:
+                            sheetPreview = item
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            FileKindIcon(filename: name, mimeType: contentType)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(name)
+                                    .font(.body)
+                                    .foregroundStyle(p.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(p.textSecondary)
+                            }
+                            Spacer()
+                            ChevronGlyph()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions {
+                        Button(L10n.t("删除", "Delete"), role: .destructive) {
+                            pendingDeleteName = name
+                        }
+                    }
                 }
             }
         }
         .navigationTitle(L10n.t("资料库", "Library"))
-        .task {
-            if let first = session.home.agents.first {
-                selectedAgentId = first.id
-                files = (try? await session.http.listLibraryFiles(agentId: first.id)) ?? []
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if isUploading {
+                    ProgressView()
+                } else {
+                    Menu {
+                        Button { showImporter = true } label: {
+                            Label(L10n.t("选择文件", "Choose File"), systemImage: "doc.badge.plus")
+                        }
+                        Button { showPhotosPicker = true } label: {
+                            Label(L10n.t("从相册上传", "Upload from Photos"), systemImage: "photo.on.rectangle")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(selectedAgentId.isEmpty)
+                }
             }
+        }
+        .task {
+            if selectedAgentId.isEmpty, let first = session.home.agents.first {
+                selectedAgentId = first.id
+                await reloadFiles(for: first.id)
+            }
+        }
+        .refreshable {
+            await reloadFiles(for: selectedAgentId)
+        }
+        .photosPicker(isPresented: $showPhotosPicker, selection: $pickedPhoto, matching: .any(of: [.images, .videos]))
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task { await uploadPickedPhoto(item) }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { res in
+            if case .success(let url) = res {
+                let ok = url.startAccessingSecurityScopedResource()
+                defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    Task { await uploadData(name: url.lastPathComponent, data: data) }
+                }
+            }
+        }
+        .fullScreenCover(item: $fullscreenPreview) { item in
+            LibraryFilePreviewModal(item: item, http: session.http) {
+                fullscreenPreview = nil
+            }
+        }
+        .sheet(item: $sheetPreview) { item in
+            LibraryFilePreviewModal(item: item, http: session.http) {
+                sheetPreview = nil
+            }
+        }
+        .alert(
+            L10n.t("删除文件？", "Delete file?"),
+            isPresented: Binding(get: { pendingDeleteName != nil }, set: { if !$0 { pendingDeleteName = nil } })
+        ) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                if let name = pendingDeleteName {
+                    pendingDeleteName = nil
+                    Task { await deleteFile(name: name) }
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { pendingDeleteName = nil }
+        } message: {
+            if let name = pendingDeleteName {
+                Text(L10n.t("确定从资料库永久删除「\(name)」吗？", "Permanently delete \"\(name)\" from Library?"))
+            }
+        }
+    }
+
+    private func reloadFiles(for agentId: String) async {
+        guard !agentId.isEmpty else { return }
+        isLoading = true
+        defer { isLoading = false }
+        files = (try? await session.http.listLibraryFiles(agentId: agentId)) ?? []
+    }
+
+    private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+        let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+        await uploadData(name: "media-\(Int(Date().timeIntervalSince1970)).\(ext)", data: data)
+    }
+
+    private func uploadData(name: String, data: Data) async {
+        guard !selectedAgentId.isEmpty else { return }
+        isUploading = true
+        defer { isUploading = false }
+        do {
+            _ = try await session.http.uploadLibraryFile(agentId: selectedAgentId, fileName: name, contentType: nil, data: data)
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("已上传 \(name)", "Uploaded \(name)"))
+            await reloadFiles(for: selectedAgentId)
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func deleteFile(name: String) async {
+        guard !selectedAgentId.isEmpty else { return }
+        do {
+            try await session.http.deleteLibraryFile(agentId: selectedAgentId, name: name)
+            files.removeAll { $0["name"]?.text == name }
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("已删除 \(name)", "Deleted \(name)"))
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
         }
     }
 }

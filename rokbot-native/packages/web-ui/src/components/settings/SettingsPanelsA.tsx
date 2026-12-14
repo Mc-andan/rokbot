@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Cpu,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   LogOut,
@@ -152,7 +154,14 @@ export const AccountSettingsPanel: React.FC = () => {
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [showCurPw, setShowCurPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
+  const [revokeOtherDevices, setRevokeOtherDevices] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
+
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+  const [removeAccountTarget, setRemoveAccountTarget] = useState<{ id: string; label: string } | null>(null);
 
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [addHostUrl, setAddHostUrl] = useState(
@@ -238,12 +247,22 @@ export const AccountSettingsPanel: React.FC = () => {
     }
     setPwBusy(true);
     try {
-      await api.changePassword(curPw, newPw);
+      const res = await api.changePassword(curPw, newPw, revokeOtherDevices);
       setCurPw('');
       setNewPw('');
       setConfirmPw('');
+      setShowCurPw(false);
+      setShowNewPw(false);
+      setShowConfirmPw(false);
+      setRevokeOtherDevices(false);
       setPwModalOpen(false);
-      pushToast(bi('密码已更新', 'Password updated', lang), 'success');
+      const revoked = (res as { revokedDevicesCount?: number } | undefined)?.revokedDevicesCount ?? 0;
+      pushToast(
+        revoked > 0
+          ? bi(`密码已更新（已注销其他 ${revoked} 台设备）`, `Password updated (${revoked} other devices revoked)`, lang)
+          : bi('密码已更新', 'Password updated', lang),
+        'success',
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
     } finally {
@@ -411,10 +430,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <button
               type="button"
               data-testid="settings-logout-btn"
-              onClick={() => {
-                closeSettings();
-                void logout(false);
-              }}
+              onClick={() => setSignOutConfirmOpen(true)}
               className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
             >
               {bi('退出登录', 'Sign out', lang)}
@@ -517,26 +533,83 @@ export const AccountSettingsPanel: React.FC = () => {
             />
           </div>
 
-          <div className="p-4 flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
-                {bi('在聊天中使用 Bot 主题色', 'Use Bot accent color in chat', lang)}
+          <div className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                  {bi('在聊天中使用 Bot 主题色', 'Use Bot accent color in chat', lang)}
+                </div>
+                <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                  {bi(
+                    '使用 Bot 头像颜色点缀群聊名称与强调元素',
+                    'Tint speaker accents with each Bot avatar color',
+                    lang,
+                  )}
+                </div>
               </div>
-              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
-                {bi(
-                  '使用 Bot 头像颜色点缀群聊名称与强调元素',
-                  'Tint speaker accents with each Bot avatar color',
-                  lang,
-                )}
-              </div>
+              <RokBotSwitch
+                testId="settings-bot-color-switch"
+                checked={Boolean(hostSettings.botColorInChatEnabled)}
+                onChange={(checked) =>
+                  void updateHostSettings({ botColorInChatEnabled: checked })
+                }
+              />
             </div>
-            <RokBotSwitch
-              testId="settings-bot-color-switch"
-              checked={Boolean(hostSettings.botColorInChatEnabled)}
-              onChange={(checked) =>
-                void updateHostSettings({ botColorInChatEnabled: checked })
-              }
-            />
+
+            {/* Live Bot Color Preview */}
+            {(() => {
+              const botTintOn = Boolean(hostSettings.botColorInChatEnabled);
+              const previewBotColor =
+                (selectedAgent as { avatarColor?: string } | null)?.avatarColor || '#2563EB';
+              const previewBotName = selectedAgent?.name || 'RokBot Assistant';
+              return (
+                <div
+                  data-testid="appearance-bot-color-preview"
+                  data-bot-color-enabled={botTintOn ? 'true' : 'false'}
+                  className="p-3 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center gap-3"
+                >
+                  <div
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0 transition-all"
+                    style={{
+                      backgroundColor: botTintOn ? previewBotColor : '#64748B',
+                      boxShadow: botTintOn ? `0 0 0 2px color-mix(in srgb, ${previewBotColor} 35%, transparent)` : 'none',
+                    }}
+                  >
+                    {previewBotName.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        data-testid="appearance-bot-color-name"
+                        className="text-xs font-semibold truncate transition-colors"
+                        style={{ color: botTintOn ? previewBotColor : 'var(--rok-text-primary)' }}
+                      >
+                        {previewBotName}
+                      </span>
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded-full font-medium transition-colors"
+                        style={
+                          botTintOn
+                            ? {
+                                backgroundColor: `color-mix(in srgb, ${previewBotColor} 15%, transparent)`,
+                                color: previewBotColor,
+                              }
+                            : {
+                                backgroundColor: 'var(--rok-bg-surface-2)',
+                                color: 'var(--rok-text-muted)',
+                              }
+                        }
+                      >
+                        {botTintOn ? bi('主题色预览', 'Bot Accent Active', lang) : bi('默认中性色', 'Neutral Accent', lang)}
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-[var(--rok-text-secondary)] truncate mt-0.5">
+                      {bi('已为你准备好今日任务摘要与日程提醒。', 'Ready with your daily summary and schedule.', lang)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </section>
@@ -547,24 +620,72 @@ export const AccountSettingsPanel: React.FC = () => {
           {bi('外观与语言', 'Appearance & Language', lang)}
         </div>
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <span className="text-[13.5px] font-medium">{bi('外观主题', 'Appearance', lang)}</span>
-            <div className="flex items-center gap-1.5">
-              {(['auto', 'light', 'dark'] as AppearanceMode[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  data-testid={`settings-theme-${m}`}
-                  onClick={() => setAppearance(m)}
-                  className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
-                    appearance === m
-                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-                  }`}
-                >
-                  {m === 'auto' ? bi('系统', 'System', lang) : m === 'light' ? bi('浅色', 'Light', lang) : bi('深色', 'Dark', lang)}
-                </button>
-              ))}
+          <div className="space-y-2">
+            <span className="text-[13.5px] font-medium block">{bi('外观主题', 'Appearance', lang)}</span>
+            <div className="grid grid-cols-3 gap-2.5">
+              {(
+                [
+                  { mode: 'light' as AppearanceMode, zh: '浅色', en: 'Light' },
+                  { mode: 'dark' as AppearanceMode, zh: '深色', en: 'Dark' },
+                  { mode: 'auto' as AppearanceMode, zh: '跟随系统', en: 'System' },
+                ] as const
+              ).map(({ mode: m, zh, en }) => {
+                const selected = appearance === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    data-testid={`settings-theme-${m}`}
+                    aria-pressed={selected}
+                    onClick={() => setAppearance(m)}
+                    className={`p-2 rounded-[14px] border text-left cursor-pointer transition flex flex-col gap-2 ${
+                      selected
+                        ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-bg-card)] ring-1 ring-[var(--rok-blue-accent)]'
+                        : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:border-[var(--rok-border)]'
+                    }`}
+                  >
+                    {/* Mini-chat visual preview */}
+                    <div
+                      data-testid={`appearance-preview-card-${m}`}
+                      className="relative h-14 rounded-[10px] overflow-hidden border border-[var(--rok-border-subtle)]"
+                    >
+                      {m === 'auto' ? (
+                        <div className="h-full w-full grid grid-cols-2">
+                          <div className="bg-[#F8FAFC] p-1.5 flex flex-col justify-between">
+                            <div className="w-8 h-2 rounded-full bg-[#E2E8F0]" />
+                            <div className="self-end w-7 h-2 rounded-full bg-[#2563EB]" />
+                          </div>
+                          <div className="bg-[#0F172A] p-1.5 flex flex-col justify-between">
+                            <div className="w-8 h-2 rounded-full bg-[#334155]" />
+                            <div className="self-end w-7 h-2 rounded-full bg-[#3B82F6]" />
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className={`h-full w-full p-2 flex flex-col justify-between ${
+                            m === 'dark' ? 'bg-[#0F172A]' : 'bg-[#F8FAFC]'
+                          }`}
+                        >
+                          <div
+                            className={`w-12 h-2.5 rounded-full ${
+                              m === 'dark' ? 'bg-[#334155]' : 'bg-[#E2E8F0]'
+                            }`}
+                          />
+                          <div className="self-end w-10 h-2.5 rounded-full bg-[#2563EB]" />
+                        </div>
+                      )}
+                      {selected && (
+                        <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--rok-blue-accent)] text-white flex items-center justify-center">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] font-semibold text-center text-[var(--rok-text-primary)]">
+                      {bi(zh, en, lang)}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -726,11 +847,7 @@ export const AccountSettingsPanel: React.FC = () => {
                         <button
                           type="button"
                           data-testid={`account-remove-${acc.id}`}
-                          onClick={() =>
-                            void removeAccount(acc.id).then(() =>
-                              pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
-                            )
-                          }
+                          onClick={() => setRemoveAccountTarget({ id: acc.id, label: acc.label })}
                           aria-label={bi('移除账号', 'Remove account', lang)}
                           className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer"
                         >
@@ -840,30 +957,73 @@ export const AccountSettingsPanel: React.FC = () => {
         testId="change-password-modal"
       >
         <form onSubmit={handleChangePassword} className="p-4 space-y-3">
-          <input
-            type="password"
-            data-testid="change-pw-current-input"
-            value={curPw}
-            onChange={(e) => setCurPw(e.target.value)}
-            placeholder={bi('当前密码', 'Current password', lang)}
-            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-          />
-          <input
-            type="password"
-            data-testid="change-pw-new-input"
-            value={newPw}
-            onChange={(e) => setNewPw(e.target.value)}
-            placeholder={bi('新密码', 'New password', lang)}
-            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-          />
-          <input
-            type="password"
-            data-testid="change-pw-confirm-input"
-            value={confirmPw}
-            onChange={(e) => setConfirmPw(e.target.value)}
-            placeholder={bi('确认新密码（可选）', 'Confirm new password', lang)}
-            className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-          />
+          <div className="relative">
+            <input
+              type={showCurPw ? 'text' : 'password'}
+              data-testid="change-pw-current-input"
+              value={curPw}
+              onChange={(e) => setCurPw(e.target.value)}
+              placeholder={bi('当前密码', 'Current password', lang)}
+              className="w-full h-10 pl-3 pr-10 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+            <button
+              type="button"
+              data-testid="change-pw-current-toggle"
+              aria-label={showCurPw ? bi('隐藏当前密码', 'Hide current password', lang) : bi('显示当前密码', 'Show current password', lang)}
+              onClick={() => setShowCurPw((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              {showCurPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <div className="relative">
+            <input
+              type={showNewPw ? 'text' : 'password'}
+              data-testid="change-pw-new-input"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder={bi('新密码', 'New password', lang)}
+              className="w-full h-10 pl-3 pr-10 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+            <button
+              type="button"
+              data-testid="change-pw-new-toggle"
+              aria-label={showNewPw ? bi('隐藏新密码', 'Hide new password', lang) : bi('显示新密码', 'Show new password', lang)}
+              onClick={() => setShowNewPw((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <div className="relative">
+            <input
+              type={showConfirmPw ? 'text' : 'password'}
+              data-testid="change-pw-confirm-input"
+              value={confirmPw}
+              onChange={(e) => setConfirmPw(e.target.value)}
+              placeholder={bi('确认新密码（可选）', 'Confirm new password', lang)}
+              className="w-full h-10 pl-3 pr-10 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+            />
+            <button
+              type="button"
+              data-testid="change-pw-confirm-toggle"
+              aria-label={showConfirmPw ? bi('隐藏确认密码', 'Hide confirm password', lang) : bi('显示确认密码', 'Show confirm password', lang)}
+              onClick={() => setShowConfirmPw((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <label className="flex items-center justify-between gap-2 px-1 py-1 text-xs text-[var(--rok-text-secondary)] cursor-pointer select-none">
+            <span>{bi('同时注销其他已登录设备', 'Revoke other signed-in devices', lang)}</span>
+            <input
+              type="checkbox"
+              data-testid="change-pw-revoke-others-toggle"
+              checked={revokeOtherDevices}
+              onChange={(e) => setRevokeOtherDevices(e.target.checked)}
+              className="w-4 h-4 accent-[var(--rok-blue-accent)] cursor-pointer"
+            />
+          </label>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -882,6 +1042,92 @@ export const AccountSettingsPanel: React.FC = () => {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Sign Out Confirmation Modal */}
+      <Modal
+        open={signOutConfirmOpen}
+        onClose={() => setSignOutConfirmOpen(false)}
+        title={bi('退出登录', 'Sign Out', lang)}
+        maxWidthClass="max-w-sm"
+        testId="confirm-signout-modal"
+      >
+        <div className="p-4 space-y-4">
+          <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+            {bi(
+              '确定要退出当前账号吗？本地未发送草稿将保留，您可以随时重新登录。',
+              'Sign out of the current account? You can sign back in anytime.',
+              lang,
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="confirm-signout-cancel-btn"
+              onClick={() => setSignOutConfirmOpen(false)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-signout-confirm-btn"
+              onClick={() => {
+                setSignOutConfirmOpen(false);
+                closeSettings();
+                void logout(false);
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('确认退出', 'Sign Out', lang)}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Remove Account Confirmation Modal */}
+      <Modal
+        open={Boolean(removeAccountTarget)}
+        onClose={() => setRemoveAccountTarget(null)}
+        title={bi('移除账号', 'Remove Account', lang)}
+        maxWidthClass="max-w-sm"
+        testId="confirm-remove-account-modal"
+      >
+        <div className="p-4 space-y-4">
+          <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+            {bi(
+              `确定要从本设备移除账号“${removeAccountTarget?.label ?? ''}”吗？`,
+              `Remove account "${removeAccountTarget?.label ?? ''}" from this device?`,
+              lang,
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="confirm-remove-account-cancel-btn"
+              onClick={() => setRemoveAccountTarget(null)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-remove-account-confirm-btn"
+              onClick={() => {
+                const target = removeAccountTarget;
+                setRemoveAccountTarget(null);
+                if (target) {
+                  void removeAccount(target.id).then(() =>
+                    pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
+                  );
+                }
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('确认移除', 'Remove', lang)}
+            </button>
+          </div>
+        </div>
       </Modal>
 
       {/* In-Place Add Another Account Modal */}
@@ -1292,18 +1538,45 @@ export const UsageSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const [range, setRange] = useState<'today' | '7d' | '30d'>('7d');
   const [report, setReport] = useState<UsageReportResponse | null>(null);
+  const [activeBarIdx, setActiveBarIdx] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const svgRef = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     void api
       .getUsageReport({ range, limit: 20 })
       .then(setReport)
       .catch(() => setReport(null));
+    setActiveBarIdx(null);
   }, [range]);
 
   const totals = report?.totals;
   const buckets = report?.buckets ?? [];
   const maxVal = Math.max(1, ...buckets.map((c) => c.total ?? c.input + c.output));
   const byModel = report?.dimensions?.model ?? [];
+
+  const resolveBarIndexFromPointer = (clientX: number, target?: EventTarget | null): number | null => {
+    if (buckets.length === 0) return null;
+    if (target instanceof Element) {
+      const barAttr = target.closest('[data-bar-index]')?.getAttribute('data-bar-index');
+      if (barAttr !== null && barAttr !== undefined) {
+        const parsed = Number(barAttr);
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed < buckets.length) {
+          return parsed;
+        }
+      }
+    }
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return null;
+    const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left));
+    const idx = Math.floor((relX / rect.width) * buckets.length);
+    return Math.max(0, Math.min(buckets.length - 1, idx));
+  };
+
+  const activeBucket =
+    activeBarIdx !== null && activeBarIdx >= 0 && activeBarIdx < buckets.length
+      ? buckets[activeBarIdx]!
+      : null;
 
   return (
     <div data-testid="settings-panel-usage" className="space-y-4">
@@ -1353,11 +1626,30 @@ export const UsageSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* SVG bar chart */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-        <div className="flex items-center gap-2 text-xs font-bold text-[var(--rok-text-secondary)] uppercase mb-3">
-          <Activity className="w-3.5 h-3.5" />
-          <span>{bi('用量趋势', 'Token Trend', lang)}</span>
+      {/* Interactive SVG bar chart with pointer hover/drag scrub tooltip */}
+      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] relative">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+            <Activity className="w-3.5 h-3.5" />
+            <span>{bi('用量趋势', 'Token Trend', lang)}</span>
+          </div>
+          {activeBucket && (
+            <div
+              data-testid="usage-scrub-tooltip"
+              className="px-2.5 py-1 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] text-[11px] font-mono tabular-nums flex items-center gap-2"
+            >
+              <span className="font-semibold text-[var(--rok-text-primary)]">
+                {activeBucket.start.slice(0, 10)}
+              </span>
+              <span className="text-[var(--rok-blue-accent)] font-bold">
+                {(activeBucket.total ?? activeBucket.input + activeBucket.output).toLocaleString()}
+              </span>
+              <span className="text-[var(--rok-text-muted)]">
+                ({bi('入', 'In', lang)} {activeBucket.input.toLocaleString()} · {bi('出', 'Out', lang)}{' '}
+                {activeBucket.output.toLocaleString()})
+              </span>
+            </div>
+          )}
         </div>
         {buckets.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--rok-text-muted)]">
@@ -1365,30 +1657,74 @@ export const UsageSettingsPanel: React.FC = () => {
           </div>
         ) : (
           <svg
+            ref={svgRef}
             data-testid="usage-svg-chart"
             viewBox={`0 0 ${Math.max(240, buckets.length * 28)} 120`}
-            className="w-full h-36"
+            className="w-full h-36 touch-none select-none cursor-crosshair"
+            onPointerDown={(e) => {
+              setScrubbing(true);
+              const idx = resolveBarIndexFromPointer(e.clientX, e.target);
+              if (idx !== null) setActiveBarIdx(idx);
+            }}
+            onPointerMove={(e) => {
+              const idx = resolveBarIndexFromPointer(e.clientX, e.target);
+              if (idx !== null && (scrubbing || e.pointerType === 'mouse')) {
+                setActiveBarIdx(idx);
+              }
+            }}
+            onPointerUp={() => setScrubbing(false)}
+            onPointerCancel={() => setScrubbing(false)}
+            onPointerLeave={() => {
+              setScrubbing(false);
+              setActiveBarIdx(null);
+            }}
           >
             {buckets.map((pt, i) => {
               const total = pt.total ?? pt.input + pt.output;
               const h = Math.max(4, Math.round((total / maxVal) * 86));
               const x = i * 28 + 6;
+              const isActive = activeBarIdx === i;
               return (
-                <g key={pt.start}>
+                <g
+                  key={pt.start}
+                  data-bar-index={i}
+                  onMouseEnter={() => setActiveBarIdx(i)}
+                  onPointerEnter={() => setActiveBarIdx(i)}
+                >
+                  {isActive && (
+                    <line
+                      x1={x + 8}
+                      y1={6}
+                      x2={x + 8}
+                      y2={98}
+                      stroke="var(--rok-border)"
+                      strokeDasharray="2 2"
+                    />
+                  )}
                   <rect
+                    data-testid={`usage-bar-${i}`}
                     x={x}
                     y={96 - h}
                     width={16}
                     height={h}
                     rx={4}
                     fill="var(--rok-blue-accent)"
+                    opacity={activeBarIdx === null || isActive ? 1 : 0.45}
+                  />
+                  <rect
+                    x={i * 28}
+                    y={0}
+                    width={28}
+                    height={100}
+                    fill="transparent"
                   />
                   <text
                     x={x + 8}
                     y={112}
                     textAnchor="middle"
                     fontSize="8"
-                    fill="var(--rok-text-muted)"
+                    fill={isActive ? 'var(--rok-text-primary)' : 'var(--rok-text-muted)'}
+                    fontWeight={isActive ? '700' : '400'}
                   >
                     {pt.start.slice(5, 10)}
                   </text>

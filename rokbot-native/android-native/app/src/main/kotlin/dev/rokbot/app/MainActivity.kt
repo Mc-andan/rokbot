@@ -47,6 +47,7 @@ import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
 import dev.rokbot.app.ui.detail.AvatarStyleScreen
 import dev.rokbot.app.ui.detail.BotDetailScreen
+import dev.rokbot.app.ui.detail.LibraryScreen
 import dev.rokbot.app.ui.home.HomeScreen
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.app.ui.pairing.PairingScreen
@@ -342,6 +343,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchDeepLink(uri: Uri, navController: NavHostController) {
+        if (uri.scheme?.equals("rokbot", ignoreCase = true) == true &&
+            uri.host?.equals("oauth", ignoreCase = true) == true
+        ) {
+            val status = uri.getQueryParameter("status") ?: "ok"
+            val connectorId = uri.getQueryParameter("connectorId")
+            val error = uri.getQueryParameter("error")
+            repository.emitOAuthCallback(
+                ChatRepository.OAuthCallbackEvent(status = status, connectorId = connectorId, error = error)
+            )
+            return
+        }
         val raw = uri.toString()
         val normalized = AppContextHolder.normalizeDeepLink(raw) ?: raw
         val parsed = Uri.parse(normalized)
@@ -421,6 +433,18 @@ class MainActivity : ComponentActivity() {
                     navController.navigate("settings/sub/${SettingsSubpageRoute.ACCOUNT_PROFILE.route}")
                     return
                 }
+                "usage" -> {
+                    navController.navigate("usage?agentId=")
+                    return
+                }
+                "computers" -> {
+                    navController.navigate("computers")
+                    return
+                }
+                "push", "push-settings" -> {
+                    navController.navigate("push-settings")
+                    return
+                }
             }
             if (NativeActivityLauncher.launchSettingsDeepLink(this, normalized)) {
                 return
@@ -435,12 +459,20 @@ private val RokNavEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 internal fun buildChatNavRoute(
     agentId: String,
     jumpEntryId: String? = null,
-    jumpToken: String? = null
+    jumpToken: String? = null,
+    openSearch: Boolean = false
 ): String {
     val encodedAgent = Uri.encode(agentId)
-    if (jumpEntryId.isNullOrBlank()) return "chat/$encodedAgent"
-    val token = jumpToken?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-    return "chat/$encodedAgent?jumpEntryId=${Uri.encode(jumpEntryId)}&jumpToken=${Uri.encode(token)}"
+    val params = mutableListOf<String>()
+    if (!jumpEntryId.isNullOrBlank()) {
+        val token = jumpToken?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        params += "jumpEntryId=${Uri.encode(jumpEntryId)}"
+        params += "jumpToken=${Uri.encode(token)}"
+    }
+    if (openSearch) {
+        params += "openSearch=true"
+    }
+    return if (params.isEmpty()) "chat/$encodedAgent" else "chat/$encodedAgent?${params.joinToString("&")}"
 }
 
 @Composable
@@ -527,16 +559,18 @@ private fun RokBotNavHost(
         }
 
         composable(
-            route = "chat/{agentId}?jumpEntryId={jumpEntryId}&jumpToken={jumpToken}",
+            route = "chat/{agentId}?jumpEntryId={jumpEntryId}&jumpToken={jumpToken}&openSearch={openSearch}",
             arguments = listOf(
                 navArgument("agentId") { type = NavType.StringType },
                 navArgument("jumpEntryId") { type = NavType.StringType; defaultValue = "" },
-                navArgument("jumpToken") { type = NavType.StringType; defaultValue = "" }
+                navArgument("jumpToken") { type = NavType.StringType; defaultValue = "" },
+                navArgument("openSearch") { type = NavType.BoolType; defaultValue = false }
             )
         ) { entry ->
             val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
             val jumpEntryId = Uri.decode(entry.arguments?.getString("jumpEntryId").orEmpty()).takeIf { it.isNotBlank() }
             val jumpToken = Uri.decode(entry.arguments?.getString("jumpToken").orEmpty()).takeIf { it.isNotBlank() }
+            val openSearch = entry.arguments?.getBoolean("openSearch") ?: false
             val consumedTokenInSavedState = entry.savedStateHandle.get<String>("consumed_jump_token")
             val effectiveJumpToken = jumpToken ?: jumpEntryId
             val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
@@ -572,6 +606,7 @@ private fun RokBotNavHost(
                     },
                     initialJumpEntryId = if (effectiveJumpToken != null && consumedTokenInSavedState == effectiveJumpToken) null else jumpEntryId,
                     initialJumpToken = effectiveJumpToken,
+                    initialOpenSearch = openSearch,
                     onConsumeJump = { token ->
                         entry.savedStateHandle["consumed_jump_token"] = token
                     }
@@ -619,6 +654,15 @@ private fun RokBotNavHost(
                     },
                     onOpenToolsPermissions = { id ->
                         navController.navigate("connectors?agentId=${Uri.encode(id)}")
+                    },
+                    onOpenUsage = { id ->
+                        navController.navigate("usage?agentId=${Uri.encode(id)}")
+                    },
+                    onOpenLibrary = { id, name ->
+                        navController.navigate("library/${Uri.encode(id)}?agentName=${Uri.encode(name)}")
+                    },
+                    onOpenSearch = { id ->
+                        navController.navigate(buildChatNavRoute(id, openSearch = true))
                     },
                     onDeleted = {
                         navController.popBackStack("home", inclusive = false)
@@ -669,6 +713,15 @@ private fun RokBotNavHost(
                     onOpenPairing = {
                         navController.navigate("pairing?host=&username=&password=")
                     },
+                    onOpenUsage = {
+                        navController.navigate("usage?agentId=")
+                    },
+                    onOpenComputers = {
+                        navController.navigate("computers")
+                    },
+                    onOpenPushSettings = {
+                        navController.navigate("push-settings")
+                    },
                     onSignedOut = onSignedOut
                 )
             }
@@ -702,7 +755,10 @@ private fun RokBotNavHost(
                 ConnectorsScreen(
                     repository = repository,
                     initialAgentId = agentId,
-                    onBack = buttonOrSystemBack
+                    onBack = buttonOrSystemBack,
+                    onOpenComputers = {
+                        navController.navigate("computers")
+                    }
                 )
             }
         }
@@ -823,6 +879,117 @@ private fun RokBotNavHost(
                 }
             }
         }
+
+        composable(
+            route = "usage?agentId={agentId}",
+            arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
+            val interactiveBack: () -> Unit = {
+                consumedInteractivePop = true
+                navController.popBackStack()
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+            ) {
+                UsageScreen(
+                    repository = repository,
+                    initialAgentId = agentId,
+                    onBack = buttonOrSystemBack
+                )
+            }
+        }
+
+        composable(route = "push-settings") { entry ->
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
+            val interactiveBack: () -> Unit = {
+                consumedInteractivePop = true
+                navController.popBackStack()
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+            ) {
+                PushSettingsScreen(
+                    repository = repository,
+                    onBack = buttonOrSystemBack
+                )
+            }
+        }
+
+        composable(
+            route = "library/{agentId}?agentName={agentName}",
+            arguments = listOf(
+                navArgument("agentId") { type = NavType.StringType },
+                navArgument("agentName") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
+            val agentName = Uri.decode(entry.arguments?.getString("agentName").orEmpty())
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
+            val interactiveBack: () -> Unit = {
+                consumedInteractivePop = true
+                navController.popBackStack()
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+            ) {
+                LibraryScreen(
+                    agentId = agentId,
+                    agentName = agentName,
+                    repository = repository,
+                    onBack = buttonOrSystemBack
+                )
+            }
+        }
+
+        composable(route = "computers") { entry ->
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
+            val interactiveBack: () -> Unit = {
+                consumedInteractivePop = true
+                navController.popBackStack()
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+            ) {
+                ComputersScreen(
+                    repository = repository,
+                    onBack = buttonOrSystemBack
+                )
+            }
+        }
         }
 
         VoiceCallSessionHost(
@@ -879,6 +1046,21 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository) {}
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository) {}
             }
+        }
+        routePattern.startsWith("usage") -> {
+            val agentId = Uri.decode(previousEntry?.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
+            UsageScreen(repository = repository, initialAgentId = agentId, onBack = {})
+        }
+        routePattern.startsWith("push-settings") -> {
+            PushSettingsScreen(repository = repository, onBack = {})
+        }
+        routePattern.startsWith("library/") -> {
+            val agentId = Uri.decode(previousEntry?.arguments?.getString("agentId").orEmpty())
+            val agentName = Uri.decode(previousEntry?.arguments?.getString("agentName").orEmpty())
+            LibraryScreen(agentId = agentId, agentName = agentName, repository = repository, onBack = {})
+        }
+        routePattern.startsWith("computers") -> {
+            ComputersScreen(repository = repository, onBack = {})
         }
         routePattern.startsWith("settings") -> {
             val anchor = previousEntry?.arguments?.getString("anchor")?.takeIf { it.isNotBlank() }

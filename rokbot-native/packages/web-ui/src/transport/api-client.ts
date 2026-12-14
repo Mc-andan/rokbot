@@ -392,6 +392,40 @@ export interface AgentExchangeResponse {
   peer?: AgentSummary;
 }
 
+export interface BotMemoryEntry {
+  id?: string;
+  content: string;
+  updatedAtMs?: number;
+}
+
+export interface BotMemoryResponse {
+  content: string;
+  entries: BotMemoryEntry[];
+  updatedAtMs?: number | null;
+}
+
+export interface RoutineRunRecord {
+  id: string;
+  automationId?: string;
+  status: 'ok' | 'success' | 'error' | 'failed' | 'running' | 'pending' | string;
+  startedAtMs?: number;
+  finishedAtMs?: number;
+  durationMs?: number | null;
+  output?: string | null;
+  summary?: string | null;
+  error?: string | null;
+  trigger?: string | null;
+}
+
+export interface BeginOAuthResponse {
+  ok?: boolean;
+  authorizeUrl?: string;
+  authUrl?: string;
+  url?: string;
+  state?: string;
+  account?: ConnectorAccount;
+}
+
 export interface FreeModelPreset {
   id: string;
   name: string;
@@ -539,9 +573,18 @@ export class RokBotApi {
       avatarShape?: string;
       avatarColor?: string;
       avatarStyle?: BotAvatarStyleId;
+      voiceId?: string;
+      voiceSpeed?: number;
     },
   ): Promise<AgentSummary> {
     return this.transport.rpc('updateAgent', { id, profile });
+  }
+
+  setAgentVoice(
+    id: string,
+    voice: { voiceId?: string; id?: string; speed?: number },
+  ): Promise<unknown> {
+    return this.transport.rpc('setAgentVoice', { id, voice });
   }
 
   async setAgentAvatarStyle(id: string, avatarStyle: BotAvatarStyleId): Promise<AgentSummary> {
@@ -964,6 +1007,34 @@ export class RokBotApi {
     return this.transport.rpc('setAgentAutomationEnabled', { id, automationId, enabled });
   }
 
+  async getAutomationRuns(
+    id: string,
+    automationId: string,
+    limit = 10,
+  ): Promise<RoutineRunRecord[]> {
+    try {
+      const r = await this.transport.request<
+        RoutineRunRecord[] | { runs?: RoutineRunRecord[]; items?: RoutineRunRecord[] }
+      >({
+        method: 'GET',
+        path: `/local/automations/${encodeURIComponent(automationId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+      });
+      const raw = r.data;
+      const list = Array.isArray(raw) ? raw : (raw?.runs ?? raw?.items ?? []);
+      return list.slice(0, limit);
+    } catch {
+      try {
+        const res = await this.transport.rpc<
+          RoutineRunRecord[] | { runs?: RoutineRunRecord[]; items?: RoutineRunRecord[] }
+        >('getAutomationRuns', { id, automationId, limit });
+        const list = Array.isArray(res) ? res : (res?.runs ?? res?.items ?? []);
+        return list.slice(0, limit);
+      } catch {
+        return [];
+      }
+    }
+  }
+
   getAgentExchange(
     id: string,
     peerAgentId: string,
@@ -1038,6 +1109,72 @@ export class RokBotApi {
       body: { force },
     });
     return r.data;
+  }
+
+  // Bot Memory
+  async getAgentMemory(agentId: string): Promise<BotMemoryResponse> {
+    const r = await this.transport.request<{
+      content?: string;
+      memory?: string;
+      markdown?: string;
+      entries?: Array<{ id?: string; content?: string; text?: string; updatedAtMs?: number }>;
+      updatedAtMs?: number | null;
+    }>({
+      method: 'GET',
+      path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
+    });
+    const d = r.data ?? {};
+    const entries: BotMemoryEntry[] = Array.isArray(d.entries)
+      ? d.entries
+          .map((item) => ({
+            ...(item.id ? { id: item.id } : {}),
+            content: String(item.content ?? item.text ?? ''),
+            ...(item.updatedAtMs !== undefined ? { updatedAtMs: item.updatedAtMs } : {}),
+          }))
+          .filter((item) => item.content.length > 0)
+      : [];
+    const content =
+      typeof d.content === 'string'
+        ? d.content
+        : typeof d.memory === 'string'
+          ? d.memory
+          : typeof d.markdown === 'string'
+            ? d.markdown
+            : entries.map((e) => e.content).join('\n');
+    return {
+      content,
+      entries,
+      updatedAtMs: d.updatedAtMs ?? null,
+    };
+  }
+
+  async updateAgentMemory(
+    agentId: string,
+    body: { content: string },
+  ): Promise<BotMemoryResponse & { ok?: boolean }> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      content?: string;
+      memory?: string;
+      entries?: BotMemoryEntry[];
+      updatedAtMs?: number | null;
+    }>({
+      method: 'PUT',
+      path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
+      body,
+    });
+    const d = r.data ?? {};
+    return {
+      ok: d.ok ?? true,
+      content:
+        typeof d.content === 'string'
+          ? d.content
+          : typeof d.memory === 'string'
+            ? d.memory
+            : body.content,
+      entries: Array.isArray(d.entries) ? d.entries : [],
+      updatedAtMs: d.updatedAtMs ?? Date.now(),
+    };
   }
 
   // Suggestions & Phrases
@@ -1564,16 +1701,38 @@ export class RokBotApi {
     return Array.isArray(r.data) ? r.data : (r.data?.accounts ?? []);
   }
 
+  async beginConnectorOAuth(
+    connectorId: string,
+    body?: { label?: string; returnTo?: string; redirectUri?: string },
+  ): Promise<BeginOAuthResponse> {
+    const r = await this.transport.request<BeginOAuthResponse>({
+      method: 'POST',
+      path: `/local/connectors/${encodeURIComponent(connectorId)}/authorize`,
+      body: body ?? { returnTo: 'client' },
+    });
+    return r.data;
+  }
+
   async connectConnectorAccount(
     connectorId: string,
-    body: { label?: string; email?: string; token?: string; mode?: string },
+    body: {
+      label?: string;
+      email?: string;
+      token?: string;
+      mode?: string;
+      code?: string;
+      state?: string;
+      callbackUrl?: string;
+      redirectUri?: string;
+    },
   ): Promise<ConnectorAccount> {
-    const r = await this.transport.request<ConnectorAccount>({
+    const r = await this.transport.request<ConnectorAccount | { account: ConnectorAccount }>({
       method: 'POST',
       path: `/local/connectors/${encodeURIComponent(connectorId)}/accounts`,
       body,
     });
-    return r.data;
+    const d = r.data as ConnectorAccount & { account?: ConnectorAccount };
+    return d.account ?? d;
   }
 
   async deleteConnectorAccount(connectorId: string, accountId: string): Promise<void> {
@@ -1676,12 +1835,21 @@ export class RokBotApi {
     return r.data;
   }
 
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    await this.transport.request({
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    revokeOtherDevices?: boolean,
+  ): Promise<{ ok?: boolean; revokedDevicesCount?: number } | void> {
+    const r = await this.transport.request<{ ok?: boolean; revokedDevicesCount?: number }>({
       method: 'POST',
       path: '/local/account/password',
-      body: { currentPassword, newPassword },
+      body: {
+        currentPassword,
+        newPassword,
+        ...(revokeOtherDevices !== undefined ? { revokeOtherDevices } : {}),
+      },
     });
+    return r.data;
   }
 
   // Usage

@@ -42,6 +42,8 @@ import {
 } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { SegmentedTabs } from '@/components/common/SegmentedTabs';
+import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
 import {
   BotToolsSubTab,
   CanvasSubTab,
@@ -50,6 +52,48 @@ import {
   LibrarySubTab,
   RoutinesSubTab,
 } from './BotDetailSubTabs';
+
+export interface BotVoiceOption {
+  id: string;
+  name: string;
+  language?: string;
+}
+
+export const FALLBACK_BOT_VOICES: BotVoiceOption[] = [
+  { id: 'alloy', name: 'Alloy' },
+  { id: 'echo', name: 'Echo' },
+  { id: 'fable', name: 'Fable' },
+  { id: 'onyx', name: 'Onyx' },
+  { id: 'nova', name: 'Nova' },
+  { id: 'shimmer', name: 'Shimmer' },
+];
+
+export const BOT_VOICE_SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
+
+export function resolveBotVoiceProfile(agent: AgentSummary | null | undefined): {
+  voiceId: string;
+  voiceSpeed: number;
+} {
+  if (!agent) return { voiceId: '', voiceSpeed: 1.0 };
+  const ext = agent as AgentSummary & {
+    voiceId?: string;
+    voiceSpeed?: number;
+    voice?: { id?: string; voiceId?: string; speed?: number };
+  };
+  const rawVoiceId =
+    (typeof ext.voiceId === 'string' && ext.voiceId.trim()) ||
+    (typeof ext.voice?.voiceId === 'string' && ext.voice.voiceId.trim()) ||
+    (typeof ext.voice?.id === 'string' && ext.voice.id.trim()) ||
+    '';
+  const rawSpeed =
+    typeof ext.voiceSpeed === 'number' && Number.isFinite(ext.voiceSpeed)
+      ? ext.voiceSpeed
+      : typeof ext.voice?.speed === 'number' && Number.isFinite(ext.voice.speed)
+        ? ext.voice.speed
+        : 1.0;
+  const clampedSpeed = Math.max(0.5, Math.min(2.0, Math.round(rawSpeed * 100) / 100));
+  return { voiceId: rawVoiceId, voiceSpeed: clampedSpeed };
+}
 
 interface StudioShapeItem {
   id: string;
@@ -248,12 +292,19 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [editName, setEditName] = useState('');
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
+  const [editVoiceId, setEditVoiceId] = useState('');
+  const [editVoiceSpeed, setEditVoiceSpeed] = useState(1.0);
+  const [voiceOptions, setVoiceOptions] = useState<BotVoiceOption[]>(FALLBACK_BOT_VOICES);
 
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [studioTab, setStudioTab] = useState<'custom' | 'photo' | 'ai'>('custom');
   const [avatarPrompt, setAvatarPrompt] = useState('');
   const [avatarGenerating, setAvatarGenerating] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [generatedPreview, setGeneratedPreview] = useState<string | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const [cropInitialSrc, setCropInitialSrc] = useState<string | null>(null);
+  const [cropperOpen, setCropperOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [defaultProfileId, setDefaultProfileId] = useState('');
@@ -279,7 +330,29 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     setEditName(agent.name);
     setEditTitle(agent.title ?? '');
     setEditDesc(agent.description ?? '');
+    const vp = resolveBotVoiceProfile(agent);
+    setEditVoiceId(vp.voiceId);
+    setEditVoiceSpeed(vp.voiceSpeed);
   }, [agent]);
+
+  useEffect(() => {
+    if (!editOpen || !agent || agent.isGroup) return;
+    const vp = resolveBotVoiceProfile(agent);
+    setEditVoiceId(vp.voiceId);
+    setEditVoiceSpeed(vp.voiceSpeed);
+    let cancelled = false;
+    void api
+      .getVoiceOptions()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.voices) && res.voices.length > 0) {
+          setVoiceOptions(res.voices);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [editOpen, agent]);
 
   const loadContext = useCallback(() => {
     if (!agent || agent.isGroup) {
@@ -385,19 +458,28 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
-  const handleUploadAvatarFile = async (file: File) => {
+  const handleSaveCroppedAvatar = async (pngBase64: string) => {
     setAvatarUploading(true);
     try {
-      const b64 = await fileToResizedPngBase64(file, 256);
-      const updated = await api.setAgentAvatarBytes(agent.id, b64);
+      const updated = await api.setAgentAvatarBytes(agent.id, pngBase64);
       upsertAgent(updated);
       setGeneratedPreview(null);
+      setCropperOpen(false);
+      setCropFile(null);
+      setCropInitialSrc(null);
+      setAvatarModalOpen(false);
       pushToast(bi('头像已更新', 'Avatar updated', lang), 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('上传头像失败', 'Avatar upload failed', lang), 'danger');
     } finally {
       setAvatarUploading(false);
     }
+  };
+
+  const handleOpenPhotoCropper = (file: File) => {
+    setCropFile(file);
+    setCropInitialSrc(null);
+    setCropperOpen(true);
   };
 
   const handleClearCustomAvatar = async () => {
@@ -422,12 +504,36 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const voicePayload = !agent.isGroup
+        ? {
+            ...(editVoiceId ? { voiceId: editVoiceId } : {}),
+            voiceSpeed: editVoiceSpeed,
+          }
+        : {};
       const updated = await api.updateAgent(agent.id, {
         name: editName.trim() || agent.name,
         title: editTitle.trim(),
         description: editDesc.trim(),
+        ...voicePayload,
       });
-      upsertAgent(updated);
+      if (!agent.isGroup && (editVoiceId || editVoiceSpeed !== 1.0)) {
+        await api
+          .updateVoicePreference(agent.id, {
+            ...(editVoiceId ? { voiceId: editVoiceId } : {}),
+            speed: editVoiceSpeed,
+          })
+          .catch(() => undefined);
+      }
+      upsertAgent({
+        ...updated,
+        ...(!agent.isGroup
+          ? {
+              voiceId: editVoiceId || undefined,
+              voiceSpeed: editVoiceSpeed,
+              voice: { ...(editVoiceId ? { voiceId: editVoiceId } : {}), speed: editVoiceSpeed },
+            }
+          : {}),
+      } as AgentSummary);
       setEditOpen(false);
       pushToast(bi('已保存', 'Saved', lang), 'success');
     } catch (err) {
@@ -675,7 +781,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               <button
                 type="button"
                 data-testid="detail-avatar-studio-btn"
-                onClick={() => setAvatarModalOpen(true)}
+                onClick={() => {
+                  setStudioTab(agent.isGroup ? 'photo' : 'custom');
+                  setAvatarModalOpen(true);
+                }}
                 aria-label={bi('更换头像', 'Change avatar', lang)}
                 title={bi('点击更换头像', 'Click to edit avatar', lang)}
                 className="relative group cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
@@ -1224,6 +1333,68 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               className="w-full p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
             />
           </div>
+          {!agent.isGroup && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label
+                  htmlFor="edit-profile-voice-select"
+                  className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1"
+                >
+                  {bi('语音音色', 'Voice', lang)}
+                </label>
+                <select
+                  id="edit-profile-voice-select"
+                  data-testid="edit-profile-voice-select"
+                  value={editVoiceId}
+                  onChange={(e) => setEditVoiceId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
+                >
+                  <option value="">{bi('跟随全局默认', 'System default', lang)}</option>
+                  {editVoiceId &&
+                    !voiceOptions.some((v) => v.id === editVoiceId) && (
+                      <option value={editVoiceId}>{editVoiceId}</option>
+                    )}
+                  {voiceOptions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="edit-profile-speed-select"
+                    className="block text-xs font-semibold text-[var(--rok-text-secondary)]"
+                  >
+                    {bi('语速', 'Voice Speed', lang)}
+                  </label>
+                  <span
+                    data-testid="edit-profile-speed-value"
+                    className="text-xs font-mono text-[var(--rok-text-muted)] tabular-nums"
+                  >
+                    {editVoiceSpeed.toFixed(2).replace(/\.00$/, '.0')}x
+                  </span>
+                </div>
+                <select
+                  id="edit-profile-speed-select"
+                  data-testid="edit-profile-speed-select"
+                  value={String(editVoiceSpeed)}
+                  onChange={(e) => setEditVoiceSpeed(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
+                >
+                  {!BOT_VOICE_SPEED_OPTIONS.includes(editVoiceSpeed as 1.0) && (
+                    <option value={String(editVoiceSpeed)}>{editVoiceSpeed}x</option>
+                  )}
+                  {BOT_VOICE_SPEED_OPTIONS.map((sp) => (
+                    <option key={sp} value={String(sp)}>
+                      {sp}x
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -1299,8 +1470,25 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             </button>
           </div>
 
-          {/* 1. Unified 14 Organic Shapes, 12 Canonical Color Swatches & 5 Styles (Bot only, hidden for Group) */}
+          {/* 3-Tab Switcher (Custom / Photo / AI) */}
           {!agent.isGroup && (
+            <SegmentedTabs
+              testId="avatar-studio-tabs"
+              fullWidth
+              size="sm"
+              value={studioTab}
+              onChange={setStudioTab}
+              ariaLabel={bi('头像工作室标签', 'Avatar Studio Tabs', lang)}
+              items={[
+                { id: 'custom', label: bi('灵动定制', 'Custom', lang), testId: 'avatar-studio-tab-custom' },
+                { id: 'photo', label: bi('照片裁切', 'Photo', lang), testId: 'avatar-studio-tab-photo' },
+                { id: 'ai', label: bi('AI 生成', 'AI Generate', lang), testId: 'avatar-studio-tab-ai' },
+              ]}
+            />
+          )}
+
+          {/* Tab 1: Unified 14 Organic Shapes, 12 Canonical Color Swatches & 5 Styles (Bot only) */}
+          {!agent.isGroup && studioTab === 'custom' && (
             <div data-testid="avatar-studio-custom" className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
@@ -1395,37 +1583,60 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             </div>
           )}
 
-          {/* 2. Upload Local Image (256x256 PNG) */}
-          <div className="border-t border-[var(--rok-border-subtle)] pt-3 space-y-2">
-            <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-              {bi('上传本地图片', 'Upload Local Image', lang)}
+          {/* Tab 2: Upload Local Image -> Interactive Circular Photo Cropper Modal */}
+          {(agent.isGroup || studioTab === 'photo') && (
+            <div data-testid="avatar-studio-photo" className="space-y-3 pt-1">
+              <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
+                {bi('上传本地图片并裁切', 'Upload & Crop Photo', lang)}
+              </div>
+              <p className="text-xs text-[var(--rok-text-muted)] m-0">
+                {bi(
+                  '选择图片后可拖动、滚轮/双指缩放与双击 1x/2x 精准裁切为圆形头像（256×256 PNG）。',
+                  'Choose an image to open the interactive circular cropper (zoom, pan, double-click 1x/2x, 256×256 PNG).',
+                  lang,
+                )}
+              </p>
+              <label className="w-full h-11 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90 flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer transition">
+                <Upload className="w-4 h-4" />
+                <span>
+                  {avatarUploading
+                    ? bi('处理中…', 'Uploading…', lang)
+                    : bi('选择图片打开裁切器', 'Choose Image & Crop', lang)}
+                </span>
+                <input
+                  data-testid="avatar-studio-upload-input"
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) handleOpenPhotoCropper(f);
+                  }}
+                />
+              </label>
+              {hasCustomAvatarImage && (
+                <button
+                  type="button"
+                  data-testid="avatar-studio-recrop-btn"
+                  onClick={() => {
+                    setCropFile(null);
+                    setCropInitialSrc(agent.avatarDataUrl || agent.avatarUrl || null);
+                    setCropperOpen(true);
+                  }}
+                  className="w-full h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer transition"
+                >
+                  {bi('重新裁切当前照片', 'Re-crop Current Photo', lang)}
+                </button>
+              )}
             </div>
-            <label className="w-full h-10 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:opacity-90 flex items-center justify-center gap-2 text-sm font-medium cursor-pointer transition">
-              <Upload className="w-4 h-4" />
-              <span>
-                {avatarUploading
-                  ? bi('处理中…', 'Uploading…', lang)
-                  : bi('选择图片（自动裁切 256×256 PNG）', 'Choose image (256×256 PNG)', lang)}
-              </span>
-              <input
-                data-testid="avatar-studio-upload-input"
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) void handleUploadAvatarFile(f);
-                }}
-              />
-            </label>
-          </div>
+          )}
 
-          {/* 3. AI Auto-Generate Avatar with 4 Presets (Bot only) */}
-          {!agent.isGroup && (
+          {/* Tab 3: AI Auto-Generate Avatar with 4 Presets (Bot only) */}
+          {!agent.isGroup && studioTab === 'ai' && (
             <div
               data-testid="avatar-studio-ai"
-              className="border-t border-[var(--rok-border-subtle)] pt-3 space-y-2.5"
+              className="space-y-2.5 pt-1"
             >
               <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
                 {bi('AI 自动生成头像', 'AI Avatar Generator', lang)}
@@ -1480,20 +1691,48 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     alt="Generated avatar"
                     className="w-32 h-32 rounded-[24px] object-cover border border-[var(--rok-border)] shadow-sm"
                   />
-                  <button
-                    type="button"
-                    data-testid="avatar-studio-apply-btn"
-                    onClick={() => void handleApplyGeneratedAvatar()}
-                    className="h-9 px-5 rounded-full bg-[var(--rok-blue-accent)] text-white text-sm font-semibold cursor-pointer"
-                  >
-                    {bi('设为头像', 'Use this avatar', lang)}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="avatar-studio-ai-crop-btn"
+                      onClick={() => {
+                        setCropFile(null);
+                        setCropInitialSrc(generatedPreview);
+                        setCropperOpen(true);
+                      }}
+                      className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                    >
+                      {bi('裁切', 'Crop', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="avatar-studio-apply-btn"
+                      onClick={() => void handleApplyGeneratedAvatar()}
+                      className="h-9 px-5 rounded-full bg-[var(--rok-blue-accent)] text-white text-sm font-semibold cursor-pointer"
+                    >
+                      {bi('设为头像', 'Use this avatar', lang)}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
       </Modal>
+
+      <AvatarPhotoCropperModal
+        open={cropperOpen}
+        file={cropFile}
+        initialSrc={cropInitialSrc}
+        lang={lang}
+        saving={avatarUploading}
+        onClose={() => {
+          setCropperOpen(false);
+          setCropFile(null);
+          setCropInitialSrc(null);
+        }}
+        onSave={handleSaveCroppedAvatar}
+      />
     </aside>
   );
 };

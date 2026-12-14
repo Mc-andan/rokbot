@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -233,7 +235,12 @@ fun BotAvatarEditorSheet(
     val draftSwatch = remember(draftColorId) {
         AvatarHelpers.swatchFor(draftColorId) ?: AvatarHelpers.corePalette.first()
     }
-    val draftPreviewColor = if (colors.isDark) draftSwatch.darkColor else draftSwatch.color
+    val rawDraftPreviewColor = if (colors.isDark) draftSwatch.darkColor else draftSwatch.color
+    val draftPreviewColor by animateColorAsState(
+        targetValue = rawDraftPreviewColor,
+        animationSpec = tween(durationMillis = 220),
+        label = "avatar_draft_color_crossfade"
+    )
 
     val appearanceChanged = !agent.isGroup && (
         draftStyle != savedStyle ||
@@ -461,6 +468,7 @@ fun BotAvatarEditorSheet(
 
             result.onSuccess {
                 isSaving = false
+                haptics.confirm()
                 val resetMsg = draftImage is DraftAvatarImage.Cleared && hasSavedCustomPhoto &&
                     (agent.isGroup || (draftStyle == BotAvatarStyle.defaultStyle && draftShape == "blob" && draftColorId == "blue"))
                 if (resetMsg) {
@@ -546,7 +554,6 @@ fun BotAvatarEditorSheet(
                         Button(
                             enabled = isDirty && !isBusy && !isOpeningPicker,
                             onClick = {
-                                haptics.confirm()
                                 commitChanges()
                             },
                             shape = RoundedCornerShape(RokBotRadius.pill),
@@ -586,49 +593,28 @@ fun BotAvatarEditorSheet(
                     ) {
                         Spacer(Modifier.height(6.dp))
 
-                        // Centered 3-pill Segmented Source Tabs (Bot | Generate | Upload)
+                        // Centered Segmented Source Tabs (Bot | Generate | Upload)
                         val tabListDesc = tr("头像来源", "Avatar source")
-                        Row(
+                        RokBotSegmentedTabs(
+                            items = availableTabs,
+                            selectedIndex = availableTabs.indexOf(activeTab).coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val nextTab = availableTabs[idx]
+                                if (!isBusy && activeTab != nextTab) {
+                                    activeTab = nextTab
+                                }
+                            },
+                            labelProvider = { tab ->
+                                when (tab) {
+                                    AvatarEditorTab.BOT -> if (isZh) "形象" else "Bot"
+                                    AvatarEditorTab.GENERATE -> if (isZh) "生成" else "Generate"
+                                    AvatarEditorTab.UPLOAD -> if (isZh) "上传" else "Upload"
+                                }
+                            },
                             modifier = Modifier
-                                .selectableGroup()
-                                .semantics { contentDescription = tabListDesc },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            availableTabs.forEach { tab ->
-                                val selected = activeTab == tab
-                                val label = when (tab) {
-                                    AvatarEditorTab.BOT -> tr("形象", "Bot")
-                                    AvatarEditorTab.GENERATE -> tr("生成", "Generate")
-                                    AvatarEditorTab.UPLOAD -> tr("上传", "Upload")
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(RokBotRadius.pill))
-                                        .background(if (selected) colors.bgSurface2 else Color.Transparent)
-                                        .selectable(
-                                            selected = selected,
-                                            enabled = !isBusy,
-                                            role = Role.Tab,
-                                            onClick = {
-                                                if (activeTab != tab) {
-                                                    haptics.tick()
-                                                    activeTab = tab
-                                                }
-                                            }
-                                        )
-                                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (selected) colors.textPrimary else colors.textMuted,
-                                        fontSize = 15.sp,
-                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
-                                    )
-                                }
-                            }
-                        }
+                                .fillMaxWidth()
+                                .semantics { contentDescription = tabListDesc }
+                        )
 
                         Spacer(Modifier.height(22.dp))
 
@@ -926,14 +912,22 @@ private fun AvatarHeroPreviewStage(
                             showRunningDot = false
                         )
                     } else {
-                        RokBotLivingAvatar(
-                            id = "editor_live_${agent.id}",
-                            style = draftStyle,
-                            shapeKey = draftShape,
-                            baseColor = draftColor,
-                            size = stageSize,
-                            isActive = true
-                        )
+                        AnimatedContent(
+                            targetState = draftStyle to draftShape,
+                            transitionSpec = {
+                                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                            },
+                            label = "living_avatar_crossfade"
+                        ) { (st, sh) ->
+                            RokBotLivingAvatar(
+                                id = "editor_live_${agent.id}",
+                                style = st,
+                                shapeKey = sh,
+                                baseColor = draftColor,
+                                size = stageSize,
+                                isActive = true
+                            )
+                        }
                     }
                 }
 
@@ -947,14 +941,22 @@ private fun AvatarHeroPreviewStage(
                             showRunningDot = false
                         )
                     } else {
-                        RokBotLivingAvatar(
-                            id = "editor_cleared_${agent.id}",
-                            style = draftStyle,
-                            shapeKey = draftShape,
-                            baseColor = draftColor,
-                            size = stageSize,
-                            isActive = true
-                        )
+                        AnimatedContent(
+                            targetState = draftStyle to draftShape,
+                            transitionSpec = {
+                                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                            },
+                            label = "cleared_avatar_crossfade"
+                        ) { (st, sh) ->
+                            RokBotLivingAvatar(
+                                id = "editor_cleared_${agent.id}",
+                                style = st,
+                                shapeKey = sh,
+                                baseColor = draftColor,
+                                size = stageSize,
+                                isActive = true
+                            )
+                        }
                     }
                 }
             }

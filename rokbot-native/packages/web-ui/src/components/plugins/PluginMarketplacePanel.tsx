@@ -1,14 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Blocks,
+  Cpu,
   ExternalLink,
+  KeyRound,
+  Link2,
+  Loader2,
+  Plug,
   Plus,
   Search,
+  Server,
   Settings2,
   Sparkles,
   Trash2,
+  Unlink,
 } from 'lucide-react';
+import type { ConnectorAccount, InstalledConnector } from '@rokbot/protocol';
 import { bi, type Lang } from '@/lib/i18n';
+import { launchOAuthPopupFlow } from '@/lib/oauth-flow';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import {
@@ -17,7 +26,9 @@ import {
   type InstalledPluginRecord,
   type MarketplacePluginItem,
 } from '@/transport';
+import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { PluginSlotRenderer } from './PluginSlotRenderer';
 
 const PLUGIN_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
@@ -43,14 +54,27 @@ export const PluginMarketplacePanel: React.FC = () => {
   const bumpPluginRuntimeRevision = useUiStore((s) => s.bumpPluginRuntimeRevision);
   const pluginRuntimeRevision = useUiStore((s) => s.pluginRuntimeRevision);
   const setPluginDrawer = useUiStore((s) => s.setPluginDrawer);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const cuaStatus = useUiStore((s) => s.cuaStatus);
 
+  const [viewMode, setViewMode] = useState<'discover' | 'yours'>('discover');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [marketItems, setMarketItems] = useState<MarketplacePluginItem[]>([]);
   const [installedRecords, setInstalledRecords] = useState<InstalledPluginRecord[]>([]);
+  const [connectors, setConnectors] = useState<InstalledConnector[]>([]);
+  const [oauthAccounts, setOauthAccounts] = useState<ConnectorAccount[]>([]);
   const [configOpenId, setConfigOpenId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, unknown>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<'install' | 'connect' | 'disconnect' | 'uninstall' | 'toggle' | 'config' | null>(null);
+  const [uninstallTarget, setUninstallTarget] = useState<{ id: string; title: string } | null>(null);
+  const [manualOAuthTarget, setManualOAuthTarget] = useState<{
+    connectorId: string;
+    name: string;
+    reason: string;
+  } | null>(null);
+  const [manualOAuthToken, setManualOAuthToken] = useState('');
   const inFlightRef = useRef<Set<string>>(new Set());
   const lastToastRef = useRef<{ message: string; at: number } | null>(null);
 
@@ -91,6 +115,16 @@ export const PluginMarketplacePanel: React.FC = () => {
         setInstalledRecords(recs);
       })
       .catch(() => setInstalledRecords([]));
+
+    void api
+      .listConnectors()
+      .then((list) => setConnectors(Array.isArray(list) ? list : []))
+      .catch(() => setConnectors([]));
+
+    void api
+      .listConnectorAccounts()
+      .then((accts) => setOauthAccounts(Array.isArray(accts) ? accts : []))
+      .catch(() => setOauthAccounts([]));
   }, [category, query]);
 
   useEffect(() => {
@@ -103,6 +137,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     if (inFlightRef.current.has(pluginId)) return;
     inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
+    setBusyAction('install');
     try {
       await api.installPlugin(pluginId);
       bumpPluginRuntimeRevision();
@@ -113,6 +148,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     } finally {
       inFlightRef.current.delete(pluginId);
       setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -120,6 +156,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     if (inFlightRef.current.has(pluginId)) return;
     inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
+    setBusyAction('toggle');
     try {
       await api.togglePlugin(pluginId, enabled);
       bumpPluginRuntimeRevision();
@@ -133,6 +170,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     } finally {
       inFlightRef.current.delete(pluginId);
       setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -140,10 +178,12 @@ export const PluginMarketplacePanel: React.FC = () => {
     if (inFlightRef.current.has(pluginId)) return;
     inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
+    setBusyAction('uninstall');
     try {
       await api.uninstallPlugin(pluginId);
       bumpPluginRuntimeRevision();
       if (configOpenId === pluginId) setConfigOpenId(null);
+      setUninstallTarget(null);
       load();
       pushDedupedToast(bi('插件已卸载', 'Plugin uninstalled', lang), 'info');
     } catch (err) {
@@ -151,6 +191,113 @@ export const PluginMarketplacePanel: React.FC = () => {
     } finally {
       inFlightRef.current.delete(pluginId);
       setBusyId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleConnectOAuth = async (connectorId: string, name: string) => {
+    if (inFlightRef.current.has(connectorId)) return;
+    inFlightRef.current.add(connectorId);
+    setBusyId(connectorId);
+    setBusyAction('connect');
+    try {
+      let authUrl: string | undefined;
+      let state: string | undefined;
+      try {
+        const beginRes = await api.beginConnectorOAuth(connectorId, {
+          label: `${name} Account`,
+          returnTo: 'client',
+        });
+        authUrl = beginRes?.authorizeUrl || beginRes?.authUrl || beginRes?.url;
+        state = beginRes?.state;
+        if (!authUrl && beginRes?.account) {
+          load();
+          pushDedupedToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+          return;
+        }
+      } catch {
+        // Host does not expose /authorize; fall back to manual token dialog
+      }
+
+      if (authUrl) {
+        const popupRes = await launchOAuthPopupFlow(authUrl, state);
+        if (popupRes.status === 'completed') {
+          await api.connectConnectorAccount(connectorId, {
+            label: `${name} Account`,
+            ...(popupRes.payload?.code ? { code: popupRes.payload.code } : {}),
+            ...(popupRes.payload?.state ? { state: popupRes.payload.state } : {}),
+            ...(popupRes.payload?.rawUrl ? { callbackUrl: popupRes.payload.rawUrl } : {}),
+          });
+          load();
+          pushDedupedToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+          return;
+        }
+        if (popupRes.status === 'blocked') {
+          setManualOAuthTarget({
+            connectorId,
+            name,
+            reason: bi('弹窗被拦截，请手动输入授权码或令牌完成连接。', 'Popup blocked. Enter an authorization code or token to connect manually.', lang),
+          });
+          return;
+        }
+        if (popupRes.status === 'error') {
+          pushDedupedToast(popupRes.error || bi('授权失败', 'Authorization failed', lang), 'danger');
+          return;
+        }
+        return;
+      }
+
+      setManualOAuthTarget({
+        connectorId,
+        name,
+        reason: bi('该 Host 未提供 OAuth 跳转地址，可手动填写令牌完成连接。', 'Host did not provide an OAuth URL. Enter a token manually to connect.', lang),
+      });
+    } finally {
+      inFlightRef.current.delete(connectorId);
+      setBusyId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleDisconnectOAuth = async (connectorId: string, accountId: string) => {
+    const key = `${connectorId}:${accountId}`;
+    if (inFlightRef.current.has(key)) return;
+    inFlightRef.current.add(key);
+    setBusyId(accountId);
+    setBusyAction('disconnect');
+    try {
+      await api.deleteConnectorAccount(connectorId, accountId);
+      load();
+      pushDedupedToast(bi('已断开授权账号', 'Account disconnected', lang), 'info');
+    } catch (err) {
+      pushDedupedToast(err instanceof Error ? err.message : bi('断开失败', 'Disconnect failed', lang), 'danger');
+    } finally {
+      inFlightRef.current.delete(key);
+      setBusyId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleManualOAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualOAuthTarget) return;
+    const { connectorId, name } = manualOAuthTarget;
+    setBusyId(connectorId);
+    setBusyAction('connect');
+    try {
+      await api.connectConnectorAccount(connectorId, {
+        label: `${name} Account`,
+        ...(manualOAuthToken.trim() ? { token: manualOAuthToken.trim() } : { mode: 'manual' }),
+      });
+      setManualOAuthTarget(null);
+      setManualOAuthToken('');
+      load();
+      pushDedupedToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+    } catch (err) {
+      pushDedupedToast(err instanceof Error ? err.message : bi('连接失败', 'Connect failed', lang), 'danger');
+    } finally {
+      setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -158,6 +305,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     if (inFlightRef.current.has(pluginId)) return;
     inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
+    setBusyAction('config');
     try {
       await api.updatePluginConfig(pluginId, configDraft);
       bumpPluginRuntimeRevision();
@@ -169,6 +317,7 @@ export const PluginMarketplacePanel: React.FC = () => {
     } finally {
       inFlightRef.current.delete(pluginId);
       setBusyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -192,6 +341,13 @@ export const PluginMarketplacePanel: React.FC = () => {
 
   // Custom plugins installed that aren't in marketItems
   const customOnly = installedRecords.filter((rec) => !marketItems.some((m) => m.id === rec.id));
+  const installedCatalogPlugins = installedRecords.filter((rec) =>
+    marketItems.some((m) => m.id === rec.id),
+  );
+  const oauthConnectors = connectors.filter((c) => c.kind === 'oauth' || c.kind === 'app');
+  const mcpConnectors = connectors.filter(
+    (c) => c.kind !== 'oauth' && c.kind !== 'app' && c.id !== 'cua-driver',
+  );
 
   return (
     <div data-testid="plugin-marketplace-panel" className="space-y-4">
@@ -211,54 +367,310 @@ export const PluginMarketplacePanel: React.FC = () => {
               )}
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="open-plugin-studio-btn"
-            onClick={() => setPluginStudioOpen(true)}
-            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{bi('创建自定义插件', 'Plugin Studio', lang)}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <SegmentedTabs
+              testId="plugins-view-tabs"
+              size="sm"
+              value={viewMode}
+              onChange={setViewMode}
+              ariaLabel={bi('插件视图切换', 'Plugins View', lang)}
+              items={[
+                { id: 'discover', label: bi('发现', 'Discover', lang), testId: 'plugins-tab-discover' },
+                { id: 'yours', label: bi('我的', 'Yours', lang), testId: 'plugins-tab-yours' },
+              ]}
+            />
+            <button
+              type="button"
+              data-testid="open-plugin-studio-btn"
+              onClick={() => setPluginStudioOpen(true)}
+              className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{bi('创建自定义插件', 'Plugin Studio', lang)}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              data-testid="plugin-marketplace-search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={bi('搜索官方与自定义插件…', 'Search plugins…', lang)}
-              className="w-full h-9 pl-8 pr-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
-            />
+        {viewMode === 'discover' && (
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                data-testid="plugin-marketplace-search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={bi('搜索官方与自定义插件…', 'Search plugins…', lang)}
+                className="w-full h-9 pl-8 pr-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto rok-no-scrollbar">
+              {PLUGIN_CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  data-testid={`plugin-cat-${c.id}`}
+                  onClick={() => setCategory(c.id)}
+                  className={`h-8 px-3 rounded-full text-[11.5px] font-semibold shrink-0 cursor-pointer transition ${
+                    category === c.id
+                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                      : 'bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {bi(c.zh, c.en, lang)}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto rok-no-scrollbar">
-            {PLUGIN_CATEGORIES.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                data-testid={`plugin-cat-${c.id}`}
-                onClick={() => setCategory(c.id)}
-                className={`h-8 px-3 rounded-full text-[11.5px] font-semibold shrink-0 cursor-pointer transition ${
-                  category === c.id
-                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                    : 'bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)]'
-                }`}
-              >
-                {bi(c.zh, c.en, lang)}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Active Settings Panel Plugin Slots */}
       <PluginSlotRenderer slot="settings.panel" />
 
-      {/* Custom installed plugins */}
-      {customOnly.length > 0 && (
+      {/* Unified 5-Section "Yours" View */}
+      {viewMode === 'yours' && (
+        <div data-testid="plugins-yours-view" className="space-y-3">
+          {/* Section 1: Connected OAuth Apps */}
+          <section
+            data-testid="yours-section-oauth"
+            className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+          >
+            <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <span>{bi('1. 已授权 OAuth 应用', '1. Connected OAuth Apps', lang)} ({oauthAccounts.length})</span>
+            </div>
+            {oauthAccounts.length === 0 && oauthConnectors.length === 0 ? (
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('暂无已授权的 OAuth 应用', 'No connected OAuth apps yet', lang)}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--rok-border-subtle)]">
+                {oauthAccounts.map((acc) => (
+                  <div key={acc.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">
+                        {acc.label || acc.email || acc.connectorId}
+                      </div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)]">
+                        {acc.connectorId} · {acc.status}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`plugin-disconnect-${acc.id}`}
+                      disabled={busyId === acc.id && busyAction === 'disconnect'}
+                      onClick={() => void handleDisconnectOAuth(acc.connectorId, acc.id)}
+                      className="h-7 px-3 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyId === acc.id && busyAction === 'disconnect' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Unlink className="w-3 h-3" />
+                      )}
+                      <span>{bi('断开', 'Disconnect', lang)}</span>
+                    </button>
+                  </div>
+                ))}
+                {oauthConnectors.map((conn) => (
+                  <div key={conn.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">{conn.name}</div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)]">{conn.status}</div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`plugin-connect-${conn.id}`}
+                      disabled={busyId === conn.id && busyAction === 'connect'}
+                      onClick={() => void handleConnectOAuth(conn.id, conn.name)}
+                      className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyId === conn.id && busyAction === 'connect' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Link2 className="w-3 h-3" />
+                      )}
+                      <span>{bi('授权', 'Connect', lang)}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: Installed Marketplace Plugins */}
+          <section
+            data-testid="yours-section-installed"
+            className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+          >
+            <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+              <Blocks className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <span>{bi('2. 已安装官方插件', '2. Installed Plugins', lang)} ({installedCatalogPlugins.length})</span>
+            </div>
+            {installedCatalogPlugins.length === 0 ? (
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('尚未安装市场插件', 'No marketplace plugins installed', lang)}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--rok-border-subtle)]">
+                {installedCatalogPlugins.map((rec) => (
+                  <div key={rec.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">
+                        {labelOf(rec.nameI18n ?? rec.name, lang)}
+                      </div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                        v{rec.version} · {rec.category}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <RokBotSwitch
+                        size="sm"
+                        checked={rec.enabled}
+                        disabled={busyId === rec.id}
+                        onChange={(checked) => void handleToggle(rec.id, checked)}
+                      />
+                      <button
+                        type="button"
+                        data-testid={`yours-uninstall-${rec.id}`}
+                        disabled={busyId === rec.id}
+                        onClick={() =>
+                          setUninstallTarget({
+                            id: rec.id,
+                            title: labelOf(rec.nameI18n ?? rec.name, lang),
+                          })
+                        }
+                        className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Custom Plugins */}
+          <section
+            data-testid="yours-section-custom"
+            className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+          >
+            <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <span>{bi('3. 自定义插件', '3. Custom Plugins', lang)} ({customOnly.length})</span>
+            </div>
+            {customOnly.length === 0 ? (
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('暂无自定义插件，可通过右上角 Plugin Studio 创建', 'No custom plugins yet. Create one in Plugin Studio.', lang)}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--rok-border-subtle)]">
+                {customOnly.map((rec) => (
+                  <div key={rec.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">
+                        {labelOf(rec.nameI18n ?? rec.name, lang)}
+                      </div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                        {labelOf(rec.descriptionI18n ?? rec.description, lang)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <RokBotSwitch
+                        size="sm"
+                        checked={rec.enabled}
+                        disabled={busyId === rec.id}
+                        onChange={(checked) => void handleToggle(rec.id, checked)}
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === rec.id}
+                        onClick={() =>
+                          setUninstallTarget({
+                            id: rec.id,
+                            title: labelOf(rec.nameI18n ?? rec.name, lang),
+                          })
+                        }
+                        className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 4: MCP Servers */}
+          <section
+            data-testid="yours-section-mcp"
+            className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+          >
+            <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <span>{bi('4. MCP 服务连接器', '4. MCP Servers', lang)} ({mcpConnectors.length})</span>
+            </div>
+            {mcpConnectors.length === 0 ? (
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('暂无已配置 MCP 服务', 'No MCP servers configured', lang)}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--rok-border-subtle)]">
+                {mcpConnectors.map((conn) => (
+                  <div key={conn.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold truncate">{conn.name}</div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)]">
+                        {conn.kind} · {conn.status}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                        conn.enabled
+                          ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                      }`}
+                    >
+                      {conn.enabled ? bi('已启用', 'Enabled', lang) : bi('已停用', 'Disabled', lang)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 5: CUA & Runtime Capabilities */}
+          <section
+            data-testid="yours-section-runtime"
+            className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                <span>{bi('5. 桌面 CUA 与扩展运行时', '5. CUA & Runtime Extensions', lang)}</span>
+              </div>
+              <div className="text-xs text-[var(--rok-text-muted)] mt-0.5">
+                {cuaStatus?.enabled === false
+                  ? bi('CUA 图形驱动已暂停', 'CUA driver paused', lang)
+                  : bi('CUA 图形驱动与插件沙箱运行中', 'CUA driver & plugin sandbox active', lang)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => openConnectors('cua')}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Plug className="w-3.5 h-3.5" />
+              <span>{bi('管理', 'Manage', lang)}</span>
+            </button>
+          </section>
+        </div>
+      )}
+
+      {/* Custom installed plugins (Discover mode) */}
+      {viewMode === 'discover' && customOnly.length > 0 && (
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5">
           <div className="text-[12px] font-medium text-[var(--rok-text-muted)] flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
@@ -308,10 +720,19 @@ export const PluginMarketplacePanel: React.FC = () => {
                     type="button"
                     data-testid={`plugin-uninstall-${rec.id}`}
                     disabled={busyId === rec.id}
-                    onClick={() => void handleUninstall(rec.id)}
+                    onClick={() =>
+                      setUninstallTarget({
+                        id: rec.id,
+                        title: labelOf(rec.nameI18n ?? rec.name, lang),
+                      })
+                    }
                     className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {busyId === rec.id && busyAction === 'uninstall' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -321,7 +742,7 @@ export const PluginMarketplacePanel: React.FC = () => {
       )}
 
       {/* Marketplace Catalog Cards */}
-      <div className="grid grid-cols-1 gap-2.5">
+      {viewMode === 'discover' && <div className="grid grid-cols-1 gap-2.5">
         {marketItems.length === 0 ? (
           <div className="p-6 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] text-center text-xs text-[var(--rok-text-muted)]">
             {bi('暂无匹配的插件', 'No matching plugins found', lang)}
@@ -336,6 +757,11 @@ export const PluginMarketplacePanel: React.FC = () => {
             const schema = item.configSchema ?? [];
             const currentConfig = installedRec?.config ?? item.config ?? {};
             const isConfigOpen = configOpenId === item.id;
+            const itemExt = item as MarketplacePluginItem & { authType?: string };
+            const supportsOAuth =
+              itemExt.authType === 'oauth' ||
+              Boolean(item.permissions?.some((p) => p.toLowerCase().includes('oauth')));
+            const connectedAcct = oauthAccounts.find((a) => a.connectorId === item.id);
 
             return (
               <div
@@ -377,15 +803,51 @@ export const PluginMarketplacePanel: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {supportsOAuth && (
+                      connectedAcct ? (
+                        <button
+                          type="button"
+                          data-testid={`plugin-disconnect-${item.id}`}
+                          disabled={busyId === connectedAcct.id && busyAction === 'disconnect'}
+                          onClick={() => void handleDisconnectOAuth(item.id, connectedAcct.id)}
+                          className="h-8 px-3 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {busyId === connectedAcct.id && busyAction === 'disconnect' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Unlink className="w-3.5 h-3.5" />
+                          )}
+                          <span>{bi('断开', 'Disconnect', lang)}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`plugin-connect-${item.id}`}
+                          disabled={busyId === item.id && busyAction === 'connect'}
+                          onClick={() => void handleConnectOAuth(item.id, title)}
+                          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {busyId === item.id && busyAction === 'connect' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Link2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{bi('授权', 'Connect', lang)}</span>
+                        </button>
+                      )
+                    )}
                     {!isInstalled ? (
                       <button
                         type="button"
                         data-testid={`plugin-install-${item.id}`}
                         disabled={busyId === item.id}
                         onClick={() => void handleInstall(item.id)}
-                        className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
-                        {busyId === item.id ? '…' : bi('安装', 'Install', lang)}
+                        {busyId === item.id && busyAction === 'install' && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        )}
+                        <span>{bi('安装', 'Install', lang)}</span>
                       </button>
                     ) : (
                       <>
@@ -429,11 +891,15 @@ export const PluginMarketplacePanel: React.FC = () => {
                           type="button"
                           data-testid={`plugin-uninstall-${item.id}`}
                           disabled={busyId === item.id}
-                          onClick={() => void handleUninstall(item.id)}
+                          onClick={() => setUninstallTarget({ id: item.id, title })}
                           className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer disabled:opacity-50"
                           title={bi('卸载', 'Uninstall', lang)}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {busyId === item.id && busyAction === 'uninstall' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </>
                     )}
@@ -508,7 +974,95 @@ export const PluginMarketplacePanel: React.FC = () => {
             );
           })
         )}
-      </div>
+      </div>}
+
+      {/* Uninstall Plugin Confirmation Modal */}
+      <Modal
+        open={Boolean(uninstallTarget)}
+        onClose={() => {
+          if (busyAction !== 'uninstall') setUninstallTarget(null);
+        }}
+        closeDisabled={busyAction === 'uninstall'}
+        title={bi('卸载插件', 'Uninstall Plugin', lang)}
+        maxWidthClass="max-w-sm"
+        testId="plugin-uninstall-confirm-modal"
+      >
+        <div className="p-4 space-y-4">
+          <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+            {bi(
+              `确定要卸载插件“${uninstallTarget?.title ?? ''}”吗？已保存的配置将会移除。`,
+              `Uninstall "${uninstallTarget?.title ?? ''}"? Saved plugin settings will be removed.`,
+              lang,
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="plugin-uninstall-cancel-btn"
+              disabled={busyAction === 'uninstall'}
+              onClick={() => setUninstallTarget(null)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="plugin-uninstall-confirm-btn"
+              disabled={busyAction === 'uninstall'}
+              onClick={() => uninstallTarget && void handleUninstall(uninstallTarget.id)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {busyAction === 'uninstall' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{bi('确认卸载', 'Uninstall', lang)}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Manual OAuth Fallback Modal */}
+      <Modal
+        open={Boolean(manualOAuthTarget)}
+        onClose={() => {
+          setManualOAuthTarget(null);
+          setManualOAuthToken('');
+        }}
+        title={bi(`授权 ${manualOAuthTarget?.name ?? ''}`, `Connect ${manualOAuthTarget?.name ?? ''}`, lang)}
+        maxWidthClass="max-w-sm"
+        testId="oauth-manual-fallback-modal"
+      >
+        <form onSubmit={handleManualOAuthSubmit} className="p-4 space-y-3">
+          <p className="text-xs text-[var(--rok-text-secondary)] m-0">
+            {manualOAuthTarget?.reason}
+          </p>
+          <input
+            type="text"
+            data-testid="oauth-manual-token-input"
+            value={manualOAuthToken}
+            onChange={(e) => setManualOAuthToken(e.target.value)}
+            placeholder={bi('授权令牌 / OAuth Token（可选）', 'Access token / code (optional)', lang)}
+            className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setManualOAuthTarget(null);
+                setManualOAuthToken('');
+              }}
+              className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="submit"
+              data-testid="oauth-manual-submit-btn"
+              className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('完成连接', 'Connect', lang)}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

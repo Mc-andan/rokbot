@@ -11,10 +11,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,12 +51,17 @@ import dev.rokbot.app.ui.components.InsetNavRow
 import dev.rokbot.app.ui.components.SectionLabel
 import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.connectors.AddConnectorAccountDialog
 import dev.rokbot.app.ui.connectors.BUILTIN_CONNECTOR_CATALOG
+import dev.rokbot.app.ui.connectors.ConnectorAuthLaunchResult
 import dev.rokbot.app.ui.connectors.ConnectorSheet
 import dev.rokbot.app.ui.connectors.CustomMcpInstallSheet
 import dev.rokbot.app.ui.connectors.DeviceToolsBannerCard
 import dev.rokbot.app.ui.connectors.UnifiedSheetTarget
+import dev.rokbot.app.ui.connectors.beginConnectorOAuth
 import dev.rokbot.app.ui.connectors.iconForConnector
+import dev.rokbot.app.ui.connectors.installConnectorStrict
+import dev.rokbot.app.ui.connectors.launchOAuthCustomTab
 import dev.rokbot.app.ui.connectors.listBotCustomPermissionConnectorIds
 import dev.rokbot.app.ui.connectors.listConnectorsStrict
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -161,12 +169,14 @@ private enum class MarketplaceRoute {
 fun PluginMarketplaceScreen(
     repository: ChatRepository,
     onBack: () -> Unit,
-    onOpenConnectors: (() -> Unit)? = null
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenComputers: (() -> Unit)? = null
 ) {
     UnifiedMarketplaceScreen(
         repository = repository,
         initialAgentId = null,
-        onBack = onBack
+        onBack = onBack,
+        onOpenComputers = onOpenComputers
     )
 }
 
@@ -174,7 +184,8 @@ fun PluginMarketplaceScreen(
 internal fun UnifiedMarketplaceScreen(
     repository: ChatRepository,
     initialAgentId: String? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenComputers: (() -> Unit)? = null
 ) {
     val homeState by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -203,6 +214,9 @@ internal fun UnifiedMarketplaceScreen(
     var showCustomMcpSheet by remember { mutableStateOf(false) }
     var showCustomPluginDialog by remember { mutableStateOf(false) }
     var showRegistriesDialog by remember { mutableStateOf(false) }
+    var busyRowKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var manualConnectConnector by remember { mutableStateOf<ConnectorInfo?>(null) }
+    var manualConnectSaving by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
@@ -246,6 +260,111 @@ internal fun UnifiedMarketplaceScreen(
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    LaunchedEffect(Unit) {
+        repository.oauthCallbackEvents.collect { ev ->
+            if (ev.status.equals("success", ignoreCase = true) || ev.status.isBlank()) {
+                haptics.confirm()
+                Toast.makeText(
+                    context,
+                    if (isZh) "应用授权成功" else "Authorization completed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (!ev.error.isNullOrBlank()) {
+                haptics.reject()
+                Toast.makeText(context, ev.error, Toast.LENGTH_LONG).show()
+            }
+            reload()
+        }
+    }
+
+    fun handleInlineAction(row: UnifiedCatalogRow) {
+        if (row.rowKey in busyRowKeys) return
+        busyRowKeys = busyRowKeys + row.rowKey
+        scope.launch {
+            when (row) {
+                is UnifiedCatalogRow.PluginRowItem -> {
+                    runCatching { repository.api.installMarketplacePlugin(row.plugin.id) }
+                        .onSuccess {
+                            haptics.confirm()
+                            Toast.makeText(
+                                context,
+                                if (isZh) "已安装 ${row.title}" else "Installed ${row.title}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            repository.refreshPluginRuntime()
+                            reload()
+                        }
+                        .onFailure { err ->
+                            haptics.reject()
+                            Toast.makeText(
+                                context,
+                                err.message ?: (if (isZh) "安装失败" else "Install failed"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                }
+                is UnifiedCatalogRow.ConnectorRow -> {
+                    val conn = row.connector
+                    if (!conn.installed) {
+                        val installRes = runCatching {
+                            repository.api.installConnectorStrict(context, conn, enabled = true)
+                        }
+                        if (installRes.isFailure) {
+                            haptics.reject()
+                            Toast.makeText(
+                                context,
+                                installRes.exceptionOrNull()?.message ?: (if (isZh) "安装失败" else "Install failed"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                            busyRowKeys = busyRowKeys - row.rowKey
+                            return@launch
+                        }
+                        if (!conn.requiresAuth && conn.transport != "oauth") {
+                            haptics.confirm()
+                            Toast.makeText(
+                                context,
+                                if (isZh) "已安装 ${row.title}" else "Installed ${row.title}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            reload()
+                            busyRowKeys = busyRowKeys - row.rowKey
+                            return@launch
+                        }
+                    }
+                    when (val authRes = repository.api.beginConnectorOAuth(conn.id)) {
+                        is ConnectorAuthLaunchResult.OAuthUrl -> {
+                            val opened = launchOAuthCustomTab(context, authRes.url)
+                            if (opened) {
+                                haptics.confirm()
+                                Toast.makeText(
+                                    context,
+                                    if (isZh) "请在浏览器中完成授权" else "Complete authorization in browser",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                manualConnectConnector = conn.copy(installed = true)
+                            }
+                        }
+                        is ConnectorAuthLaunchResult.ConnectedDirectly -> {
+                            haptics.confirm()
+                            Toast.makeText(
+                                context,
+                                if (isZh) "已连接 ${row.title}" else "Connected ${row.title}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            reload()
+                        }
+                        is ConnectorAuthLaunchResult.ManualFallback -> {
+                            manualConnectConnector = conn.copy(installed = true)
+                            reload()
+                        }
+                    }
+                }
+            }
+            busyRowKeys = busyRowKeys - row.rowKey
+        }
+    }
 
     val allRows = remember(liveConnectors, catalogConnectors, pluginItems, isZh, initialAgentId, customPermissionIds) {
         val liveById = liveConnectors.associateBy { it.id.lowercase() }
@@ -554,14 +673,30 @@ internal fun UnifiedMarketplaceScreen(
                                             }
                                         )
                                     }
-                                    items(
-                                        items = shelf.rows.take(4),
-                                        key = { "shelf:${shelf.id}:${it.rowKey}" }
-                                    ) { row ->
-                                        PluginRow(
-                                            row = row,
-                                            onClick = { activeSheet = row.sheetTarget }
-                                        )
+                                    item(key = "shelf_row_${shelf.id}") {
+                                        val shelfListState = rememberLazyListState()
+                                        val snapFling = rememberSnapFlingBehavior(lazyListState = shelfListState)
+                                        LazyRow(
+                                            state = shelfListState,
+                                            flingBehavior = snapFling,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .holdBackSwipeWhileDragging()
+                                        ) {
+                                            items(
+                                                items = shelf.rows.take(8),
+                                                key = { "shelf:${shelf.id}:${it.rowKey}" }
+                                            ) { row ->
+                                                ShelfPluginCard(
+                                                    row = row,
+                                                    isBusy = row.rowKey in busyRowKeys,
+                                                    onAction = { handleInlineAction(row) },
+                                                    onClick = { activeSheet = row.sheetTarget }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             } else {
@@ -606,6 +741,8 @@ internal fun UnifiedMarketplaceScreen(
                                     ) { row ->
                                         PluginRow(
                                             row = row,
+                                            isBusy = row.rowKey in busyRowKeys,
+                                            onAction = { handleInlineAction(row) },
                                             onClick = { activeSheet = row.sheetTarget }
                                         )
                                     }
@@ -662,6 +799,8 @@ internal fun UnifiedMarketplaceScreen(
                             ) { row ->
                                 PluginRow(
                                     row = row,
+                                    isBusy = row.rowKey in busyRowKeys,
+                                    onAction = { handleInlineAction(row) },
                                     onClick = { activeSheet = row.sheetTarget }
                                 )
                             }
@@ -672,11 +811,13 @@ internal fun UnifiedMarketplaceScreen(
                 MarketplaceRoute.YOURS -> {
                     PluginsYoursScreen(
                         allRows = allRows,
+                        busyRowKeys = busyRowKeys,
                         cuaStatus = cuaStatus,
                         showPlusMenu = showPlusMenu,
                         onShowPlusMenuChange = { showPlusMenu = it },
                         onBack = { route = MarketplaceRoute.HOME },
                         onOpenRow = { activeSheet = it.sheetTarget },
+                        onActionRow = { handleInlineAction(it) },
                         onOpenCua = { activeSheet = UnifiedSheetTarget.DeviceCua(cuaStatus) },
                         onAddCustomMcp = {
                             showPlusMenu = false
@@ -706,6 +847,46 @@ internal fun UnifiedMarketplaceScreen(
             onRefresh = { reload() },
             onCustomPermissionSaved = { cid ->
                 customPermissionIds = customPermissionIds + cid.lowercase()
+            },
+            onOpenComputers = onOpenComputers
+        )
+    }
+
+    manualConnectConnector?.let { conn ->
+        AddConnectorAccountDialog(
+            connectorName = conn.name.ifBlank { conn.id },
+            isFirstAccount = conn.accounts.isEmpty(),
+            saving = manualConnectSaving,
+            onDismiss = { if (!manualConnectSaving) manualConnectConnector = null },
+            onSubmit = { label, email, apiKey, setDefault ->
+                manualConnectSaving = true
+                scope.launch {
+                    runCatching {
+                        if (!conn.installed) {
+                            repository.api.installConnectorStrict(
+                                context, conn, enabled = true,
+                                accountLabel = label, accountEmail = email, accountApiKey = apiKey
+                            )
+                        } else {
+                            repository.api.addConnectorAccount(
+                                connectorId = conn.id,
+                                label = label,
+                                email = email.ifBlank { null },
+                                apiKey = apiKey.ifBlank { null },
+                                setDefault = setDefault
+                            )
+                        }
+                    }.onSuccess {
+                        haptics.confirm()
+                        manualConnectConnector = null
+                        Toast.makeText(context, if (isZh) "已添加账号「$label」" else "Added \"$label\"", Toast.LENGTH_SHORT).show()
+                        reload()
+                    }.onFailure { err ->
+                        haptics.reject()
+                        Toast.makeText(context, err.message ?: (if (isZh) "连接失败" else "Connect failed"), Toast.LENGTH_LONG).show()
+                    }
+                    manualConnectSaving = false
+                }
             }
         )
     }
@@ -793,11 +974,13 @@ internal fun UnifiedMarketplaceScreen(
 @Composable
 private fun PluginsYoursScreen(
     allRows: List<UnifiedCatalogRow>,
+    busyRowKeys: Set<String>,
     cuaStatus: CuaDriverStatus,
     showPlusMenu: Boolean,
     onShowPlusMenuChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOpenRow: (UnifiedCatalogRow) -> Unit,
+    onActionRow: (UnifiedCatalogRow) -> Unit,
     onOpenCua: () -> Unit,
     onAddCustomMcp: () -> Unit,
     onAddCustomPlugin: () -> Unit,
@@ -882,7 +1065,12 @@ private fun PluginsYoursScreen(
                     SectionLabel(tr("需要授权", "Needs auth"))
                 }
                 items(needsAuth, key = { "yours_auth:${it.rowKey}" }) { row ->
-                    PluginRow(row = row, onClick = { onOpenRow(row) })
+                    PluginRow(
+                        row = row,
+                        isBusy = row.rowKey in busyRowKeys,
+                        onAction = { onActionRow(row) },
+                        onClick = { onOpenRow(row) }
+                    )
                 }
             }
 
@@ -1072,52 +1260,16 @@ private fun ShelfHeaderRow(
     }
 }
 
-/** Clean 72.dp `PluginRow` used across shelves, search results, and `PluginsYoursScreen`. */
+/** Clean 72.dp `PluginRow` with inline `Install` / `Connect` action pill and busy spinner. */
 @Composable
 private fun PluginRow(
     row: UnifiedCatalogRow,
+    isBusy: Boolean = false,
+    onAction: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
-    val icon: ImageVector
-    val tint: Color
-    when (row) {
-        is UnifiedCatalogRow.ConnectorRow -> {
-            icon = iconForConnector(row.connector.id, row.connector.transport)
-            tint = if (row.connector.connected) colors.blueAccent else colors.textPrimary
-        }
-        is UnifiedCatalogRow.PluginRowItem -> {
-            icon = resolvePluginIcon(row.plugin.icon)
-            tint = parseHexColorOrNull(
-                row.plugin.themeTokens["--rok-blue-accent"] ?: row.plugin.themeTokens["accentHex"]
-            ) ?: colors.blueAccent
-        }
-    }
-
-    val statusLabel: String
-    val statusColor: Color
-    when {
-        row.needsAuth -> {
-            statusLabel = tr("需授权", "Needs auth")
-            statusColor = colors.warning
-        }
-        row is UnifiedCatalogRow.ConnectorRow && row.connector.connected -> {
-            statusLabel = tr("已连接", "Connected")
-            statusColor = colors.success
-        }
-        row.isInstalled && row.isEnabled -> {
-            statusLabel = tr("已启用", "Enabled")
-            statusColor = colors.success
-        }
-        row.isInstalled -> {
-            statusLabel = tr("已停用", "Disabled")
-            statusColor = colors.textMuted
-        }
-        else -> {
-            statusLabel = tr("获取", "Get")
-            statusColor = colors.blueAccent
-        }
-    }
+    val (icon, tint) = resolveRowIconAndTint(row, colors)
 
     Surface(
         onClick = onClick,
@@ -1165,11 +1317,10 @@ private fun PluginRow(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = statusLabel,
-                color = statusColor,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold
+            InlineRowActionBadge(
+                row = row,
+                isBusy = isBusy,
+                onAction = onAction
             )
             Spacer(Modifier.width(4.dp))
             Icon(
@@ -1179,6 +1330,164 @@ private fun PluginRow(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun ShelfPluginCard(
+    row: UnifiedCatalogRow,
+    isBusy: Boolean,
+    onAction: () -> Unit,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val (icon, tint) = resolveRowIconAndTint(row, colors)
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        modifier = Modifier
+            .width(284.dp)
+            .heightIn(min = 96.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tint.copy(alpha = 0.12f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = row.title,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (row.subtitle.isNotBlank()) {
+                        Text(
+                            text = row.subtitle,
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = row.categoryId.replaceFirstChar { it.uppercase() },
+                    color = colors.textMuted,
+                    fontSize = 11.5.sp
+                )
+                InlineRowActionBadge(
+                    row = row,
+                    isBusy = isBusy,
+                    onAction = onAction
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineRowActionBadge(
+    row: UnifiedCatalogRow,
+    isBusy: Boolean,
+    onAction: (() -> Unit)?
+) {
+    val colors = RokBotPalette
+    val canAction = onAction != null && (!row.isInstalled || row.needsAuth)
+    if (isBusy) {
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgSurface2
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.blueAccent
+                )
+            }
+        }
+    } else if (canAction) {
+        val isConnect = row.needsAuth || (row is UnifiedCatalogRow.ConnectorRow && row.connector.requiresAuth)
+        val label = if (isConnect) tr("连接", "Connect") else tr("安装", "Install")
+        Surface(
+            onClick = { onAction?.invoke() },
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = if (row.needsAuth) colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+            else colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+            border = BorderStroke(
+                RokBotSize.border,
+                if (row.needsAuth) colors.warning.copy(alpha = 0.45f) else colors.blueAccent.copy(alpha = 0.4f)
+            )
+        ) {
+            Text(
+                text = label,
+                color = if (row.needsAuth) colors.warning else colors.blueAccent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+            )
+        }
+    } else {
+        val (statusLabel, statusColor) = when {
+            row is UnifiedCatalogRow.ConnectorRow && row.connector.connected ->
+                tr("已连接", "Connected") to colors.success
+            row.isInstalled && row.isEnabled ->
+                tr("已启用", "Enabled") to colors.success
+            row.isInstalled ->
+                tr("已停用", "Disabled") to colors.textMuted
+            else ->
+                tr("获取", "Get") to colors.blueAccent
+        }
+        Text(
+            text = statusLabel,
+            color = statusColor,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun resolveRowIconAndTint(
+    row: UnifiedCatalogRow,
+    colors: dev.rokbot.design.tokens.RokBotColors
+): Pair<ImageVector, Color> = when (row) {
+    is UnifiedCatalogRow.ConnectorRow -> {
+        iconForConnector(row.connector.id, row.connector.transport) to
+            if (row.connector.connected) colors.blueAccent else colors.textPrimary
+    }
+    is UnifiedCatalogRow.PluginRowItem -> {
+        resolvePluginIcon(row.plugin.icon) to
+            (parseHexColorOrNull(
+                row.plugin.themeTokens["--rok-blue-accent"] ?: row.plugin.themeTokens["accentHex"]
+            ) ?: colors.blueAccent)
     }
 }
 

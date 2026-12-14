@@ -1,6 +1,10 @@
 package dev.rokbot.app.ui.connectors
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import dev.rokbot.app.data.model.ConnectorInfo
 import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.HostEventDecoder
@@ -8,6 +12,7 @@ import dev.rokbot.app.ui.detail.detailRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -111,4 +116,66 @@ internal suspend fun HostApiService.installConnectorStrict(
             }
         }
     })
+}
+
+internal sealed interface ConnectorAuthLaunchResult {
+    data class OAuthUrl(val url: String) : ConnectorAuthLaunchResult
+    data object ConnectedDirectly : ConnectorAuthLaunchResult
+    data class ManualFallback(val reason: String? = null) : ConnectorAuthLaunchResult
+}
+
+internal suspend fun HostApiService.beginConnectorOAuth(
+    connectorId: String,
+    accountKey: String? = null
+): ConnectorAuthLaunchResult {
+    return try {
+        val obj = startConnectorOAuth(connectorId, accountKey)
+        val url = (obj["authorizationUrl"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["authorizeUrl"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["url"] as? JsonPrimitive)?.contentOrNull
+        when {
+            !url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true)) ->
+                ConnectorAuthLaunchResult.OAuthUrl(url)
+            (obj["ok"] as? JsonPrimitive)?.booleanOrNull == true ->
+                ConnectorAuthLaunchResult.ConnectedDirectly
+            else ->
+                ConnectorAuthLaunchResult.ManualFallback(null)
+        }
+    } catch (err: Throwable) {
+        ConnectorAuthLaunchResult.ManualFallback(err.message)
+    }
+}
+
+/**
+ * Opens an OAuth authorization URL in Android Custom Tabs (falling back to a standard browser
+ * `ACTION_VIEW` intent when no Custom Tabs service is available).
+ */
+internal fun launchOAuthCustomTab(context: Context, authorizeUrl: String): Boolean {
+    val uri = runCatching { Uri.parse(authorizeUrl) }.getOrNull() ?: return false
+    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        putExtras(Bundle().apply {
+            putBinder("android.support.customtabs.extra.SESSION", null)
+        })
+        putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+        putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val customTabsPkg = runCatching {
+        val serviceIntent = Intent("android.support.customtabs.action.CustomTabsService")
+        context.packageManager.queryIntentServices(serviceIntent, 0)
+            .firstOrNull()?.serviceInfo?.packageName
+    }.getOrNull()
+    if (!customTabsPkg.isNullOrBlank()) {
+        customTabIntent.setPackage(customTabsPkg)
+        if (runCatching { context.startActivity(customTabIntent) }.isSuccess) {
+            return true
+        }
+    }
+    return runCatching {
+        val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(fallback)
+        true
+    }.getOrDefault(false)
 }

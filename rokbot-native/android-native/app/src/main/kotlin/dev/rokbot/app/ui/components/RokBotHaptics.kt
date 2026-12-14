@@ -74,6 +74,15 @@ object RokBotHaptics {
         play(view, predefined = EFFECT_DOUBLE_CLICK, fallback = HapticFeedbackConstants.LONG_PRESS)
     }
 
+    /** Destructive confirmation pulse (Sign Out / Remove / Delete). */
+    fun destructiveConfirm(view: View) {
+        if (!isEnabled(view.context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (view.performHapticFeedback(HapticFeedbackConstants.REJECT)) return
+        }
+        heavyClick(view)
+    }
+
     // VibrationEffect.EFFECT_* constants (API 29); duplicated so call sites compile on minSdk 28.
     private const val EFFECT_CLICK = 0
     private const val EFFECT_DOUBLE_CLICK = 1
@@ -120,6 +129,7 @@ class BoundRokBotHaptics internal constructor(private val view: View) {
     fun switchToggle() = RokBotHaptics.switchToggle(view)
     fun confirm() = RokBotHaptics.confirm(view)
     fun reject() = RokBotHaptics.reject(view)
+    fun destructiveConfirm() = RokBotHaptics.destructiveConfirm(view)
 }
 
 @Composable

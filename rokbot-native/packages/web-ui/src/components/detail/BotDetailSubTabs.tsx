@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -9,10 +10,10 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  FileText,
   Globe,
   Hand,
   HardDrive,
+  Loader2,
   Lock,
   Monitor,
   Pause,
@@ -21,6 +22,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Save,
   Trash2,
   Undo2,
   Upload,
@@ -34,7 +36,7 @@ import type {
   LibraryFile,
   ToolPermissionLevel,
 } from '@rokbot/protocol';
-import { bi, formatBytes } from '@/lib/i18n';
+import { bi, formatBytes, formatListTime } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -42,7 +44,14 @@ import {
   api,
   type AutomationWebhookCredentialResponse,
   type ContextOverviewItem,
+  type RoutineRunRecord,
 } from '@/transport';
+import {
+  AudioNowPlayingModal,
+  DocumentPreviewModal,
+  resolveFileVisual,
+} from '@/components/chat/AttachmentPreview';
+import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
 
@@ -90,28 +99,66 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [showSecret, setShowSecret] = useState(false);
   const [showHeader, setShowHeader] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const load = () => {
+  const [runs, setRuns] = useState<RoutineRunRecord[]>([]);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
+  const [testingRun, setTestingRun] = useState(false);
+  const [testStatus, setTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // Per-routine serialization queue to prevent rapid toggle races
+  const toggleQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const latestEnabledIntentRef = useRef<Map<string, boolean>>(new Map());
+
+  const load = useCallback(() => {
     void api
       .getAgentAutomations(agentId)
       .then((list) => setRoutines(Array.isArray(list) ? list : []))
       .catch(() => setRoutines([]));
-  };
+  }, [agentId]);
 
   useEffect(() => {
     setSelectedId(null);
     setFormMode('closed');
+    setTestStatus(null);
+    setDeleteConfirmOpen(false);
     load();
-  }, [agentId]);
+  }, [agentId, load]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const selectedRoutine = routines.find((r) => r.id === selectedId) ?? null;
   const selectedTriggerType = selectedRoutine ? resolveRoutineTriggerType(selectedRoutine) : null;
+
+  const loadRuns = useCallback(
+    (automationId: string) => {
+      setRunsLoading(true);
+      void api
+        .getAutomationRuns(agentId, automationId, 10)
+        .then((list) => setRuns(Array.isArray(list) ? list.slice(0, 10) : []))
+        .catch(() => setRuns([]))
+        .finally(() => setRunsLoading(false));
+    },
+    [agentId],
+  );
 
   useEffect(() => {
     setShowSecret(false);
     setShowHeader(false);
     setWebhookCred(null);
-    if (!selectedRoutine || selectedTriggerType !== 'webhook') return;
+    setRuns([]);
+    setExpandedRunIds({});
+    setTestStatus(null);
+    if (!selectedRoutine) return;
+    loadRuns(selectedRoutine.id);
+    if (selectedTriggerType !== 'webhook') return;
     let cancelled = false;
     setCredLoading(true);
     void api
@@ -128,7 +175,66 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     return () => {
       cancelled = true;
     };
-  }, [agentId, selectedRoutine?.id, selectedTriggerType]);
+  }, [agentId, selectedRoutine?.id, selectedTriggerType, loadRuns]);
+
+  const handleSerializedToggle = (routineId: string, nextEnabled: boolean) => {
+    const previous = routines.find((r) => r.id === routineId)?.enabled ?? !nextEnabled;
+    latestEnabledIntentRef.current.set(routineId, nextEnabled);
+    setRoutines((prev) =>
+      prev.map((r) => (r.id === routineId ? { ...r, enabled: nextEnabled } : r)),
+    );
+
+    const prevChain = toggleQueueRef.current.get(routineId) ?? Promise.resolve();
+    const nextChain = prevChain
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await api.setAgentAutomationEnabled(agentId, routineId, nextEnabled);
+        } catch (err) {
+          if (latestEnabledIntentRef.current.get(routineId) === nextEnabled) {
+            setRoutines((prev) =>
+              prev.map((r) => (r.id === routineId ? { ...r, enabled: previous } : r)),
+            );
+            pushToast(err instanceof Error ? err.message : bi('切换失败', 'Toggle failed', lang), 'danger');
+          }
+        }
+      });
+    toggleQueueRef.current.set(routineId, nextChain);
+  };
+
+  const handleTestRoutine = async (routineId: string) => {
+    setTestingRun(true);
+    setTestStatus(null);
+    try {
+      await api.runAgentAutomationNow(agentId, routineId);
+      const okMsg = bi('测试运行已触发', 'Test run triggered', lang);
+      setTestStatus({ ok: true, text: okMsg });
+      pushToast(okMsg, 'success');
+      loadRuns(routineId);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : bi('测试运行失败', 'Test run failed', lang);
+      setTestStatus({ ok: false, text: errMsg });
+      pushToast(errMsg, 'danger');
+    } finally {
+      setTestingRun(false);
+    }
+  };
+
+  const handleConfirmDeleteRoutine = async () => {
+    if (!selectedRoutine) return;
+    setDeleting(true);
+    try {
+      await api.deleteAgentAutomation(agentId, selectedRoutine.id);
+      setDeleteConfirmOpen(false);
+      setSelectedId(null);
+      load();
+      pushToast(bi('已删除例行任务', 'Routine deleted', lang), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('删除失败', 'Delete failed', lang), 'danger');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const resolveGatewayFullUrl = (pathOrUrl: string): string => {
     if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
@@ -144,7 +250,8 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     try {
       await navigator.clipboard?.writeText(value);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1500);
       pushToast(bi(`已复制${labelZh}`, `Copied ${labelEn}`, lang), 'success');
     } catch {
       pushToast(bi('无法访问剪贴板', 'Clipboard unavailable', lang), 'warning');
@@ -390,11 +497,23 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       <button
                         type="button"
                         data-testid="routine-webhook-copy-url"
+                        data-copied={copiedKey === 'wh-url' ? 'true' : 'false'}
                         onClick={() => void copyText('wh-url', fullUrl, '触发地址', 'URL')}
-                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        className={`h-6 px-1.5 rounded-md flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-all ${
+                          copiedKey === 'wh-url'
+                            ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] font-semibold text-[11px]'
+                            : 'hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)]'
+                        }`}
                         aria-label={bi('复制地址', 'Copy URL', lang)}
                       >
-                        {copiedKey === 'wh-url' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === 'wh-url' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{bi('已复制 ✓', 'Copied ✓', lang)}</span>
+                          </>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -425,11 +544,23 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       <button
                         type="button"
                         data-testid="routine-webhook-copy-secret"
+                        data-copied={copiedKey === 'wh-secret' ? 'true' : 'false'}
                         onClick={() => void copyText('wh-secret', secretVal, '密钥', 'secret')}
-                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        className={`h-6 px-1.5 rounded-md flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-all ${
+                          copiedKey === 'wh-secret'
+                            ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] font-semibold text-[11px]'
+                            : 'hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)]'
+                        }`}
                         aria-label={bi('复制密钥', 'Copy secret', lang)}
                       >
-                        {copiedKey === 'wh-secret' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === 'wh-secret' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{bi('已复制 ✓', 'Copied ✓', lang)}</span>
+                          </>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -460,11 +591,23 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       <button
                         type="button"
                         data-testid="routine-webhook-copy-header"
+                        data-copied={copiedKey === 'wh-header' ? 'true' : 'false'}
                         onClick={() => void copyText('wh-header', headerVal, '标头', 'header')}
-                        className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                        className={`h-6 px-1.5 rounded-md flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-all ${
+                          copiedKey === 'wh-header'
+                            ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] font-semibold text-[11px]'
+                            : 'hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)]'
+                        }`}
                         aria-label={bi('复制标头', 'Copy header', lang)}
                       >
-                        {copiedKey === 'wh-header' ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === 'wh-header' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{bi('已复制 ✓', 'Copied ✓', lang)}</span>
+                          </>
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -482,23 +625,25 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           </div>
         )}
 
+        {testStatus && (
+          <div
+            data-testid="routine-test-status"
+            className={`px-3 py-2 rounded-[10px] text-xs font-medium ${
+              testStatus.ok
+                ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                : 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
+            }`}
+          >
+            {testStatus.text}
+          </div>
+        )}
+
         {/* Bottom action bar: 暂停 / 测试 / 编辑 / 删除 */}
         <div className="grid grid-cols-4 gap-1.5 pt-1">
           <button
             type="button"
             data-testid="routine-action-toggle"
-            onClick={() =>
-              void api
-                .setAgentAutomationEnabled(agentId, selectedRoutine.id, !selectedRoutine.enabled)
-                .then(() => {
-                  setRoutines((prev) =>
-                    prev.map((r) =>
-                      r.id === selectedRoutine.id ? { ...r, enabled: !r.enabled } : r,
-                    ),
-                  );
-                  load();
-                })
-            }
+            onClick={() => handleSerializedToggle(selectedRoutine.id, !selectedRoutine.enabled)}
             className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
             {selectedRoutine.enabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -508,15 +653,16 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           <button
             type="button"
             data-testid="routine-action-test"
-            onClick={() =>
-              void api.runAgentAutomationNow(agentId, selectedRoutine.id).then(() =>
-                pushToast(bi('已触发测试运行', 'Test triggered', lang), 'success'),
-              )
-            }
-            className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+            disabled={testingRun}
+            onClick={() => void handleTestRoutine(selectedRoutine.id)}
+            className="h-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
           >
-            <Play className="w-3.5 h-3.5" />
-            <span>{bi('测试', 'Test', lang)}</span>
+            {testingRun ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Play className="w-3.5 h-3.5" />
+            )}
+            <span>{testingRun ? bi('运行中…', 'Running…', lang) : bi('测试', 'Test', lang)}</span>
           </button>
 
           <button
@@ -532,19 +678,142 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           <button
             type="button"
             data-testid="routine-action-delete"
-            onClick={() =>
-              void api.deleteAgentAutomation(agentId, selectedRoutine.id).then(() => {
-                setSelectedId(null);
-                load();
-                pushToast(bi('已删除例行任务', 'Routine deleted', lang), 'info');
-              })
-            }
+            onClick={() => setDeleteConfirmOpen(true)}
             className="h-9 rounded-[12px] bg-[var(--rok-danger)]/10 hover:bg-[var(--rok-danger)]/20 text-[var(--rok-danger)] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{bi('删除', 'Delete', lang)}</span>
           </button>
         </div>
+
+        {/* Recent Runs History (limit 10, expandable rows) */}
+        <div
+          data-testid="routine-run-history"
+          className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
+              {bi('最近运行记录', 'Recent Runs', lang)} ({runs.length})
+            </span>
+            <button
+              type="button"
+              data-testid="routine-runs-refresh"
+              onClick={() => loadRuns(selectedRoutine.id)}
+              className="text-[11px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${runsLoading ? 'animate-spin' : ''}`} />
+              <span>{bi('刷新', 'Refresh', lang)}</span>
+            </button>
+          </div>
+          {runsLoading && runs.length === 0 ? (
+            <div className="py-3 flex justify-center text-[var(--rok-text-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+            </div>
+          ) : runs.length === 0 ? (
+            <div className="py-2 text-xs text-[var(--rok-text-muted)]">
+              {bi('暂无运行记录', 'No runs recorded yet', lang)}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--rok-border-subtle)]">
+              {runs.slice(0, 10).map((run) => {
+                const expanded = Boolean(expandedRunIds[run.id]);
+                const isOk = run.status === 'ok' || run.status === 'success';
+                const isErr = run.status === 'error' || run.status === 'failed';
+                const dur =
+                  typeof run.durationMs === 'number'
+                    ? run.durationMs >= 1000
+                      ? `${(run.durationMs / 1000).toFixed(1)}s`
+                      : `${run.durationMs}ms`
+                    : '—';
+                return (
+                  <div key={run.id} data-testid={`routine-run-row-${run.id}`} className="py-2 first:pt-0 last:pb-0">
+                    <button
+                      type="button"
+                      data-testid={`routine-run-toggle-${run.id}`}
+                      onClick={() =>
+                        setExpandedRunIds((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
+                      }
+                      className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold uppercase shrink-0 ${
+                            isOk
+                              ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                              : isErr
+                                ? 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
+                                : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                          }`}
+                        >
+                          {run.status}
+                        </span>
+                        <span className="text-[11.5px] text-[var(--rok-text-secondary)] truncate">
+                          {run.startedAtMs ? formatListTime(run.startedAtMs, lang) : run.id}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[var(--rok-text-muted)]">
+                        <span>{dur}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            expanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </div>
+                    </button>
+                    {expanded && (
+                      <div
+                        data-testid={`routine-run-output-${run.id}`}
+                        className="mt-2 p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] font-mono whitespace-pre-wrap break-words text-[var(--rok-text-primary)]"
+                      >
+                        {run.error || run.output || run.summary || bi('无输出详情', 'No output recorded', lang)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <Modal
+          open={deleteConfirmOpen}
+          onClose={() => !deleting && setDeleteConfirmOpen(false)}
+          closeDisabled={deleting}
+          title={bi('删除例行任务', 'Delete Routine', lang)}
+          maxWidthClass="max-w-sm"
+          testId="routine-delete-confirm-modal"
+        >
+          <div className="p-4 space-y-4">
+            <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+              {bi(
+                `确定要删除例行任务“${selectedRoutine.name}”吗？此操作无法撤销。`,
+                `Delete routine "${selectedRoutine.name}"? This action cannot be undone.`,
+                lang,
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                data-testid="routine-delete-cancel-btn"
+                disabled={deleting}
+                onClick={() => setDeleteConfirmOpen(false)}
+                className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+              >
+                {bi('取消', 'Cancel', lang)}
+              </button>
+              <button
+                type="button"
+                data-testid="routine-delete-confirm-btn"
+                disabled={deleting}
+                onClick={() => void handleConfirmDeleteRoutine()}
+                className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{bi('确认删除', 'Delete', lang)}</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
       </div>
     );
   }
@@ -597,15 +866,28 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[13.5px] truncate">{r.name}</span>
-                  <span
-                    className={`text-[10.5px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
-                      r.enabled
-                        ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
-                        : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                    }`}
+                  <div
+                    className="flex items-center gap-2 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
                   >
-                    {r.enabled ? bi('已启用', 'Active', lang) : bi('已暂停', 'Paused', lang)}
-                  </span>
+                    <span
+                      className={`text-[10.5px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
+                        r.enabled
+                          ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                      }`}
+                    >
+                      {r.enabled ? bi('已启用', 'Active', lang) : bi('已暂停', 'Paused', lang)}
+                    </span>
+                    <RokBotSwitch
+                      size="sm"
+                      testId={`routine-row-switch-${r.id}`}
+                      ariaLabel={r.name}
+                      checked={r.enabled}
+                      onChange={(checked) => handleSerializedToggle(r.id, checked)}
+                    />
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--rok-text-muted)]">
                   {isWebhook ? (
@@ -635,11 +917,15 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
+  const openLightbox = useUiStore((s) => s.openLightbox);
   const [files, setFiles] = useState<LibraryFile[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
   const [canEdit, setCanEdit] = useState(true);
+  const [audioPreview, setAudioPreview] = useState<{ file: LibraryFile; src: string } | null>(null);
+  const [docPreview, setDocPreview] = useState<LibraryFile | null>(null);
+  const [openingName, setOpeningName] = useState<string | null>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     void api
       .listLibraryFiles(agentId)
       .then((res) => {
@@ -648,9 +934,11 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         setCanEdit(res.canEdit ?? true);
       })
       .catch(() => setFiles([]));
-  };
+  }, [agentId]);
 
-  useEffect(load, [agentId]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const handleUpload = async (fileList: FileList | null) => {
     if (!fileList?.length) return;
@@ -682,6 +970,37 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     }
   };
 
+  const handlePreviewFile = async (f: LibraryFile) => {
+    const visual = resolveFileVisual(f.name, f.contentType);
+    if (visual.category === 'image') {
+      setOpeningName(f.name);
+      try {
+        const b64 = await api.downloadLibraryFileBase64(agentId, f.name);
+        const mime = f.contentType || 'image/png';
+        openLightbox([{ id: `lib-${f.name}`, name: f.name, src: `data:${mime};base64,${b64}` }], 0);
+      } catch {
+        pushToast(bi('图片加载失败', 'Image preview failed', lang), 'danger');
+      } finally {
+        setOpeningName(null);
+      }
+      return;
+    }
+    if (visual.category === 'audio') {
+      setOpeningName(f.name);
+      try {
+        const b64 = await api.downloadLibraryFileBase64(agentId, f.name);
+        const mime = f.contentType || 'audio/mpeg';
+        setAudioPreview({ file: f, src: `data:${mime};base64,${b64}` });
+      } catch {
+        pushToast(bi('音频加载失败', 'Audio preview failed', lang), 'danger');
+      } finally {
+        setOpeningName(null);
+      }
+      return;
+    }
+    setDocPreview(f);
+  };
+
   return (
     <div data-testid="detail-library-tab" className="space-y-3">
       <div className="flex items-center justify-between">
@@ -710,39 +1029,101 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           {bi('资料库暂无文件', 'Library is empty', lang)}
         </div>
       ) : (
-        <div className="divide-y divide-[var(--rok-border-subtle)] border border-[var(--rok-border-subtle)] rounded-[14px] bg-[var(--rok-bg-card)]">
-          {files.map((f) => (
-            <div key={f.name} className="px-3 py-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <FileText className="w-4 h-4 text-[var(--rok-text-muted)] shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium truncate">{f.name}</div>
-                  <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-                    {formatBytes(f.sizeBytes)}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
+        <div className="divide-y divide-[var(--rok-border-subtle)] border border-[var(--rok-border-subtle)] rounded-[14px] bg-[var(--rok-bg-card)] overflow-hidden">
+          {files.map((f) => {
+            const visual = resolveFileVisual(f.name, f.contentType);
+            const Icon = visual.Icon;
+            const isOpening = openingName === f.name;
+            return (
+              <div
+                key={f.name}
+                data-testid={`library-file-row-${f.name}`}
+                className="px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)]/40 transition"
+              >
                 <button
                   type="button"
-                  onClick={() => void handleDownload(f)}
-                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center"
+                  data-testid={`library-file-open-${f.name}`}
+                  onClick={() => void handlePreviewFile(f)}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <span
+                    style={{
+                      backgroundColor: `color-mix(in srgb, ${visual.color} 14%, transparent)`,
+                      color: visual.color,
+                    }}
+                    className="w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0"
+                  >
+                    {isOpening ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium truncate">{f.name}</div>
+                    <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                      {formatBytes(f.sizeBytes)}
+                    </div>
+                  </div>
                 </button>
-                {canEdit && (
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => void api.deleteLibraryFile(agentId, f.name).then(load)}
-                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center"
+                    data-testid={`library-file-preview-${f.name}`}
+                    onClick={() => void handlePreviewFile(f)}
+                    aria-label={bi('预览', 'Preview', lang)}
+                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Eye className="w-3.5 h-3.5" />
                   </button>
-                )}
+                  <button
+                    type="button"
+                    data-testid={`library-file-download-${f.name}`}
+                    onClick={() => void handleDownload(f)}
+                    aria-label={bi('下载', 'Download', lang)}
+                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      data-testid={`library-file-delete-${f.name}`}
+                      onClick={() => void api.deleteLibraryFile(agentId, f.name).then(load)}
+                      aria-label={bi('删除', 'Delete', lang)}
+                      className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {audioPreview && (
+        <AudioNowPlayingModal
+          open
+          onClose={() => setAudioPreview(null)}
+          src={audioPreview.src}
+          name={audioPreview.file.name}
+          lang={lang}
+          onDownload={() => void handleDownload(audioPreview.file)}
+        />
+      )}
+
+      {docPreview && (
+        <DocumentPreviewModal
+          open
+          onClose={() => setDocPreview(null)}
+          agentId={agentId}
+          name={docPreview.name}
+          mimeType={docPreview.contentType}
+          streamUrl={api.transport.assetUrl(
+            `/local/files/content?agentId=${encodeURIComponent(agentId)}&name=${encodeURIComponent(docPreview.name)}`,
+          )}
+          loadBase64={() => api.downloadLibraryFileBase64(agentId, docPreview.name)}
+          lang={lang}
+          onDownload={() => void handleDownload(docPreview)}
+        />
       )}
     </div>
   );
@@ -754,11 +1135,53 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [ctx, setCtx] = useState<ContextOverviewItem | null>(null);
   const [compacting, setCompacting] = useState(false);
 
-  const load = () => {
-    void api.getContextDetail(agentId, true).then(setCtx).catch(() => setCtx(null));
-  };
+  const [memoryContent, setMemoryContent] = useState('');
+  const [savedMemoryContent, setSavedMemoryContent] = useState('');
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memorySaving, setMemorySaving] = useState(false);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
 
-  useEffect(load, [agentId]);
+  const load = useCallback(() => {
+    void api.getContextDetail(agentId, true).then(setCtx).catch(() => setCtx(null));
+  }, [agentId]);
+
+  const loadMemory = useCallback(() => {
+    setMemoryLoading(true);
+    setMemoryError(null);
+    void api
+      .getAgentMemory(agentId)
+      .then((res) => {
+        setMemoryContent(res.content ?? '');
+        setSavedMemoryContent(res.content ?? '');
+      })
+      .catch((err) => {
+        setMemoryError(err instanceof Error ? err.message : bi('读取记忆失败', 'Failed to load memory', lang));
+      })
+      .finally(() => setMemoryLoading(false));
+  }, [agentId, lang]);
+
+  useEffect(() => {
+    load();
+    loadMemory();
+  }, [load, loadMemory]);
+
+  const handleSaveMemory = async () => {
+    setMemorySaving(true);
+    setMemoryError(null);
+    try {
+      const res = await api.updateAgentMemory(agentId, { content: memoryContent });
+      const next = res.content ?? memoryContent;
+      setMemoryContent(next);
+      setSavedMemoryContent(next);
+      pushToast(bi('Bot 记忆已保存', 'Bot memory saved', lang), 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : bi('保存记忆失败', 'Failed to save memory', lang);
+      setMemoryError(msg);
+      pushToast(msg, 'danger');
+    } finally {
+      setMemorySaving(false);
+    }
+  };
 
   const handleCompact = async () => {
     setCompacting(true);
@@ -776,9 +1199,78 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const used = ctx?.usedTokens ?? 0;
   const total = Math.max(1, ctx?.contextWindowTokens ?? 128000);
   const pct = Math.min(100, Math.round((used / total) * 100));
+  const memoryDirty = memoryContent !== savedMemoryContent;
 
   return (
     <div data-testid="detail-context-tab" className="space-y-4">
+      {/* Bot Memory Viewer / Editor */}
+      <div
+        data-testid="bot-memory-panel"
+        className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[13.5px] font-semibold">
+            <Brain className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <span>{bi('Bot 持久记忆', 'Bot Memory', lang)}</span>
+            {memoryDirty && (
+              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-warning)]/15 text-[var(--rok-warning)] font-medium">
+                {bi('未保存', 'Unsaved', lang)}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="bot-memory-reload-btn"
+            disabled={memoryLoading}
+            onClick={loadMemory}
+            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${memoryLoading ? 'animate-spin' : ''}`} />
+            <span>{bi('刷新', 'Reload', lang)}</span>
+          </button>
+        </div>
+
+        {memoryError && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-[var(--rok-danger)]/10 text-[11.5px] text-[var(--rok-danger)]">
+            {memoryError}
+          </div>
+        )}
+
+        <textarea
+          rows={6}
+          data-testid="bot-memory-textarea"
+          value={memoryContent}
+          onChange={(e) => setMemoryContent(e.target.value)}
+          disabled={memoryLoading}
+          placeholder={
+            memoryLoading
+              ? bi('读取记忆中…', 'Loading memory…', lang)
+              : bi('暂无记忆内容，可直接在此编辑并保存…', 'No memory recorded yet. Edit and save here…', lang)
+          }
+          className="w-full p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono leading-relaxed outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+        />
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-[var(--rok-text-muted)] font-mono tabular-nums">
+            {memoryContent.length} {bi('字符', 'chars', lang)}
+          </span>
+          <button
+            type="button"
+            data-testid="bot-memory-save-btn"
+            disabled={memorySaving || memoryLoading || !memoryDirty}
+            onClick={() => void handleSaveMemory()}
+            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          >
+            {memorySaving ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>{memorySaving ? bi('保存中…', 'Saving…', lang) : bi('保存记忆', 'Save Memory', lang)}</span>
+          </button>
+        </div>
+      </div>
+
       <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[13.5px] font-semibold">

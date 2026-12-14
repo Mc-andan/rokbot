@@ -272,7 +272,11 @@ object SavedAccountStore {
             val key = dedupeKey(normalized.hostUrl, normalized.username, normalized.id)
             val existing = byKey[key]
             if (existing == null || normalized.updatedAtMs > existing.updatedAtMs) {
-                byKey[key] = normalized
+                val mergedAvatar = normalized.avatarDataUrl?.takeIf { it.isNotBlank() }
+                    ?: existing?.avatarDataUrl?.takeIf { it.isNotBlank() }
+                byKey[key] = normalized.copy(avatarDataUrl = mergedAvatar)
+            } else if (existing.avatarDataUrl.isNullOrBlank() && !normalized.avatarDataUrl.isNullOrBlank()) {
+                byKey[key] = existing.copy(avatarDataUrl = normalized.avatarDataUrl)
             }
         }
         return byKey.values.sortedByDescending { it.updatedAtMs }
@@ -342,7 +346,8 @@ object SavedAccountStore {
                 deviceId = entry.deviceId.orEmpty(),
                 clientDeviceId = if (active) Storage.getActiveClientDeviceId(context).orEmpty() else existing?.clientDeviceId.orEmpty(),
                 isTailcat = entry.type == "tailcat",
-                updatedAtMs = existing?.updatedAtMs ?: System.currentTimeMillis()
+                updatedAtMs = existing?.updatedAtMs ?: System.currentTimeMillis(),
+                avatarDataUrl = existing?.avatarDataUrl
             )
         }
         // Preserve existing single-account session if not yet in history
@@ -384,19 +389,23 @@ object SavedAccountStore {
         displayName: String = Storage.getAccountDisplayName(context).orEmpty(),
         role: String = Storage.getAccountRole(context).orEmpty(),
         deviceId: String = Storage.getDeviceId(context).orEmpty(),
-        clientDeviceId: String = Storage.getActiveClientDeviceId(context).orEmpty()
+        clientDeviceId: String = Storage.getActiveClientDeviceId(context).orEmpty(),
+        avatarDataUrl: String? = null
     ): List<SavedAccountRecord> {
         val currentHistory = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
         val activeEntry = currentHistory.firstOrNull { runCatching { ConnectionHistory.isCurrent(context, it) }.getOrDefault(false) }
         val existing = load(context).toMutableList()
         val normHost = normalizeHostUrl(activeEntry?.address ?: hostUrl)
         val trimmedUser = username.trim()
-        val id = activeEntry?.id
-            ?: existing.firstOrNull {
+        val matchedExisting = existing.firstOrNull {
+            it.id == activeEntry?.id ||
                 (deviceId.isNotBlank() && it.deviceId == deviceId) ||
-                    (normalizeHostUrl(it.hostUrl) == normHost && it.username.trim().equals(trimmedUser, ignoreCase = true))
-            }?.id
+                (normalizeHostUrl(it.hostUrl) == normHost && it.username.trim().equals(trimmedUser, ignoreCase = true))
+        }
+        val id = activeEntry?.id
+            ?: matchedExisting?.id
             ?: UUID.randomUUID().toString()
+        val resolvedAvatar = avatarDataUrl?.takeIf { it.isNotBlank() } ?: matchedExisting?.avatarDataUrl
         val updated = SavedAccountRecord(
             id = id,
             hostUrl = normHost,
@@ -407,7 +416,8 @@ object SavedAccountStore {
             deviceId = deviceId.ifBlank { activeEntry?.deviceId.orEmpty() },
             clientDeviceId = clientDeviceId,
             isTailcat = activeEntry?.type == "tailcat" || Storage.isTailcatEnabled(context),
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            avatarDataUrl = resolvedAvatar
         )
         val targetKey = dedupeKey(updated.hostUrl, updated.username, updated.id)
         existing.removeAll {
@@ -417,6 +427,33 @@ object SavedAccountStore {
         val deduped = dedupe(existing)
         saveRaw(context, deduped)
         return deduped
+    }
+
+    /**
+     * Updates (or clears when [clear] is true) the cached `avatarDataUrl` for the active account.
+     */
+    fun updateAvatarForCurrent(
+        context: Context,
+        avatarDataUrl: String?,
+        clear: Boolean = false
+    ): List<SavedAccountRecord> {
+        val records = load(context)
+        if (records.isEmpty()) return records
+        val clean = avatarDataUrl?.takeIf { it.isNotBlank() }
+        var changed = false
+        val updated = records.map { rec ->
+            if (isCurrent(context, rec)) {
+                val nextAvatar = if (clear) null else (clean ?: rec.avatarDataUrl)
+                if (nextAvatar != rec.avatarDataUrl) {
+                    changed = true
+                    rec.copy(avatarDataUrl = nextAvatar, updatedAtMs = System.currentTimeMillis())
+                } else rec
+            } else {
+                rec
+            }
+        }
+        if (changed) saveRaw(context, updated)
+        return updated
     }
 
     fun remove(context: Context, accountId: String): List<SavedAccountRecord> {

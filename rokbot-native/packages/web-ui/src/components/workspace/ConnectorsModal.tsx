@@ -5,6 +5,7 @@ import {
   ChevronDown,
   FileJson,
   History,
+  Loader2,
   Monitor,
   Plug,
   Plus,
@@ -24,6 +25,7 @@ import type {
   ToolPermissionLevel,
 } from '@rokbot/protocol';
 import { bi, formatListTime } from '@/lib/i18n';
+import { launchOAuthPopupFlow } from '@/lib/oauth-flow';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -112,6 +114,10 @@ export const ConnectorsModal: React.FC = () => {
 
   const [permAgentId, setPermAgentId] = useState<string>(selectedAgentId ?? '');
   const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(null);
+  const [busyConnId, setBusyConnId] = useState<string | null>(null);
+  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
+  const [manualOAuth, setManualOAuth] = useState<{ connectorId: string; name: string; reason: string } | null>(null);
+  const [manualToken, setManualToken] = useState('');
 
   const bridge = getDesktopBridge();
 
@@ -257,6 +263,7 @@ export const ConnectorsModal: React.FC = () => {
   };
 
   const handleInstallCatalog = async (item: ConnectorCatalogItem) => {
+    setBusyConnId(item.id);
     try {
       await api.installConnector({
         catalogId: item.id,
@@ -272,19 +279,102 @@ export const ConnectorsModal: React.FC = () => {
       await loadAll();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Install failed', 'danger');
+    } finally {
+      setBusyConnId(null);
     }
   };
 
   const handleConnectOAuthAccount = async (connectorId: string, name: string) => {
+    setBusyConnId(connectorId);
     try {
-      await api.connectConnectorAccount(connectorId, {
-        label: `${name} Account`,
-        mode: 'demo',
+      let authUrl: string | undefined;
+      let state: string | undefined;
+      try {
+        const beginRes = await api.beginConnectorOAuth(connectorId, {
+          label: `${name} Account`,
+          returnTo: 'client',
+        });
+        authUrl = beginRes?.authorizeUrl || beginRes?.authUrl || beginRes?.url;
+        state = beginRes?.state;
+        if (!authUrl && beginRes?.account) {
+          pushToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+          await loadAll();
+          return;
+        }
+      } catch {
+        // fallback below when host does not expose /authorize
+      }
+
+      if (authUrl) {
+        const res = await launchOAuthPopupFlow(authUrl, state);
+        if (res.status === 'completed') {
+          await api.connectConnectorAccount(connectorId, {
+            label: `${name} Account`,
+            ...(res.payload?.code ? { code: res.payload.code } : {}),
+            ...(res.payload?.state ? { state: res.payload.state } : {}),
+            ...(res.payload?.rawUrl ? { callbackUrl: res.payload.rawUrl } : {}),
+          });
+          pushToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+          await loadAll();
+          return;
+        }
+        if (res.status === 'blocked') {
+          setManualOAuth({
+            connectorId,
+            name,
+            reason: bi('弹窗被拦截，请手动输入授权码或令牌完成连接。', 'Popup blocked. Enter an authorization code or token manually.', lang),
+          });
+          return;
+        }
+        if (res.status === 'error') {
+          pushToast(res.error || bi('授权失败', 'Authorization failed', lang), 'danger');
+          return;
+        }
+        return;
+      }
+
+      setManualOAuth({
+        connectorId,
+        name,
+        reason: bi('Host 未返回 OAuth 授权地址，请填写令牌或手动完成连接。', 'Host did not return an OAuth URL. Enter a token to connect manually.', lang),
       });
-      pushToast(bi(`已授权连接 ${name}`, `Connected ${name}`, lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Connect failed', 'danger');
+    } finally {
+      setBusyConnId(null);
+    }
+  };
+
+  const handleDisconnectAccount = async (connectorId: string, accountId: string) => {
+    setBusyAccountId(accountId);
+    try {
+      await api.deleteConnectorAccount(connectorId, accountId);
+      await loadAll();
+      pushToast(bi('已断开授权账号', 'Account disconnected', lang), 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Disconnect failed', 'danger');
+    } finally {
+      setBusyAccountId(null);
+    }
+  };
+
+  const handleManualOAuthConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualOAuth) return;
+    setBusyConnId(manualOAuth.connectorId);
+    try {
+      await api.connectConnectorAccount(manualOAuth.connectorId, {
+        label: `${manualOAuth.name} Account`,
+        ...(manualToken.trim() ? { token: manualToken.trim() } : { mode: 'manual' }),
+      });
+      pushToast(bi(`已授权连接 ${manualOAuth.name}`, `Connected ${manualOAuth.name}`, lang), 'success');
+      setManualOAuth(null);
+      setManualToken('');
       await loadAll();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Connect failed', 'danger');
+    } finally {
+      setBusyConnId(null);
     }
   };
 
@@ -937,23 +1027,30 @@ export const ConnectorsModal: React.FC = () => {
                         {item.authType === 'oauth' && (
                           <button
                             type="button"
+                            data-testid={`connector-connect-${item.id}`}
+                            disabled={busyConnId === item.id}
                             onClick={() => void handleConnectOAuthAccount(item.id, item.name)}
-                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
-                            {bi('授权', 'Connect', lang)}
+                            {busyConnId === item.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>{bi('授权', 'Connect', lang)}</span>
                           </button>
                         )}
                         <button
                           type="button"
-                          disabled={isInstalled}
+                          data-testid={`connector-install-${item.id}`}
+                          disabled={isInstalled || busyConnId === item.id}
                           onClick={() => void handleInstallCatalog(item)}
-                          className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer ${
+                          className={`h-7 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-70 ${
                             isInstalled
                               ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
                               : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                           }`}
                         >
-                          {isInstalled ? bi('已添加', 'Added', lang) : bi('添加', 'Add', lang)}
+                          {!isInstalled && busyConnId === item.id && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>{isInstalled ? bi('已添加', 'Added', lang) : bi('添加', 'Add', lang)}</span>
                         </button>
                       </div>
                     </div>
@@ -997,12 +1094,13 @@ export const ConnectorsModal: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          void api.deleteConnectorAccount(acc.connectorId, acc.id).then(() => loadAll())
-                        }
-                        className="text-[var(--rok-danger)] text-xs font-semibold cursor-pointer"
+                        data-testid={`connector-disconnect-${acc.id}`}
+                        disabled={busyAccountId === acc.id}
+                        onClick={() => void handleDisconnectAccount(acc.connectorId, acc.id)}
+                        className="text-[var(--rok-danger)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
-                        {bi('断开', 'Disconnect', lang)}
+                        {busyAccountId === acc.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>{bi('断开', 'Disconnect', lang)}</span>
                       </button>
                     </div>
                   ))}
@@ -1081,6 +1179,44 @@ export const ConnectorsModal: React.FC = () => {
                 </div>
               )}
             </div>
+          )}
+          {/* Manual OAuth fallback drawer */}
+          {manualOAuth && (
+            <form
+              data-testid="connector-manual-oauth-form"
+              onSubmit={handleManualOAuthConnect}
+              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
+            >
+              <div className="text-xs font-bold text-[var(--rok-text-secondary)]">
+                {bi(`手动完成 ${manualOAuth.name} 授权`, `Complete ${manualOAuth.name} authorization`, lang)}
+              </div>
+              <p className="text-xs text-[var(--rok-text-muted)] m-0">{manualOAuth.reason}</p>
+              <input
+                type="text"
+                value={manualToken}
+                onChange={(e) => setManualToken(e.target.value)}
+                placeholder={bi('输入令牌 / 授权码（可选）', 'Token or auth code (optional)', lang)}
+                className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualOAuth(null);
+                    setManualToken('');
+                  }}
+                  className="h-8 px-3 rounded-full text-xs cursor-pointer"
+                >
+                  {bi('取消', 'Cancel', lang)}
+                </button>
+                <button
+                  type="submit"
+                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+                >
+                  {bi('连接', 'Connect', lang)}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>

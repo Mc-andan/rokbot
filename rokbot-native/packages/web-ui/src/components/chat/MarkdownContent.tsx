@@ -7,6 +7,7 @@ import rehypeKatex from 'rehype-katex';
 import { Check, ChevronDown, Copy, Maximize2, Sparkles } from 'lucide-react';
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { dispatchRokBotOAuthCallbackUrl } from '@/lib/oauth-flow';
 import { resolveEffectiveTheme } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -380,6 +381,9 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
 }
 
 export function routeInAppDeepLink(rawHref: string): boolean {
+  if (dispatchRokBotOAuthCallbackUrl(rawHref)) {
+    return true;
+  }
   const parsed = parseRokBotInAppUri(rawHref);
   if (!parsed) return false;
   const ui = useUiStore.getState();

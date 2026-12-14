@@ -858,7 +858,8 @@ describe('UI components', () => {
       expect(updateAgentSpy).toHaveBeenCalledWith('bot-av', { avatarColor: '#7C3AED' }),
     );
 
-    // Flow 3: AI generate with preset chip + apply
+    // Flow 3: AI generate with preset chip + apply (switch to AI tab)
+    await userEvent.click(screen.getByTestId('avatar-studio-tab-ai'));
     await userEvent.click(screen.getByTestId('avatar-preset-cyber-engineer'));
     expect((screen.getByTestId('avatar-studio-prompt-input') as HTMLInputElement).value).toContain(
       '赛博',

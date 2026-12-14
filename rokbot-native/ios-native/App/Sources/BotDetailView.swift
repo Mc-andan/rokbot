@@ -99,6 +99,15 @@ struct CameraCapturePicker: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Scroll Offset Tracking (72..128pt Nav Title Reveal)
+
+private struct BotDetailScrollOffsetKey: PreferenceKey {
+    nonisolated(unsafe) static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 // MARK: - Avatar Editor Tab
 
 enum AvatarEditorTab: String, CaseIterable, Identifiable {
@@ -134,12 +143,14 @@ struct BotDetailView: View {
     @State private var showMembersSheet = false
     @State private var showToolPermissionsSheet = false
     @State private var showSkillsSheet = false
+    @State private var showMemorySheet = false
     @State private var showDeleteConfirm = false
     @State private var showCompactConfirm = false
     @State private var isCompacting = false
     @State private var isDuplicating = false
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningComputer = false
+    @State private var scrollOffset: CGFloat = 0
 
     init(
         agentId: String,
@@ -166,15 +177,28 @@ struct BotDetailView: View {
         return hasUrl || hasData
     }
 
+    private var titleRevealAlpha: Double {
+        let clamped = min(max(scrollOffset - 72.0, 0.0), 56.0)
+        return Double(clamped / 56.0)
+    }
+
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let agent = currentAgent
         let resolvedStyle = session.resolvedAvatarStyle(for: agent)
+        let isPinned = session.home.isPinned(agentId)
 
         ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 44)
+                    GeometryReader { geo in
+                        Color.clear
+                            .preference(
+                                key: BotDetailScrollOffsetKey.self,
+                                value: max(0, -geo.frame(in: .named("botDetailScroll")).minY)
+                            )
+                    }
+                    .frame(height: 44)
                     // Hero Section (1:1 ref-09-bot-detail.png + direct tap-avatar-to-edit)
                     VStack(spacing: 10) {
                         Button {
@@ -233,6 +257,69 @@ struct BotDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 2)
+
+                        // Hero Quick-Action Pills: Voice, Search, Mute, Pin, Computer
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                if !agent.isGroup {
+                                    heroQuickPill(
+                                        icon: "phone.fill",
+                                        label: L10n.t("语音", "Voice"),
+                                        isActive: false,
+                                        palette: p
+                                    ) {
+                                        RokBotHaptics.lightClick()
+                                        session.startVoiceCall(agentId: agentId)
+                                    }
+                                }
+
+                                heroQuickPill(
+                                    icon: "magnifyingglass",
+                                    label: L10n.t("搜索", "Search"),
+                                    isActive: false,
+                                    palette: p
+                                ) {
+                                    RokBotHaptics.lightClick()
+                                    session.pendingChatSearchAgentId = agentId
+                                    onBack()
+                                }
+
+                                heroQuickPill(
+                                    icon: agent.notifyOnUpdatesEnabled ? "bell.fill" : "bell.slash.fill",
+                                    label: agent.notifyOnUpdatesEnabled ? L10n.t("静音", "Mute") : L10n.t("已静音", "Muted"),
+                                    isActive: !agent.notifyOnUpdatesEnabled,
+                                    palette: p
+                                ) {
+                                    RokBotHaptics.tick()
+                                    Task { try? await vm.toggleNotifications() }
+                                }
+
+                                heroQuickPill(
+                                    icon: isPinned ? "pin.fill" : "pin",
+                                    label: isPinned ? L10n.t("已置顶", "Pinned") : L10n.t("置顶", "Pin"),
+                                    isActive: isPinned,
+                                    palette: p
+                                ) {
+                                    RokBotHaptics.tick()
+                                    Task { try? await session.home.togglePin(agentId) }
+                                }
+
+                                if !agent.isGroup {
+                                    heroQuickPill(
+                                        icon: "desktopcomputer",
+                                        label: L10n.t("电脑", "Computer"),
+                                        isActive: vm.computerStatus.state.lowercased() == "running",
+                                        isBusy: vm.isEnsuringComputer || isOpeningComputer,
+                                        palette: p
+                                    ) {
+                                        guard !vm.isEnsuringComputer, !isOpeningComputer else { return }
+                                        Task { await openComputer() }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                        }
+                        .padding(.top, 6)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 6)
@@ -412,6 +499,15 @@ struct BotDetailView: View {
                         if !agent.isGroup {
                             RokBotDivider()
                             detailRow(
+                                icon: "brain.head.profile",
+                                title: L10n.t("记忆", "Memory"),
+                                trailing: vm.memoryDocument.items.isEmpty ? nil : "\(vm.memoryDocument.items.count)",
+                                palette: p
+                            ) {
+                                showMemorySheet = true
+                            }
+                            RokBotDivider()
+                            detailRow(
                                 icon: "wand.and.stars",
                                 title: L10n.t("技能", "Skills"),
                                 trailing: vm.skills.isEmpty ? nil : "\(vm.skills.count)",
@@ -506,11 +602,15 @@ struct BotDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 32)
             }
+            .coordinateSpace(name: "botDetailScroll")
+            .onPreferenceChange(BotDetailScrollOffsetKey.self) { val in
+                scrollOffset = val
+            }
 
-            // Floating frosted top bar over subtle scroll fade (1:1 ref-09-bot-detail.png)
+            // Floating frosted top bar with scroll-linked title reveal [72..128pt]
             ZStack(alignment: .top) {
                 LinearGradient(
-                    colors: [p.bgPaper, p.bgPaper.opacity(0.86), p.bgPaper.opacity(0)],
+                    colors: [p.bgPaper, p.bgPaper.opacity(0.86 + 0.12 * titleRevealAlpha), p.bgPaper.opacity(0.45 * titleRevealAlpha)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -536,7 +636,16 @@ struct BotDetailView: View {
                     .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
                     .accessibilityLabel(L10n.t("返回", "Back"))
 
-                    Spacer()
+                    Spacer(minLength: 8)
+
+                    Text(agent.name.isEmpty ? agent.id : agent.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                        .opacity(titleRevealAlpha)
+                        .offset(y: (1.0 - titleRevealAlpha) * 6.0)
+
+                    Spacer(minLength: 8)
 
                     Menu {
                         Button {
@@ -660,7 +769,7 @@ struct BotDetailView: View {
             RoutinesSheet(vm: vm)
         }
         .sheet(isPresented: $showLibrarySheet) {
-            LibraryFilesSheet(vm: vm)
+            LibraryFilesSheet(vm: vm, http: session.http)
         }
         .sheet(isPresented: $showContextSheet) {
             ContextInspectorSheet(agentId: agentId, session: session)
@@ -690,6 +799,9 @@ struct BotDetailView: View {
         .sheet(isPresented: $showSkillsSheet) {
             BotSkillsSheet(vm: vm)
         }
+        .sheet(isPresented: $showMemorySheet) {
+            BotMemorySheet(vm: vm)
+        }
         .fullScreenCover(item: $vncPayload) { payload in
             VNCWebViewSheet(
                 title: currentAgent.name,
@@ -707,6 +819,38 @@ struct BotDetailView: View {
                 }
             )
         }
+    }
+
+    private func heroQuickPill(
+        icon: String,
+        label: String,
+        isActive: Bool,
+        isBusy: Bool = false,
+        palette p: RokBotPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isBusy {
+                    ProgressView()
+                        .scaleEffect(0.65)
+                        .tint(isActive ? p.accentText : p.textPrimary)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                Text(label)
+                    .font(.system(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(isActive ? p.accentText : p.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(isActive ? p.accent : p.bgSurface2)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(isActive ? Color.clear : p.borderSubtle, lineWidth: 1))
+        }
+        .buttonStyle(RokBotTactileButtonStyle())
+        .disabled(isBusy)
     }
 
     private func detailSectionLabel(_ title: String, palette p: RokBotPalette) -> some View {
@@ -1392,33 +1536,18 @@ private struct BotAvatarEditorSheet: View {
 
             ScrollView {
                 VStack(spacing: 22) {
-                    // Centered Segmented Source Pills: Bot | Generate | Upload
-                    HStack(spacing: 8) {
-                        ForEach(availableTabs) { tab in
-                            let selected = activeTab == tab
-                            Button {
-                                guard activeTab != tab, !isBusy else { return }
-                                RokBotHaptics.tick()
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    activeTab = tab
-                                }
-                            } label: {
-                                Text(tabLabel(tab))
-                                    .font(.system(size: 15, weight: selected ? .medium : .regular))
-                                    .foregroundStyle(selected ? p.textPrimary : p.textMuted)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 9)
-                                    .background(selected ? p.bgSurface2 : Color.clear)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isBusy)
-                        }
-                    }
+                    // Centered RokBotSegmentedTabs: Bot | Generate | Upload
+                    RokBotSegmentedTabs(
+                        options: availableTabs.map { RokBotSegmentedTabOption(value: $0, label: tabLabel($0)) },
+                        selection: $activeTab
+                    )
+                    .frame(maxWidth: 320)
+                    .disabled(isBusy)
                     .padding(.top, 4)
 
-                    // Centered 104pt Live Hero Preview Stage
+                    // Centered 104pt Live Hero Preview Stage with animated crossfade
                     heroPreviewStage(palette: p)
+                        .animation(.easeInOut(duration: 0.22), value: "\(draftStyle.rawValue)-\(draftShape.rawValue)-\(draftColorId)")
 
                     // Active Tab Pane
                     Group {
@@ -1559,6 +1688,8 @@ private struct BotAvatarEditorSheet: View {
                             size: stageSize,
                             isActive: true
                         )
+                        .id("live-\(draftStyle.rawValue)-\(draftShape.rawValue)-\(draftColorId)")
+                        .transition(.opacity)
                     }
 
                 case .cleared:
@@ -1578,6 +1709,8 @@ private struct BotAvatarEditorSheet: View {
                             size: stageSize,
                             isActive: true
                         )
+                        .id("cleared-\(draftStyle.rawValue)-\(draftShape.rawValue)-\(draftColorId)")
+                        .transition(.opacity)
                     }
                 }
             }
@@ -1597,8 +1730,10 @@ private struct BotAvatarEditorSheet: View {
                             let selected = st == draftStyle
                             Button {
                                 RokBotHaptics.tick()
-                                draftStyle = st
-                                draftImage = .cleared
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    draftStyle = st
+                                    draftImage = .cleared
+                                }
                             } label: {
                                 HStack(spacing: 6) {
                                     RokBotLivingAvatar(
@@ -1641,8 +1776,10 @@ private struct BotAvatarEditorSheet: View {
                                 let selected = draftShape == shapeKind
                                 Button {
                                     RokBotHaptics.tick()
-                                    draftShape = shapeKind
-                                    draftImage = .cleared
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        draftShape = shapeKind
+                                        draftImage = .cleared
+                                    }
                                 } label: {
                                     RokBotLivingAvatar(
                                         style: draftStyle,
@@ -1724,8 +1861,10 @@ private struct BotAvatarEditorSheet: View {
 
         return Button {
             RokBotHaptics.tick()
-            draftColorId = swatch.id
-            draftImage = .cleared
+            withAnimation(.easeInOut(duration: 0.22)) {
+                draftColorId = swatch.id
+                draftImage = .cleared
+            }
         } label: {
             ZStack {
                 if selected {
@@ -2012,7 +2151,7 @@ private struct BotAvatarEditorSheet: View {
                 await AvatarImageCache.shared.clear(for: agent.id)
                 try await vm.uploadAvatar(pngBase64: pngBase64)
                 if appearanceChanged {
-                    await vm.patchAppearance(
+                    try await vm.saveAppearance(
                         avatarStyle: draftStyle,
                         avatarShape: draftShape.rawValue,
                         avatarColor: draftColorId
@@ -2024,7 +2163,7 @@ private struct BotAvatarEditorSheet: View {
                     try await vm.clearAvatar()
                 }
                 if !agent.isGroup {
-                    await vm.patchAppearance(
+                    try await vm.saveAppearance(
                         avatarStyle: draftStyle,
                         avatarShape: draftShape.rawValue,
                         avatarColor: draftColorId
@@ -2032,7 +2171,7 @@ private struct BotAvatarEditorSheet: View {
                 }
             case .existing:
                 if appearanceChanged {
-                    await vm.patchAppearance(
+                    try await vm.saveAppearance(
                         avatarStyle: draftStyle,
                         avatarShape: draftShape.rawValue,
                         avatarColor: draftColorId
@@ -2428,6 +2567,9 @@ private struct RoutinesSheet: View {
                                 }
                             }
 
+                            if vm.isTogglingAutomation(id) {
+                                ProgressView().scaleEffect(0.75)
+                            }
                             Toggle("", isOn: Binding(get: { enabled }, set: { val in
                                 Task { await vm.toggleAutomation(id: id, enabled: val) }
                             }))
@@ -2487,6 +2629,7 @@ private struct RoutineDetailView: View {
     @State private var showEditor: Bool = false
     @State private var showDeleteConfirm: Bool = false
     @State private var copiedField: String? = nil
+    @State private var expandedRunIds: Set<String> = []
 
     private var item: JSONValue? {
         vm.automations.first(where: { $0["id"]?.text == routineId })
@@ -2516,8 +2659,43 @@ private struct RoutineDetailView: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
+        let isRunningTest = vm.runningAutomationIds.contains(routineId)
+        let isToggling = vm.isTogglingAutomation(routineId)
+        let runs = vm.routineRuns[routineId] ?? []
+        let isLoadingRuns = vm.loadingRoutineRunsIds.contains(routineId)
+        let banner = vm.routineStatusBanners[routineId]
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let banner {
+                    HStack(spacing: 10) {
+                        Image(systemName: banner.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(banner.isSuccess ? p.success : p.danger)
+                        Text(banner.message)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
+                        Button {
+                            vm.clearRoutineStatusBanner(id: routineId)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background((banner.isSuccess ? p.success : p.danger).opacity(scheme == .dark ? 0.16 : 0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke((banner.isSuccess ? p.success : p.danger).opacity(0.35), lineWidth: 1)
+                    )
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 // Status card
                 RokBotCardGroup {
                     HStack {
@@ -2530,6 +2708,11 @@ private struct RoutineDetailView: View {
                                 .foregroundStyle(enabled ? p.success : p.textMuted)
                         }
                         Spacer()
+                        if isToggling {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .padding(.trailing, 4)
+                        }
                         Toggle("", isOn: Binding(
                             get: { enabled },
                             set: { val in Task { await vm.toggleAutomation(id: routineId, enabled: val) } }
@@ -2662,9 +2845,10 @@ private struct RoutineDetailView: View {
 
                     actionButton(
                         icon: "bolt.fill",
-                        title: L10n.t("测试", "Test"),
+                        title: isRunningTest ? L10n.t("运行中", "Running") : L10n.t("测试", "Test"),
                         tint: p.blueAccent,
                         bg: p.bgCard,
+                        isBusy: isRunningTest,
                         palette: p
                     ) {
                         Task { await vm.runAutomationNow(id: routineId) }
@@ -2691,13 +2875,56 @@ private struct RoutineDetailView: View {
                     }
                 }
                 .padding(.top, 4)
+
+                // Recent Runs History (limit 10, expandable rows)
+                HStack {
+                    sectionTitle(L10n.t("最近运行", "Recent Runs"), palette: p)
+                    Spacer()
+                    if isLoadingRuns {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Button {
+                            RokBotHaptics.tick()
+                            Task { await vm.loadAutomationRuns(id: routineId, limit: 10) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                RokBotCardGroup {
+                    if runs.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 16))
+                                .foregroundStyle(p.textMuted)
+                            Text(isLoadingRuns
+                                 ? L10n.t("正在加载运行记录…", "Loading run history…")
+                                 : L10n.t("暂无运行记录", "No recent runs yet"))
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(p.textSecondary)
+                            Spacer()
+                        }
+                        .padding(14)
+                    } else {
+                        ForEach(Array(runs.prefix(10).enumerated()), id: \.element.id) { idx, run in
+                            if idx > 0 { RokBotDivider() }
+                            routineRunRow(run, palette: p)
+                        }
+                    }
+                }
             }
             .padding(16)
         }
+        .animation(.easeInOut(duration: 0.2), value: banner?.message)
         .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(routineId)|\(triggerType)") {
+            await vm.loadAutomationRuns(id: routineId, limit: 10)
             if triggerType == "webhook" {
                 await loadCredential()
             }
@@ -2771,20 +2998,34 @@ private struct RoutineDetailView: View {
                 .buttonStyle(.plain)
             }
             if !rawToCopy.isEmpty {
+                let isCopied = copiedField == copyKey
                 Button {
                     RokBotHaptics.confirm()
                     UIPasteboard.general.string = rawToCopy
-                    copiedField = copyKey
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.8)) {
+                        copiedField = copyKey
+                    }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        if copiedField == copyKey { copiedField = nil }
+                        if copiedField == copyKey {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                copiedField = nil
+                            }
+                        }
                     }
                 } label: {
-                    Image(systemName: copiedField == copyKey ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(copiedField == copyKey ? p.success : p.textPrimary)
-                        .frame(width: 32, height: 32)
-                        .background(p.bgSurface2)
-                        .clipShape(Circle())
+                    HStack(spacing: 4) {
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if isCopied {
+                            Text(L10n.t("已复制 ✓", "Copied ✓"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(isCopied ? .white : p.textPrimary)
+                    .padding(.horizontal, isCopied ? 10 : 0)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .background(isCopied ? p.success : p.bgSurface2)
+                    .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -2798,6 +3039,7 @@ private struct RoutineDetailView: View {
         title: String,
         tint: Color,
         bg: Color,
+        isBusy: Bool = false,
         palette p: RokBotPalette,
         action: @escaping () -> Void
     ) -> some View {
@@ -2806,8 +3048,14 @@ private struct RoutineDetailView: View {
             action()
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
+                if isBusy {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                        .tint(tint)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                }
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -2819,6 +3067,90 @@ private struct RoutineDetailView: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
         }
         .buttonStyle(RokBotTactileButtonStyle())
+        .disabled(isBusy)
+    }
+
+    @ViewBuilder
+    private func routineRunRow(_ run: RoutineRunRecord, palette p: RokBotPalette) -> some View {
+        let isExpanded = expandedRunIds.contains(run.id)
+        let statusColor: Color = run.isSuccess ? p.success : (run.isFailure ? p.danger : p.warning)
+        let statusText: String = {
+            if run.isSuccess { return L10n.t("成功", "Success") }
+            if run.isFailure { return L10n.t("失败", "Failed") }
+            if run.isRunning { return L10n.t("运行中", "Running") }
+            return run.status.capitalized
+        }()
+
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                RokBotHaptics.tick()
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if isExpanded {
+                        expandedRunIds.remove(run.id)
+                    } else {
+                        expandedRunIds.insert(run.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(statusText)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(statusColor)
+                            if let trigger = run.triggerType, !trigger.isEmpty {
+                                Text(trigger.uppercased())
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(p.textMuted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(p.bgSurface2)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        if let ts = run.startedAtMs {
+                            Text(RokBotDateFormatter.chatSeparator(ts))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                    }
+                    Spacer()
+                    Text(run.formattedDuration)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.textSecondary)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let err = run.error, !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(p.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Text(run.output.isEmpty ? L10n.t("无输出内容", "No output") : run.output)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(run.output.isEmpty ? p.textMuted : p.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+                .padding(.top, 2)
+                .background(p.bgSurface2.opacity(0.45))
+            }
+        }
     }
 
     private func loadCredential() async {
@@ -3137,10 +3469,19 @@ private struct SkillEditorSheet: View {
 
 private struct LibraryFilesSheet: View {
     @Bindable var vm: BotDetailViewModel
+    let http: RokBotHTTPClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var showImporter = false
+    @State private var showPhotosPicker = false
+    @State private var pickedPhoto: PhotosPickerItem? = nil
+    @State private var isUploading = false
+    @State private var fullscreenPreview: LibraryPreviewItem? = nil
+    @State private var sheetPreview: LibraryPreviewItem? = nil
+    @State private var pendingDeleteName: String? = nil
 
     var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
             List {
                 if vm.libraryFiles.isEmpty {
@@ -3149,18 +3490,40 @@ private struct LibraryFilesSheet: View {
                     ForEach(Array(vm.libraryFiles.enumerated()), id: \.offset) { _, file in
                         let name = file["name"]?.text ?? "file"
                         let bytes = file["sizeBytes"]?.int ?? 0
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(name).font(.body)
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        let contentType = file["contentType"]?.text
+                        let kind = LibraryFileRouter.previewKind(fileName: name, contentType: contentType)
+
+                        Button {
+                            RokBotHaptics.lightClick()
+                            let item = LibraryPreviewItem(agentId: vm.agentId, file: file)
+                            switch kind {
+                            case .image, .video:
+                                fullscreenPreview = item
+                            case .audio, .document:
+                                sheetPreview = item
                             }
-                            Spacer()
+                        } label: {
+                            HStack(spacing: 12) {
+                                FileKindIcon(filename: name, mimeType: contentType)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(name)
+                                        .font(.body)
+                                        .foregroundStyle(p.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(p.textSecondary)
+                                }
+                                Spacer()
+                                ChevronGlyph()
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .swipeActions {
                             Button(L10n.t("删除", "Delete"), role: .destructive) {
-                                Task { try? await vm.deleteFile(name: name) }
+                                pendingDeleteName = name
                             }
                         }
                     }
@@ -3171,17 +3534,207 @@ private struct LibraryFilesSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showImporter = true } label: { Image(systemName: "plus") }
+                    if isUploading {
+                        ProgressView()
+                    } else {
+                        Menu {
+                            Button { showImporter = true } label: {
+                                Label(L10n.t("选择文件", "Choose File"), systemImage: "doc.badge.plus")
+                            }
+                            Button { showPhotosPicker = true } label: {
+                                Label(L10n.t("从相册上传", "Upload from Photos"), systemImage: "photo.on.rectangle")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                    }
                 }
+            }
+            .photosPicker(isPresented: $showPhotosPicker, selection: $pickedPhoto, matching: .any(of: [.images, .videos]))
+            .onChange(of: pickedPhoto) { _, item in
+                guard let item else { return }
+                pickedPhoto = nil
+                Task { await uploadPickedPhoto(item) }
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { res in
                 if case .success(let url) = res {
                     let ok = url.startAccessingSecurityScopedResource()
                     defer { if ok { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
-                        Task { try? await vm.uploadFile(name: url.lastPathComponent, data: data) }
+                        Task {
+                            isUploading = true
+                            defer { isUploading = false }
+                            try? await vm.uploadFile(name: url.lastPathComponent, data: data)
+                        }
                     }
                 }
+            }
+            .fullScreenCover(item: $fullscreenPreview) { item in
+                LibraryFilePreviewModal(item: item, http: http) {
+                    fullscreenPreview = nil
+                }
+            }
+            .sheet(item: $sheetPreview) { item in
+                LibraryFilePreviewModal(item: item, http: http) {
+                    sheetPreview = nil
+                }
+            }
+            .alert(
+                L10n.t("删除文件？", "Delete file?"),
+                isPresented: Binding(get: { pendingDeleteName != nil }, set: { if !$0 { pendingDeleteName = nil } })
+            ) {
+                Button(L10n.t("删除", "Delete"), role: .destructive) {
+                    if let name = pendingDeleteName {
+                        pendingDeleteName = nil
+                        Task { try? await vm.deleteFile(name: name) }
+                    }
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) { pendingDeleteName = nil }
+            } message: {
+                if let name = pendingDeleteName {
+                    Text(L10n.t("确定从资料库永久删除「\(name)」吗？", "Permanently delete \"\(name)\" from Library?"))
+                }
+            }
+        }
+    }
+
+    private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
+        isUploading = true
+        defer { isUploading = false }
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
+        let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+        let name = "media-\(Int(Date().timeIntervalSince1970)).\(ext)"
+        try? await vm.uploadFile(name: name, data: data)
+    }
+}
+
+private struct BotMemorySheet: View {
+    @Bindable var vm: BotDetailViewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var draftContent: String = ""
+    @State private var didHydrate = false
+    @State private var savedBanner = false
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let err = vm.memoryError {
+                        Text(err)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.danger)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.danger.opacity(0.1))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if savedBanner {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(p.success)
+                            Text(L10n.t("记忆已保存", "Memory saved"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(p.success.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .transition(.opacity)
+                    }
+
+                    if !vm.memoryDocument.items.isEmpty {
+                        Text(L10n.t("结构化记忆条目", "Memory Entries"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.leading, 4)
+
+                        RokBotCardGroup {
+                            ForEach(Array(vm.memoryDocument.items.enumerated()), id: \.element.id) { idx, entry in
+                                if idx > 0 { RokBotDivider() }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.kind.uppercased())
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(p.blueAccent)
+                                    Text(entry.content)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(p.textPrimary)
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+
+                    Text(L10n.t("长期记忆内容", "Long-term Memory"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.textSecondary)
+                        .padding(.leading, 4)
+
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
+                            .fill(p.bgCard)
+                        if vm.isLoadingMemory && !didHydrate {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, minHeight: 200)
+                        } else {
+                            if draftContent.isEmpty {
+                                Text(L10n.t("记录该 Bot 应长期记住的事实、偏好与上下文…", "Add persistent facts, preferences, and context for this Bot…"))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(p.textMuted)
+                                    .padding(14)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $draftContent)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(p.textPrimary)
+                                .scrollContentBackground(.hidden)
+                                .padding(10)
+                                .frame(minHeight: 220)
+                                .disabled(vm.memoryDocument.readOnly || vm.isSavingMemory)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+                }
+                .padding(16)
+            }
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("Bot 记忆", "Bot Memory"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if vm.isSavingMemory {
+                        ProgressView()
+                    } else {
+                        Button(L10n.t("保存", "Save")) {
+                            Task {
+                                do {
+                                    try await vm.saveMemory(content: draftContent)
+                                    RokBotHaptics.confirm()
+                                    withAnimation { savedBanner = true }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                        withAnimation { savedBanner = false }
+                                    }
+                                } catch {
+                                    RokBotHaptics.reject()
+                                }
+                            }
+                        }
+                        .disabled(vm.isLoadingMemory || vm.memoryDocument.readOnly)
+                    }
+                }
+            }
+            .task {
+                await vm.loadMemory()
+                draftContent = vm.memoryDocument.content
+                didHydrate = true
             }
         }
     }

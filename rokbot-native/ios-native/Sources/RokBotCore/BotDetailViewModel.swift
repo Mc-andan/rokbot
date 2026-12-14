@@ -15,11 +15,20 @@ public final class BotDetailViewModel {
     public private(set) var toolPermissions: BotToolPermissions
     public private(set) var installedConnectors: [InstalledConnector] = []
     public private(set) var skills: [JSONValue] = []
+    public private(set) var memoryDocument: BotMemoryDocument = BotMemoryDocument()
+    public private(set) var isLoadingMemory: Bool = false
+    public private(set) var isSavingMemory: Bool = false
+    public private(set) var memoryError: String? = nil
+    public private(set) var routineRuns: [String: [RoutineRunRecord]] = [:]
+    public private(set) var loadingRoutineRunsIds: Set<String> = []
+    public private(set) var runningAutomationIds: Set<String> = []
+    public private(set) var routineStatusBanners: [String: (isSuccess: Bool, message: String)] = [:]
     public private(set) var isLoading: Bool = false
     public private(set) var isEnsuringComputer: Bool = false
 
     private let session: AppSessionViewModel
     private let http: RokBotHTTPClient
+    private let toggleQueue = RoutineToggleQueue()
 
     public init(agentId: String, session: AppSessionViewModel) {
         self.agentId = agentId
@@ -250,16 +259,98 @@ public final class BotDetailViewModel {
         }
     }
 
+    public func isTogglingAutomation(_ id: String) -> Bool {
+        toggleQueue.isInFlight(id)
+    }
+
     public func toggleAutomation(id: String, enabled: Bool) async {
-        await perform(success: enabled ? L10n.t("例行任务已启用", "Routine enabled") : L10n.t("例行任务已暂停", "Routine paused")) {
-            try await http.setAgentAutomationEnabled(id: agentId, automationId: id, enabled: enabled)
+        // Optimistic update on main actor immediately
+        if let idx = automations.firstIndex(where: { $0["id"]?.text == id }),
+           var obj = automations[idx].object {
+            obj["enabled"] = .bool(enabled)
+            automations[idx] = .object(obj)
         }
-        automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
+        let task = toggleQueue.enqueue(id: id) { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.http.setAgentAutomationEnabled(id: self.agentId, automationId: id, enabled: enabled)
+                let msg = enabled ? L10n.t("例行任务已启用", "Routine enabled") : L10n.t("例行任务已暂停", "Routine paused")
+                self.session.showToast(msg)
+                self.routineStatusBanners[id] = (true, msg)
+                if let fresh = try? await self.http.getAgentAutomations(id: self.agentId) {
+                    self.automations = fresh
+                }
+            } catch {
+                self.session.showToast(error.localizedDescription)
+                self.routineStatusBanners[id] = (false, error.localizedDescription)
+                if let fresh = try? await self.http.getAgentAutomations(id: self.agentId) {
+                    self.automations = fresh
+                }
+            }
+        }
+        await task.value
     }
 
     public func runAutomationNow(id: String) async {
-        await perform(success: L10n.t("已触发执行", "Automation triggered")) {
+        guard !runningAutomationIds.contains(id) else { return }
+        runningAutomationIds.insert(id)
+        defer { runningAutomationIds.remove(id) }
+        do {
             try await http.runAgentAutomationNow(id: agentId, automationId: id)
+            let msg = L10n.t("已触发测试运行", "Test run triggered")
+            session.showToast(msg)
+            routineStatusBanners[id] = (true, msg)
+            await loadAutomationRuns(id: id)
+        } catch {
+            session.showToast(error.localizedDescription)
+            routineStatusBanners[id] = (false, error.localizedDescription)
+        }
+    }
+
+    public func loadAutomationRuns(id: String, limit: Int = 10) async {
+        loadingRoutineRunsIds.insert(id)
+        defer { loadingRoutineRunsIds.remove(id) }
+        let fetched = (try? await http.getAutomationRuns(id: agentId, automationId: id, limit: limit)) ?? []
+        if !fetched.isEmpty {
+            routineRuns[id] = Array(fetched.prefix(limit))
+            return
+        }
+        // Fallback: inspect embedded runs array on the automation JSON object if present
+        if let item = automations.first(where: { $0["id"]?.text == id }),
+           let embedded = (item["recentRuns"]?.array ?? item["runs"]?.array) {
+            routineRuns[id] = Array(embedded.compactMap(RoutineRunRecord.init(json:)).prefix(limit))
+        } else {
+            routineRuns[id] = []
+        }
+    }
+
+    public func clearRoutineStatusBanner(id: String) {
+        routineStatusBanners.removeValue(forKey: id)
+    }
+
+    public func loadMemory() async {
+        isLoadingMemory = true
+        memoryError = nil
+        defer { isLoadingMemory = false }
+        do {
+            memoryDocument = try await http.getBotMemory(agentId: agentId)
+        } catch {
+            memoryError = error.localizedDescription
+        }
+    }
+
+    public func saveMemory(content: String) async throws {
+        isSavingMemory = true
+        memoryError = nil
+        defer { isSavingMemory = false }
+        do {
+            let updated = try await http.putBotMemory(agentId: agentId, content: content)
+            memoryDocument = updated
+            session.showToast(L10n.t("记忆已保存", "Memory saved"))
+        } catch {
+            memoryError = error.localizedDescription
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 
@@ -340,9 +431,17 @@ public final class BotDetailViewModel {
         avatarShape: String? = nil,
         avatarColor: String? = nil
     ) async {
+        try? await saveAppearance(avatarStyle: avatarStyle, avatarShape: avatarShape, avatarColor: avatarColor)
+    }
+
+    public func saveAppearance(
+        avatarStyle: BotAvatarStyle? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil
+    ) async throws {
         let normalizedShape = avatarShape.map { RokBotAvatarShapeCatalog.normalizeShapeKey($0) }
         let normalizedColor = avatarColor.flatMap { AvatarHelpers.canonicalColorId($0) ?? $0 }
-        await perform(success: L10n.t("外观已更新", "Appearance updated")) {
+        do {
             if let updated = try await http.patchAgentAppearance(
                 id: agentId,
                 avatarStyle: avatarStyle,
@@ -361,6 +460,10 @@ public final class BotDetailViewModel {
                 agent = local
                 session.home.upsertAgent(local)
             }
+            session.showToast(L10n.t("外观已更新", "Appearance updated"))
+        } catch {
+            session.showToast(error.localizedDescription)
+            throw error
         }
     }
 

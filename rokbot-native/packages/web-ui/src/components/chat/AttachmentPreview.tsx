@@ -475,23 +475,73 @@ export const DocumentPreviewModal: React.FC<{
   mimeType?: string;
   path?: string;
   streamUrl?: string;
+  loadBase64?: () => Promise<string>;
   lang?: 'zh' | 'en';
   onDownload?: () => void;
-}> = ({ open, onClose, agentId, name, mimeType, path, streamUrl, lang = 'zh', onDownload }) => {
+}> = ({ open, onClose, agentId, name, mimeType, path, streamUrl, loadBase64, lang = 'zh', onDownload }) => {
   const kind = detectDocumentPreviewKind(name, mimeType) ?? 'text';
   const [loading, setLoading] = useState(false);
   const [textContent, setTextContent] = useState<string>('');
+  const [pdfDataUrl, setPdfDataUrl] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
 
   useEffect(() => {
-    if (!open || kind === 'pdf') return;
+    if (!open) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
     setTextContent('');
+    setPdfDataUrl('');
 
     const load = async () => {
+      if (kind === 'pdf') {
+        if (streamUrl && !loadBase64) {
+          if (!cancelled) {
+            setPdfDataUrl(streamUrl);
+            setLoading(false);
+          }
+          return;
+        }
+        if (loadBase64) {
+          try {
+            const b64 = await loadBase64();
+            if (!cancelled) {
+              setPdfDataUrl(`data:application/pdf;base64,${b64}`);
+              setLoading(false);
+            }
+            return;
+          } catch {
+            if (streamUrl && !cancelled) {
+              setPdfDataUrl(streamUrl);
+              setLoading(false);
+              return;
+            }
+          }
+        }
+        if (streamUrl && !cancelled) {
+          setPdfDataUrl(streamUrl);
+        }
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
+      if (loadBase64) {
+        try {
+          const b64 = await loadBase64();
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          const decoded = new TextDecoder().decode(bytes);
+          if (!cancelled) {
+            setTextContent(decoded);
+            setLoading(false);
+          }
+          return;
+        } catch {
+          // fall through to streamUrl / readAttachmentChunk
+        }
+      }
       if (streamUrl) {
         try {
           const resp = await fetch(streamUrl, { credentials: 'include' });
@@ -537,7 +587,7 @@ export const DocumentPreviewModal: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [agentId, kind, lang, open, path, streamUrl]);
+  }, [agentId, kind, lang, loadBase64, open, path, streamUrl]);
 
   const csvRows = useMemo(() => {
     if (kind !== 'csv' || !textContent) return [];
@@ -584,11 +634,15 @@ export const DocumentPreviewModal: React.FC<{
         </div>
 
         {kind === 'pdf' ? (
-          streamUrl ? (
+          loading ? (
+            <div className="py-12 flex justify-center text-[var(--rok-text-muted)]">
+              <Loader2 className="w-5 h-5 animate-spin" />
+            </div>
+          ) : pdfDataUrl || streamUrl ? (
             <iframe
               title={name}
               data-testid="doc-preview-pdf"
-              src={streamUrl}
+              src={pdfDataUrl || streamUrl}
               className="w-full h-[64vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
             />
           ) : (

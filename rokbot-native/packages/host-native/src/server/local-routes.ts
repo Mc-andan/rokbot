@@ -17,6 +17,7 @@ import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
+import type { FetchLike } from '../kernel/providers/types.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
@@ -25,6 +26,7 @@ import { badRequest, forbidden, HttpError, notFound, parseCookies, readBody, rea
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
 import { serveRangeFile, type AttachmentService } from './attachments.js';
+import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
 import type { LinkPreviewService } from './link-preview.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
 import * as voiceModule from './voice.js';
@@ -34,6 +36,8 @@ type SynthesizeSpeechAudioFn = (opts: {
   text: string;
   voice?: string;
   speed?: number;
+  dataDir?: string;
+  fetchImpl?: FetchLike;
 }) => Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }>;
 
 export interface LocalDeps {
@@ -50,6 +54,7 @@ export interface LocalDeps {
   voice: VoiceGateway;
   linkPreview: LinkPreviewService;
   rpc: RpcRouter;
+  fetchImpl?: FetchLike;
 }
 
 const DEFAULT_SUGGESTIONS_SETTINGS = {
@@ -650,11 +655,8 @@ export async function handleLocalRoute(
     const agentId = decodeURIComponent(ctxMatch[1]!);
     if (ctxMatch[2] === '/compact' && method === 'POST') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-      sendJson(
-        res,
-        200,
-        deps.rpc.internalLocalApplicationRpc('rokbot.context.compact', { agentId, force: body.force !== false }, auth),
-      );
+      deps.auth.assertAgentAccess(auth, agentId);
+      sendJson(res, 200, await deps.kernel.compactContext(agentId, body.force !== false));
       return true;
     }
     if (!ctxMatch[2] && method === 'GET') {
@@ -704,6 +706,39 @@ export async function handleLocalRoute(
       if (cfg.enabled && cfg.aiEnabled && !(agentRec?.isRunning || agentRec?.isComposingMessage)) {
         const computed = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
         suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions: computed });
+        if (!deps.router.isDemoForced() && deps.router.hasRealConfiguredKey()) {
+          void (async () => {
+            try {
+              let raw = '';
+              for await (const { event } of deps.router.streamWithFallback(
+                agentId || 'main',
+                {
+                  messages: [
+                    {
+                      role: 'system',
+                      content: `Generate 3 concise next-turn reply suggestions written in the USER's voice (what the user might type next, NOT assistant offers). Language: ${lang}. Return ONLY a JSON array of 3 strings.`,
+                    },
+                    { role: 'user', content: `Recent context:\n${lastContextText || '(new conversation)'}\nQuotes: ${quotes.join('; ')}` },
+                  ],
+                  signal: AbortSignal.timeout(4000),
+                },
+                'suggestions',
+              )) {
+                if (event.type === 'text') raw += event.delta;
+              }
+              const m = /\[[\s\S]*\]/.exec(raw);
+              if (m) {
+                const arr = JSON.parse(m[0]) as unknown[];
+                const cleaned = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
+                if (cleaned.length > 0) {
+                  suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions: cleaned });
+                }
+              }
+            } catch {
+              // ignore background prefetch errors
+            }
+          })();
+        }
       }
       sendJson(res, 202, { accepted: true, agentId, requestId });
       return true;
@@ -733,7 +768,37 @@ export async function handleLocalRoute(
         aiSuggestions = hit.aiSuggestions;
         cached = true;
       } else {
-        aiSuggestions = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
+        if (!deps.router.isDemoForced() && deps.router.hasRealConfiguredKey()) {
+          try {
+            let raw = '';
+            for await (const { event } of deps.router.streamWithFallback(
+              agentId || 'main',
+              {
+                messages: [
+                  {
+                    role: 'system',
+                    content: `Generate 3 concise next-turn reply suggestions written in the USER's voice (what the user might type next, NOT assistant offers). Language: ${lang}. Return ONLY a JSON array of 3 strings.`,
+                  },
+                  { role: 'user', content: `Recent context:\n${lastContextText || '(new conversation)'}\nQuotes: ${quotes.join('; ')}` },
+                ],
+                signal: AbortSignal.timeout(4000),
+              },
+              'suggestions',
+            )) {
+              if (event.type === 'text') raw += event.delta;
+            }
+            const m = /\[[\s\S]*\]/.exec(raw);
+            if (m) {
+              const arr = JSON.parse(m[0]) as unknown[];
+              aiSuggestions = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
+            }
+          } catch {
+            aiSuggestions = [];
+          }
+        }
+        if (aiSuggestions.length === 0) {
+          aiSuggestions = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
+        }
         suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions });
       }
       source = 'model';
@@ -809,12 +874,56 @@ export async function handleLocalRoute(
       if (ac.signal.aborted) return true;
 
       const habits = cfg.learningEnabled ? deps.db.listSuggestionHabits(auth.user.id, agentId || undefined, 60) : [];
-      const { completion, source } = buildSmartCompletion(
-        text,
-        lang,
-        habits.map((h) => h.text),
-        cfg.localCompletionEnabled,
-      );
+      const habitTexts = habits.map((h) => h.text);
+      let completion = '';
+      let source = '';
+      if (cfg.localCompletionEnabled) {
+        const lower = text.trim().toLowerCase();
+        for (const h of habitTexts) {
+          if (h.toLowerCase().startsWith(lower) && h.length > text.trim().length) {
+            const suffix = h.slice(text.trim().length);
+            if (suffix.trim()) {
+              completion = suffix;
+              source = 'habit';
+              break;
+            }
+          }
+        }
+      }
+      if (!completion && !deps.router.isDemoForced() && deps.router.hasRealConfiguredKey()) {
+        try {
+          let raw = '';
+          const sig = AbortSignal.any([ac.signal, AbortSignal.timeout(4000)]);
+          for await (const { event } of deps.router.streamWithFallback(
+            agentId || 'main',
+            {
+              messages: [
+                {
+                  role: 'system',
+                  content: `Complete the user's partial message draft in the user's voice (${lang}). Output ONLY the short continuation suffix to append directly after their text (no quotes, no explanation).`,
+                },
+                { role: 'user', content: text },
+              ],
+              signal: sig,
+            },
+            'suggestions',
+          )) {
+            if (event.type === 'text') raw += event.delta;
+          }
+          const suffix = raw.replace(/[\r\n]+/g, ' ').slice(0, 80);
+          if (suffix.trim() && isUserVoiceHabitCandidate(text.trim() + suffix)) {
+            completion = suffix;
+            source = 'model';
+          }
+        } catch {
+          completion = '';
+        }
+      }
+      if (!completion) {
+        const fb = buildSmartCompletion(text, lang, habitTexts, cfg.localCompletionEnabled);
+        completion = fb.completion;
+        source = fb.source;
+      }
       sendJson(res, 200, {
         enabled: true,
         text,
@@ -1845,8 +1954,64 @@ export async function handleLocalRoute(
 
   /* ------------------------- 57-63. Audio & Voice ------------------------- */
   if (pathname === '/local/audio/transcriptions' && method === 'POST') {
-    const body = (await readJson(req, 20 * 1024 * 1024)) as Record<string, unknown>;
-    const lang = typeof body.language === 'string' ? body.language : 'en';
+    const contentType = String(req.headers['content-type'] ?? '');
+    let lang = 'en';
+    let audioBuf: Buffer | null = null;
+    let mimeType = 'audio/wav';
+    let filename = 'recording.wav';
+
+    if (contentType.toLowerCase().includes('multipart/form-data')) {
+      const rawBody = await readBody(req, 26 * 1024 * 1024);
+      const webReq = new Request('http://localhost/local/audio/transcriptions', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body: new Uint8Array(rawBody),
+      });
+      const form = await webReq.formData();
+      const langField = form.get('language');
+      if (typeof langField === 'string' && langField.trim()) lang = langField.trim();
+      const fileField = form.get('file');
+      if (fileField instanceof Blob) {
+        audioBuf = Buffer.from(await fileField.arrayBuffer());
+        if (fileField.type) mimeType = fileField.type;
+        if ('name' in fileField && typeof (fileField as File).name === 'string' && (fileField as File).name) {
+          filename = (fileField as File).name;
+        }
+      }
+    } else {
+      const body = (await readJson(req, 26 * 1024 * 1024)) as Record<string, unknown>;
+      lang = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : 'en';
+      const b64 =
+        typeof body.audioBase64 === 'string'
+          ? body.audioBase64
+          : typeof body.audio === 'string'
+            ? body.audio
+            : '';
+      if (b64.trim()) {
+        audioBuf = Buffer.from(b64.trim(), 'base64');
+      }
+      if (typeof body.mimeType === 'string' && body.mimeType.trim()) {
+        mimeType = body.mimeType.trim();
+      }
+      if (typeof body.filename === 'string' && body.filename.trim()) {
+        filename = body.filename.trim();
+      }
+    }
+
+    if (audioBuf && audioBuf.length > 0) {
+      const stt = await transcribeAudio(deps.db.dataDir, {
+        audio: audioBuf,
+        mimeType,
+        filename,
+        language: lang,
+        fetchImpl: deps.fetchImpl,
+      });
+      if (stt) {
+        sendJson(res, 200, { ok: true, text: stt.text, language: stt.language ?? lang, provider: stt.provider });
+        return true;
+      }
+    }
+
     sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang });
     return true;
   }
@@ -1882,7 +2047,13 @@ export async function handleLocalRoute(
     let audioBuffer: Buffer;
     let contentType: string;
     if (typeof synth === 'function') {
-      const result = await synth({ text: text || ' ', voice: requestedVoice, speed });
+      const result = await synth({
+        text: text || ' ',
+        voice: requestedVoice,
+        speed,
+        dataDir: deps.db.dataDir,
+        fetchImpl: deps.fetchImpl,
+      });
       audioBuffer = result.buffer;
       contentType = result.contentType || 'audio/mpeg';
     } else {
@@ -1926,18 +2097,7 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/voice/options' && method === 'GET') {
-    sendJson(res, 200, {
-      automatic: true,
-      voices: [
-        { id: 'alloy', name: 'Alloy', language: 'en', previewText: 'Hello, I am Alloy.' },
-        { id: 'nova', name: 'Nova', language: 'en', previewText: 'Hi there, I am Nova.' },
-        { id: 'shimmer', name: 'Shimmer', language: 'zh', previewText: '你好，我是 Shimmer。' },
-        { id: 'echo', name: 'Echo', language: 'en', previewText: 'Echo ready for voice chat.' },
-      ],
-      speed: { min: 0.5, max: 2.0, default: 1.0 },
-      speeds: [0.75, 1.0, 1.25, 1.5],
-      defaults: { voiceId: 'alloy', speed: 1.0 },
-    });
+    sendJson(res, 200, getVoiceOptions(deps.db.dataDir));
     return true;
   }
 
@@ -1960,7 +2120,7 @@ export async function handleLocalRoute(
     deps.auth.assertAgentAccess(auth, agentId);
     const speaker = body.speaker === 'user' ? 'user' : 'assistant';
     const text = String(body.text ?? '');
-    const replay = deps.voice.replayTurn({
+    const replay = await deps.voice.replayTurnAsync({
       agentId,
       speaker,
       text,
@@ -1977,6 +2137,21 @@ export async function handleLocalRoute(
     const prompt = String(body.prompt ?? '').trim();
     if (!prompt) {
       sendJson(res, 400, { error: { error: 'prompt required' } }, { 'x-rokbot-avatar-failure': 'invalid' });
+      return true;
+    }
+    const generated = await generateMediaImage(deps.db.dataDir, {
+      prompt,
+      size: typeof body.size === 'string' ? body.size : undefined,
+      fetchImpl: deps.fetchImpl,
+    });
+    if (generated) {
+      const imageBase64 = generated.buffer.toString('base64');
+      sendJson(res, 200, {
+        ok: true,
+        imageBase64,
+        dataUrl: `data:${generated.mimeType};base64,${imageBase64}`,
+        model: generated.model,
+      });
       return true;
     }
     const png = generateArtisticAvatarPng(prompt, 256);
@@ -2346,12 +2521,68 @@ export async function handleLocalRoute(
     }
   }
 
-  /* ---------------------- Agents PATCH, Tool Permissions & Proactive ---------------------- */
-  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
+  /* ---------------------- Shared Memory & Prompt Settings ---------------------- */
+  if (pathname === '/local/memory') {
+    if (method === 'GET') {
+      const mem = deps.db.getUserMemory(auth.user.id);
+      sendJson(res, 200, { ok: true, userId: auth.user.id, content: mem.content, updatedAtMs: mem.updatedAtMs });
+      return true;
+    }
+    if (method === 'PUT' || method === 'POST' || method === 'PATCH') {
+      const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
+      const content = typeof body.content === 'string' ? body.content : typeof body.memory === 'string' ? body.memory : null;
+      if (content === null) throw badRequest('content must be a string');
+      const saved = deps.db.setUserMemory(auth.user.id, content);
+      sendJson(res, 200, { ok: true, userId: auth.user.id, content: saved.content, updatedAtMs: saved.updatedAtMs });
+      return true;
+    }
+  }
+
+  if (pathname === '/local/prompts' && method === 'GET') {
+    sendJson(res, 200, { ok: true, prompts: deps.kernel.prompts.settingsStore.list() });
+    return true;
+  }
+
+  const promptItemMatch = /^\/local\/prompts\/([^/]+)$/.exec(pathname);
+  if (promptItemMatch) {
+    const id = decodeURIComponent(promptItemMatch[1]!);
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, ...deps.kernel.prompts.settingsStore.get(id) });
+      return true;
+    }
+    if (method === 'PUT') {
+      if (auth.user.role !== 'admin' && !auth.hasAdminStepUp) {
+        throw forbidden('admin authorization required');
+      }
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const saved = deps.kernel.prompts.settingsStore.save(id, body);
+      sendJson(res, 200, { ok: true, ...saved });
+      return true;
+    }
+  }
+
+  /* ---------------------- Agents PATCH, Memory, Tool Permissions & Proactive ---------------------- */
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/memory|\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);
     const sub = agentSubMatch[2] ?? '';
     const rec = deps.auth.assertAgentAccess(auth, agentId);
+
+    if (sub === '/memory') {
+      if (method === 'GET') {
+        const mem = deps.db.getAgentMemory(agentId);
+        sendJson(res, 200, { ok: true, agentId, content: mem.content, entries: [], updatedAtMs: mem.updatedAtMs });
+        return true;
+      }
+      if (method === 'PUT' || method === 'POST' || method === 'PATCH') {
+        const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
+        const content = typeof body.content === 'string' ? body.content : typeof body.memory === 'string' ? body.memory : null;
+        if (content === null) throw badRequest('content must be a string');
+        const saved = deps.db.setAgentMemory(agentId, content);
+        sendJson(res, 200, { ok: true, agentId, content: saved.content, entries: [], updatedAtMs: saved.updatedAtMs });
+        return true;
+      }
+    }
 
     if (!sub && method === 'PATCH') {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
@@ -2359,6 +2590,7 @@ export async function handleLocalRoute(
       if (typeof body.name === 'string' && body.name.trim()) patch.name = body.name.trim();
       if (typeof body.title === 'string') patch.title = body.title;
       if (typeof body.description === 'string') patch.description = body.description;
+      if (typeof body.instructions === 'string') patch.instructions = body.instructions;
       if (typeof body.avatarShape === 'string') patch.avatarShape = body.avatarShape;
       if (typeof body.avatarColor === 'string') patch.avatarColor = body.avatarColor;
       if (typeof body.avatarStyle === 'string') patch.avatarStyle = normalizeAvatarStyle(body.avatarStyle);

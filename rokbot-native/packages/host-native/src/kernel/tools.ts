@@ -3,12 +3,15 @@ import path from 'node:path';
 import type { BoxdClient, BoxManager } from '../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
+import { getPluginEngine } from '../plugins/engine.js';
+import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
 import { sha256Hex, uuid } from '../util/ids.js';
-import { makeDemoPng } from '../util/png.js';
+import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
-import type { ToolSpec } from './providers/types.js';
-import { getPluginEngine } from '../plugins/engine.js';
+import type { PromptRole } from './prompt-assembler.js';
+import type { FetchLike, ToolSpec } from './providers/types.js';
+import { isValidCron, type AutomationScheduler } from './scheduler.js';
 
 export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
@@ -307,6 +310,221 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       required: ['message'],
     },
   },
+  {
+    name: 'RecallMemory',
+    description: 'Read persistent agent memory and shared user memory profiles.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['agent', 'user', 'all'] },
+        query: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'UpdateMemory',
+    description: 'Persist durable facts to agent memory or shared user memory.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['agent', 'user'] },
+        mode: { type: 'string', enum: ['replace', 'append'] },
+        content: { type: 'string' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'ListTrackedTasks',
+    description: 'List tracked tasks on this agent checklist.',
+    parameters: {
+      type: 'object',
+      properties: {
+        includeCompleted: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'CreateTrackedTasks',
+    description: 'Create one or more tracked tasks for multi-step work.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['queued', 'in_progress', 'for_review', 'done', 'canceled'] },
+              notes: { type: 'string' },
+              pinned: { type: 'boolean' },
+            },
+            required: ['title'],
+          },
+        },
+        title: { type: 'string' },
+        key: { type: 'string' },
+        status: { type: 'string' },
+        notes: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'UpdateTrackedTasks',
+    description: 'Update status, notes, or completion of tracked tasks.',
+    parameters: {
+      type: 'object',
+      properties: {
+        updates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              key: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['queued', 'in_progress', 'for_review', 'done', 'canceled'] },
+              notes: { type: 'string' },
+              done: { type: 'boolean' },
+              pinned: { type: 'boolean' },
+            },
+          },
+        },
+        id: { type: 'string' },
+        key: { type: 'string' },
+        status: { type: 'string' },
+        notes: { type: 'string' },
+        done: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'ListRoutines',
+    description: 'List scheduled cron and webhook routines for this agent.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'CreateRoutine',
+    description: 'Create a scheduled cron or webhook routine for this agent.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        triggerType: { type: 'string', enum: ['cron', 'webhook'] },
+        cron: { type: 'string' },
+        prompt: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['name', 'prompt'],
+    },
+  },
+  {
+    name: 'UpdateRoutine',
+    description: 'Update an existing scheduled routine.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        triggerType: { type: 'string', enum: ['cron', 'webhook'] },
+        cron: { type: 'string' },
+        prompt: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'WebSearch',
+    description: 'Search the web using configured search services and return grounded citations.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        maxResults: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'WebFetch',
+    description: 'Fetch a public http/https webpage and extract clean readable text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        maxChars: { type: 'number' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'GenerateImage',
+    description: 'Generate an image from a text prompt and attach it in chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        size: { type: 'string' },
+        fileName: { type: 'string' },
+        caption: { type: 'string' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'SendToUser',
+    description: 'Send a formatted message or visual card directly to the user in the current conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'CopyToBox',
+    description: 'Copy an agent attachment or memory file from Host storage into the cloud computer /workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        hostPath: { type: 'string' },
+        boxPath: { type: 'string' },
+      },
+      required: ['hostPath'],
+    },
+  },
+  {
+    name: 'CopyFromBox',
+    description: 'Copy a file from the cloud computer into the agent Host attachments.',
+    parameters: {
+      type: 'object',
+      properties: {
+        boxPath: { type: 'string' },
+        fileName: { type: 'string' },
+      },
+      required: ['boxPath'],
+    },
+  },
+  {
+    name: 'Task',
+    description:
+      'Delegate a focused subtask to a nested subagent (generalPurpose, computerUse, browserUse, or automation) and return its concise final report.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        description: { type: 'string' },
+        subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+        maxSteps: { type: 'number' },
+      },
+      required: ['prompt'],
+    },
+  },
 ];
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
@@ -410,21 +628,108 @@ export type AgentMessageDispatchFn = (params: {
   dispatched?: boolean;
 };
 
+export type SendToUserFn = (params: {
+  agentId: string;
+  userId: string;
+  content: string;
+  requestId?: string;
+  author?: { id: string; name: string; kind: 'agent' };
+}) => { ok: boolean; entryId?: string };
+
+export type RunSubagentFn = (params: {
+  parentAgentId: string;
+  conversationAgentId: string;
+  userId: string;
+  prompt: string;
+  subagentType: PromptRole;
+  maxSteps?: number;
+}) => Promise<{ ok: boolean; result: string; error?: string }>;
+
+export interface ToolRunnerHooks {
+  scheduler?: AutomationScheduler;
+  sendToUserFn?: SendToUserFn;
+  runSubagentFn?: RunSubagentFn;
+  onTasksChanged?: (agentId: string) => void;
+  fetchImpl?: FetchLike;
+}
+
+const DEMO_ONLY_TOOL_NAMES = new Set(['demo_calculator', 'generate_demo_image']);
+
+export function extractCommandBinary(command: string): string {
+  const tokens = command.trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) continue;
+    const base = path.posix.basename(tok.replace(/^["']|["']$/g, ''));
+    return base || 'exec';
+  }
+  return 'exec';
+}
+
+export function buildActionSignature(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'request_approval') {
+    const innerTool = String(args.toolName ?? 'box_exec');
+    return buildActionSignature(innerTool, {
+      command: args.command,
+      action: args.action,
+      path: args.path,
+    });
+  }
+  if (toolName === 'box_exec') {
+    return `box_exec:${extractCommandBinary(String(args.command ?? ''))}`;
+  }
+  if (toolName === 'box_gui_action') {
+    return `box_gui_action:${String(args.action ?? 'default')}`;
+  }
+  if (
+    toolName === 'box_write_file' ||
+    toolName === 'box_mkdir' ||
+    toolName === 'box_read_file' ||
+    toolName === 'box_list_files'
+  ) {
+    const rawPath = String(args.path ?? '/workspace');
+    const dir = path.posix.dirname(rawPath) || '/';
+    return `${toolName}:${dir}`;
+  }
+  if (toolName.startsWith(CUA_TOOL_PREFIX) || CUA_DRIVER_TOOLS.some((t) => t.name === toolName)) {
+    return toolName;
+  }
+  if (typeof args.action === 'string' && args.action.trim()) {
+    return `${toolName}:${args.action.trim()}`;
+  }
+  return toolName;
+}
+
 export class ToolRunner {
+  private hooks: ToolRunnerHooks = {};
+
   constructor(
     private readonly db: HostDatabase,
     private readonly boxManager: BoxManager,
     private readonly connectors?: ConnectorsManager,
     private readonly cuaRelay?: CuaRelay,
     private readonly agentMessageFn?: AgentMessageDispatchFn,
-  ) {}
+    hooks?: ToolRunnerHooks,
+  ) {
+    if (hooks) this.hooks = hooks;
+  }
+
+  setHooks(hooks: ToolRunnerHooks): void {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
 
   getToolsForAgent(agentId: string): ToolSpec[] {
-    const specs: ToolSpec[] = [...KERNEL_TOOL_SPECS];
+    const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    const specs: ToolSpec[] = (
+      excludeDemo
+        ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
+        : [...KERNEL_TOOL_SPECS]
+    ).filter((s) => botPerms?.tools[s.name] !== 'deny');
     const seen = new Set(specs.map((s) => s.name));
 
     if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
       for (const spec of CUA_KERNEL_TOOL_SPECS) {
+        if (botPerms?.tools[spec.name] === 'deny') continue;
         if (!seen.has(spec.name)) {
           specs.push(spec);
           seen.add(spec.name);
@@ -433,9 +738,8 @@ export class ToolRunner {
     }
 
     if (this.connectors) {
-      const botPerms = this.connectors.getBotToolPermissions(agentId);
       for (const { connector, tool, qualifiedName } of this.connectors.listEnabledConnectorTools()) {
-        if (botPerms.tools[tool.name] === 'deny' || botPerms.connectors[connector.id] === 'deny') {
+        if (botPerms?.tools[tool.name] === 'deny' || botPerms?.connectors[connector.id] === 'deny') {
           continue;
         }
         const exposedName = seen.has(tool.name) ? qualifiedName : tool.name;
@@ -451,7 +755,6 @@ export class ToolRunner {
     }
 
     const pluginEngine = getPluginEngine(this.db);
-    const botPerms = this.connectors?.getBotToolPermissions(agentId);
     for (const { pluginId, tool } of pluginEngine.listEnabledTools()) {
       if (botPerms?.tools[tool.name] === 'deny') {
         continue;
@@ -486,17 +789,18 @@ export class ToolRunner {
     requestId?: string,
   ): ApprovalCheck {
     const settings = this.db.getHostSettings(userId);
-    const sig = `${toolName}:${JSON.stringify(args)}`;
+    const sig = buildActionSignature(toolName, args);
+    const legacySig = `${toolName}:${JSON.stringify(args)}`;
 
-    // Check 24h always-allow grant on this Bot
+    // Check 24h always-allow grant on this Bot (matches reusable signature or legacy exact signature)
     const now = Date.now();
     const grant = this.db.db
       .prepare(
         `SELECT id FROM approvals
-         WHERE agent_id = ? AND action_signature = ? AND status = 'always-allowed' AND always_allow_until_ms > ?
+         WHERE agent_id = ? AND action_signature IN (?, ?) AND status = 'always-allowed' AND always_allow_until_ms > ?
          LIMIT 1`,
       )
-      .get(agentId, sig, now);
+      .get(agentId, sig, legacySig, now);
     if (grant) {
       this.connectors?.recordAudit({
         agentId,
@@ -506,33 +810,7 @@ export class ToolRunner {
         decision: 'allow',
         reason: '24h always-allow grant',
       });
-      const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
-    if (pluginMatch) {
-      const botPerms = this.connectors?.getBotToolPermissions(agentId);
-      if (botPerms?.tools[toolName] === 'deny') {
-        return {
-          required: false,
-          blocked: true,
-          approvalType: 'auto-review-approval',
-          actionSignature: sig,
-          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
-        };
-      }
-      const auto = settings.autoReviewInstructions;
-      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
-      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
-        return {
-          required: false,
-          blocked: true,
-          approvalType: 'auto-review-approval',
-          actionSignature: sig,
-          reason: 'Blocked by autoReviewInstructions',
-        };
-      }
       return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
-    }
-
-    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
     }
 
     if (toolName === 'request_approval') {
@@ -541,7 +819,7 @@ export class ToolRunner {
       return {
         required: true,
         approvalType,
-        actionSignature: `${String(args.toolName ?? 'box_exec')}:${String(args.command ?? '')}`,
+        actionSignature: sig,
         reason: typeof args.reason === 'string' ? args.reason : undefined,
       };
     }
@@ -615,6 +893,41 @@ export class ToolRunner {
     const isReadOnlyBoxGui = isBoxGui && (guiAction === 'screen' || guiAction === 'windows');
 
     if (BOX_MUTATING_TOOLS.has(toolName) || BOX_READ_ONLY_TOOLS.has(toolName) || isBoxGui) {
+      const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
+      if (this.connectors) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName,
+          connectorId: 'box',
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'allow') {
+          return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+        }
+        const botPerms = this.connectors.getBotToolPermissions(agentId);
+        const explicitAsk = botPerms.tools[toolName] === 'ask' || res.ruleId !== null;
+        if (!isReadOnly || explicitAsk) {
+          return {
+            required: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason || 'Local tool execution requires approval',
+          };
+        }
+        return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+      }
+
       const perm = settings.localToolPermission ?? 'ask';
       if (perm === 'never') {
         return {
@@ -638,36 +951,9 @@ export class ToolRunner {
           };
         }
         if (auto.allowInstructions.some((a) => cmdStr.toLowerCase().includes(a.toLowerCase()))) {
-          const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
-    if (pluginMatch) {
-      const botPerms = this.connectors?.getBotToolPermissions(agentId);
-      if (botPerms?.tools[toolName] === 'deny') {
-        return {
-          required: false,
-          blocked: true,
-          approvalType: 'auto-review-approval',
-          actionSignature: sig,
-          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
-        };
-      }
-      const auto = settings.autoReviewInstructions;
-      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
-      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
-        return {
-          required: false,
-          blocked: true,
-          approvalType: 'auto-review-approval',
-          actionSignature: sig,
-          reason: 'Blocked by autoReviewInstructions',
-        };
-      }
-      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
-    }
-
-    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+          return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
         }
       }
-      const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
       if (!isReadOnly && perm === 'ask') {
         return {
           required: true,
@@ -703,6 +989,25 @@ export class ToolRunner {
         };
       }
       return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    if (botPerms?.tools[toolName] === 'deny') {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+      };
+    }
+    if (botPerms?.tools[toolName] === 'ask') {
+      return {
+        required: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" requires approval for agent "${agentId}"`,
+      };
     }
 
     return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
@@ -879,11 +1184,326 @@ export class ToolRunner {
     userId: string,
     toolName: string,
     args: Record<string, unknown>,
+    opts?: {
+      conversationAgentId?: string;
+      requestId?: string;
+      author?: { id: string; name: string; kind: 'agent' };
+    },
   ): Promise<ToolExecutionResult> {
+    const convId = opts?.conversationAgentId ?? agentId;
+
     if (toolName === 'demo_calculator') {
       const expr = String(args.expression ?? '0');
       const value = evalArithmetic(expr);
       return { output: { expression: expr, result: value, label: args.label ?? null } };
+    }
+
+    if (toolName === 'RecallMemory') {
+      const scope = String(args.scope ?? 'all');
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const filterLines = (txt: string) =>
+        !query
+          ? txt
+          : txt
+              .split('\n')
+              .filter((line) => line.toLowerCase().includes(query))
+              .join('\n');
+      const agentMem = scope === 'user' ? '' : filterLines(this.db.getAgentMemory(agentId).content);
+      const userMem = scope === 'agent' ? '' : filterLines(this.db.getUserMemory(userId).content);
+      return {
+        output: {
+          ...(scope !== 'user' ? { agentMemory: agentMem } : {}),
+          ...(scope !== 'agent' ? { userMemory: userMem } : {}),
+        },
+      };
+    }
+
+    if (toolName === 'UpdateMemory') {
+      const scope = args.scope === 'user' ? 'user' : 'agent';
+      const mode = args.mode === 'append' ? 'append' : 'replace';
+      const incoming = String(args.content ?? '');
+      if (scope === 'user') {
+        const cur = this.db.getUserMemory(userId).content;
+        const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
+        const saved = this.db.setUserMemory(userId, next);
+        return { output: { ok: true, scope: 'user', updatedAtMs: saved.updatedAtMs } };
+      }
+      const cur = this.db.getAgentMemory(agentId).content;
+      const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
+      const saved = this.db.setAgentMemory(agentId, next);
+      return { output: { ok: true, scope: 'agent', updatedAtMs: saved.updatedAtMs } };
+    }
+
+    if (toolName === 'ListTrackedTasks') {
+      const includeCompleted = args.includeCompleted !== false;
+      const all = this.db.listAgentTasks(agentId);
+      const tasks = includeCompleted
+        ? all
+        : all.filter((t) => t.status !== 'done' && t.status !== 'canceled');
+      return { output: { tasks } };
+    }
+
+    if (toolName === 'CreateTrackedTasks') {
+      const rawList = Array.isArray(args.tasks)
+        ? (args.tasks as Array<Record<string, unknown>>)
+        : typeof args.title === 'string'
+          ? [args]
+          : [];
+      if (rawList.length === 0) {
+        return { output: { error: 'tasks array or title is required' }, isError: true };
+      }
+      let snapshot = null;
+      for (const item of rawList) {
+        snapshot = this.db.mutateAgentTask(agentId, {
+          op: 'create',
+          key: typeof item.key === 'string' ? item.key : undefined,
+          title: String(item.title ?? ''),
+          status: typeof item.status === 'string' ? item.status : undefined,
+          notes: typeof item.notes === 'string' ? item.notes : undefined,
+          pinned: Boolean(item.pinned),
+        });
+      }
+      this.hooks.onTasksChanged?.(agentId);
+      return { output: { ok: true, snapshot } };
+    }
+
+    if (toolName === 'UpdateTrackedTasks') {
+      const rawUpdates = Array.isArray(args.updates)
+        ? (args.updates as Array<Record<string, unknown>>)
+        : args.id || args.key
+          ? [args]
+          : [];
+      if (rawUpdates.length === 0) {
+        return { output: { error: 'updates array or id/key is required' }, isError: true };
+      }
+      let snapshot = null;
+      for (const item of rawUpdates) {
+        snapshot = this.db.mutateAgentTask(agentId, {
+          op: 'update',
+          id: typeof item.id === 'string' ? item.id : undefined,
+          key: typeof item.key === 'string' ? item.key : undefined,
+          title: typeof item.title === 'string' ? item.title : undefined,
+          status: typeof item.status === 'string' ? item.status : undefined,
+          notes: typeof item.notes === 'string' ? item.notes : undefined,
+          done: typeof item.done === 'boolean' ? item.done : undefined,
+          pinned: typeof item.pinned === 'boolean' ? item.pinned : undefined,
+        });
+      }
+      this.hooks.onTasksChanged?.(agentId);
+      return { output: { ok: true, snapshot } };
+    }
+
+    if (toolName === 'ListRoutines') {
+      if (this.hooks.scheduler) {
+        return { output: { routines: this.hooks.scheduler.listForAgent(agentId) } };
+      }
+      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(agentId);
+      return { output: { routines: rows } };
+    }
+
+    if (toolName === 'CreateRoutine') {
+      const name = String(args.name ?? '').trim() || 'Routine';
+      const triggerType = args.triggerType === 'webhook' ? 'webhook' : 'cron';
+      const cron = triggerType === 'webhook' ? '' : String(args.cron ?? '').trim();
+      const prompt = String(args.prompt ?? '').trim();
+      if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
+        return { output: { error: 'invalid cron expression' }, isError: true };
+      }
+      if (!prompt) {
+        return { output: { error: 'prompt is required' }, isError: true };
+      }
+      if (this.hooks.scheduler) {
+        const created = this.hooks.scheduler.createAutomation(agentId, {
+          name,
+          triggerType,
+          cron,
+          prompt,
+          enabled: args.enabled !== false,
+        });
+        return { output: { ok: true, routine: created } };
+      }
+      return { output: { error: 'Scheduler not configured' }, isError: true };
+    }
+
+    if (toolName === 'UpdateRoutine') {
+      const id = String(args.id ?? '').trim();
+      if (!id) return { output: { error: 'id is required' }, isError: true };
+      if (!this.hooks.scheduler) {
+        return { output: { error: 'Scheduler not configured' }, isError: true };
+      }
+      const triggerType =
+        args.triggerType === 'webhook' || args.triggerType === 'cron' ? args.triggerType : undefined;
+      const cron = typeof args.cron === 'string' ? args.cron : undefined;
+      if (triggerType !== 'webhook' && cron && !isValidCron(cron)) {
+        return { output: { error: 'invalid cron expression' }, isError: true };
+      }
+      const updated = this.hooks.scheduler.updateAutomation(agentId, id, {
+        name: typeof args.name === 'string' ? args.name : undefined,
+        triggerType,
+        cron,
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+      });
+      return { output: { ok: true, routine: updated } };
+    }
+
+    if (toolName === 'WebSearch') {
+      const query = String(args.query ?? '').trim();
+      const maxResults = typeof args.maxResults === 'number' ? Math.max(1, Math.min(20, args.maxResults)) : 8;
+      const res = await runWebSearch(this.db.dataDir, query, maxResults, this.hooks.fetchImpl);
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'WebFetch') {
+      const rawUrl = String(args.url ?? '').trim();
+      const maxChars = typeof args.maxChars === 'number' ? Math.max(500, Math.min(100_000, args.maxChars)) : 20_000;
+      const res = await runWebFetch(this.db.dataDir, rawUrl, maxChars, this.hooks.fetchImpl);
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'GenerateImage') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      const size = typeof args.size === 'string' && args.size.trim() ? args.size.trim() : undefined;
+      const generated = await generateMediaImage(this.db.dataDir, {
+        prompt,
+        size,
+        fetchImpl: this.hooks.fetchImpl,
+      });
+      const buf = generated ? generated.buffer : generateArtisticAvatarPng(prompt, 256);
+      const mimeType = generated ? generated.mimeType : 'image/png';
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+      const rawName = String(args.fileName ?? `generated-${Date.now()}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_');
+      const fileName = rawName.includes('.') ? rawName : `${rawName}.${ext}`;
+      const att = this.saveImageAttachment(
+        convId,
+        userId,
+        fileName,
+        buf,
+        mimeType,
+        generated ? 1024 : 256,
+        generated ? 1024 : 256,
+        typeof args.caption === 'string' ? args.caption : prompt.slice(0, 120),
+      );
+      return {
+        output: {
+          path: att.path,
+          fileName: att.fileName,
+          mimeType,
+          sizeBytes: buf.length,
+          source: generated ? `media:${generated.model}` : 'fallback-procedural',
+        },
+        imageAttachment: att,
+      };
+    }
+
+    if (toolName === 'SendToUser') {
+      const content = String(args.content ?? args.message ?? '').trim();
+      if (!content) return { output: { error: 'content is required' }, isError: true };
+      if (this.hooks.sendToUserFn) {
+        const res = this.hooks.sendToUserFn({
+          agentId: convId,
+          userId,
+          content,
+          requestId: opts?.requestId,
+          author: opts?.author,
+        });
+        return { output: res, isError: !res.ok };
+      }
+      return { output: { ok: true, content } };
+    }
+
+    if (toolName === 'CopyToBox') {
+      const hostPathRaw = String(args.hostPath ?? '').trim();
+      if (!hostPathRaw || hostPathRaw.includes('\0')) {
+        return { output: { error: 'invalid hostPath' }, isError: true };
+      }
+      const normInput = hostPathRaw.replace(/\\/g, '/');
+      if (normInput.split('/').includes('..')) {
+        return { output: { error: 'path traversal forbidden' }, isError: true };
+      }
+      const resolved = path.resolve(hostPathRaw);
+      const allowedRoots = [path.resolve(this.db.agentsDir), path.resolve(this.db.userMemoryDir)];
+      if (!allowedRoots.some((root) => resolved.startsWith(root + path.sep) || resolved === root)) {
+        return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
+      }
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        return { output: { error: 'host file not found' }, isError: true };
+      }
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
+      }
+      const buf = fs.readFileSync(resolved);
+      const base = path.basename(resolved);
+      const boxPath =
+        typeof args.boxPath === 'string' && args.boxPath.trim()
+          ? args.boxPath.trim()
+          : `/workspace/${base}`;
+      const res = await client.writeFileChunk({
+        path: boxPath,
+        offset: 0,
+        data: buf.toString('base64'),
+        truncate: true,
+        mkdirs: true,
+        final: true,
+      });
+      return { output: { ok: true, hostPath: resolved, boxPath, sizeBytes: buf.length, boxResult: res } };
+    }
+
+    if (toolName === 'CopyFromBox') {
+      const boxPath = String(args.boxPath ?? '').trim();
+      if (!boxPath) return { output: { error: 'boxPath is required' }, isError: true };
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
+      }
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      while (true) {
+        const res = await client.readFileChunk(boxPath, offset, 1048576);
+        const chunkBuf = Buffer.from(res.data, 'base64');
+        chunks.push(chunkBuf);
+        offset += chunkBuf.length;
+        if (res.eof || chunkBuf.length === 0 || offset >= 32 * 1024 * 1024) break;
+      }
+      const assembled = Buffer.concat(chunks);
+      const rawName = String(args.fileName ?? path.posix.basename(boxPath) ?? 'file.bin').replace(/[^A-Za-z0-9._-]/g, '_');
+      const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+      fs.mkdirSync(attDir, { recursive: true });
+      const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${rawName}`;
+      const absPath = path.join(attDir, storedName);
+      fs.writeFileSync(absPath, assembled);
+      this.db.db
+        .prepare(
+          `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(uuid(), convId, userId, rawName, absPath, 'application/octet-stream', assembled.length, sha256Hex(assembled), Date.now());
+      return { output: { ok: true, boxPath, path: absPath, fileName: rawName, sizeBytes: assembled.length } };
+    }
+
+    if (toolName === 'Task') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      if (!this.hooks.runSubagentFn) {
+        return { output: { error: 'Subagent runner not configured' }, isError: true };
+      }
+      const rawType = String(args.subagentType ?? 'generalPurpose');
+      const subagentType: PromptRole =
+        rawType === 'computerUse' || rawType === 'browserUse' || rawType === 'automation'
+          ? rawType
+          : 'generalPurpose';
+      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(12, Math.floor(args.maxSteps))) : 8;
+      const res = await this.hooks.runSubagentFn({
+        parentAgentId: agentId,
+        conversationAgentId: convId,
+        userId,
+        prompt,
+        subagentType,
+        maxSteps,
+      });
+      return { output: { ok: res.ok, subagentType, result: res.result, ...(res.error ? { error: res.error } : {}) }, isError: !res.ok };
     }
 
     if (toolName === 'message_agent') {
@@ -932,7 +1552,7 @@ export class ToolRunner {
       const fileName = rawName.endsWith('.png') ? rawName : `${rawName}.png`;
       const png = makeDemoPng(96, 96);
       const att = this.saveImageAttachment(
-        agentId,
+        convId,
         userId,
         fileName,
         png,
@@ -949,30 +1569,22 @@ export class ToolRunner {
 
     if (toolName === 'box_exec') {
       const cmd = String(args.command ?? 'echo ok');
-      const client = await this.ensureBoxClient(agentId);
-      if (client) {
-        try {
-          const res = await client.exec({
-            cmd,
-            cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
-            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-          });
-          const stdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
-          const stderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
-          return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
-        } catch (err) {
-          return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
-        }
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
       }
-      return {
-        output: {
-          id: `virt-${uuid().slice(0, 8)}`,
-          stdout: `[virtual-box] executed: ${cmd}\n`,
-          stderr: '',
-          exitCode: 0,
-          timedOut: false,
-        },
-      };
+      try {
+        const res = await client.exec({
+          cmd,
+          cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+        });
+        const stdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
+        const stderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
+        return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
+      } catch (err) {
+        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
     }
 
     if (
@@ -984,7 +1596,7 @@ export class ToolRunner {
       toolName === 'box_gui_action' ||
       toolName === 'box_request_takeover'
     ) {
-      const client = await this.ensureBoxClient(agentId);
+      const client = await this.ensureBoxClient(convId);
       if (!client) {
         return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
       }
@@ -1040,7 +1652,7 @@ export class ToolRunner {
           const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 1 ? args.scale : 1;
           const shot = await client.screenshot(format, 80, scale);
           const att = this.saveImageAttachment(
-            agentId,
+            convId,
             userId,
             `box-screenshot.${format === 'jpeg' ? 'jpg' : 'png'}`,
             shot.bytes,
@@ -1067,10 +1679,10 @@ export class ToolRunner {
         }
 
         // box_request_takeover
-        const status = await this.boxManager.ensureBox(agentId);
+        const status = await this.boxManager.ensureBox(convId);
         const reason = String(args.reason ?? 'User takeover requested');
-        const boxId = `box-${agentId}`;
-        this.boxManager.setHandoff(agentId, {
+        const boxId = `box-${convId}`;
+        this.boxManager.setHandoff(convId, {
           boxId,
           reason,
           vncUrl: status.vncUrl,
@@ -1100,7 +1712,7 @@ export class ToolRunner {
         const mime = result.mimeType ?? 'image/png';
         const ext = mime.includes('jpeg') ? 'jpg' : 'png';
         const att = this.saveImageAttachment(
-          agentId,
+          convId,
           userId,
           `cua-screenshot.${ext}`,
           buf,

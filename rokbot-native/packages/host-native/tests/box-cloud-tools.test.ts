@@ -357,9 +357,8 @@ describe('Cloud Computer box_* Tools, VncProxy WS/Assets, BoxManager Port Mappin
     const virtExec = await unconf.host.kernel.tools.execute('main', unconf.adminUserId, 'box_exec', {
       command: 'echo fallback',
     });
-    expect(virtExec.isError).toBeUndefined();
-    expect((virtExec.output as { stdout: string; exitCode: number }).stdout).toContain('[virtual-box] executed: echo fallback');
-    expect((virtExec.output as { exitCode: number }).exitCode).toBe(0);
+    expect(virtExec.isError).toBe(true);
+    expect((virtExec.output as { error: string }).error).toBe('Cloud computer box is unavailable');
 
     for (const unconfTool of [
       { name: 'box_read_file', args: { path: '/workspace/a.txt' } },

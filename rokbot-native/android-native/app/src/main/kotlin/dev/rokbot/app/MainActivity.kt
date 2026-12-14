@@ -579,7 +579,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -625,7 +627,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -682,7 +686,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -738,7 +744,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -774,7 +782,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -814,7 +824,9 @@ private fun RokBotNavHost(
             }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -849,7 +861,9 @@ private fun RokBotNavHost(
             val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -889,7 +903,9 @@ private fun RokBotNavHost(
             val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -914,7 +930,9 @@ private fun RokBotNavHost(
             val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -946,7 +964,9 @@ private fun RokBotNavHost(
             val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false
@@ -972,7 +992,9 @@ private fun RokBotNavHost(
             val hapticsEnabled by remember { derivedStateOf { repository.homeState.value.hapticsEnabled } }
             val interactiveBack: () -> Unit = {
                 consumedInteractivePop = true
-                navController.popBackStack()
+                if (!navController.popBackStack()) {
+                    consumedInteractivePop = false
+                }
             }
             val buttonOrSystemBack: () -> Unit = {
                 consumedInteractivePop = false

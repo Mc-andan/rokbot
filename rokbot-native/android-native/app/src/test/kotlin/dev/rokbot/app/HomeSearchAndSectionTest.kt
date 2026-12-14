@@ -8,11 +8,15 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AutomationItem
+import dev.rokbot.app.data.model.HostSettings
 import dev.rokbot.app.data.model.PendingAction
 import dev.rokbot.app.data.model.SearchAgentHit
 import dev.rokbot.app.data.model.SearchMediaHit
 import dev.rokbot.app.data.model.SidebarSection
+import dev.rokbot.app.data.remote.HostEventDecoder
+import dev.rokbot.app.data.repo.GroupedAgents
 import dev.rokbot.app.data.repo.HomeGroupKey
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.home.CreateBotColors
 import dev.rokbot.app.ui.home.CreateBotShapes
 import dev.rokbot.app.ui.home.CreateBotSwatches
@@ -20,10 +24,12 @@ import dev.rokbot.app.ui.home.GroupAvatarGeometry
 import dev.rokbot.app.ui.home.HomeSearchFilter
 import dev.rokbot.app.ui.home.RoutineSearchRecord
 import dev.rokbot.app.ui.home.SearchScoring
+import dev.rokbot.app.ui.home.computeHomeVisibleCount
 import dev.rokbot.app.ui.home.computeSandMenuOffset
 import dev.rokbot.app.ui.home.computeUnreadJumpTargets
 import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
 import dev.rokbot.app.ui.home.isMainBot
+import dev.rokbot.app.ui.home.partitionPinnedAndListAgents
 import dev.rokbot.app.ui.home.reorderSections
 import dev.rokbot.app.ui.theme.AvatarHelpers
 import org.junit.Assert.*
@@ -221,5 +227,58 @@ class HomeSearchAndSectionTest {
 
         assertEquals("bot-42", prefs.getString("pending_jump_agent_id", null))
         assertEquals("entry-99", prefs.getString("pending_jump_entry_id", null))
+    }
+
+    @Test
+    fun `partitionPinnedAndListAgents separates pinned strip items and preserves visibleCount for all-pinned rosters`() {
+        val mainBot = AgentSummary(id = "main", name = "RokBot", origin = "system")
+        val otherBot = AgentSummary(id = "bot-2", name = "Writer", isHiddenFromSidebar = false)
+        val hiddenPinned = AgentSummary(id = "bot-3", name = "Hidden", isHiddenFromSidebar = true)
+
+        // All-pinned single-bot roster (e.g. PLJ110 with RokBot pinned in 4-status mode)
+        val (pinnedSingle, unpinnedSingle) = partitionPinnedAndListAgents(
+            filteredAgents = listOf(mainBot),
+            pinnedAgentIds = listOf("main")
+        )
+        assertEquals(listOf("main"), pinnedSingle.map { it.id })
+        assertTrue(unpinnedSingle.isEmpty())
+        val groupedSingle = TranscriptNormalizer.groupAgents(unpinnedSingle, emptyList())
+        assertEquals(1, computeHomeVisibleCount(pinnedSingle.size, groupedSingle))
+
+        // Mixed pinned + unpinned roster excludes pinned and hidden items cleanly
+        val (pinnedMixed, unpinnedMixed) = partitionPinnedAndListAgents(
+            filteredAgents = listOf(mainBot, otherBot, hiddenPinned),
+            pinnedAgentIds = listOf("bot-3", "main")
+        )
+        assertEquals(listOf("main"), pinnedMixed.map { it.id })
+        assertEquals(listOf("bot-2", "bot-3"), unpinnedMixed.map { it.id })
+        val groupedMixed = TranscriptNormalizer.groupAgents(unpinnedMixed, emptyList())
+        assertEquals(2, computeHomeVisibleCount(pinnedMixed.size, groupedMixed))
+    }
+
+    @Test
+    fun `HostSettings decodes string userTimeZoneOverride values without dropping pinnedAgentIds or sidebarSections`() {
+        val rawEmpty = """
+            {
+              "pinnedAgentIds": ["bot-e805f2ab-05f"],
+              "sidebarSections": [{"id": "sec-rd-team", "title": "研发团队", "name": "研发团队", "agentIds": ["bot-cf688ea2-12e"]}],
+              "userTimeZone": "Asia/Shanghai",
+              "userTimeZoneOverride": ""
+            }
+        """.trimIndent()
+        val parsedEmpty = HostEventDecoder.json.decodeFromString<HostSettings>(rawEmpty)
+        assertEquals(listOf("bot-e805f2ab-05f"), parsedEmpty.pinnedAgentIds)
+        assertEquals(1, parsedEmpty.sidebarSections.size)
+        assertFalse(parsedEmpty.userTimeZoneOverride)
+
+        val rawTz = """
+            {
+              "pinnedAgentIds": ["main"],
+              "userTimeZoneOverride": "America/New_York"
+            }
+        """.trimIndent()
+        val parsedTz = HostEventDecoder.json.decodeFromString<HostSettings>(rawTz)
+        assertTrue(parsedTz.userTimeZoneOverride)
+        assertEquals(listOf("main"), parsedTz.pinnedAgentIds)
     }
 }

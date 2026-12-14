@@ -1080,12 +1080,14 @@ export class ConnectorsManager {
     // Legacy host_settings autoReviewInstructions support
     const auto = settings.autoReviewInstructions;
     if (auto?.isEnabled) {
-      if (auto.blockInstructions.some((b) => searchHaystack.includes(b.toLowerCase()))) {
+      const blockList = Array.isArray(auto.blockInstructions) ? auto.blockInstructions : [];
+      const allowList = Array.isArray(auto.allowInstructions) ? auto.allowInstructions : [];
+      if (blockList.some((b) => searchHaystack.includes(b.toLowerCase()))) {
         const reason = 'Blocked by autoReviewInstructions';
         this.recordAudit({ agentId, requestId, toolName, command: cmdText, decision: 'deny', reason });
         return { decision: 'deny', ruleId: null, reason };
       }
-      if (auto.allowInstructions.some((a) => searchHaystack.includes(a.toLowerCase()))) {
+      if (allowList.some((a) => searchHaystack.includes(a.toLowerCase()))) {
         const reason = 'Allowed by autoReviewInstructions';
         this.recordAudit({ agentId, requestId, toolName, command: cmdText, decision: 'allow', reason });
         return { decision: 'allow', ruleId: null, reason };

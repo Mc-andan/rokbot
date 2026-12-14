@@ -42,6 +42,7 @@ import dev.rokbot.app.ui.chat.LocalTableHorizontalDragLock
 import dev.rokbot.app.ui.theme.RokBotPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -86,6 +87,27 @@ fun shouldCommitBackSwipe(
     commitDistancePx: Float,
     commitVelocityPxPerSec: Float
 ): Boolean = offsetPx >= commitDistancePx || velocityXPxPerSec >= commitVelocityPxPerSec
+
+/** Maps Android system predictive-back progress `[0, 1]` into horizontal container translation px. */
+internal fun resolvePredictiveBackOffsetPx(progress: Float, widthPx: Float): Float {
+    val safeWidth = widthPx.coerceAtLeast(1f)
+    return (progress.coerceIn(0f, 1f) * safeWidth * 0.58f).coerceIn(0f, safeWidth)
+}
+
+/**
+ * Pure guard for whether a back-swipe container should accept a new edge drag or predictive gesture.
+ * Notice `enabled` passed to Compose [PredictiveBackHandler] must NOT depend on transient
+ * `isCompleting` so committing a back swipe never cancels its own completion coroutine.
+ */
+internal fun isBackSwipeHandlerEnabled(enabled: Boolean, isLocked: Boolean): Boolean =
+    enabled && !isLocked
+
+internal fun shouldAcceptBackSwipeStart(
+    enabled: Boolean,
+    isLocked: Boolean,
+    isCompleting: Boolean,
+    tableDragLocked: Boolean
+): Boolean = enabled && !isLocked && !isCompleting && !tableDragLocked
 
 @Stable
 class BackSwipeLockState {
@@ -186,49 +208,104 @@ fun RokBotBackSwipeContainer(
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var isCompleting by remember { mutableStateOf(false) }
 
-    val effectiveEnabled = enabled && !lockState.isLocked && !isCompleting
+    // IMPORTANT: Never include `isCompleting` here. If PredictiveBackHandler(enabled = ...)
+    // flips to false while its own lambda is animating completion, Compose cancels the lambda's
+    // coroutine with CancellationException before `currentOnBack()` runs and strands `isCompleting`.
+    val handlerEnabled = isBackSwipeHandlerEnabled(enabled = enabled, isLocked = lockState.isLocked)
 
-    PredictiveBackHandler(enabled = effectiveEnabled) { progressFlow ->
-        if (isCompleting) return@PredictiveBackHandler
+    fun commitInteractiveBack(initialVelocityPx: Float) {
+        if (isCompleting) return
+        isCompleting = true
+        val widthPx = containerWidthPx.coerceAtLeast(1f)
+        val startOffset = dragOffsetPx
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            var invokedBack = false
+            try {
+                settleAnim.snapTo(startOffset)
+                settleAnim.animateTo(
+                    targetValue = widthPx,
+                    animationSpec = ChatCriticallyDampedSpring,
+                    initialVelocity = initialVelocityPx.coerceAtLeast(0f)
+                ) {
+                    dragOffsetPx = value
+                    lockState.activeProgress = (value / widthPx).coerceIn(0f, 1f)
+                }
+                lockState.activeProgress = 0f
+                invokedBack = true
+                currentOnBack()
+                // If popBackStack() popped normally, this composable disposes during the delay.
+                // If the route was not popped (e.g., already at root), recover cleanly instead of locking up.
+                delay(250L)
+                dragOffsetPx = 0f
+                isCompleting = false
+            } catch (ce: CancellationException) {
+                if (!invokedBack) {
+                    dragOffsetPx = 0f
+                    isCompleting = false
+                }
+                throw ce
+            } finally {
+                lockState.activeProgress = 0f
+                if (!invokedBack) {
+                    dragOffsetPx = 0f
+                    isCompleting = false
+                }
+            }
+        }
+    }
+
+    fun cancelInteractiveBack(initialVelocityPx: Float = 0f) {
+        val widthPx = containerWidthPx.coerceAtLeast(1f)
+        val startOffset = dragOffsetPx
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            try {
+                if (startOffset > 0.5f) {
+                    settleAnim.snapTo(startOffset)
+                    settleAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = ChatCriticallyDampedSpring,
+                        initialVelocity = initialVelocityPx
+                    ) {
+                        dragOffsetPx = value
+                        lockState.activeProgress = (value / widthPx).coerceIn(0f, 1f)
+                    }
+                }
+                dragOffsetPx = 0f
+            } finally {
+                lockState.activeProgress = 0f
+            }
+        }
+    }
+
+    PredictiveBackHandler(enabled = handlerEnabled) { progressFlow ->
+        if (isCompleting) {
+            progressFlow.collect { /* drain without restarting */ }
+            return@PredictiveBackHandler
+        }
         val widthPx = containerWidthPx.coerceAtLeast(1f)
         var receivedPredictiveEvent = false
         try {
             progressFlow.collect { backEvent ->
+                if (isCompleting) return@collect
                 receivedPredictiveEvent = true
                 settleJob?.cancel()
-                val targetOffset = (backEvent.progress.coerceIn(0f, 1f) * widthPx * 0.52f).coerceIn(0f, widthPx)
+                val targetOffset = resolvePredictiveBackOffsetPx(backEvent.progress, widthPx)
                 dragOffsetPx = targetOffset
                 lockState.activeProgress = (targetOffset / widthPx).coerceIn(0f, 1f)
             }
+            if (isCompleting) return@PredictiveBackHandler
             if (receivedPredictiveEvent) {
-                isCompleting = true
-                val startOffset = dragOffsetPx
-                settleAnim.snapTo(startOffset)
-                settleAnim.animateTo(
-                    targetValue = widthPx,
-                    animationSpec = ChatCriticallyDampedSpring
-                ) {
-                    dragOffsetPx = value
-                }
-                lockState.activeProgress = 0f
-                currentOnBack()
+                commitInteractiveBack(initialVelocityPx = 0f)
             } else {
                 (currentOnNonInteractiveBack ?: currentOnBack).invoke()
             }
         } catch (_: CancellationException) {
-            val startOffset = dragOffsetPx
-            if (startOffset > 0f) {
-                settleAnim.snapTo(startOffset)
-                settleAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = ChatCriticallyDampedSpring
-                ) {
-                    dragOffsetPx = value
-                }
-            } else {
-                dragOffsetPx = 0f
+            // Run spring-back on `scope` (never on this already-cancelled coroutine!).
+            if (!isCompleting) {
+                cancelInteractiveBack(initialVelocityPx = 0f)
             }
-            lockState.activeProgress = 0f
         }
     }
 
@@ -242,7 +319,7 @@ fun RokBotBackSwipeContainer(
                 .fillMaxSize()
                 .clipToBounds()
                 .pointerInput(
-                    effectiveEnabled,
+                    handlerEnabled,
                     edgeHitSlopPx,
                     activationPx,
                     verticalFailPx,
@@ -250,13 +327,16 @@ fun RokBotBackSwipeContainer(
                     velocityCommitPxPerSec,
                     hapticsEnabled
                 ) {
-                    if (!effectiveEnabled) return@pointerInput
+                    if (!handlerEnabled) return@pointerInput
                     val widthPx = size.width.toFloat().coerceAtLeast(1f)
                     val distanceThresholdPx = commitDistancePx.coerceAtMost(widthPx * 0.60f)
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (isCompleting) return@awaitEachGesture
                         if (down.position.x > edgeHitSlopPx) return@awaitEachGesture
-                        if (tableDragLock.value) return@awaitEachGesture
+                        if (!shouldAcceptBackSwipeStart(handlerEnabled, lockState.isLocked, isCompleting, tableDragLock.value)) {
+                            return@awaitEachGesture
+                        }
 
                         val velocityTracker = VelocityTracker()
                         var totalDx = 0f
@@ -270,15 +350,7 @@ fun RokBotBackSwipeContainer(
                             if (!change.pressed) break
                             if (tableDragLock.value) {
                                 if (active) {
-                                    val startVal = dragOffsetPx
-                                    settleJob?.cancel()
-                                    settleJob = scope.launch {
-                                        settleAnim.snapTo(startVal)
-                                        settleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
-                                            dragOffsetPx = value
-                                        }
-                                        lockState.activeProgress = 0f
-                                    }
+                                    cancelInteractiveBack(initialVelocityPx = 0f)
                                 }
                                 return@awaitEachGesture
                             }
@@ -328,33 +400,9 @@ fun RokBotBackSwipeContainer(
                                 commitVelocityPxPerSec = velocityCommitPxPerSec
                             )
                             if (shouldCommit) {
-                                isCompleting = true
-                                settleJob?.cancel()
-                                settleJob = scope.launch {
-                                    settleAnim.snapTo(currentOffset)
-                                    settleAnim.animateTo(
-                                        targetValue = widthPx,
-                                        animationSpec = ChatCriticallyDampedSpring,
-                                        initialVelocity = vx.coerceAtLeast(0f)
-                                    ) {
-                                        dragOffsetPx = value
-                                    }
-                                    lockState.activeProgress = 0f
-                                    currentOnBack()
-                                }
+                                commitInteractiveBack(initialVelocityPx = vx)
                             } else {
-                                settleJob?.cancel()
-                                settleJob = scope.launch {
-                                    settleAnim.snapTo(currentOffset)
-                                    settleAnim.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = ChatCriticallyDampedSpring,
-                                        initialVelocity = vx
-                                    ) {
-                                        dragOffsetPx = value
-                                    }
-                                    lockState.activeProgress = 0f
-                                }
+                                cancelInteractiveBack(initialVelocityPx = vx)
                             }
                         }
                     }

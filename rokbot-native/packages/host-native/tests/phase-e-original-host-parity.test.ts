@@ -924,4 +924,32 @@ describe('Phase E: Original Host Parity, Prompt Assembler, Silent Tool Approval 
       }
     }).rejects.toThrow(/HTML/i);
   });
+
+  it('normalizes legacy autoReviewInstructions missing allow/block arrays without crashing box_exec or connector checks', async () => {
+    const { server, userId } = await bootServer({ forceDemoLlm: true });
+    server.db.db
+      .prepare("INSERT OR REPLACE INTO host_settings (scope, settings_json, updated_at_ms) VALUES ('global', ?, ?)")
+      .run(JSON.stringify({ autoReviewInstructions: { isEnabled: true }, localToolPermission: 'ask' }), Date.now());
+
+    const normalized = server.db.getHostSettings(userId);
+    expect(normalized.autoReviewInstructions).toEqual({
+      isEnabled: true,
+      allowInstructions: [],
+      blockInstructions: [],
+    });
+    expect(() =>
+      server.kernel.tools.checkAutoReview('main', userId, 'box_exec', { command: 'ls /data/agents' }),
+    ).not.toThrow();
+    const boxReview = server.kernel.tools.checkAutoReview('main', userId, 'box_exec', { command: 'ls /data/agents' });
+    expect(boxReview.blocked).toBeFalsy();
+    expect(boxReview.required).toBe(true);
+
+    const permRes = server.connectors.resolveToolPermission({
+      agentId: 'main',
+      userId,
+      toolName: 'WebSearch',
+      args: { query: 'test' },
+    });
+    expect(permRes.decision).toBe('ask');
+  });
 });

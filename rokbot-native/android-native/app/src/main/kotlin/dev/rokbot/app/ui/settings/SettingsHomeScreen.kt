@@ -67,6 +67,7 @@ fun SettingsHomeScreen(
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
+    val isBackSwipePreview = LocalIsBackSwipePreview.current
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
@@ -855,7 +856,7 @@ fun SettingsHomeScreen(
     }
 
     if (showPluginMarketplace) {
-        BackHandler { showPluginMarketplace = false }
+        BackHandler(enabled = !isBackSwipePreview) { showPluginMarketplace = false }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.bgPaper
@@ -876,7 +877,7 @@ fun SettingsHomeScreen(
     }
 
     if (showModelSubpage) {
-        BackHandler { showModelSubpage = false }
+        BackHandler(enabled = !isBackSwipePreview) { showModelSubpage = false }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.bgPaper
@@ -889,7 +890,7 @@ fun SettingsHomeScreen(
     }
 
     if (showAddAccountLogin) {
-        BackHandler { showAddAccountLogin = false }
+        BackHandler(enabled = !isBackSwipePreview) { showAddAccountLogin = false }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.bgPaper

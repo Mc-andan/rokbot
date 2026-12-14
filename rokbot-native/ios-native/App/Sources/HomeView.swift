@@ -83,6 +83,23 @@ struct HomeView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             if home.isGroupedArrangement {
+                                if let pinnedSection = home.officialSections.first(where: {
+                                    if case .pinned = $0.kind { return true }
+                                    return false
+                                }) {
+                                    PinnedStrip(
+                                        agents: pinnedSection.agents,
+                                        pinnedIds: home.settings.pinnedAgentIds,
+                                        containerWidth: listWidth,
+                                        home: home,
+                                        session: session,
+                                        isOffline: session.connectionState != .connected || session.isSnapshotStale,
+                                        onOpenAgent: { onOpenAgent($0) },
+                                        menuContent: { agent in
+                                            rowMenu(agent: agent, isPinned: true)
+                                        }
+                                    )
+                                }
                                 ForEach(home.groups) { group in
                                     let collapsed = home.collapseState.isCollapsed(group.key, rowCount: group.agents.count)
                                     sectionHeader(group: group, collapsed: collapsed, palette: p)

@@ -491,7 +491,9 @@ public final class HomeViewModel {
         } else {
             filteredAgents = agents.filter { HomeArrangement.matchesUnreadFilter($0, filter: unreadFilter) }
         }
-        groups = HomeArrangement.arrange(agents: filteredAgents, pinnedIds: settings.pinnedAgentIds)
+        let pinnedSet = Set(settings.pinnedAgentIds)
+        let unpinnedForGroups = filteredAgents.filter { !pinnedSet.contains($0.id) }
+        groups = HomeArrangement.arrange(agents: unpinnedForGroups, pinnedIds: [])
         officialSections = HomeArrangement.arrangeOfficial(
             agents: filteredAgents,
             pinnedIds: settings.pinnedAgentIds,

@@ -6,7 +6,10 @@ import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.SheetSpring
 import dev.rokbot.app.ui.components.SwipeSpring
 import dev.rokbot.app.ui.components.TactileSpring
+import dev.rokbot.app.ui.components.isBackSwipeHandlerEnabled
+import dev.rokbot.app.ui.components.resolvePredictiveBackOffsetPx
 import dev.rokbot.app.ui.components.rubberBand
+import dev.rokbot.app.ui.components.shouldAcceptBackSwipeStart
 import dev.rokbot.design.tokens.RokBotMotion
 import org.junit.Assert.*
 import org.junit.Test
@@ -55,5 +58,22 @@ class MotionAndGesturesTest {
         val view = View(ApplicationProvider.getApplicationContext())
         RokBotHaptics.selection(view)
         RokBotHaptics.lightTap(view)
+    }
+
+    @Test
+    fun `RokBotBackSwipeContainer handler stays enabled during completion and prevents self-cancellation`() {
+        // PredictiveBackHandler(enabled = ...) must never flip to false during isCompleting
+        assertTrue(isBackSwipeHandlerEnabled(enabled = true, isLocked = false))
+        assertFalse(isBackSwipeHandlerEnabled(enabled = false, isLocked = false))
+        assertFalse(isBackSwipeHandlerEnabled(enabled = true, isLocked = true))
+
+        // While completing, new edge gestures are ignored without tearing down PredictiveBackHandler
+        assertTrue(shouldAcceptBackSwipeStart(enabled = true, isLocked = false, isCompleting = false, tableDragLocked = false))
+        assertFalse(shouldAcceptBackSwipeStart(enabled = true, isLocked = false, isCompleting = true, tableDragLocked = false))
+        assertFalse(shouldAcceptBackSwipeStart(enabled = true, isLocked = false, isCompleting = false, tableDragLocked = true))
+
+        assertEquals(0f, resolvePredictiveBackOffsetPx(0f, 1000f), 0.01f)
+        assertEquals(290f, resolvePredictiveBackOffsetPx(0.5f, 1000f), 0.01f)
+        assertEquals(580f, resolvePredictiveBackOffsetPx(1.2f, 1000f), 0.01f)
     }
 }

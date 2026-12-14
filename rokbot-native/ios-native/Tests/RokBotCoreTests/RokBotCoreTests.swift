@@ -229,6 +229,30 @@ struct HomeArrangementTests {
         #expect(sections[3].agents.map(\.id) == ["b3"])
     }
 
+    @Test("HomeViewModel keeps pinned bots out of status groups while keeping flatAgents non-empty in lastMessage mode")
+    @MainActor
+    func pinnedBotsStayInPinnedStripInLastMessageMode() throws {
+        let suiteName = "rokbot.test.pinned.grouped.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = try PersistenceStore(databaseURL: nil)
+        let client = RokBotHTTPClient()
+        let vm = HomeViewModel(http: client, store: store, userDefaults: defaults)
+        vm.setListArrangement("lastMessage")
+        let b1 = AgentSummary(id: "main", name: "RokBot", lastMessageAt: 200)
+        vm.updateSettings(HostSettings(raw: .object([
+            "pinnedAgentIds": .array([.string("main")]),
+        ])))
+        vm.replaceRoster([b1])
+
+        #expect(vm.isGroupedArrangement == true)
+        #expect(vm.officialSections.first?.id == "pinned")
+        #expect(vm.officialSections.first?.agents.map(\.id) == ["main"])
+        #expect(vm.groups.isEmpty)
+        #expect(vm.flatAgents.map(\.id) == ["main"])
+    }
+
     @Test("HomeViewModel manages sidebarSections CRUD and moveAgent via setHostSettings")
     @MainActor
     func sidebarSectionsCRUD() async throws {

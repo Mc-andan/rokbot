@@ -1,9 +1,17 @@
 package dev.rokbot.app.data.model
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -12,6 +20,33 @@ import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+
+/**
+ * Decodes booleans tolerantly so legacy/original Host fields such as
+ * `"userTimeZoneOverride": ""` or `"1"` never fail [HostSettings] deserialization.
+ */
+object LenientBooleanSerializer : KSerializer<Boolean> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientBoolean", PrimitiveKind.BOOLEAN)
+
+    override fun deserialize(decoder: Decoder): Boolean {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeBoolean()
+        val element = jsonDecoder.decodeJsonElement()
+        if (element is JsonNull) return false
+        val primitive = element as? JsonPrimitive ?: return false
+        if (primitive.isString) {
+            return when (primitive.content.trim().lowercase()) {
+                "", "false", "0", "no", "off", "null" -> false
+                else -> true
+            }
+        }
+        return primitive.booleanOrNull ?: (primitive.longOrNull?.let { it != 0L } ?: false)
+    }
+
+    override fun serialize(encoder: Encoder, value: Boolean) {
+        encoder.encodeBoolean(value)
+    }
+}
 
 @Serializable
 data class HealthResponse(
@@ -361,11 +396,13 @@ data class SendPromptResponse(
 @Serializable
 data class NotificationsSettings(
     // Host defaults global notifications ON; a missing field must not render the bell as muted.
+    @Serializable(with = LenientBooleanSerializer::class)
     val isEnabled: Boolean = true
 )
 
 @Serializable
 data class AutoReviewInstructions(
+    @Serializable(with = LenientBooleanSerializer::class)
     val isEnabled: Boolean = false,
     val allowInstructions: List<String> = emptyList(),
     val blockInstructions: List<String> = emptyList()
@@ -401,16 +438,22 @@ data class HostSettings(
     val notifications: NotificationsSettings = NotificationsSettings(),
     val autoReviewInstructions: AutoReviewInstructions = AutoReviewInstructions(),
     val localToolPermission: String = "ask",
+    @Serializable(with = LenientBooleanSerializer::class)
     val webauthnProxyEnabled: Boolean = true,
     val pinnedAgentIds: List<String> = emptyList(),
     val sidebarSections: List<SidebarSection> = emptyList(),
     val collapsedSectionIds: List<String> = emptyList(),
     val userTimeZone: String = "",
+    @Serializable(with = LenientBooleanSerializer::class)
     val userTimeZoneOverride: Boolean = false,
+    @Serializable(with = LenientBooleanSerializer::class)
     val hasSeenOnboarding: Boolean = true,
+    @Serializable(with = LenientBooleanSerializer::class)
     val hapticFeedbackEnabled: Boolean = true,
+    @Serializable(with = LenientBooleanSerializer::class)
     val botColorInChatEnabled: Boolean = false,
     val notificationSound: String = "ping-1-open-blip",
+    @Serializable(with = LenientBooleanSerializer::class)
     val playNotificationSound: Boolean = true
 )
 

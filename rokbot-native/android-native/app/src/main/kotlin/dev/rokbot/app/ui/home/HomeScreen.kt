@@ -98,6 +98,7 @@ import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.data.remote.StreamConnectionState
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.data.repo.GroupedAgents
 import dev.rokbot.app.data.repo.HomeGroupKey
 import dev.rokbot.app.data.repo.HomeUiState
 import dev.rokbot.app.data.repo.TranscriptNormalizer
@@ -195,6 +196,31 @@ internal fun filterAgentsByUnreadMode(
     }
 }
 
+/**
+ * Splits visible filtered agents into ordered [pinnedAgents] (shown in [PinnedStrip]) and
+ * remaining [unpinnedAgents] for both default Bot-grouping and 4-status grouping modes.
+ */
+internal fun partitionPinnedAndListAgents(
+    filteredAgents: List<AgentSummary>,
+    pinnedAgentIds: List<String>
+): Pair<List<AgentSummary>, List<AgentSummary>> {
+    val visible = filteredAgents.filter { !it.isHiddenFromSidebar }
+    if (pinnedAgentIds.isEmpty()) return emptyList<AgentSummary>() to filteredAgents
+    val byId = visible.associateBy { it.id }
+    val pinned = pinnedAgentIds.mapNotNull { byId[it] }
+    if (pinned.isEmpty()) return emptyList<AgentSummary>() to filteredAgents
+    val pinnedSet = pinned.map { it.id }.toSet()
+    val remaining = filteredAgents.filter { it.id !in pinnedSet }
+    return pinned to remaining
+}
+
+/**
+ * Computes total visible items across [PinnedStrip] and status/list buckets so an all-pinned
+ * roster (e.g., 1 bot pinned, 0 unpinned) still renders [PinnedStrip] instead of an empty state.
+ */
+internal fun computeHomeVisibleCount(pinnedCount: Int, grouped: GroupedAgents): Int =
+    pinnedCount + grouped.pending.size + grouped.running.size + grouped.unread.size + grouped.read.size
+
 internal data class UnreadJumpTarget(
     val count: Int,
     val isAttention: Boolean,
@@ -283,6 +309,7 @@ fun HomeScreen(
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isBackSwipePreview = LocalIsBackSwipePreview.current
     val haptics = LocalHapticFeedback.current
     val rbHaptics = rememberRokBotHaptics()
     val listState = rememberLazyListState()
@@ -368,22 +395,16 @@ fun HomeScreen(
     val isFiltered = state.unreadFilter != "all"
 
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
-    val pinnedAgents = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
-        val byId = filteredAgents.filter { !it.isHiddenFromSidebar }.associateBy { it.id }
-        state.hostSettings.pinnedAgentIds.mapNotNull { byId[it] }
+    val (pinnedAgents, unpinnedFilteredAgents) = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
+        partitionPinnedAndListAgents(filteredAgents, state.hostSettings.pinnedAgentIds)
     }
-    val pinnedIdSet = remember(pinnedAgents) { pinnedAgents.map { it.id }.toSet() }
-    val unpinnedFilteredAgents = remember(filteredAgents, pinnedIdSet, isStatusGroupedMode) {
-        if (isStatusGroupedMode || pinnedIdSet.isEmpty()) filteredAgents
-        else filteredAgents.filter { it.id !in pinnedIdSet }
+    val grouped = remember(unpinnedFilteredAgents) {
+        TranscriptNormalizer.groupAgents(unpinnedFilteredAgents, emptyList())
     }
-    val grouped = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
-        TranscriptNormalizer.groupAgents(filteredAgents, state.hostSettings.pinnedAgentIds)
+    val flatAgents = remember(unpinnedFilteredAgents) {
+        TranscriptNormalizer.flatSortAgents(unpinnedFilteredAgents, emptyList())
     }
-    val flatAgents = remember(unpinnedFilteredAgents, state.hostSettings.pinnedAgentIds) {
-        TranscriptNormalizer.flatSortAgents(unpinnedFilteredAgents, state.hostSettings.pinnedAgentIds)
-    }
-    val botSections = remember(unpinnedFilteredAgents, state.hostSettings.pinnedAgentIds, state.hostSettings.sidebarSections, isZh, isFiltered) {
+    val botSections = remember(unpinnedFilteredAgents, state.hostSettings.sidebarSections, isZh, isFiltered) {
         val built = TranscriptNormalizer.buildBotSections(
             agents = unpinnedFilteredAgents,
             pinnedIds = emptyList(),
@@ -408,8 +429,8 @@ fun HomeScreen(
         isFiltered
     ) {
         buildList<HomeGroupKey?> {
-            if (!isStatusGroupedMode && pinnedAgents.isNotEmpty()) {
-                add(null) // PinnedStrip
+            if (pinnedAgents.isNotEmpty()) {
+                add(null) // PinnedStrip (shown in both default and 4-status modes)
             }
             if (isStatusGroupedMode) {
                 val sections = listOf(
@@ -592,7 +613,7 @@ fun HomeScreen(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
-                        val visibleCount = grouped.pending.size + grouped.running.size + grouped.unread.size + grouped.read.size
+                        val visibleCount = computeHomeVisibleCount(pinnedAgents.size, grouped)
                         val bottomInset = innerPadding.calculateBottomPadding() + 92.dp
                         when {
                             visibleCount == 0 && isFiltered -> {
@@ -631,7 +652,7 @@ fun HomeScreen(
                                         contentPadding = PaddingValues(bottom = bottomInset)
                                     ) {
                                         val collapsedSections = state.sectionCollapsed
-                                        if (!isStatusGroupedMode && pinnedAgents.isNotEmpty()) {
+                                        if (pinnedAgents.isNotEmpty()) {
                                             item(key = "pinned_strip") {
                                                 PinnedStrip(
                                                     pinnedAgents = pinnedAgents,
@@ -779,7 +800,7 @@ fun HomeScreen(
                                                         title = group.name,
                                                         count = group.agents.size,
                                                         collapsed = collapsed,
-                                                        alwaysShowCount = customSec != null,
+                                                        alwaysShowCount = false,
                                                         onToggle = {
                                                             repository.toggleCustomSectionCollapsed("bot_${group.id}", collapsed)
                                                         },
@@ -1584,7 +1605,7 @@ fun HomeScreen(
     }
 
     if (showAddAccountLogin) {
-        BackHandler { showAddAccountLogin = false }
+        BackHandler(enabled = !isBackSwipePreview) { showAddAccountLogin = false }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.bgPaper
@@ -1604,7 +1625,7 @@ fun HomeScreen(
     }
 
     if (showModelSettingsOverlay) {
-        BackHandler { showModelSettingsOverlay = false }
+        BackHandler(enabled = !isBackSwipePreview) { showModelSettingsOverlay = false }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = colors.bgPaper

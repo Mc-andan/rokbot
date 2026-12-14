@@ -1417,6 +1417,15 @@ export class HostDatabase {
       ...globalSettings,
       ...userSettings,
     } as HostSettings;
+    const rawAuto = merged.autoReviewInstructions as Partial<HostSettings['autoReviewInstructions']> | undefined;
+    merged.autoReviewInstructions = {
+      isEnabled: Boolean(rawAuto?.isEnabled),
+      allowInstructions: Array.isArray(rawAuto?.allowInstructions) ? rawAuto.allowInstructions.map(String) : [],
+      blockInstructions: Array.isArray(rawAuto?.blockInstructions) ? rawAuto.blockInstructions.map(String) : [],
+    };
+    if (!Array.isArray(merged.pinnedAgentIds)) {
+      merged.pinnedAgentIds = [];
+    }
     if (Array.isArray(merged.sidebarSections)) {
       try {
         merged.sidebarSections = normalizeSidebarSections(merged.sidebarSections, { strictLength: false });

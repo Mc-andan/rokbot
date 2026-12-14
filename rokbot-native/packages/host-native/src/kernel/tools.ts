@@ -941,7 +941,9 @@ export class ToolRunner {
       const auto = settings.autoReviewInstructions;
       const cmdStr = toolName === 'box_exec' ? String(args.command ?? '') : `${toolName} ${JSON.stringify(args)}`;
       if (auto?.isEnabled) {
-        if (auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+        const blockList = Array.isArray(auto.blockInstructions) ? auto.blockInstructions : [];
+        const allowList = Array.isArray(auto.allowInstructions) ? auto.allowInstructions : [];
+        if (blockList.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
           return {
             required: false,
             blocked: true,
@@ -950,7 +952,7 @@ export class ToolRunner {
             reason: 'Blocked by autoReviewInstructions',
           };
         }
-        if (auto.allowInstructions.some((a) => cmdStr.toLowerCase().includes(a.toLowerCase()))) {
+        if (allowList.some((a) => cmdStr.toLowerCase().includes(a.toLowerCase()))) {
           return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
         }
       }
@@ -979,7 +981,8 @@ export class ToolRunner {
       }
       const auto = settings.autoReviewInstructions;
       const cmdStr = `${toolName} ${JSON.stringify(args)}`;
-      if (auto?.isEnabled && auto.blockInstructions.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+      const blockList = Array.isArray(auto?.blockInstructions) ? auto.blockInstructions : [];
+      if (auto?.isEnabled && blockList.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
         return {
           required: false,
           blocked: true,

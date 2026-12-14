@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Bell,
@@ -44,7 +44,12 @@ import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
 import { ToolDetailDrawer } from './ToolDetailDrawer';
 import { TranscriptList } from './TranscriptList';
-import { VoiceCallOverlay } from './VoiceCallOverlay';
+import {
+  HiddenCallButton,
+  VoiceCallFeedbackSheet,
+  VoiceCallHostContext,
+  VoiceCallOverlay,
+} from './VoiceCallOverlay';
 
 const EMPTY_ENTRIES: never[] = [];
 
@@ -80,6 +85,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
+  const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
+  const hostedInWorkspace = useContext(VoiceCallHostContext);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
@@ -640,6 +647,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
 
           <div className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
+            {voiceCallAgentId && voiceCallAgentId !== agent.id && (
+              <HiddenCallButton className="mr-1" />
+            )}
             <PluginSlotRenderer slot="chat.header.actions" agentId={agent.id} compact />
             <button
               type="button"
@@ -690,6 +700,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-header-phone-btn"
                 onClick={() => {
                   setVoiceCallAgentId(agent.id);
+                  setVoiceCallMeta({ voiceCallMinimized: false });
                   window.dispatchEvent(
                     new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: agent.id } }),
                   );
@@ -742,6 +753,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   onClick={() => {
                     setMenuOpen(false);
                     setVoiceCallAgentId(agent.id);
+                    setVoiceCallMeta({ voiceCallMinimized: false });
+                    window.dispatchEvent(
+                      new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: agent.id } }),
+                    );
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
@@ -925,7 +940,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       )}
 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
-      <VoiceCallOverlay />
+      {!hostedInWorkspace && <VoiceCallOverlay />}
+      {!hostedInWorkspace && <VoiceCallFeedbackSheet />}
 
       {/* Transcript */}
       <TranscriptList

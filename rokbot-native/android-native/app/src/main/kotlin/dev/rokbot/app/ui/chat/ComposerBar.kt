@@ -899,8 +899,13 @@ fun ComposerBar(
                         onPick = { replacement ->
                             val idx = maxOf(textValue.text.lastIndexOf(' '), textValue.text.lastIndexOf('\n'))
                             val head = if (idx >= 0) textValue.text.substring(0, idx + 1) else ""
-                            val updated = "$head$replacement "
-                            onTextChange(TextFieldValue(updated, TextRange(updated.length)))
+                            if (replacement == "/call" && !agent.isGroup) {
+                                onTextChange(TextFieldValue(head, TextRange(head.length)))
+                                onOpenVoiceCall()
+                            } else {
+                                val updated = "$head$replacement "
+                                onTextChange(TextFieldValue(updated, TextRange(updated.length)))
+                            }
                         }
                     )
                 }
@@ -2566,14 +2571,17 @@ private fun MentionSuggestionMenu(
                 .take(6)
         } else emptyList()
     }
-    val commandCandidates = remember(prefix, query) {
+    val commandCandidates = remember(prefix, query, isGroupChat) {
         if (prefix != "@") {
-            listOf(
-                "/compact" to "Compact context",
-                "/fresh" to "Start fresh conversation",
-                "/computer" to "Open computer viewer",
-                "/search" to "Search conversation"
-            ).filter { it.first.contains(query, ignoreCase = true) }
+            buildList {
+                if (!isGroupChat) {
+                    add("/call" to "Start voice call")
+                }
+                add("/compact" to "Compact context")
+                add("/fresh" to "Start fresh conversation")
+                add("/computer" to "Open computer viewer")
+                add("/search" to "Search conversation")
+            }.filter { it.first.contains(query, ignoreCase = true) }
         } else emptyList()
     }
     if (prefix == "@" && !showEveryone && agentCandidates.isEmpty()) return

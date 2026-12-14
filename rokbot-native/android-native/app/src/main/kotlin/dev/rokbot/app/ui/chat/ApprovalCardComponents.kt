@@ -180,6 +180,7 @@ internal fun buildVisibleWhitespaceCode(raw: String, codeColor: Color, markerCol
 fun ApprovalStackCard(
     items: List<NormalizedChatItem.ApprovalCard>,
     onResolve: suspend (item: NormalizedChatItem.ApprovalCard, decision: String, extraPayload: JsonObject?) -> Result<Unit>,
+    onOpenComputer: ((String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
@@ -188,6 +189,7 @@ fun ApprovalStackCard(
             item = items.first(),
             totalPendingInStack = 1,
             onResolveAsync = { decision, extra -> onResolve(items.first(), decision, extra) },
+            onOpenComputer = onOpenComputer,
             modifier = modifier
         )
         return
@@ -282,7 +284,8 @@ fun ApprovalStackCard(
                 } else {
                     onResolve(activeItem, decision, extra)
                 }
-            }
+            },
+            onOpenComputer = onOpenComputer
         )
     }
 }
@@ -293,6 +296,7 @@ fun ApprovalCardView(
     onResolve: (decision: String) -> Unit = {},
     totalPendingInStack: Int = 1,
     onResolveAsync: (suspend (decision: String, extraPayload: JsonObject?) -> Result<Unit>)? = null,
+    onOpenComputer: ((String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -595,6 +599,30 @@ fun ApprovalCardView(
                     }
 
                     Spacer(Modifier.height(14.dp))
+
+                    val isComputerApproval = item.approvalType == "cookie-origin-approval" ||
+                        item.approvalType == "forever-box-handoff" ||
+                        item.toolName?.contains("computer", ignoreCase = true) == true ||
+                        !item.handoffRequestId.isNullOrBlank()
+                    if (isComputerApproval && onOpenComputer != null) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.lightClick()
+                                onOpenComputer(item.handoffRequestId ?: item.entryId)
+                            },
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            border = BorderStroke(RokBotSize.border, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.Rounded.Computer, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("在云电脑中查看", "Open Cloud Computer"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
 
                     // Action Bar: adaptive inline (34.dp) vs narrow stacked (38.dp full-width)
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {

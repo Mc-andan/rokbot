@@ -1865,6 +1865,20 @@ export class RokBotApi {
     return r.data;
   }
 
+  async submitVoiceFeedback(body: {
+    agentId: string;
+    callId: string;
+    rating: 'good' | 'bad';
+    comment?: string;
+  }): Promise<{ ok?: boolean } | void> {
+    const r = await this.transport.request<{ ok?: boolean }>({
+      method: 'POST',
+      path: '/local/voice/feedback',
+      body,
+    });
+    return r.data;
+  }
+
   // Avatar generation
   async generateAvatar(prompt: string, style?: string, agentId?: string): Promise<{ imageBase64?: string; dataUrl?: string }> {
     const r = await this.transport.request<{ imageBase64?: string; dataUrl?: string }>({

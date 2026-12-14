@@ -1659,6 +1659,77 @@ class ChatRepository(
         )
     }
 
+    fun recordAndInsertOptimisticVoiceCallReceipt(
+        agentId: String,
+        callId: String,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        durationMs: Long,
+        turns: List<VoiceCallTurn>,
+        summary: String? = null,
+        ending: String? = "user-ended"
+    ) {
+        val cleanCallId = callId.ifBlank { UUID.randomUUID().toString() }
+        val resolvedSummary = summary?.takeIf { it.isNotBlank() }
+            ?: turns.lastOrNull { it.text.isNotBlank() }?.text?.take(120)
+        val record = VoiceCallRecord(
+            callId = cleanCallId,
+            durationMs = durationMs.coerceAtLeast(0L),
+            startedAtMs = startedAtMs,
+            endedAtMs = endedAtMs,
+            ending = ending,
+            summary = resolvedSummary,
+            turns = turns
+        )
+        val nextSeq = synchronized(pendingEntriesLock) {
+            (pendingTranscriptMap.values.maxOfOrNull { it.seq } ?: 0L) + 1L
+        }
+        val optimistic = TranscriptEntry(
+            kind = "voice-call",
+            id = "local-vcall-$cleanCallId",
+            seq = nextSeq,
+            timestampMs = endedAtMs,
+            clientNonce = cleanCallId,
+            call = record,
+            summary = resolvedSummary,
+            durationMs = durationMs.coerceAtLeast(0L)
+        )
+        if (activeAgentId == agentId) {
+            upsertLocalEntry(optimistic)
+        } else {
+            val existing = agentTranscriptCache[agentId].orEmpty().filterNot {
+                it.id == optimistic.id || (it.call?.callId == cleanCallId)
+            }
+            agentTranscriptCache[agentId] = (existing + optimistic).takeLast(80)
+        }
+        scope.launch {
+            withContext(NonCancellable) {
+                runCatching {
+                    val res = api.recordVoiceCall(
+                        agentId = agentId,
+                        callId = cleanCallId,
+                        startedAtMs = startedAtMs,
+                        endedAtMs = endedAtMs,
+                        durationMs = durationMs.coerceAtLeast(0L),
+                        turns = turns,
+                        summary = resolvedSummary,
+                        ending = ending
+                    )
+                    val serverEntryId = res.entryId?.takeIf { it.isNotBlank() }
+                    if (serverEntryId != null && activeAgentId == agentId) {
+                        synchronized(pendingEntriesLock) {
+                            val local = pendingTranscriptMap.remove(optimistic.id)
+                            if (local != null && !pendingTranscriptMap.containsKey(serverEntryId)) {
+                                pendingTranscriptMap[serverEntryId] = local.copy(id = serverEntryId)
+                            }
+                        }
+                        flushTranscriptState(agentId)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun loadSuggestions(agentId: String, quotes: List<Pair<String, String>> = emptyList()) {
         if (isSuggestionsDismissed(agentId)) return
         val lastId = _chatState.value.entries.lastOrNull()?.id.orEmpty()
@@ -1919,6 +1990,14 @@ class ChatRepository(
 
     private fun applyEntryToActiveTranscript(entry: TranscriptEntry, coalesce: Boolean) {
         synchronized(pendingEntriesLock) {
+            // Reconcile optimistic voice-call receipt by callId
+            val incomingCallId = entry.call?.callId?.takeIf { it.isNotBlank() }
+            if (incomingCallId != null) {
+                val localCallKeys = pendingTranscriptMap.entries
+                    .filter { it.key.startsWith("local-vcall-") && (it.value.call?.callId == incomingCallId || it.value.clientNonce == incomingCallId) }
+                    .map { it.key }
+                localCallKeys.forEach { pendingTranscriptMap.remove(it) }
+            }
             // Reconcile optimistic send by clientNonce
             val nonce = entry.clientNonce
             if (!nonce.isNullOrBlank()) {

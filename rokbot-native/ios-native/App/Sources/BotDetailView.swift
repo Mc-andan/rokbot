@@ -693,12 +693,19 @@ struct BotDetailView: View {
         .fullScreenCover(item: $vncPayload) { payload in
             VNCWebViewSheet(
                 title: currentAgent.name,
-                vncURL: payload.url,
-                token: payload.token,
-                interactive: payload.interactive
-            ) {
-                Task { await vm.handBackComputer() }
-            }
+                payload: payload,
+                http: session.http,
+                availableBots: session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar },
+                onHandBack: { targetAgentId in
+                    Task {
+                        if targetAgentId == agentId {
+                            await vm.handBackComputer()
+                        } else {
+                            try? await session.http.handBackForeverBox(id: targetAgentId)
+                        }
+                    }
+                }
+            )
         }
     }
 
@@ -794,17 +801,8 @@ struct BotDetailView: View {
         guard !isOpeningComputer else { return }
         isOpeningComputer = true
         defer { isOpeningComputer = false }
-        guard let payload = await ensureRunningVncURL(
-            http: session.http,
-            agentId: agentId,
-            ensureAction: { await vm.ensureComputer() }
-        ) else {
-            RokBotHaptics.reject()
-            session.showToast(L10n.t("电脑尚未就绪", "Computer not ready"))
-            return
-        }
-        RokBotHaptics.confirm()
-        vncPayload = payload
+        RokBotHaptics.tick()
+        vncPayload = VNCLaunchPayload(agentId: agentId, interactive: false)
     }
 }
 

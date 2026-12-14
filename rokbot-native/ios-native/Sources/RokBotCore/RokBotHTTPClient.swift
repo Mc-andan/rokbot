@@ -734,6 +734,11 @@ public actor RokBotHTTPClient {
         _ = try await rpc("handBackForeverBox", args: .object(["id": .string(id)]))
     }
 
+    public func recoverForeverBox(id: String) async throws -> ForeverBoxStatus {
+        try? await handBackForeverBox(id: id)
+        return try await ensureForeverBox(id: id)
+    }
+
     public func getAgentAutomations(id: String) async throws -> [JSONValue] {
         (try await rpc("getAgentAutomations", args: .object(["id": .string(id)]))).array ?? []
     }
@@ -1425,6 +1430,26 @@ public actor RokBotHTTPClient {
         }
         let json = try await rpc("recordVoiceCall", args: .object(args))
         return RecordVoiceCallResponse(json: json)
+    }
+
+    public func submitVoiceCallFeedback(
+        agentId: String,
+        callId: String? = nil,
+        rating: String,
+        comment: String? = nil
+    ) async throws {
+        var body: [String: JSONValue] = [
+            "agentId": .string(agentId),
+            "rating": .string(rating),
+        ]
+        if let callId, !callId.isEmpty {
+            body["callId"] = .string(callId)
+        }
+        let trimmedComment = comment?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedComment, !trimmedComment.isEmpty {
+            body["comment"] = .string(trimmedComment)
+        }
+        _ = try await sendJSON("POST", path: "/local/voice/feedback", body: .object(body), timeout: 15)
     }
 
     public func generateAvatarResponse(prompt: String, agentId: String? = nil) async throws -> AvatarGenerateResponse {

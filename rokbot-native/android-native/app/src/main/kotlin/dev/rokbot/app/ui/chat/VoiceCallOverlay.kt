@@ -6,11 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -18,27 +22,31 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -58,7 +66,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -71,14 +81,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.VoiceCallTurn
 import dev.rokbot.app.data.model.VoiceOption
 import dev.rokbot.app.data.model.VoiceOptionsResponse
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
+import dev.rokbot.app.ui.components.BotLivingState
 import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.dampedFloatSpring
@@ -104,11 +114,21 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-private enum class VoiceCallPhase {
+const val VOICE_SHEET_ENTER_MS = 320
+const val VOICE_SHEET_EXIT_MS = 260
+const val VOICE_SAMPLE_RATE_HZ = 24_000
+const val VOICE_VAD_SILENCE_MS = 900L
+const val VOICE_MIC_WATCHDOG_MS = 3_000L
+
+enum class VoiceCallPhase {
     CONNECTING,
     LIVE,
     RECONNECTING,
@@ -116,11 +136,243 @@ private enum class VoiceCallPhase {
     FAILED
 }
 
-private enum class VoiceCallActivity {
+enum class VoiceCallActivity {
     QUIET,
     CALLER_SPEAKING,
     AGENT_THINKING,
     AGENT_SPEAKING
+}
+
+enum class VoiceAudioRoute {
+    SPEAKER,
+    EARPIECE,
+    BLUETOOTH
+}
+
+data class BargeInTruncation(
+    val itemId: String?,
+    val playedMs: Long
+)
+
+/** Computes exact millisecond playback offset from 24kHz mono PCM16 byte count. */
+fun computePlayedAudioMs(
+    playedAudioBytes: Long,
+    sampleRateHz: Int = VOICE_SAMPLE_RATE_HZ
+): Long {
+    if (playedAudioBytes <= 0L || sampleRateHz <= 0) return 0L
+    return (playedAudioBytes * 1000L) / (sampleRateHz.toLong() * 2L)
+}
+
+/**
+ * Captures the active item ID and played millisecond offset BEFORE clearing/flushing playback state
+ * so `response.cancel` + `conversation.item.truncate` never race with `stopActivePlayback()`.
+ */
+fun computeBargeInTruncation(
+    activeItemId: String?,
+    playedAudioBytes: Long,
+    sampleRateHz: Int = VOICE_SAMPLE_RATE_HZ
+): BargeInTruncation = BargeInTruncation(
+    itemId = activeItemId?.takeIf { it.isNotBlank() },
+    playedMs = computePlayedAudioMs(playedAudioBytes, sampleRateHz).coerceAtLeast(0L)
+)
+
+/** Computes normalized true RMS `[0f, 1f]` directly from PCM16 little-endian audio frames. */
+fun computePcm16Rms(pcmBytes: ByteArray, length: Int = pcmBytes.size): Float {
+    val usable = minOf(length, pcmBytes.size)
+    if (usable < 2) return 0f
+    var sumSq = 0.0
+    var samples = 0
+    var i = 0
+    while (i + 1 < usable) {
+        val sample = ((pcmBytes[i + 1].toInt() shl 8) or (pcmBytes[i].toInt() and 0xFF)).toShort().toDouble()
+        val norm = sample / 32768.0
+        sumSq += norm * norm
+        samples++
+        i += 2
+    }
+    if (samples == 0) return 0f
+    return sqrt(sumSq / samples).toFloat().coerceIn(0f, 1f)
+}
+
+data class VadStepResult(
+    val speechStarted: Boolean = false,
+    val speechStoppedCommit: Boolean = false,
+    val isSpeechActive: Boolean = false,
+    val silenceElapsedMs: Long = 0L
+)
+
+/**
+ * Client-side Silence VAD tracker for PCM16@24kHz capture:
+ * - Detects speech onset once mic RMS >= [speechThreshold] for >= [speechOnsetMs].
+ * - Auto-commits (`input_audio_buffer.commit`) after [silenceCommitMs] (900ms) of post-speech silence.
+ * - Supports explicit manual "Done / Send" commits while resetting cleanly.
+ */
+class ClientSilenceVad(
+    val speechThreshold: Float = 0.035f,
+    val speechOnsetMs: Long = 120L,
+    val silenceCommitMs: Long = VOICE_VAD_SILENCE_MS
+) {
+    var isSpeechActive: Boolean = false
+        private set
+    var hasUncommittedSpeech: Boolean = false
+        private set
+    private var consecutiveSpeechMs: Long = 0L
+    var silenceAfterSpeechMs: Long = 0L
+        private set
+
+    fun onAudioFrame(rms: Float, frameDurationMs: Long, isMuted: Boolean): VadStepResult {
+        val safeFrameMs = frameDurationMs.coerceAtLeast(1L)
+        if (isMuted) {
+            consecutiveSpeechMs = 0L
+            if (isSpeechActive || hasUncommittedSpeech) {
+                silenceAfterSpeechMs += safeFrameMs
+                if (silenceAfterSpeechMs >= silenceCommitMs) {
+                    isSpeechActive = false
+                    hasUncommittedSpeech = false
+                    silenceAfterSpeechMs = 0L
+                    return VadStepResult(speechStoppedCommit = true, isSpeechActive = false, silenceElapsedMs = 0L)
+                }
+                return VadStepResult(isSpeechActive = isSpeechActive, silenceElapsedMs = silenceAfterSpeechMs)
+            }
+            return VadStepResult()
+        }
+
+        if (rms >= speechThreshold) {
+            silenceAfterSpeechMs = 0L
+            consecutiveSpeechMs += safeFrameMs
+            val startedNow = if (!isSpeechActive && consecutiveSpeechMs >= speechOnsetMs) {
+                isSpeechActive = true
+                hasUncommittedSpeech = true
+                true
+            } else {
+                if (isSpeechActive) hasUncommittedSpeech = true
+                false
+            }
+            return VadStepResult(
+                speechStarted = startedNow,
+                isSpeechActive = isSpeechActive,
+                silenceElapsedMs = 0L
+            )
+        } else {
+            consecutiveSpeechMs = 0L
+            if (isSpeechActive || hasUncommittedSpeech) {
+                silenceAfterSpeechMs += safeFrameMs
+                if (silenceAfterSpeechMs >= silenceCommitMs) {
+                    isSpeechActive = false
+                    hasUncommittedSpeech = false
+                    silenceAfterSpeechMs = 0L
+                    return VadStepResult(
+                        speechStoppedCommit = true,
+                        isSpeechActive = false,
+                        silenceElapsedMs = 0L
+                    )
+                }
+                return VadStepResult(
+                    isSpeechActive = isSpeechActive,
+                    silenceElapsedMs = silenceAfterSpeechMs
+                )
+            }
+            return VadStepResult()
+        }
+    }
+
+    fun onManualCommit(): Boolean {
+        isSpeechActive = false
+        hasUncommittedSpeech = false
+        consecutiveSpeechMs = 0L
+        silenceAfterSpeechMs = 0L
+        return true
+    }
+
+    fun reset() {
+        isSpeechActive = false
+        hasUncommittedSpeech = false
+        consecutiveSpeechMs = 0L
+        silenceAfterSpeechMs = 0L
+    }
+}
+
+data class VoiceAudioFocusState(
+    val isMuted: Boolean = false,
+    val wasMutedBeforeLoss: Boolean = false,
+    val pausedByFocusLoss: Boolean = false,
+    val isDucking: Boolean = false
+)
+
+/** Pure audio-focus state reducer for transient loss / duck / gain transitions. */
+fun reduceAudioFocusChange(current: VoiceAudioFocusState, focusChange: Int): VoiceAudioFocusState {
+    return when (focusChange) {
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS -> {
+            val savedMuted = if (current.pausedByFocusLoss) current.wasMutedBeforeLoss else current.isMuted
+            current.copy(
+                isMuted = true,
+                wasMutedBeforeLoss = savedMuted,
+                pausedByFocusLoss = true,
+                isDucking = false
+            )
+        }
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            current.copy(isDucking = true)
+        }
+        AudioManager.AUDIOFOCUS_GAIN -> {
+            if (current.pausedByFocusLoss) {
+                current.copy(
+                    isMuted = current.wasMutedBeforeLoss,
+                    pausedByFocusLoss = false,
+                    isDucking = false
+                )
+            } else {
+                current.copy(isDucking = false)
+            }
+        }
+        else -> current
+    }
+}
+
+/** Returns true when `AudioRecord` has returned 0/error bytes continuously for >= [thresholdMs] (default 3s). */
+fun shouldTriggerMicWatchdog(
+    lastNonZeroReadAtMs: Long,
+    nowMs: Long,
+    thresholdMs: Long = VOICE_MIC_WATCHDOG_MS
+): Boolean = (nowMs - lastNonZeroReadAtMs) >= thresholdMs
+
+/** Synthesizes a gentle two-note sine envelope chime in PCM16@24kHz for connect/disconnect cues. */
+fun synthesizeChimePcm16(isConnect: Boolean, sampleRate: Int = VOICE_SAMPLE_RATE_HZ): ByteArray {
+    val freqs = if (isConnect) doubleArrayOf(523.25, 659.25) else doubleArrayOf(587.33, 392.00)
+    val toneMs = 90
+    val gapMs = 20
+    val toneSamples = (sampleRate * toneMs) / 1000
+    val gapSamples = (sampleRate * gapMs) / 1000
+    val totalSamples = toneSamples * 2 + gapSamples
+    val out = ByteArray(totalSamples * 2)
+    val amp = 0.12 * 32767.0
+
+    fun writeTone(startSample: Int, freq: Double) {
+        for (i in 0 until toneSamples) {
+            val env = 0.5 * (1.0 - cos((2.0 * PI * i) / (toneSamples - 1).coerceAtLeast(1)))
+            val valD = sin(2.0 * PI * freq * i / sampleRate) * amp * env
+            val s = valD.roundToInt().coerceIn(-32768, 32767).toShort()
+            val byteIdx = (startSample + i) * 2
+            out[byteIdx] = (s.toInt() and 0xFF).toByte()
+            out[byteIdx + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+        }
+    }
+    writeTone(0, freqs[0])
+    writeTone(toneSamples + gapSamples, freqs[1])
+    return out
+}
+
+/** Maps live voice call phase/activity to living Bot avatar poses. */
+fun resolveVoiceCallLivingState(phase: VoiceCallPhase, activity: VoiceCallActivity): BotLivingState {
+    return when {
+        phase == VoiceCallPhase.FAILED -> BotLivingState.FAILED
+        phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> BotLivingState.SPAWNING
+        activity == VoiceCallActivity.AGENT_THINKING -> BotLivingState.THINKING
+        activity == VoiceCallActivity.AGENT_SPEAKING -> BotLivingState.STREAMING
+        activity == VoiceCallActivity.CALLER_SPEAKING -> BotLivingState.LISTENING
+        phase == VoiceCallPhase.LIVE -> BotLivingState.LISTENING
+        else -> BotLivingState.IDLE
+    }
 }
 
 private data class LiveVoiceTurn(
@@ -163,21 +415,311 @@ private val CURATED_TTS_VOICES = listOf(
 )
 
 /**
- * 1:1 Floating Voice Call Pill + Expandable Full-Screen `VoiceCallPage` + `VoiceCallFeedbackSheet`.
- *
- * - Keeps the underlying chat `LazyColumn` 100% scrollable while docked under the header.
- * - Frosted translucent pill with Bot avatar, reactive dotted waveform, and 4 circular actions
- *   (`⚙️` Settings, `💬` Transcript drawer, `🎤` Mute, red `📞` Hangup) + bottom drag grabber.
- * - Real `rokbot-tts` MP3 synthesis playback via `MediaPlayer` (`response.audio.mp3` WS event +
- *   `/local/audio/speech` fallback) with barge-in flush and `AudioTrack` fallback for raw PCM.
+ * App/Activity-scoped Voice Call session controller hoisted above [ChatScreen] so minimizing
+ * or navigating to Home/Settings keeps the live call alive with [HiddenCallButton].
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Stable
+class VoiceCallSessionController {
+    var activeAgent by mutableStateOf<AgentSummary?>(null)
+        private set
+    var allAgents by mutableStateOf<List<AgentSummary>>(emptyList())
+        private set
+    var gatewayUrl by mutableStateOf<String?>(null)
+        private set
+    var sessionKey by mutableIntStateOf(0)
+        private set
+    var isSheetVisible by mutableStateOf(false)
+        private set
+    var phase by mutableStateOf(VoiceCallPhase.CONNECTING)
+        internal set
+    var activity by mutableStateOf(VoiceCallActivity.QUIET)
+        internal set
+    var elapsedSec by mutableIntStateOf(0)
+        internal set
+    var isMuted by mutableStateOf(false)
+        internal set
+
+    private var turnSender: ((String) -> Boolean)? = null
+    private var hangupTrigger: (() -> Unit)? = null
+
+    val hasActiveCall: Boolean
+        get() = activeAgent != null
+
+    fun isCallActiveFor(agentId: String): Boolean =
+        activeAgent?.id == agentId && phase != VoiceCallPhase.ENDING
+
+    fun startOrExpandCall(
+        agent: AgentSummary,
+        agents: List<AgentSummary>,
+        gateway: String?
+    ) {
+        allAgents = agents
+        gatewayUrl = gateway
+        val current = activeAgent
+        if (current != null && current.id == agent.id && phase != VoiceCallPhase.ENDING) {
+            isSheetVisible = true
+            return
+        }
+        activeAgent = agent
+        phase = VoiceCallPhase.CONNECTING
+        activity = VoiceCallActivity.QUIET
+        elapsedSec = 0
+        isMuted = false
+        sessionKey += 1
+        isSheetVisible = true
+    }
+
+    fun minimizeSheet() {
+        isSheetVisible = false
+    }
+
+    fun expandSheet() {
+        if (activeAgent != null) {
+            isSheetVisible = true
+        }
+    }
+
+    fun registerTurnSender(sender: ((String) -> Boolean)?) {
+        turnSender = sender
+    }
+
+    fun registerHangupTrigger(trigger: (() -> Unit)?) {
+        hangupTrigger = trigger
+    }
+
+    fun sendTextTurn(text: String): Boolean = turnSender?.invoke(text) == true
+
+    fun hangup() {
+        hangupTrigger?.invoke() ?: clearSession()
+    }
+
+    fun clearSession() {
+        activeAgent = null
+        isSheetVisible = false
+        turnSender = null
+        hangupTrigger = null
+        phase = VoiceCallPhase.CONNECTING
+        activity = VoiceCallActivity.QUIET
+        elapsedSec = 0
+        isMuted = false
+    }
+}
+
+val LocalVoiceCallController = staticCompositionLocalOf<VoiceCallSessionController?> { null }
+
+/**
+ * Compact green pulsing duration pill (`mm:ss`) shown across Home/Settings/Chat when a live
+ * voice call is minimized, tapping re-expands the call sheet.
+ */
+@Composable
+fun HiddenCallButton(
+    elapsedSec: Int,
+    agentName: String?,
+    isMuted: Boolean,
+    activity: VoiceCallActivity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberRokBotHaptics()
+    val pulseTransition = rememberInfiniteTransition(label = "hidden_call_pulse")
+    val dotScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hidden_call_dot_scale"
+    )
+    val pillBg = if (isMuted) Color(0xFF1F2937) else Color(0xFF15803D)
+    val dotColor = when {
+        isMuted -> Color(0xFFF87171)
+        activity == VoiceCallActivity.AGENT_SPEAKING -> Color(0xFF86EFAC)
+        else -> Color(0xFF4ADE80)
+    }
+
+    Surface(
+        onClick = {
+            haptics.tick()
+            onClick()
+        },
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = pillBg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        shadowElevation = 6.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .scale(dotScale)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Icon(
+                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Call,
+                contentDescription = tr("返回语音通话", "Return to voice call"),
+                tint = Color.White,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                color = Color.White,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            if (!agentName.isNullOrBlank()) {
+                Text(
+                    text = "· $agentName",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 88.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Shown while user speech is being transcribed and the Bot is thinking. */
+@Composable
+fun VoiceCallPendingBar(
+    isZh: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "voice_pending_bar")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "voice_pending_alpha"
+    )
+    Surface(
+        shape = RoundedCornerShape(RokBotRadius.pill),
+        color = accentColor.copy(alpha = 0.16f),
+        border = BorderStroke(RokBotSize.border, accentColor.copy(alpha = 0.36f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 2.dp,
+                color = accentColor
+            )
+            Text(
+                text = if (isZh) "正在识别与思考…" else "Transcribing & thinking…",
+                color = Color.White.copy(alpha = 0.72f + 0.28f * pulse),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+/**
+ * Root-level Voice Call host mounted in [MainActivity] above [RokBotNavHost] so calls survive
+ * route changes and display [HiddenCallButton] when minimized.
+ */
+@Composable
+fun VoiceCallSessionHost(
+    controller: VoiceCallSessionController,
+    repository: ChatRepository,
+    isOnChatOrDetailRoute: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val agent = controller.activeAgent ?: return
+    Box(modifier = modifier.fillMaxSize()) {
+        key(controller.sessionKey) {
+            VoiceCallSessionContent(
+                agent = agent,
+                allAgents = controller.allAgents,
+                gatewayUrl = controller.gatewayUrl,
+                repository = repository,
+                controller = controller,
+                isSheetVisible = controller.isSheetVisible,
+                onMinimize = { controller.minimizeSheet() },
+                onExpand = { controller.expandSheet() },
+                onDismiss = { controller.clearSession() }
+            )
+        }
+
+        if (!controller.isSheetVisible && controller.phase != VoiceCallPhase.ENDING) {
+            val topOffset = if (isOnChatOrDetailRoute) 58.dp else 10.dp
+            HiddenCallButton(
+                elapsedSec = controller.elapsedSec,
+                agentName = agent.name.ifBlank { agent.id },
+                isMuted = controller.isMuted,
+                activity = controller.activity,
+                onClick = { controller.expandSheet() },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = topOffset)
+            )
+        }
+    }
+}
+
+/** Backwards-compatible standalone entry point if invoked directly outside [VoiceCallSessionHost]. */
 @Composable
 fun VoiceCallOverlay(
     agent: AgentSummary,
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     repository: ChatRepository,
+    onDismiss: () -> Unit,
+    onRegisterVoiceTurnSender: (((String) -> Boolean)?) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val standaloneController = remember(agent.id) {
+        VoiceCallSessionController().apply {
+            startOrExpandCall(agent, allAgents, gatewayUrl)
+        }
+    }
+    DisposableEffect(standaloneController) {
+        onDispose { standaloneController.clearSession() }
+    }
+    VoiceCallSessionContent(
+        agent = agent,
+        allAgents = allAgents,
+        gatewayUrl = gatewayUrl,
+        repository = repository,
+        controller = standaloneController,
+        isSheetVisible = standaloneController.isSheetVisible,
+        onMinimize = { standaloneController.minimizeSheet() },
+        onExpand = { standaloneController.expandSheet() },
+        onDismiss = onDismiss,
+        onRegisterVoiceTurnSender = onRegisterVoiceTurnSender,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceCallSessionContent(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    repository: ChatRepository,
+    controller: VoiceCallSessionController,
+    isSheetVisible: Boolean,
+    onMinimize: () -> Unit,
+    onExpand: () -> Unit,
     onDismiss: () -> Unit,
     onRegisterVoiceTurnSender: (((String) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier
@@ -189,10 +731,12 @@ fun VoiceCallOverlay(
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     val backSwipeLock = LocalBackSwipeLock.current
-    DisposableEffect(backSwipeLock) {
-        if (backSwipeLock != null) backSwipeLock.overlayLockCount += 1
+    DisposableEffect(backSwipeLock, isSheetVisible) {
+        if (backSwipeLock != null && isSheetVisible) backSwipeLock.overlayLockCount += 1
         onDispose {
-            if (backSwipeLock != null) backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+            if (backSwipeLock != null && isSheetVisible) {
+                backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+            }
         }
     }
     val accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent
@@ -228,10 +772,15 @@ fun VoiceCallOverlay(
         mutableFloatStateOf((savedPref?.speed ?: 1.0f).coerceIn(0.5f, 2.0f))
     }
 
+    val callId = remember(agent.id, controller.sessionKey) { UUID.randomUUID().toString() }
+    val callStartedAtMs = remember(agent.id, controller.sessionKey) { System.currentTimeMillis() }
+
     var phase by remember { mutableStateOf(VoiceCallPhase.CONNECTING) }
     var activity by remember { mutableStateOf(VoiceCallActivity.QUIET) }
     var reconnectAttempt by remember { mutableIntStateOf(0) }
     var userEndedCall by remember { mutableStateOf(false) }
+    var connectFeedbackPlayed by remember { mutableStateOf(false) }
+    var receiptRecorded by remember { mutableStateOf(false) }
 
     var transcriptLine by remember { mutableStateOf("") }
     var userSubtitleLine by remember { mutableStateOf("") }
@@ -240,16 +789,19 @@ fun VoiceCallOverlay(
     var errorLine by remember { mutableStateOf<String?>(null) }
 
     var isMuted by remember { mutableStateOf(false) }
-    var isSpeaker by remember { mutableStateOf(true) }
+    var audioFocusState by remember { mutableStateOf(VoiceAudioFocusState()) }
+    var audioRoute by remember { mutableStateOf(VoiceAudioRoute.SPEAKER) }
+    var bluetoothAvailable by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableIntStateOf(0) }
-    var audioLevel by remember { mutableFloatStateOf(0f) }
+    var micRmsLevel by remember { mutableFloatStateOf(0f) }
+    var speakerRmsLevel by remember { mutableFloatStateOf(0f) }
+    val rmsWaveformHistory = remember { mutableStateListOf<Float>() }
+    var hasUncommittedSpeech by remember { mutableStateOf(false) }
 
-    var showVoiceGear by remember { mutableStateOf(false) }
-    var showTranscriptDrawer by remember { mutableStateOf(false) }
-    var isExpandedPage by remember { mutableStateOf(true) }
-    var pullDragDp by remember { mutableFloatStateOf(0f) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
     var feedbackSubmitted by remember { mutableStateOf(false) }
+    var feedbackRating by remember { mutableStateOf<String?>(null) }
+    var feedbackComment by remember { mutableStateOf("") }
 
     var voiceOptions by remember { mutableStateOf<VoiceOptionsResponse?>(null) }
     var loadingVoiceOptions by remember { mutableStateOf(false) }
@@ -258,11 +810,29 @@ fun VoiceCallOverlay(
     val wsRef = remember { mutableStateOf<WebSocket?>(null) }
     val audioTrackRef = remember { mutableStateOf<AudioTrack?>(null) }
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+    val mp3PlaybackJobRef = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val currentResponseIdRef = remember { mutableStateOf<String?>(null) }
     val currentResponseItemIdRef = remember { mutableStateOf<String?>(null) }
     val receivedMp3RespIdRef = remember { mutableStateOf<String?>(null) }
     val playedAudioBytesRef = remember { mutableLongStateOf(0L) }
+    val vadRef = remember { ClientSilenceVad() }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    // Keep controller state mirrored for HiddenCallButton
+    LaunchedEffect(phase, activity, elapsedSec, isMuted) {
+        controller.phase = phase
+        controller.activity = activity
+        controller.elapsedSec = elapsedSec
+        controller.isMuted = isMuted
+    }
+
+    fun pushWaveformSample(rms: Float) {
+        val clamped = rms.coerceIn(0f, 1f)
+        if (rmsWaveformHistory.size >= 24) {
+            rmsWaveformHistory.removeAt(0)
+        }
+        rmsWaveformHistory.add(clamped)
+    }
 
     val mergedVoices = remember(voiceOptions, selectedLanguage) {
         val byId = LinkedHashMap<String, VoiceOption>()
@@ -280,7 +850,15 @@ fun VoiceCallOverlay(
         }
     }
 
+    fun applyAudioRoute(route: VoiceAudioRoute) {
+        audioRoute = route
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        applyAudioRoutingCompat(am, route)
+    }
+
     fun stopActivePlayback() {
+        mp3PlaybackJobRef.value?.cancel()
+        mp3PlaybackJobRef.value = null
         runCatching { mediaPlayerRef.value?.stop() }
         runCatching { mediaPlayerRef.value?.release() }
         mediaPlayerRef.value = null
@@ -291,14 +869,41 @@ fun VoiceCallOverlay(
         }
         playedAudioBytesRef.longValue = 0L
         currentResponseItemIdRef.value = null
+        speakerRmsLevel = 0f
         if (activity == VoiceCallActivity.AGENT_SPEAKING) {
             activity = VoiceCallActivity.QUIET
         }
     }
 
+    fun performBargeIn(webSocket: WebSocket?) {
+        // Capture item ID and playedMs BEFORE stopActivePlayback() clears them!
+        val truncation = computeBargeInTruncation(
+            activeItemId = currentResponseItemIdRef.value,
+            playedAudioBytes = playedAudioBytesRef.longValue,
+            sampleRateHz = VOICE_SAMPLE_RATE_HZ
+        )
+        stopActivePlayback()
+        if (webSocket != null) {
+            runCatching {
+                webSocket.send(buildJsonObject { put("type", "response.cancel") }.toString())
+                if (!truncation.itemId.isNullOrBlank()) {
+                    webSocket.send(
+                        buildJsonObject {
+                            put("type", "conversation.item.truncate")
+                            put("item_id", truncation.itemId)
+                            put("content_index", 0)
+                            put("audio_end_ms", truncation.playedMs)
+                        }.toString()
+                    )
+                }
+            }
+        }
+    }
+
     fun playSynthesizedAudio(bytes: ByteArray, ext: String) {
         if (bytes.isEmpty() || phase == VoiceCallPhase.ENDING || userEndedCall) return
-        scope.launch {
+        mp3PlaybackJobRef.value?.cancel()
+        mp3PlaybackJobRef.value = scope.launch {
             runCatching {
                 val file = withContext(Dispatchers.IO) {
                     File(context.cacheDir, "voice_live_${System.currentTimeMillis()}.$ext").also { f ->
@@ -309,10 +914,38 @@ fun VoiceCallOverlay(
                     runCatching { file.delete() }
                     return@launch
                 }
+
+                // Prefer real PCM decoding via MediaExtractor + MediaCodec -> AudioTrack for exact RMS & barge-in bytes
+                val decodedOk = withContext(Dispatchers.IO) {
+                    playFileAsPcmWithRealRms(
+                        file = file,
+                        shouldContinue = { isActive && phase != VoiceCallPhase.ENDING && !userEndedCall },
+                        onPlaybackStarted = {
+                            scope.launch(Dispatchers.Main) { activity = VoiceCallActivity.AGENT_SPEAKING }
+                        },
+                        onPcmPlayed = { eq24kBytes, rms ->
+                            playedAudioBytesRef.longValue += eq24kBytes
+                            scope.launch(Dispatchers.Main) {
+                                speakerRmsLevel = rms
+                                pushWaveformSample(rms)
+                            }
+                        }
+                    )
+                }
+
+                if (decodedOk) {
+                    runCatching { file.delete() }
+                    speakerRmsLevel = 0f
+                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                        activity = VoiceCallActivity.QUIET
+                    }
+                    return@launch
+                }
+
+                // Fallback to MediaPlayer if codec decode wasn't available
                 runCatching { mediaPlayerRef.value?.stop() }
                 runCatching { mediaPlayerRef.value?.release() }
                 mediaPlayerRef.value = null
-
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -327,9 +960,8 @@ fun VoiceCallOverlay(
                 mp.setOnCompletionListener { finished ->
                     runCatching { finished.release() }
                     runCatching { file.delete() }
-                    if (mediaPlayerRef.value === finished) {
-                        mediaPlayerRef.value = null
-                    }
+                    if (mediaPlayerRef.value === finished) mediaPlayerRef.value = null
+                    speakerRmsLevel = 0f
                     if (activity == VoiceCallActivity.AGENT_SPEAKING) {
                         activity = VoiceCallActivity.QUIET
                     }
@@ -337,9 +969,8 @@ fun VoiceCallOverlay(
                 mp.setOnErrorListener { failed, _, _ ->
                     runCatching { failed.release() }
                     runCatching { file.delete() }
-                    if (mediaPlayerRef.value === failed) {
-                        mediaPlayerRef.value = null
-                    }
+                    if (mediaPlayerRef.value === failed) mediaPlayerRef.value = null
+                    speakerRmsLevel = 0f
                     if (activity == VoiceCallActivity.AGENT_SPEAKING) {
                         activity = VoiceCallActivity.QUIET
                     }
@@ -349,6 +980,7 @@ fun VoiceCallOverlay(
                 activity = VoiceCallActivity.AGENT_SPEAKING
                 mp.start()
             }.onFailure {
+                speakerRmsLevel = 0f
                 if (activity == VoiceCallActivity.AGENT_SPEAKING) {
                     activity = VoiceCallActivity.QUIET
                 }
@@ -382,6 +1014,22 @@ fun VoiceCallOverlay(
                 )
             }
         }
+    }
+
+    fun commitVoiceAudioBuffer(manual: Boolean): Boolean {
+        val ws = wsRef.value ?: return false
+        if (phase != VoiceCallPhase.LIVE) return false
+        if (manual) {
+            vadRef.onManualCommit()
+        }
+        hasUncommittedSpeech = false
+        val sent = runCatching {
+            ws.send(buildJsonObject { put("type", "input_audio_buffer.commit") }.toString())
+        }.getOrDefault(false)
+        if (sent) {
+            activity = VoiceCallActivity.AGENT_THINKING
+        }
+        return sent
     }
 
     fun sendVoiceTextTurn(rawText: String): Boolean {
@@ -423,12 +1071,39 @@ fun VoiceCallOverlay(
         return okCreate && okResp
     }
 
+    fun recordCallReceiptOnce(ending: String) {
+        if (receiptRecorded) return
+        if (liveTurns.isEmpty() && elapsedSec <= 0) return
+        receiptRecorded = true
+        val endedAtMs = System.currentTimeMillis()
+        val durationMs = maxOf(elapsedSec * 1000L, endedAtMs - callStartedAtMs).coerceAtLeast(0L)
+        val modelTurns = liveTurns.map { t ->
+            VoiceCallTurn(
+                id = t.id,
+                speaker = t.role,
+                text = t.text,
+                atMs = t.timestampMs,
+                timestampMs = t.timestampMs
+            )
+        }
+        repository.recordAndInsertOptimisticVoiceCallReceipt(
+            agentId = agent.id,
+            callId = callId,
+            startedAtMs = callStartedAtMs,
+            endedAtMs = endedAtMs,
+            durationMs = durationMs,
+            turns = modelTurns,
+            ending = ending
+        )
+    }
+
     fun triggerHangup() {
         if (userEndedCall) return
         userEndedCall = true
         phase = VoiceCallPhase.ENDING
         activity = VoiceCallActivity.QUIET
-        isExpandedPage = false
+        haptics.heavyClick()
+        scope.launch(Dispatchers.IO) { playVoiceCallChime(isConnect = false) }
         stopActivePlayback()
         runCatching {
             wsRef.value?.send(buildJsonObject { put("type", "session.close") }.toString())
@@ -436,7 +1111,9 @@ fun VoiceCallOverlay(
         }
         wsRef.value = null
         VoiceCallService.stop(context)
-        if (liveTurns.isNotEmpty() && !feedbackSubmitted) {
+        recordCallReceiptOnce(ending = "user-ended")
+        controller.minimizeSheet()
+        if ((liveTurns.isNotEmpty() || elapsedSec >= 3) && !feedbackSubmitted) {
             showFeedbackSheet = true
         } else {
             latestOnDismiss()
@@ -452,17 +1129,27 @@ fun VoiceCallOverlay(
         }
     }
 
-    // Expose live voice turn sender to ChatScreen
-    DisposableEffect(agent.id) {
-        onRegisterVoiceTurnSender { text -> sendVoiceTextTurn(text) }
-        onDispose { onRegisterVoiceTurnSender(null) }
+    // Expose live voice turn sender & hangup trigger to ChatScreen / Controller
+    DisposableEffect(agent.id, controller) {
+        val sender: (String) -> Boolean = { text -> sendVoiceTextTurn(text) }
+        controller.registerTurnSender(sender)
+        controller.registerHangupTrigger { triggerHangup() }
+        onRegisterVoiceTurnSender(sender)
+        onDispose {
+            controller.registerTurnSender(null)
+            controller.registerHangupTrigger(null)
+            onRegisterVoiceTurnSender(null)
+        }
     }
 
     // Foreground microphone service & notification actions
     DisposableEffect(agent.id, hasPermission) {
         VoiceCallService.setActionListener(object : VoiceCallService.ActionListener {
             override fun onToggleMute() {
-                scope.launch(Dispatchers.Main) { isMuted = !isMuted }
+                scope.launch(Dispatchers.Main) {
+                    isMuted = !isMuted
+                    audioFocusState = audioFocusState.copy(isMuted = isMuted, pausedByFocusLoss = false)
+                }
             }
 
             override fun onEndCall() {
@@ -499,9 +1186,9 @@ fun VoiceCallOverlay(
         }
     }
 
-    // WebSocket + AudioFocus + playback session lifecycle
+    // WebSocket + AudioFocus + CommunicationDevice + Playback session lifecycle
     DisposableEffect(agent.id, reconnectAttempt) {
-        val sampleRate = 24_000
+        val sampleRate = VOICE_SAMPLE_RATE_HZ
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -531,18 +1218,43 @@ fun VoiceCallOverlay(
 
         val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var focusRequest: AudioFocusRequest? = null
+        val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+            scope.launch(Dispatchers.Main) {
+                val next = reduceAudioFocusChange(audioFocusState.copy(isMuted = isMuted), change)
+                audioFocusState = next
+                if (next.isMuted != isMuted) {
+                    isMuted = next.isMuted
+                }
+                if (next.pausedByFocusLoss) {
+                    runCatching { mediaPlayerRef.value?.pause() }
+                    runCatching { audioTrackRef.value?.pause() }
+                } else {
+                    val vol = if (next.isDucking) 0.25f else 1.0f
+                    runCatching { mediaPlayerRef.value?.setVolume(vol, vol) }
+                    runCatching { audioTrackRef.value?.setVolume(vol) }
+                    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                        runCatching { mediaPlayerRef.value?.start() }
+                        runCatching { audioTrackRef.value?.play() }
+                    }
+                }
+            }
+        }
+
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                     .setAudioAttributes(audioAttrs)
                     .setAcceptsDelayedFocusGain(false)
-                    .setOnAudioFocusChangeListener { /* managed by voice call lifecycle */ }
+                    .setOnAudioFocusChangeListener(focusListener)
                     .build()
                 focusRequest?.let { audioMgr?.requestAudioFocus(it) }
             }
             audioMgr?.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioMgr?.isSpeakerphoneOn = isSpeaker
+            val btConnected = hasBluetoothCommunicationDevice(audioMgr)
+            bluetoothAvailable = btConnected
+            val initialRoute = if (btConnected) VoiceAudioRoute.BLUETOOTH else audioRoute
+            audioRoute = initialRoute
+            applyAudioRoutingCompat(audioMgr, initialRoute)
         }
 
         val wsJob = scope.launch(Dispatchers.IO) {
@@ -571,11 +1283,32 @@ fun VoiceCallOverlay(
 
                 val ws = repository.api.okHttpClient.newWebSocket(req, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        runCatching {
+                            webSocket.send(
+                                buildJsonObject {
+                                    put("type", "session.update")
+                                    putJsonObject("session") {
+                                        if (!selectedVoiceId.isNullOrBlank()) put("voice", selectedVoiceId)
+                                        put("speed", selectedSpeed)
+                                        if (selectedLanguage != "auto") put("language", selectedLanguage)
+                                        putJsonObject("turn_detection") {
+                                            put("type", "server_vad")
+                                            put("silence_duration_ms", VOICE_VAD_SILENCE_MS)
+                                        }
+                                    }
+                                }.toString()
+                            )
+                        }
                         scope.launch(Dispatchers.Main) {
                             if (userEndedCall) return@launch
                             phase = VoiceCallPhase.LIVE
                             activity = VoiceCallActivity.QUIET
                             errorLine = null
+                            if (!connectFeedbackPlayed) {
+                                connectFeedbackPlayed = true
+                                haptics.confirm()
+                                scope.launch(Dispatchers.IO) { playVoiceCallChime(isConnect = true) }
+                            }
                         }
                     }
 
@@ -591,27 +1324,16 @@ fun VoiceCallOverlay(
                                         errorLine = null
                                     }
                                     "input_audio_buffer.speech_started" -> {
-                                        if (activity == VoiceCallActivity.AGENT_SPEAKING || playedAudioBytesRef.longValue > 0L) {
-                                            stopActivePlayback()
-                                            val itemId = currentResponseItemIdRef.value
-                                            val playedMs = ((playedAudioBytesRef.longValue / 2L) * 1000L / sampleRate.toLong()).coerceAtLeast(0L)
-                                            runCatching {
-                                                webSocket.send(buildJsonObject { put("type", "response.cancel") }.toString())
-                                                if (!itemId.isNullOrBlank()) {
-                                                    webSocket.send(
-                                                        buildJsonObject {
-                                                            put("type", "conversation.item.truncate")
-                                                            put("item_id", itemId)
-                                                            put("content_index", 0)
-                                                            put("audio_end_ms", playedMs)
-                                                        }.toString()
-                                                    )
-                                                }
-                                            }
+                                        if (activity == VoiceCallActivity.AGENT_SPEAKING ||
+                                            playedAudioBytesRef.longValue > 0L ||
+                                            !currentResponseItemIdRef.value.isNullOrBlank()
+                                        ) {
+                                            performBargeIn(webSocket)
                                         }
                                         activity = VoiceCallActivity.CALLER_SPEAKING
                                     }
                                     "input_audio_buffer.speech_stopped" -> {
+                                        hasUncommittedSpeech = false
                                         activity = VoiceCallActivity.AGENT_THINKING
                                     }
                                     "conversation.item.input_audio_transcription.completed" -> {
@@ -684,8 +1406,11 @@ fun VoiceCallOverlay(
                                         if (!itemId.isNullOrBlank()) currentResponseItemIdRef.value = itemId
                                         val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: return@launch
                                         val pcm = Base64.decode(b64, Base64.DEFAULT)
+                                        val frameRms = computePcm16Rms(pcm)
                                         if (pcm.any { it.toInt() != 0 }) {
                                             activity = VoiceCallActivity.AGENT_SPEAKING
+                                            speakerRmsLevel = frameRms
+                                            pushWaveformSample(frameRms)
                                             val written = runCatching { track?.write(pcm, 0, pcm.size) ?: 0 }.getOrDefault(0)
                                             if (written > 0) playedAudioBytesRef.longValue += written.toLong()
                                         }
@@ -694,7 +1419,6 @@ fun VoiceCallOverlay(
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                             ?: currentResponseIdRef.value
                                         val replyText = transcriptLine.trim()
-                                        // Clear immediately so streamingBotLine doesn't duplicate liveTurns while TTS finishes
                                         transcriptLine = ""
                                         if (replyText.isNotBlank()) {
                                             liveTurns.add(
@@ -706,8 +1430,11 @@ fun VoiceCallOverlay(
                                                 )
                                             )
                                         }
-                                        if (replyText.isNotBlank() && receivedMp3RespIdRef.value != respId && mediaPlayerRef.value == null) {
-                                            // Fallback to /local/audio/speech MP3 synthesis when WS didn't inline MP3
+                                        if (replyText.isNotBlank() &&
+                                            receivedMp3RespIdRef.value != respId &&
+                                            mediaPlayerRef.value == null &&
+                                            mp3PlaybackJobRef.value?.isActive != true
+                                        ) {
                                             scope.launch {
                                                 runCatching {
                                                     val (bytes, ct) = repository.api.synthesizeSpeech(
@@ -719,13 +1446,15 @@ fun VoiceCallOverlay(
                                                     playSynthesizedAudio(bytes, ext)
                                                 }
                                             }
-                                        } else if (mediaPlayerRef.value == null) {
+                                        } else if (mediaPlayerRef.value == null && mp3PlaybackJobRef.value?.isActive != true) {
+                                            speakerRmsLevel = 0f
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }
                                     "response.cancelled" -> {
                                         transcriptLine = ""
-                                        if (mediaPlayerRef.value == null) {
+                                        speakerRmsLevel = 0f
+                                        if (mediaPlayerRef.value == null && mp3PlaybackJobRef.value?.isActive != true) {
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }
@@ -764,6 +1493,8 @@ fun VoiceCallOverlay(
                                 reconnectAttempt += 1
                             } else if (phase != VoiceCallPhase.FAILED) {
                                 phase = VoiceCallPhase.ENDING
+                                recordCallReceiptOnce(ending = "remote-closed")
+                                latestOnDismiss()
                             }
                         }
                     }
@@ -786,6 +1517,8 @@ fun VoiceCallOverlay(
 
         onDispose {
             wsJob.cancel()
+            mp3PlaybackJobRef.value?.cancel()
+            mp3PlaybackJobRef.value = null
             runCatching {
                 wsRef.value?.send(buildJsonObject { put("type", "session.close") }.toString())
                 wsRef.value?.close(1000, "Call disposed")
@@ -803,41 +1536,61 @@ fun VoiceCallOverlay(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     focusRequest?.let { audioMgr?.abandonAudioFocusRequest(it) }
                 }
+                clearAudioRoutingCompat(audioMgr)
                 audioMgr?.mode = AudioManager.MODE_NORMAL
             }
         }
     }
 
-    // Mic capture coroutine with native AEC + AGC + NS + caller-speaking activity detection
+    // Mic capture coroutine with native AEC + AGC + NS + Client Silence VAD + 3s zero-byte stall watchdog
     LaunchedEffect(hasPermission, phase) {
         if (!hasPermission || phase != VoiceCallPhase.LIVE) return@LaunchedEffect
         val ws = wsRef.value ?: return@LaunchedEffect
-        val sampleRate = 24_000
+        val sampleRate = VOICE_SAMPLE_RATE_HZ
+        vadRef.reset()
         runCatching {
             withContext(Dispatchers.IO) {
                 streamMicPcmWithEffects(
                     sampleRate = sampleRate,
                     isMutedProvider = { isMuted },
-                    onLevel = { lvl ->
-                        audioLevel = lvl
-                        if (!isMuted && lvl > 0.14f && activity == VoiceCallActivity.QUIET) {
-                            activity = VoiceCallActivity.CALLER_SPEAKING
-                        } else if ((isMuted || lvl <= 0.05f) && activity == VoiceCallActivity.CALLER_SPEAKING) {
-                            activity = VoiceCallActivity.QUIET
+                    onLevel = { lvl, frameMs ->
+                        val vadResult = vadRef.onAudioFrame(lvl, frameMs, isMuted)
+                        scope.launch(Dispatchers.Main) {
+                            micRmsLevel = lvl
+                            hasUncommittedSpeech = vadRef.hasUncommittedSpeech
+                            if (activity == VoiceCallActivity.CALLER_SPEAKING || (!isMuted && vadRef.isSpeechActive)) {
+                                pushWaveformSample(lvl)
+                            }
+                            if (vadResult.speechStarted) {
+                                if (activity == VoiceCallActivity.AGENT_SPEAKING ||
+                                    playedAudioBytesRef.longValue > 0L ||
+                                    !currentResponseItemIdRef.value.isNullOrBlank()
+                                ) {
+                                    performBargeIn(ws)
+                                }
+                                activity = VoiceCallActivity.CALLER_SPEAKING
+                            } else if (vadResult.speechStoppedCommit) {
+                                commitVoiceAudioBuffer(manual = false)
+                            } else if ((isMuted || (!vadRef.isSpeechActive && lvl <= 0.03f)) &&
+                                activity == VoiceCallActivity.CALLER_SPEAKING
+                            ) {
+                                activity = VoiceCallActivity.QUIET
+                            }
                         }
+                    },
+                    onChunk = { chunk ->
+                        val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
+                        val frame = buildJsonObject {
+                            put("type", "input_audio_buffer.append")
+                            put("audio", b64)
+                        }.toString()
+                        ws.send(frame)
                     }
-                ) { chunk ->
-                    val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
-                    val frame = buildJsonObject {
-                        put("type", "input_audio_buffer.append")
-                        put("audio", b64)
-                    }.toString()
-                    ws.send(frame)
-                }
+                )
             }
         }.onFailure {
             micUnavailable = true
-            audioLevel = 0f
+            micRmsLevel = 0f
         }
     }
 
@@ -855,363 +1608,28 @@ fun VoiceCallOverlay(
         else -> "%02d:%02d · %s".format(elapsedSec / 60, elapsedSec % 60, tr("通话中", "Live"))
     }
 
-    val pillBg = if (colors.isDark) Color(0xEC1B202C) else Color(0xF5FFFFFF)
-    val circleBtnBg = if (colors.isDark) Color(0xFF282F3F) else Color(0xFFF3F4F6)
-    val pillExpanded = showVoiceGear || showTranscriptDrawer
-
-    // Floating Frosted Pill Dock (keeps underlying chat LazyColumn completely scrollable!)
-    Surface(
-        shape = RoundedCornerShape(if (pillExpanded) 26.dp else 30.dp),
-        color = pillBg,
-        border = BorderStroke(RokBotSize.border, if (botTint.enabled) accentColor.copy(alpha = 0.28f) else colors.border.copy(alpha = 0.85f)),
-        shadowElevation = 12.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = if (pillExpanded) 6.dp else 8.dp)
-        ) {
-            // Row 1: [ Avatar | Dotted Waveform + Status | ⚙️ | 💬 | 🎤 | 📞 ]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable {
-                            haptics.tick()
-                            isExpandedPage = true
-                        },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val pulseScale by animateFloatAsState(
-                        targetValue = 1f + (audioLevel * 0.08f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.06f else 0f),
-                        label = "pill_avatar_pulse"
-                    )
-                    Box(
-                        modifier = Modifier.size((38f * pulseScale).dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AgentAvatar(
-                            agent = agent,
-                            allAgents = allAgents,
-                            gatewayUrl = gatewayUrl,
-                            size = 38.dp,
-                            showRunningDot = phase == VoiceCallPhase.LIVE
-                        )
-                    }
-
-                    Spacer(Modifier.width(10.dp))
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        DottedVoiceWaveform(
-                            phase = phase,
-                            activity = activity,
-                            level = audioLevel,
-                            isMuted = isMuted,
-                            accentColor = accentColor,
-                            dotCount = 14
-                        )
-                        Text(
-                            text = statusSubtitleText,
-                            color = if (phase == VoiceCallPhase.FAILED || errorLine != null) colors.danger else colors.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(8.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // ⚙️ Settings
-                    PillCircleButton(
-                        icon = Icons.Rounded.Settings,
-                        contentDescription = tr("通话设置", "Call settings"),
-                        active = showVoiceGear,
-                        idleBg = circleBtnBg,
-                        activeBg = if (botTint.enabled) accentColor else colors.textPrimary,
-                        activeTint = if (botTint.enabled) onAccentColor else colors.bgCard,
-                        onClick = {
-                            haptics.tick()
-                            val next = !showVoiceGear
-                            showVoiceGear = next
-                            if (next) showTranscriptDrawer = false
-                        }
-                    )
-
-                    // 💬 Transcript Drawer
-                    PillCircleButton(
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                        contentDescription = tr("实时转录与对话", "Call transcript"),
-                        active = showTranscriptDrawer,
-                        idleBg = circleBtnBg,
-                        activeBg = if (botTint.enabled) accentColor else colors.textPrimary,
-                        activeTint = if (botTint.enabled) onAccentColor else colors.bgCard,
-                        onClick = {
-                            haptics.tick()
-                            val next = !showTranscriptDrawer
-                            showTranscriptDrawer = next
-                            if (next) showVoiceGear = false
-                        }
-                    )
-
-                    // 🎤 Mute Toggle
-                    PillCircleButton(
-                        icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        contentDescription = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
-                        active = isMuted,
-                        idleBg = circleBtnBg,
-                        activeBg = colors.danger.copy(alpha = 0.16f),
-                        activeTint = colors.danger,
-                        onClick = {
-                            haptics.tick()
-                            isMuted = !isMuted
-                        }
-                    )
-
-                    // 📞 Red Hangup
-                    Surface(
-                        onClick = {
-                            haptics.heavyClick()
-                            triggerHangup()
-                        },
-                        shape = CircleShape,
-                        color = colors.danger,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.CallEnd,
-                                contentDescription = tr("挂断", "End call"),
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Failed call inline retry bar
-            AnimatedVisibility(visible = phase == VoiceCallPhase.FAILED) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = tr("语音通话已断开", "Voice call disconnected"),
-                        color = colors.danger,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Surface(
-                        onClick = {
-                            haptics.tick()
-                            errorLine = null
-                            phase = VoiceCallPhase.CONNECTING
-                            reconnectAttempt += 1
-                        },
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = accentColor
-                    ) {
-                        Text(
-                            text = tr("重新连接", "Reconnect"),
-                            color = onAccentColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
-            // Mic permission denied banner
-            AnimatedVisibility(visible = micPermissionDenied) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.danger.copy(alpha = 0.1f),
-                    border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MicOff,
-                            contentDescription = null,
-                            tint = colors.danger,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = tr("未授予麦克风权限，可点击设置授权", "Mic permission denied"),
-                            color = colors.danger,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null)
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(26.dp)
-                        ) {
-                            Text(tr("去设置", "Settings"), color = colors.danger, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            // 06c Live Transcript Drawer (clean scrollable turn log + real Voice Turn trigger)
-            AnimatedVisibility(visible = showTranscriptDrawer) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    HorizontalDivider(thickness = RokBotSize.divider, color = colors.border.copy(alpha = 0.7f))
-                    VoiceTranscriptListBox(
-                        turns = liveTurns,
-                        streamingBotLine = if (activity == VoiceCallActivity.AGENT_SPEAKING) transcriptLine else "",
-                        agentName = agent.name.ifBlank { "Bot" },
-                        maxHeightDp = 156,
-                        isZh = isZh
-                    )
-                    VoiceTurnInputBar(
-                        value = liveInputText,
-                        onValueChange = { liveInputText = it },
-                        enabled = phase == VoiceCallPhase.LIVE,
-                        accentColor = accentColor,
-                        onAccentColor = onAccentColor,
-                        onSend = {
-                            val txt = liveInputText.trim()
-                            if (txt.isNotEmpty()) {
-                                if (sendVoiceTextTurn(txt)) {
-                                    liveInputText = ""
-                                } else {
-                                    Toast.makeText(context, if (isZh) "语音连接尚未就绪" else "Voice connection not ready", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        onPushPrompt = {
-                            haptics.tick()
-                            val sample = if (isZh) "你好，请简要汇报当前工作进度" else "Hi, give me a brief status update"
-                            if (!sendVoiceTextTurn(sample)) {
-                                Toast.makeText(context, if (isZh) "语音连接尚未就绪" else "Voice connection not ready", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
-                }
-            }
-
-            // 06b Settings Drawer (Voices + Speed Preset Chips + Language + Speaker)
-            AnimatedVisibility(visible = showVoiceGear) {
-                VoiceSettingsPanel(
-                    voices = mergedVoices,
-                    loadingVoices = loadingVoiceOptions,
-                    selectedVoiceId = selectedVoiceId,
-                    selectedSpeed = selectedSpeed,
-                    selectedLanguage = selectedLanguage,
-                    isSpeaker = isSpeaker,
-                    preferenceFeedback = preferenceFeedback,
-                    accentColor = accentColor,
-                    onSelectVoice = { vid ->
-                        haptics.tick()
-                        selectedVoiceId = vid
-                        persistVoicePref(vid, selectedSpeed, selectedLanguage)
-                    },
-                    onSelectSpeed = { spd ->
-                        haptics.tick()
-                        selectedSpeed = spd
-                        persistVoicePref(selectedVoiceId, spd, selectedLanguage)
-                    },
-                    onSelectLanguage = { langCode ->
-                        haptics.tick()
-                        selectedLanguage = langCode
-                        persistVoicePref(selectedVoiceId, selectedSpeed, langCode)
-                    },
-                    onToggleSpeaker = {
-                        haptics.tick()
-                        isSpeaker = !isSpeaker
-                        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                        @Suppress("DEPRECATION")
-                        runCatching { am?.isSpeakerphoneOn = isSpeaker }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 290.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 8.dp)
-                )
-            }
-
-            // Bottom drag grabber handle -> unfolds smoothly into full-screen VoiceCallPage
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        haptics.tick()
-                        isExpandedPage = true
-                    }
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (pullDragDp > 36f) {
-                                    haptics.tick()
-                                    isExpandedPage = true
-                                }
-                                pullDragDp = 0f
-                            },
-                            onDragCancel = { pullDragDp = 0f },
-                            onVerticalDrag = { _, dragAmount ->
-                                if (dragAmount > 0) {
-                                    pullDragDp += dragAmount / density
-                                }
-                            }
-                        )
-                    }
-                    .padding(top = 6.dp, bottom = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(34.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(colors.textMuted.copy(alpha = 0.35f))
-                )
-            }
-        }
+    val effectiveLevel = when (activity) {
+        VoiceCallActivity.AGENT_SPEAKING -> speakerRmsLevel
+        VoiceCallActivity.CALLER_SPEAKING -> micRmsLevel
+        else -> maxOf(speakerRmsLevel, micRmsLevel)
     }
 
-    // Official Phone-Call Modal Sheet (opens by default from top-right [📞], collapses cleanly to Call Pill)
-    if (isExpandedPage) {
+    BackHandler(enabled = isSheetVisible && !showFeedbackSheet) {
+        haptics.tick()
+        onMinimize()
+    }
+
+    // Island-first full-screen modal sheet with explicit 320ms slide-in / 260ms slide-out
+    AnimatedVisibility(
+        visible = isSheetVisible && !showFeedbackSheet,
+        enter = slideInVertically(
+            animationSpec = tween(durationMillis = VOICE_SHEET_ENTER_MS, easing = FastOutSlowInEasing)
+        ) { it } + fadeIn(tween(VOICE_SHEET_ENTER_MS)),
+        exit = slideOutVertically(
+            animationSpec = tween(durationMillis = VOICE_SHEET_EXIT_MS, easing = FastOutSlowInEasing)
+        ) { it } + fadeOut(tween(VOICE_SHEET_EXIT_MS)),
+        modifier = modifier.fillMaxSize()
+    ) {
         VoiceCallExpandedPage(
             agent = agent,
             allAgents = allAgents,
@@ -1219,9 +1637,13 @@ fun VoiceCallOverlay(
             phase = phase,
             activity = activity,
             elapsedSec = elapsedSec,
-            audioLevel = audioLevel,
+            audioLevel = effectiveLevel,
+            rmsHistory = rmsWaveformHistory,
             isMuted = isMuted,
-            isSpeaker = isSpeaker,
+            audioRoute = audioRoute,
+            bluetoothAvailable = bluetoothAvailable,
+            micPermissionDenied = micPermissionDenied,
+            hasUncommittedSpeech = hasUncommittedSpeech,
             statusSubtitle = statusSubtitleText,
             liveTurns = liveTurns,
             streamingBotLine = if (activity == VoiceCallActivity.AGENT_SPEAKING) transcriptLine else "",
@@ -1231,6 +1653,12 @@ fun VoiceCallOverlay(
                 val txt = liveInputText.trim()
                 if (txt.isNotEmpty() && sendVoiceTextTurn(txt)) {
                     liveInputText = ""
+                }
+            },
+            onManualDoneCommit = {
+                haptics.tick()
+                if (!commitVoiceAudioBuffer(manual = true)) {
+                    Toast.makeText(context, if (isZh) "语音连接尚未就绪" else "Voice connection not ready", Toast.LENGTH_SHORT).show()
                 }
             },
             onPushPrompt = {
@@ -1243,6 +1671,16 @@ fun VoiceCallOverlay(
                 errorLine = null
                 phase = VoiceCallPhase.CONNECTING
                 reconnectAttempt += 1
+            },
+            onOpenMicSettings = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
             },
             voices = mergedVoices,
             loadingVoices = loadingVoiceOptions,
@@ -1266,22 +1704,25 @@ fun VoiceCallOverlay(
                 persistVoicePref(selectedVoiceId, selectedSpeed, langCode)
             },
             onToggleMute = {
-                haptics.tick()
-                isMuted = !isMuted
+                haptics.switchToggle()
+                val nextMuted = !isMuted
+                isMuted = nextMuted
+                audioFocusState = audioFocusState.copy(isMuted = nextMuted, pausedByFocusLoss = false)
             },
-            onToggleSpeaker = {
-                haptics.tick()
-                isSpeaker = !isSpeaker
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                @Suppress("DEPRECATION")
-                runCatching { am?.isSpeakerphoneOn = isSpeaker }
+            onCycleAudioRoute = {
+                haptics.switchToggle()
+                val nextRoute = when (audioRoute) {
+                    VoiceAudioRoute.SPEAKER -> if (bluetoothAvailable) VoiceAudioRoute.BLUETOOTH else VoiceAudioRoute.EARPIECE
+                    VoiceAudioRoute.BLUETOOTH -> VoiceAudioRoute.EARPIECE
+                    VoiceAudioRoute.EARPIECE -> VoiceAudioRoute.SPEAKER
+                }
+                applyAudioRoute(nextRoute)
             },
             onCollapse = {
                 haptics.tick()
-                isExpandedPage = false
+                onMinimize()
             },
             onHangup = {
-                haptics.heavyClick()
                 triggerHangup()
             },
             accentColor = accentColor,
@@ -1289,7 +1730,7 @@ fun VoiceCallOverlay(
         )
     }
 
-    // Optional Post-Call Feedback Sheet (`VoiceCallFeedbackSheet`)
+    // Post-Call Feedback Sheet (`VoiceCallFeedbackSheet`) with rating + comment input + submit action
     if (showFeedbackSheet) {
         ModalBottomSheet(
             onDismissRequest = {
@@ -1303,6 +1744,7 @@ fun VoiceCallOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1321,19 +1763,21 @@ fun VoiceCallOverlay(
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    modifier = Modifier.padding(vertical = 2.dp)
                 ) {
+                    val greatSelected = feedbackRating == "up"
+                    val issuesSelected = feedbackRating == "down"
                     Surface(
                         onClick = {
                             haptics.tick()
-                            feedbackSubmitted = true
-                            showFeedbackSheet = false
-                            Toast.makeText(context, if (isZh) "感谢反馈" else "Thanks for your feedback", Toast.LENGTH_SHORT).show()
-                            latestOnDismiss()
+                            feedbackRating = if (greatSelected) null else "up"
                         },
                         shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border)
+                        color = if (greatSelected) colors.success.copy(alpha = 0.16f) else colors.bgCard,
+                        border = BorderStroke(
+                            width = if (greatSelected) 1.5.dp else RokBotSize.border,
+                            color = if (greatSelected) colors.success else colors.border
+                        )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1347,14 +1791,14 @@ fun VoiceCallOverlay(
                     Surface(
                         onClick = {
                             haptics.tick()
-                            feedbackSubmitted = true
-                            showFeedbackSheet = false
-                            Toast.makeText(context, if (isZh) "已记录问题反馈" else "Feedback noted", Toast.LENGTH_SHORT).show()
-                            latestOnDismiss()
+                            feedbackRating = if (issuesSelected) null else "down"
                         },
                         shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border)
+                        color = if (issuesSelected) colors.danger.copy(alpha = 0.16f) else colors.bgCard,
+                        border = BorderStroke(
+                            width = if (issuesSelected) 1.5.dp else RokBotSize.border,
+                            color = if (issuesSelected) colors.danger else colors.border
+                        )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1366,49 +1810,89 @@ fun VoiceCallOverlay(
                         }
                     }
                 }
-                TextButton(
-                    onClick = {
-                        showFeedbackSheet = false
-                        latestOnDismiss()
-                    }
+
+                OutlinedTextField(
+                    value = feedbackComment,
+                    onValueChange = { feedbackComment = it },
+                    placeholder = {
+                        Text(
+                            text = tr("可选：写下通话音质或延迟反馈…", "Optional: share audio or latency feedback…"),
+                            fontSize = 13.sp,
+                            color = colors.textMuted
+                        )
+                    },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(tr("跳过", "Skip"), color = colors.textMuted, fontSize = 13.sp)
+                    TextButton(
+                        onClick = {
+                            showFeedbackSheet = false
+                            latestOnDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(tr("跳过", "Skip"), color = colors.textMuted, fontSize = 13.5.sp)
+                    }
+                    Button(
+                        onClick = {
+                            val chosenRating = feedbackRating ?: "up"
+                            val commentText = feedbackComment.trim()
+                            haptics.confirm()
+                            feedbackSubmitted = true
+                            showFeedbackSheet = false
+                            scope.launch {
+                                repository.api.submitVoiceCallFeedback(
+                                    agentId = agent.id,
+                                    callId = callId,
+                                    rating = chosenRating,
+                                    comment = commentText.takeIf { it.isNotEmpty() },
+                                    durationMs = elapsedSec * 1000L
+                                )
+                            }
+                            Toast.makeText(
+                                context,
+                                if (isZh) "感谢你的通话反馈" else "Thanks for your feedback",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            latestOnDismiss()
+                        },
+                        enabled = feedbackRating != null || feedbackComment.isNotBlank(),
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                        modifier = Modifier.weight(1.6f)
+                    ) {
+                        Text(tr("提交反馈", "Submit feedback"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
     }
 }
 
+/**
+ * Single-Canvas RMS waveform driven strictly by real PCM RMS samples when speaking or listening.
+ * Never fakes `sin()` oscillation during speech.
+ */
 @Composable
-private fun DottedVoiceWaveform(
+private fun VoiceRmsWaveformCanvas(
     phase: VoiceCallPhase,
     activity: VoiceCallActivity,
     level: Float,
+    history: List<Float>,
     isMuted: Boolean,
     accentColor: Color,
-    dotCount: Int = 14
+    barCount: Int = 18,
+    modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
-    val transition = rememberInfiniteTransition(label = "dotted_wave")
-    val animPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (activity) {
-                    VoiceCallActivity.AGENT_SPEAKING -> 700
-                    VoiceCallActivity.AGENT_THINKING -> 950
-                    VoiceCallActivity.CALLER_SPEAKING -> 800
-                    VoiceCallActivity.QUIET -> 1600
-                },
-                easing = LinearEasing
-            ),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "dotted_wave_phase"
-    )
-
-    val dotColor = when {
+    val barColor = when {
         phase == VoiceCallPhase.FAILED -> colors.danger
         phase == VoiceCallPhase.RECONNECTING -> Color(0xFFF59E0B)
         isMuted && activity != VoiceCallActivity.AGENT_SPEAKING -> colors.textMuted.copy(alpha = 0.45f)
@@ -1419,55 +1903,51 @@ private fun DottedVoiceWaveform(
         else -> colors.textMuted.copy(alpha = 0.5f)
     }
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(28.dp)
-    ) {
-        for (i in 0 until dotCount) {
-            val wave = (sin(animPhase + i * 0.65f) + 1f) * 0.5f
-            val targetSize = when {
-                phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING) -> 3.0f
-                activity == VoiceCallActivity.AGENT_SPEAKING -> 3.0f + 25.0f * wave
-                activity == VoiceCallActivity.CALLER_SPEAKING -> 3.0f + 24.0f * maxOf(level, 0.35f) * (0.35f + 0.65f * wave)
-                activity == VoiceCallActivity.AGENT_THINKING -> 3.0f + 10.0f * wave
-                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> 3.0f + 7.0f * wave
-                else -> 3.0f + 3.0f * wave
-            }.coerceIn(3.0f, 28.0f)
-            val dotDp by animateDpAsState(targetValue = targetSize.dp, label = "dot_$i")
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = dotDp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-        }
-    }
-}
+    val idlePulseTransition = rememberInfiniteTransition(label = "idle_wave_pulse")
+    val idlePulse by idlePulseTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "idle_pulse"
+    )
 
-@Composable
-private fun PillCircleButton(
-    icon: ImageVector,
-    contentDescription: String,
-    active: Boolean,
-    idleBg: Color,
-    activeBg: Color,
-    activeTint: Color,
-    onClick: () -> Unit
-) {
-    val colors = RokBotPalette
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (active) activeBg else idleBg,
-        modifier = Modifier.size(34.dp)
+    val isRealSpeech = activity == VoiceCallActivity.AGENT_SPEAKING ||
+        (activity == VoiceCallActivity.CALLER_SPEAKING && !isMuted)
+
+    Canvas(
+        modifier = modifier
+            .width((barCount * 7).dp)
+            .height(28.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (active) activeTint else colors.textPrimary,
-                modifier = Modifier.size(16.dp)
+        val count = barCount.coerceAtLeast(1)
+        val slotW = size.width / count.toFloat()
+        val barW = (slotW * 0.46f).coerceIn(2.dp.toPx(), 4.dp.toPx())
+        val minH = 3.dp.toPx()
+        val maxH = size.height
+
+        for (i in 0 until count) {
+            val amplitude = when {
+                phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING) -> 0f
+                isRealSpeech -> {
+                    val histIdx = history.size - count + i
+                    val histVal = if (histIdx in history.indices) history[histIdx] else 0f
+                    maxOf(histVal, if (i == count - 1) level else 0f).coerceIn(0f, 1f)
+                }
+                activity == VoiceCallActivity.AGENT_THINKING -> idlePulse * (0.6f + 0.4f * ((i % 3) / 2f))
+                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> idlePulse * 0.7f
+                else -> 0.08f
+            }
+            val barH = (minH + (maxH - minH) * amplitude).coerceIn(minH, maxH)
+            val left = i * slotW + (slotW - barW) * 0.5f
+            val top = (size.height - barH) * 0.5f
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(left, top),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
             )
         }
     }
@@ -1481,17 +1961,28 @@ private fun VoiceSettingsPanel(
     selectedVoiceId: String?,
     selectedSpeed: Float,
     selectedLanguage: String,
-    isSpeaker: Boolean,
+    audioRoute: VoiceAudioRoute,
+    bluetoothAvailable: Boolean,
     preferenceFeedback: String?,
     accentColor: Color,
     onSelectVoice: (String?) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectLanguage: (String) -> Unit,
-    onToggleSpeaker: () -> Unit,
+    onCycleAudioRoute: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
+    val routeIcon = when (audioRoute) {
+        VoiceAudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+        VoiceAudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+        VoiceAudioRoute.EARPIECE -> Icons.Rounded.Hearing
+    }
+    val routeLabel = when (audioRoute) {
+        VoiceAudioRoute.BLUETOOTH -> tr("蓝牙", "Bluetooth")
+        VoiceAudioRoute.SPEAKER -> tr("扬声器", "Speaker")
+        VoiceAudioRoute.EARPIECE -> tr("听筒", "Earpiece")
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -1510,7 +2001,7 @@ private fun VoiceSettingsPanel(
                 fontWeight = FontWeight.SemiBold
             )
             Surface(
-                onClick = onToggleSpeaker,
+                onClick = onCycleAudioRoute,
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 color = colors.bgSurface2,
                 border = BorderStroke(RokBotSize.border, colors.border)
@@ -1521,13 +2012,13 @@ private fun VoiceSettingsPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = if (isSpeaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing,
+                        imageVector = routeIcon,
                         contentDescription = null,
-                        tint = colors.textPrimary,
+                        tint = if (audioRoute == VoiceAudioRoute.BLUETOOTH && bluetoothAvailable) accentColor else colors.textPrimary,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = if (isSpeaker) tr("扬声器", "Speaker") else tr("听筒", "Earpiece"),
+                        text = routeLabel,
                         color = colors.textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
@@ -1536,7 +2027,6 @@ private fun VoiceSettingsPanel(
             }
         }
 
-        // Language selector (wrapping FlowRow so all 8 presets stay visible without clipping)
         Text(
             text = tr("语言", "Language"),
             color = colors.textSecondary,
@@ -1557,7 +2047,6 @@ private fun VoiceSettingsPanel(
             }
         }
 
-        // Voice selector
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1592,7 +2081,6 @@ private fun VoiceSettingsPanel(
             }
         }
 
-        // Speed preset chips (0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x)
         Text(
             text = tr("语速", "Speed"),
             color = colors.textSecondary,
@@ -1711,9 +2199,11 @@ private fun VoiceTurnInputBar(
     value: String,
     onValueChange: (String) -> Unit,
     enabled: Boolean,
+    hasUncommittedSpeech: Boolean,
     accentColor: Color,
     onAccentColor: Color,
     onSend: () -> Unit,
+    onManualDoneCommit: () -> Unit,
     onPushPrompt: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -1755,6 +2245,34 @@ private fun VoiceTurnInputBar(
             }
         }
 
+        if (value.isBlank() && enabled) {
+            Surface(
+                onClick = onManualDoneCommit,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = if (hasUncommittedSpeech) Color(0xFF22C55E) else colors.bgSurface2,
+                border = BorderStroke(RokBotSize.border, if (hasUncommittedSpeech) Color(0xFF4ADE80) else colors.border)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Done,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = tr("说完", "Done"),
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         Surface(
             onClick = if (value.isNotBlank()) onSend else onPushPrompt,
             enabled = enabled,
@@ -1792,16 +2310,22 @@ private fun VoiceCallExpandedPage(
     activity: VoiceCallActivity,
     elapsedSec: Int,
     audioLevel: Float,
+    rmsHistory: List<Float>,
     isMuted: Boolean,
-    isSpeaker: Boolean,
+    audioRoute: VoiceAudioRoute,
+    bluetoothAvailable: Boolean,
+    micPermissionDenied: Boolean,
+    hasUncommittedSpeech: Boolean,
     statusSubtitle: String,
     liveTurns: List<LiveVoiceTurn>,
     streamingBotLine: String,
     liveInputText: String,
     onLiveInputChange: (String) -> Unit,
     onSendTextTurn: () -> Unit,
+    onManualDoneCommit: () -> Unit,
     onPushPrompt: () -> Unit,
     onReconnect: () -> Unit,
+    onOpenMicSettings: () -> Unit,
     voices: List<VoiceOption>,
     loadingVoices: Boolean,
     selectedVoiceId: String?,
@@ -1812,7 +2336,7 @@ private fun VoiceCallExpandedPage(
     onSelectSpeed: (Float) -> Unit,
     onSelectLanguage: (String) -> Unit,
     onToggleMute: () -> Unit,
-    onToggleSpeaker: () -> Unit,
+    onCycleAudioRoute: () -> Unit,
     onCollapse: () -> Unit,
     onHangup: () -> Unit,
     accentColor: Color,
@@ -1821,6 +2345,7 @@ private fun VoiceCallExpandedPage(
     val isZh = LocalIsChinese.current
     var showInlineSettings by remember { mutableStateOf(false) }
     var showCaptions by remember { mutableStateOf(true) }
+    var sheetDragDp by remember { mutableFloatStateOf(0f) }
 
     val stateChipColor = when {
         phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
@@ -1870,355 +2395,422 @@ private fun VoiceCallExpandedPage(
         label = "orb_breath"
     )
     val reactiveScale by animateFloatAsState(
-        targetValue = orbBreath + (audioLevel * 0.10f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.05f else 0f),
+        targetValue = orbBreath + (audioLevel * 0.12f) + (if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.04f else 0f),
         animationSpec = RokBotMotion.dampedFloatSpring,
         label = "orb_reactive_scale"
     )
 
-    Dialog(
-        onDismissRequest = onCollapse,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        CompositionLocalProvider(LocalRokBotColors provides DarkRokBotColors) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xF5111623),
-                                Color(0xF70B0E16),
-                                Color(0xFA080A10)
-                            )
+    val avatarLivingState = remember(phase, activity) {
+        resolveVoiceCallLivingState(phase, activity)
+    }
+
+    CompositionLocalProvider(LocalRokBotColors provides DarkRokBotColors) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xF5111623),
+                            Color(0xF70B0E16),
+                            Color(0xFA080A10)
                         )
                     )
-            ) {
-                // Subtle ambient glow behind the centered 116.dp Bot Orb
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accentColor.copy(alpha = if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.24f else 0.14f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.30f),
-                            radius = size.minDimension * 0.55f
+                )
+        ) {
+            // Subtle ambient glow behind the centered 116.dp Bot Orb
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = if (activity == VoiceCallActivity.AGENT_SPEAKING) 0.24f else 0.14f),
+                            Color.Transparent
                         ),
                         center = Offset(size.width * 0.5f, size.height * 0.30f),
                         radius = size.minDimension * 0.55f
-                    )
-                }
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.30f),
+                    radius = size.minDimension * 0.55f
+                )
+            }
 
-                Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                // Top Bar: [⌄] minimize-to-HiddenCallButton | live call timer + state chip | [⚙️] voice/speed selector
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .imePadding()
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (sheetDragDp > 48f) {
+                                        onCollapse()
+                                    }
+                                    sheetDragDp = 0f
+                                },
+                                onDragCancel = { sheetDragDp = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount > 0f) sheetDragDp += dragAmount / density
+                                }
+                            )
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Top Bar: [⌄] collapse-to-pill | live call timer + state chip | [⚙️] voice/speed selector
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        onClick = onCollapse,
+                        shape = CircleShape,
+                        color = Color(0x1FFFFFFF),
+                        border = BorderStroke(RokBotSize.border, Color(0x2EFFFFFF)),
+                        modifier = Modifier.size(42.dp)
                     ) {
-                        Surface(
-                            onClick = onCollapse,
-                            shape = CircleShape,
-                            color = Color(0x1FFFFFFF),
-                            border = BorderStroke(RokBotSize.border, Color(0x2EFFFFFF)),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = tr("收起为悬浮条", "Collapse to pill"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.weight(1f))
-
-                        Surface(
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            color = Color(0x1EFFFFFF),
-                            border = BorderStroke(RokBotSize.border, Color(0x2BFFFFFF))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(stateChipColor)
-                                )
-                                Text(
-                                    text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "· $stateChipLabel",
-                                    color = Color(0xFFD1D5DB),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.weight(1f))
-
-                        Surface(
-                            onClick = { showInlineSettings = !showInlineSettings },
-                            shape = CircleShape,
-                            color = if (showInlineSettings) accentColor else Color(0x1FFFFFFF),
-                            border = BorderStroke(
-                                RokBotSize.border,
-                                if (showInlineSettings) accentColor else Color(0x2EFFFFFF)
-                            ),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = tr("音色与语速设置", "Voice and speed settings"),
-                                    tint = if (showInlineSettings) onAccentColor else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Voice & Speed selector drawer
-                    AnimatedVisibility(visible = showInlineSettings) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF171C28),
-                            border = BorderStroke(RokBotSize.border, Color(0x33FFFFFF)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                        ) {
-                            VoiceSettingsPanel(
-                                voices = voices,
-                                loadingVoices = loadingVoices,
-                                selectedVoiceId = selectedVoiceId,
-                                selectedSpeed = selectedSpeed,
-                                selectedLanguage = selectedLanguage,
-                                isSpeaker = isSpeaker,
-                                preferenceFeedback = preferenceFeedback,
-                                accentColor = accentColor,
-                                onSelectVoice = onSelectVoice,
-                                onSelectSpeed = onSelectSpeed,
-                                onSelectLanguage = onSelectLanguage,
-                                onToggleSpeaker = onToggleSpeaker,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(14.dp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = tr("最小化为悬浮计时胶囊", "Minimize call"),
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
 
-                    // Centered 116.dp breathing Bot Orb with reactive concentric acoustic rings + Bot name
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Spacer(Modifier.weight(1f))
+
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = Color(0x1EFFFFFF),
+                        border = BorderStroke(RokBotSize.border, Color(0x2BFFFFFF))
                     ) {
-                        Box(
-                            modifier = Modifier.size(196.dp),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val ringColor = when {
-                                phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
-                                activity == VoiceCallActivity.CALLER_SPEAKING -> Color(0xFF34D399)
-                                else -> accentColor
-                            }
-                            val energyBoost = when {
-                                phase == VoiceCallPhase.FAILED -> 0.0f
-                                activity == VoiceCallActivity.AGENT_SPEAKING -> 0.85f
-                                activity == VoiceCallActivity.CALLER_SPEAKING -> maxOf(audioLevel, 0.45f)
-                                activity == VoiceCallActivity.AGENT_THINKING -> 0.45f
-                                else -> 0.20f
-                            }
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val baseRadius = 58.dp.toPx()
-                                val maxRadius = size.minDimension * 0.48f
-                                for (ringIdx in 0 until 3) {
-                                    val t = (ringPulse + ringIdx / 3f) % 1f
-                                    val radius = baseRadius + (maxRadius - baseRadius) * t * (0.55f + 0.45f * energyBoost)
-                                    val alpha = (1f - t) * (0.45f * energyBoost + 0.08f)
-                                    drawCircle(
-                                        color = ringColor.copy(alpha = alpha.coerceIn(0.02f, 0.55f)),
-                                        radius = radius,
-                                        style = Stroke(width = (2.2f - ringIdx * 0.35f).dp.toPx())
-                                    )
-                                }
-                            }
                             Box(
                                 modifier = Modifier
-                                    .size(116.dp)
-                                    .scale(reactiveScale),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AgentAvatar(
-                                    agent = agent,
-                                    allAgents = allAgents,
-                                    gatewayUrl = gatewayUrl,
-                                    size = 116.dp,
-                                    showRunningDot = phase == VoiceCallPhase.LIVE
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = agent.name.ifBlank { agent.id },
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        DottedVoiceWaveform(
-                            phase = phase,
-                            activity = activity,
-                            level = audioLevel,
-                            isMuted = isMuted,
-                            accentColor = accentColor,
-                            dotCount = 16
-                        )
-
-                        Text(
-                            text = statusSubtitle,
-                            color = if (phase == VoiceCallPhase.FAILED) Color(0xFFF87171) else Color(0xFFB4BAC6),
-                            fontSize = 12.5.sp
-                        )
-
-                        if (phase == VoiceCallPhase.FAILED) {
-                            Surface(
-                                onClick = onReconnect,
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = accentColor
-                            ) {
-                                Text(
-                                    text = tr("重新连接", "Reconnect"),
-                                    color = onAccentColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
-                            }
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(stateChipColor)
+                            )
+                            Text(
+                                text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            Text(
+                                text = "· $stateChipLabel",
+                                color = Color(0xFFD1D5DB),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
 
-                    // Rolling Captions + In-Call Text Input
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.BottomCenter
+                    Spacer(Modifier.weight(1f))
+
+                    Surface(
+                        onClick = { showInlineSettings = !showInlineSettings },
+                        shape = CircleShape,
+                        color = if (showInlineSettings) accentColor else Color(0x1FFFFFFF),
+                        border = BorderStroke(
+                            RokBotSize.border,
+                            if (showInlineSettings) accentColor else Color(0x2EFFFFFF)
+                        ),
+                        modifier = Modifier.size(42.dp)
                     ) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showCaptions,
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = tr("音色与语速设置", "Voice and speed settings"),
+                                tint = if (showInlineSettings) onAccentColor else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Mic permission denied banner
+                AnimatedVisibility(visible = micPermissionDenied) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0x33EF4444),
+                        border = BorderStroke(RokBotSize.border, Color(0x66EF4444)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.MicOff, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("未授予麦克风权限，可点击设置授权", "Mic permission denied"),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onOpenMicSettings,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text(tr("去设置", "Settings"), color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Voice & Speed selector drawer
+                AnimatedVisibility(visible = showInlineSettings) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF171C28),
+                        border = BorderStroke(RokBotSize.border, Color(0x33FFFFFF)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        VoiceSettingsPanel(
+                            voices = voices,
+                            loadingVoices = loadingVoices,
+                            selectedVoiceId = selectedVoiceId,
+                            selectedSpeed = selectedSpeed,
+                            selectedLanguage = selectedLanguage,
+                            audioRoute = audioRoute,
+                            bluetoothAvailable = bluetoothAvailable,
+                            preferenceFeedback = preferenceFeedback,
+                            accentColor = accentColor,
+                            onSelectVoice = onSelectVoice,
+                            onSelectSpeed = onSelectSpeed,
+                            onSelectLanguage = onSelectLanguage,
+                            onCycleAudioRoute = onCycleAudioRoute,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp)
+                        )
+                    }
+                }
+
+                // Centered 116.dp breathing Bot Orb with reactive concentric acoustic rings + Living Avatar poses
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(196.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val ringColor = when {
+                            phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
+                            activity == VoiceCallActivity.CALLER_SPEAKING -> Color(0xFF34D399)
+                            else -> accentColor
+                        }
+                        val energyBoost = when {
+                            phase == VoiceCallPhase.FAILED -> 0.0f
+                            activity == VoiceCallActivity.AGENT_SPEAKING -> maxOf(audioLevel, 0.28f)
+                            activity == VoiceCallActivity.CALLER_SPEAKING -> maxOf(audioLevel, 0.35f)
+                            activity == VoiceCallActivity.AGENT_THINKING -> 0.45f
+                            else -> 0.20f
+                        }
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val baseRadius = 58.dp.toPx()
+                            val maxRadius = size.minDimension * 0.48f
+                            for (ringIdx in 0 until 3) {
+                                val t = (ringPulse + ringIdx / 3f) % 1f
+                                val radius = baseRadius + (maxRadius - baseRadius) * t * (0.55f + 0.45f * energyBoost)
+                                val alpha = (1f - t) * (0.45f * energyBoost + 0.08f)
+                                drawCircle(
+                                    color = ringColor.copy(alpha = alpha.coerceIn(0.02f, 0.55f)),
+                                    radius = radius,
+                                    style = Stroke(width = (2.2f - ringIdx * 0.35f).dp.toPx())
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(116.dp)
+                                .scale(reactiveScale),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AgentAvatar(
+                                agent = agent,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                size = 116.dp,
+                                showRunningDot = phase == VoiceCallPhase.LIVE,
+                                livingState = avatarLivingState
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = agent.name.ifBlank { agent.id },
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    VoiceRmsWaveformCanvas(
+                        phase = phase,
+                        activity = activity,
+                        level = audioLevel,
+                        history = rmsHistory,
+                        isMuted = isMuted,
+                        accentColor = accentColor,
+                        barCount = 18
+                    )
+
+                    AnimatedVisibility(visible = activity == VoiceCallActivity.AGENT_THINKING) {
+                        VoiceCallPendingBar(isZh = isZh, accentColor = accentColor)
+                    }
+
+                    Text(
+                        text = statusSubtitle,
+                        color = if (phase == VoiceCallPhase.FAILED) Color(0xFFF87171) else Color(0xFFB4BAC6),
+                        fontSize = 12.5.sp
+                    )
+
+                    if (phase == VoiceCallPhase.FAILED) {
+                        Surface(
+                            onClick = onReconnect,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = accentColor
+                        ) {
+                            Text(
+                                text = tr("重新连接", "Reconnect"),
+                                color = onAccentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Rolling Captions + In-Call Text / Manual Done Controls
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showCaptions,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0x14FFFFFF),
+                            border = BorderStroke(RokBotSize.border, Color(0x22FFFFFF)),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = Color(0x14FFFFFF),
-                                border = BorderStroke(RokBotSize.border, Color(0x22FFFFFF)),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Box(modifier = Modifier.padding(10.dp)) {
-                                    VoiceTranscriptListBox(
-                                        turns = liveTurns,
-                                        streamingBotLine = streamingBotLine,
-                                        agentName = agent.name.ifBlank { "Bot" },
-                                        maxHeightDp = 600,
-                                        isZh = isZh
-                                    )
-                                }
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                VoiceTranscriptListBox(
+                                    turns = liveTurns,
+                                    streamingBotLine = streamingBotLine,
+                                    agentName = agent.name.ifBlank { "Bot" },
+                                    maxHeightDp = 600,
+                                    isZh = isZh
+                                )
                             }
                         }
                     }
+                }
 
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        VoiceTurnInputBar(
-                            value = liveInputText,
-                            onValueChange = onLiveInputChange,
-                            enabled = phase == VoiceCallPhase.LIVE,
-                            accentColor = accentColor,
-                            onAccentColor = onAccentColor,
-                            onSend = onSendTextTurn,
-                            onPushPrompt = onPushPrompt
-                        )
-                    }
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    VoiceTurnInputBar(
+                        value = liveInputText,
+                        onValueChange = onLiveInputChange,
+                        enabled = phase == VoiceCallPhase.LIVE,
+                        hasUncommittedSpeech = hasUncommittedSpeech,
+                        accentColor = accentColor,
+                        onAccentColor = onAccentColor,
+                        onSend = onSendTextTurn,
+                        onManualDoneCommit = onManualDoneCommit,
+                        onPushPrompt = onPushPrompt
+                    )
+                }
 
-                    // Bottom 4-Button Phone Call Dock: [🎤 静音] [🔊 扬声器] [💬 字幕] [🔴 📞 挂断]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                val routeIcon = when (audioRoute) {
+                    VoiceAudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+                    VoiceAudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+                    VoiceAudioRoute.EARPIECE -> Icons.Rounded.Hearing
+                }
+                val routeLabel = when (audioRoute) {
+                    VoiceAudioRoute.BLUETOOTH -> tr("蓝牙", "Bluetooth")
+                    VoiceAudioRoute.SPEAKER -> tr("扬声器", "Speaker")
+                    VoiceAudioRoute.EARPIECE -> tr("听筒", "Earpiece")
+                }
+
+                // Bottom 4-Button Phone Call Dock: [🎤 静音] [🔊 扬声器/蓝牙/听筒] [💬 字幕] [🔴 📞 挂断]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ToolbarCircleAction(
+                        icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        label = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
+                        active = isMuted,
+                        activeBg = Color(0x33EF4444),
+                        activeTint = Color(0xFFF87171),
+                        onClick = onToggleMute
+                    )
+                    ToolbarCircleAction(
+                        icon = routeIcon,
+                        label = routeLabel,
+                        active = audioRoute != VoiceAudioRoute.EARPIECE,
+                        activeBg = accentColor,
+                        activeTint = onAccentColor,
+                        onClick = onCycleAudioRoute
+                    )
+                    ToolbarCircleAction(
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        label = tr("字幕", "Captions"),
+                        active = showCaptions,
+                        activeBg = accentColor,
+                        activeTint = onAccentColor,
+                        onClick = { showCaptions = !showCaptions }
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        ToolbarCircleAction(
-                            icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            label = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
-                            active = isMuted,
-                            activeBg = Color(0x33EF4444),
-                            activeTint = Color(0xFFF87171),
-                            onClick = onToggleMute
-                        )
-                        ToolbarCircleAction(
-                            icon = if (isSpeaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing,
-                            label = if (isSpeaker) tr("扬声器", "Speaker") else tr("听筒", "Earpiece"),
-                            active = isSpeaker,
-                            activeBg = accentColor,
-                            activeTint = onAccentColor,
-                            onClick = onToggleSpeaker
-                        )
-                        ToolbarCircleAction(
-                            icon = Icons.Rounded.ChatBubbleOutline,
-                            label = tr("字幕", "Captions"),
-                            active = showCaptions,
-                            activeBg = accentColor,
-                            activeTint = onAccentColor,
-                            onClick = { showCaptions = !showCaptions }
-                        )
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        Surface(
+                            onClick = onHangup,
+                            shape = CircleShape,
+                            color = Color(0xFFEF4444),
+                            modifier = Modifier.size(54.dp)
                         ) {
-                            Surface(
-                                onClick = onHangup,
-                                shape = CircleShape,
-                                color = Color(0xFFEF4444),
-                                modifier = Modifier.size(54.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CallEnd,
-                                        contentDescription = tr("挂断", "Hang up"),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(25.dp)
-                                    )
-                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = tr("挂断", "Hang up"),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(25.dp)
+                                )
                             }
-                            Text(tr("挂断", "End"), color = Color(0xFFD1D5DB), fontSize = 11.sp)
                         }
+                        Text(tr("挂断", "End"), color = Color(0xFFD1D5DB), fontSize = 11.sp)
                     }
                 }
             }
@@ -2293,13 +2885,267 @@ private fun formatSpeedLabel(speed: Float): String {
     }
 }
 
-@SuppressLint("MissingPermission")
-private suspend fun streamMicPcmWithEffects(
-    sampleRate: Int,
-    isMutedProvider: () -> Boolean,
-    onLevel: (Float) -> Unit,
-    onChunk: (ByteArray) -> Unit
+private fun hasBluetoothCommunicationDevice(audioMgr: AudioManager?): Boolean {
+    if (audioMgr == null) return false
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching {
+            audioMgr.availableCommunicationDevices.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            }
+        }.getOrDefault(false)
+    } else {
+        @Suppress("DEPRECATION")
+        runCatching { audioMgr.isBluetoothScoAvailableOffCall }.getOrDefault(false)
+    }
+}
+
+private fun applyAudioRoutingCompat(audioMgr: AudioManager?, route: VoiceAudioRoute) {
+    if (audioMgr == null) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching {
+            val devices = audioMgr.availableCommunicationDevices
+            val target = when (route) {
+                VoiceAudioRoute.BLUETOOTH -> devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                VoiceAudioRoute.SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                VoiceAudioRoute.EARPIECE -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            }
+            if (target != null) {
+                audioMgr.setCommunicationDevice(target)
+            } else {
+                audioMgr.clearCommunicationDevice()
+            }
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        runCatching {
+            when (route) {
+                VoiceAudioRoute.BLUETOOTH -> {
+                    audioMgr.isSpeakerphoneOn = false
+                    audioMgr.startBluetoothSco()
+                    audioMgr.isBluetoothScoOn = true
+                }
+                VoiceAudioRoute.SPEAKER -> {
+                    if (audioMgr.isBluetoothScoOn) {
+                        audioMgr.isBluetoothScoOn = false
+                        audioMgr.stopBluetoothSco()
+                    }
+                    audioMgr.isSpeakerphoneOn = true
+                }
+                VoiceAudioRoute.EARPIECE -> {
+                    if (audioMgr.isBluetoothScoOn) {
+                        audioMgr.isBluetoothScoOn = false
+                        audioMgr.stopBluetoothSco()
+                    }
+                    audioMgr.isSpeakerphoneOn = false
+                }
+            }
+        }
+    }
+}
+
+private fun clearAudioRoutingCompat(audioMgr: AudioManager?) {
+    if (audioMgr == null) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching { audioMgr.clearCommunicationDevice() }
+    } else {
+        @Suppress("DEPRECATION")
+        runCatching {
+            if (audioMgr.isBluetoothScoOn) {
+                audioMgr.isBluetoothScoOn = false
+                audioMgr.stopBluetoothSco()
+            }
+            audioMgr.isSpeakerphoneOn = false
+        }
+    }
+}
+
+private fun playVoiceCallChime(isConnect: Boolean) {
+    runCatching {
+        val pcm = synthesizeChimePcm16(isConnect = isConnect, sampleRate = VOICE_SAMPLE_RATE_HZ)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(VOICE_SAMPLE_RATE_HZ)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(attrs)
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(pcm.size)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        track.write(pcm, 0, pcm.size)
+        track.play()
+        val durMs = (pcm.size * 1000L) / (VOICE_SAMPLE_RATE_HZ * 2L)
+        Thread.sleep(durMs + 40L)
+        track.stop()
+        track.release()
+    }
+}
+
+/**
+ * Decodes synthesized MP3/WAV via MediaExtractor + MediaCodec and plays through AudioTrack while
+ * computing real PCM RMS directly from each decoded frame (returning false if codec decode isn't possible).
+ */
+private fun playFileAsPcmWithRealRms(
+    file: File,
+    shouldContinue: () -> Boolean,
+    onPlaybackStarted: () -> Unit,
+    onPcmPlayed: (eq24kBytes: Long, rms: Float) -> Unit
+): Boolean {
+    val extractor = MediaExtractor()
+    var codec: MediaCodec? = null
+    var track: AudioTrack? = null
+    return try {
+        extractor.setDataSource(file.absolutePath)
+        var audioTrackIdx = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val fmt = extractor.getTrackFormat(i)
+            val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+            if (mime.startsWith("audio/")) {
+                audioTrackIdx = i
+                format = fmt
+                break
+            }
+        }
+        if (audioTrackIdx < 0 || format == null) return false
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
+        extractor.selectTrack(audioTrackIdx)
+
+        var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 24_000
+        var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+
+        codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+
+        fun ensureTrack(sr: Int, ch: Int): AudioTrack {
+            val existing = track
+            if (existing != null) return existing
+            val mask = if (ch >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+            val minBuf = AudioTrack.getMinBufferSize(sr, mask, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(sr)
+            val created = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sr)
+                        .setChannelMask(mask)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuf, 4096))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            created.play()
+            track = created
+            onPlaybackStarted()
+            return created
+        }
+
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        while (!outputDone && shouldContinue()) {
+            if (!inputDone) {
+                val inIdx = codec.dequeueInputBuffer(10_000)
+                if (inIdx >= 0) {
+                    val buf = codec.getInputBuffer(inIdx)
+                    val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                    if (sampleSize < 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+
+            val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+            when {
+                outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                }
+                outIdx >= 0 -> {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0 && shouldContinue()) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        val pcm = ByteArray(info.size)
+                        outBuf.get(pcm)
+                        val activeTrack = ensureTrack(sampleRate, channels)
+                        val written = activeTrack.write(pcm, 0, pcm.size)
+                        if (written > 0) {
+                            val rms = computePcm16Rms(pcm, written)
+                            val eq24kBytes = (written.toLong() * VOICE_SAMPLE_RATE_HZ) /
+                                (sampleRate.coerceAtLeast(8000).toLong() * channels.coerceAtLeast(1))
+                            onPcmPlayed(eq24kBytes, rms)
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputDone = true
+                    }
+                }
+            }
+        }
+        true
+    } catch (_: Throwable) {
+        false
+    } finally {
+        runCatching {
+            track?.pause()
+            track?.flush()
+            track?.stop()
+            track?.release()
+        }
+        runCatching {
+            codec?.stop()
+            codec?.release()
+        }
+        runCatching { extractor.release() }
+    }
+}
+
+private class MicCaptureSession(
+    val recorder: AudioRecord,
+    val aec: AcousticEchoCanceler?,
+    val agc: AutomaticGainControl?,
+    val ns: NoiseSuppressor?
 ) {
+    fun release() {
+        runCatching { aec?.release() }
+        runCatching { agc?.release() }
+        runCatching { ns?.release() }
+        runCatching {
+            recorder.stop()
+            recorder.release()
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+private fun createMicCaptureSession(sampleRate: Int): MicCaptureSession {
     val minBuf = AudioRecord.getMinBufferSize(
         sampleRate,
         AudioFormat.CHANNEL_IN_MONO,
@@ -2317,7 +3163,6 @@ private suspend fun streamMicPcmWithEffects(
         recorder.release()
         error("AudioRecord failed to initialize")
     }
-
     val sessionId = recorder.audioSessionId
     val aec = runCatching {
         if (AcousticEchoCanceler.isAvailable()) {
@@ -2334,34 +3179,56 @@ private suspend fun streamMicPcmWithEffects(
             NoiseSuppressor.create(sessionId)?.apply { enabled = true }
         } else null
     }.getOrNull()
+    recorder.startRecording()
+    return MicCaptureSession(recorder, aec, agc, ns)
+}
 
+@SuppressLint("MissingPermission")
+private suspend fun streamMicPcmWithEffects(
+    sampleRate: Int,
+    isMutedProvider: () -> Boolean,
+    onLevel: (Float, Long) -> Unit,
+    onChunk: (ByteArray) -> Unit
+) {
+    var session = createMicCaptureSession(sampleRate)
     val chunkBytes = ByteArray(sampleRate / 10 * 2) // 100ms PCM16
+    val defaultFrameMs = 100L
+    var lastNonZeroAtMs = SystemClock.elapsedRealtime()
+    var consecutiveRestarts = 0
+
     try {
-        recorder.startRecording()
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            val read = recorder.read(chunkBytes, 0, chunkBytes.size)
-            if (read > 0 && !isMutedProvider()) {
-                var peak = 0
-                var i = 0
-                while (i + 1 < read) {
-                    val sample = ((chunkBytes[i + 1].toInt() shl 8) or (chunkBytes[i].toInt() and 0xFF)).toShort().toInt()
-                    peak = maxOf(peak, abs(sample))
-                    i += 2
+            val read = session.recorder.read(chunkBytes, 0, chunkBytes.size)
+            val nowMs = SystemClock.elapsedRealtime()
+            if (read > 0) {
+                lastNonZeroAtMs = nowMs
+                consecutiveRestarts = 0
+                val frameMs = ((read.toLong() * 1000L) / (sampleRate.toLong() * 2L)).coerceAtLeast(1L)
+                if (!isMutedProvider()) {
+                    val rms = computePcm16Rms(chunkBytes, read)
+                    onLevel(rms, frameMs)
+                    onChunk(if (read == chunkBytes.size) chunkBytes.copyOf() else chunkBytes.copyOf(read))
+                } else {
+                    onLevel(0f, frameMs)
                 }
-                onLevel((peak / 32768f).coerceIn(0f, 1f))
-                onChunk(if (read == chunkBytes.size) chunkBytes.copyOf() else chunkBytes.copyOf(read))
             } else {
-                onLevel(0f)
-                delay(40L)
+                onLevel(0f, defaultFrameMs)
+                if (shouldTriggerMicWatchdog(lastNonZeroAtMs, nowMs, VOICE_MIC_WATCHDOG_MS)) {
+                    if (consecutiveRestarts < 3) {
+                        consecutiveRestarts += 1
+                        session.release()
+                        delay(120L)
+                        session = createMicCaptureSession(sampleRate)
+                        lastNonZeroAtMs = SystemClock.elapsedRealtime()
+                    } else {
+                        error("AudioRecord stalled after watchdog restarts")
+                    }
+                } else {
+                    delay(40L)
+                }
             }
         }
     } finally {
-        runCatching { aec?.release() }
-        runCatching { agc?.release() }
-        runCatching { ns?.release() }
-        runCatching {
-            recorder.stop()
-            recorder.release()
-        }
+        session.release()
     }
 }

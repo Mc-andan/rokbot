@@ -100,9 +100,23 @@ function mergeTranscriptEntries(
 
   const byId = new Map<string, TolerantTranscriptEntry>();
   const order: string[] = [];
+  const incomingVoiceCallIds = new Set<string>();
+  for (const e of normalised) {
+    const k = e.kind as string;
+    if ((k === 'voice-call' || k === 'voice-call-receipt') && !e.id?.startsWith('opt-vcall-')) {
+      const cid = (e as { callId?: string }).callId;
+      if (cid) incomingVoiceCallIds.add(cid);
+    }
+  }
 
   const pushOne = (e: TolerantTranscriptEntry, front = false) => {
     const key = e.id ?? `${e.kind}-${e.seq ?? e.timestampMs ?? Math.random()}`;
+    if (
+      key.startsWith('opt-vcall-') &&
+      incomingVoiceCallIds.has((e as { callId?: string }).callId ?? '')
+    ) {
+      return;
+    }
     if (!byId.has(key)) {
       if (front) order.unshift(key);
       else order.push(key);
@@ -397,6 +411,19 @@ interface ChatState {
 
   // Reactions (optimistic, reconciled by SSE transcript `updated` frames)
   toggleReaction: (agentId: string, entryId: string, emoji: string) => Promise<void>;
+
+  // Optimistic local voice call receipt before server receipt arrives
+  upsertOptimisticVoiceReceipt: (
+    agentId: string,
+    receipt: {
+      callId: string;
+      startedAtMs: number;
+      endedAtMs: number;
+      durationMs: number;
+      turns: Array<{ id?: string; speaker: 'user' | 'assistant'; text: string; timestampMs?: number }>;
+      summary?: string;
+    },
+  ) => void;
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
@@ -1143,5 +1170,37 @@ export const useChatStore = create<ChatState>((set, get) => ({
         .pushToast(err instanceof Error ? err.message : 'Branch failed', 'danger');
       return null;
     }
+  },
+
+  upsertOptimisticVoiceReceipt: (agentId, receipt) => {
+    set((s) => {
+      const cur = s.entriesByAgent[agentId] ?? [];
+      const hasServerReceipt = cur.some((e) => {
+        const k = e.kind as string;
+        if (k !== 'voice-call' && k !== 'voice-call-receipt') return false;
+        const cid = (e as { callId?: string }).callId;
+        return cid === receipt.callId && !e.id?.startsWith('opt-vcall-');
+      });
+      if (hasServerReceipt) return s;
+
+      const entry = normaliseTranscriptEntry({
+        id: `opt-vcall-${receipt.callId}`,
+        kind: 'voice-call',
+        callId: receipt.callId,
+        startedAtMs: receipt.startedAtMs,
+        endedAtMs: receipt.endedAtMs,
+        durationMs: receipt.durationMs,
+        turns: receipt.turns,
+        summary: receipt.summary,
+        status: 'completed',
+        timestampMs: receipt.endedAtMs,
+      } as unknown as TolerantTranscriptEntry);
+
+      const next = mergeTranscriptEntries(cur, [entry], 'upsert');
+      useSessionStore.getState().cache?.writeTranscriptTail(agentId, next);
+      return {
+        entriesByAgent: { ...s.entriesByAgent, [agentId]: next },
+      };
+    });
   },
 }));

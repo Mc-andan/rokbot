@@ -616,6 +616,13 @@ struct SettingsView: View {
                         .accessibilityLabel(L10n.t("关闭", "Close"))
 
                         Spacer()
+
+                        if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
+                            HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                                dismiss()
+                                session.expandVoiceCall()
+                            }
+                        }
                     }
                     .padding(.horizontal, RokBotPad.headerHorizontal)
                     .padding(.vertical, RokBotPad.headerVertical)

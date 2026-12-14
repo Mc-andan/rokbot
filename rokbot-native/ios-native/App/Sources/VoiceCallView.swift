@@ -75,7 +75,7 @@ private final class VoiceLiveSpeechPlayer: NSObject, ObservableObject, AVAudioPl
         http: RokBotHTTPClient
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, speakerOn, turnKey != lastSpokenKey else { return }
+        guard !trimmed.isEmpty, turnKey != lastSpokenKey else { return }
         lastSpokenKey = turnKey
         stop()
 
@@ -90,8 +90,11 @@ private final class VoiceLiveSpeechPlayer: NSObject, ObservableObject, AVAudioPl
                 guard !Task.isCancelled, !data.isEmpty else { return }
 #if os(iOS) && !targetEnvironment(simulator)
                 let avSession = AVAudioSession.sharedInstance()
-                try? avSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker])
+                var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+                if speakerOn { options.insert(.defaultToSpeaker) }
+                try? avSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
                 try? avSession.setActive(true)
+                try? avSession.overrideOutputAudioPort(speakerOn ? .speaker : .none)
 #endif
                 let p = try AVAudioPlayer(data: data)
                 p.delegate = self
@@ -133,6 +136,7 @@ struct VoiceCallView: View {
     let agentId: String
     let session: AppSessionViewModel
     @Bindable var engine: VoiceCallEngine
+    @Binding var isExpandedPage: Bool
     let onEndCall: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -140,8 +144,6 @@ struct VoiceCallView: View {
 
     @State private var showInlineOptions = false
     @State private var showTranscriptDrawer = false
-    @State private var isExpandedPage = true
-    @State private var showFeedbackSheet = false
     @State private var didEndCall = false
     @State private var selectedVoiceId: String = ""
     @State private var selectedSpeed: Double = 1.0
@@ -233,20 +235,119 @@ struct VoiceCallView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
 
+        ZStack(alignment: .top) {
+            if !isExpandedPage {
+                minimizedFloatingPill(palette: p)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if isExpandedPage {
+                expandedVoiceCallPage(palette: p)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .top)
+                                .combined(with: .scale(scale: 0.90, anchor: .top))
+                                .combined(with: .opacity),
+                            removal: .move(edge: .top)
+                                .combined(with: .scale(scale: 0.90, anchor: .top))
+                                .combined(with: .opacity)
+                        )
+                    )
+                    .zIndex(2)
+            }
+        }
+        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: isExpandedPage)
+        .task(id: agentId) {
+            didEndCall = false
+            showInlineOptions = false
+            showTranscriptDrawer = false
+            reconnectAttempts = 0
+            selectedLanguage = UserDefaults.standard.string(forKey: "rokbot.voiceLang.\(agentId)") ?? "auto"
+            if let saved = await engine.loadSavedVoicePreference(agentId: agentId) {
+                selectedVoiceId = saved.resolvedId ?? ""
+                if let sp = saved.speed {
+                    selectedSpeed = snapSpeed(sp)
+                }
+            } else {
+                selectedVoiceId = engine.selectedVoiceId ?? ""
+                selectedSpeed = snapSpeed(engine.selectedSpeed)
+            }
+            if engine.state == .idle || engine.state == .ended || engine.activeAgentId != agentId {
+                await engine.startCall(
+                    agentId: agentId,
+                    voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
+                    speed: selectedSpeed
+                )
+            }
+        }
+        .onChange(of: engine.state) { oldVal, newVal in
+            if newVal == .userSpeaking {
+                liveSpeechPlayer.stop()
+                isThinkingAfterTurn = false
+            } else if newVal == .botSpeaking {
+                isThinkingAfterTurn = false
+            } else if oldVal == .botSpeaking && newVal == .listening {
+                isThinkingAfterTurn = false
+                triggerFallbackTTSIfNoRealtimeAudio()
+            } else if newVal == .error && !didEndCall && reconnectAttempts < 2 {
+                reconnectAttempts += 1
+                Task {
+                    try? await Task.sleep(nanoseconds: UInt64(reconnectAttempts) * 900_000_000)
+                    guard !didEndCall else { return }
+                    await engine.startCall(
+                        agentId: agentId,
+                        voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
+                        speed: selectedSpeed
+                    )
+                }
+            }
+        }
+        .onChange(of: engine.responseCompletedNonce) { _, _ in
+            isThinkingAfterTurn = false
+            triggerFallbackTTSIfNoRealtimeAudio()
+        }
+        .onChange(of: engine.isSpeakerOn) { _, speakerOn in
+#if os(iOS) && !targetEnvironment(simulator)
+            let avSession = AVAudioSession.sharedInstance()
+            try? avSession.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+#endif
+        }
+        .onDisappear {
+            liveSpeechPlayer.stop()
+        }
+    }
+
+    private func triggerFallbackTTSIfNoRealtimeAudio() {
+        // Never replay /local/audio/speech MP3 when realtime PCM or response.audio.mp3 was already played.
+        guard !engine.receivedAudioForResponse else { return }
+        let reply = engine.botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reply.isEmpty else { return }
+        let key = "\(engine.recordedTurns.count):\(reply)"
+        liveSpeechPlayer.playReplyIfNeeded(
+            turnKey: key,
+            text: reply,
+            agentId: agentId,
+            voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
+            speakerOn: engine.isSpeakerOn,
+            http: session.http
+        )
+    }
+
+    private func minimizedFloatingPill(palette p: RokBotPalette) -> some View {
         let isCollapsedPill = !showInlineOptions && !showTranscriptDrawer && callPhase != .failed
         let pillRadius: CGFloat = isCollapsedPill ? 32 : 26
 
-        VStack(spacing: 8) {
+        return VStack(spacing: 8) {
             VStack(spacing: 0) {
-                // Minimized Floating Call Pill Row: [ Avatar | Dotted Waveform + Timer/State | ⤢ | 🎤 | 🔴📞 ]
-                HStack(spacing: 9) {
+                // Minimized Floating Call Pill Row: [ Avatar | Dotted Waveform + Timer/State | ⚙️ | 💬 | ⤢ | 🎤 | 🔴📞 ]
+                HStack(spacing: 8) {
                     Button {
                         RokBotHaptics.tick()
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                             isExpandedPage = true
                         }
                     } label: {
-                        HStack(spacing: 9) {
+                        HStack(spacing: 8) {
                             VoiceCallAvatarPulse(
                                 agent: agent,
                                 agentId: agentId,
@@ -259,6 +360,7 @@ struct VoiceCallView: View {
                                     phase: callPhase,
                                     activity: callActivity,
                                     level: max(engine.inputLevel, engine.outputLevel),
+                                    bins: engine.speakerWaveformBins,
                                     isMuted: engine.isMuted,
                                     accentColor: accentColor,
                                     palette: p,
@@ -277,7 +379,36 @@ struct VoiceCallView: View {
 
                     Spacer(minLength: 4)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        dockIconButton(
+                            icon: showInlineOptions ? "gearshape.fill" : "gearshape",
+                            label: L10n.t("音色与设置", "Voice settings"),
+                            active: showInlineOptions,
+                            palette: p
+                        ) {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                                showInlineOptions.toggle()
+                                if showInlineOptions { showTranscriptDrawer = false }
+                            }
+                            if showInlineOptions && engine.voiceOptions.voices.isEmpty && !isLoadingVoices {
+                                Task { await loadVoiceOptions() }
+                            }
+                        }
+
+                        dockIconButton(
+                            icon: showTranscriptDrawer ? "ellipsis.bubble.fill" : "ellipsis.bubble",
+                            label: L10n.t("实时字幕", "Live captions"),
+                            active: showTranscriptDrawer,
+                            palette: p
+                        ) {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                                showTranscriptDrawer.toggle()
+                                if showTranscriptDrawer { showInlineOptions = false }
+                            }
+                        }
+
                         dockIconButton(
                             icon: "arrow.up.left.and.arrow.down.right",
                             label: L10n.t("展开通话界面", "Expand voice call"),
@@ -307,7 +438,7 @@ struct VoiceCallView: View {
                             Image(systemName: "phone.down.fill")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 35, height: 35)
+                                .frame(width: 34, height: 34)
                                 .background(p.danger)
                                 .clipShape(Circle())
                         }
@@ -315,8 +446,22 @@ struct VoiceCallView: View {
                         .accessibilityLabel(L10n.t("挂断", "End call"))
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+
+                if showInlineOptions {
+                    modalVoiceOptionsCard(palette: p, compactForLightPill: true)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if showTranscriptDrawer {
+                    modalRollingCaptionsPanel(palette: p, isLightCard: scheme != .dark)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
                 if callPhase == .failed {
                     HStack {
@@ -361,83 +506,8 @@ struct VoiceCallView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.82), value: isCollapsedPill)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 2)
+        .padding(.top, 52)
         .padding(.bottom, 6)
-        .fullScreenCover(isPresented: $isExpandedPage) {
-            expandedVoiceCallPage(palette: p)
-                .presentationBackground(.clear)
-        }
-        .sheet(isPresented: $showFeedbackSheet, onDismiss: {
-            onEndCall()
-        }) {
-            feedbackSheet(palette: p)
-                .presentationDetents([.height(230)])
-        }
-        .task(id: agentId) {
-            didEndCall = false
-            showInlineOptions = false
-            showTranscriptDrawer = false
-            isExpandedPage = true
-            reconnectAttempts = 0
-            selectedLanguage = UserDefaults.standard.string(forKey: "rokbot.voiceLang.\(agentId)") ?? "auto"
-            if let saved = await engine.loadSavedVoicePreference(agentId: agentId) {
-                selectedVoiceId = saved.resolvedId ?? ""
-                if let sp = saved.speed {
-                    selectedSpeed = snapSpeed(sp)
-                }
-            } else {
-                selectedVoiceId = engine.selectedVoiceId ?? ""
-                selectedSpeed = snapSpeed(engine.selectedSpeed)
-            }
-            if engine.state == .idle || engine.state == .ended {
-                await engine.startCall(
-                    agentId: agentId,
-                    voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                    speed: selectedSpeed
-                )
-            }
-        }
-        .onChange(of: engine.state) { oldVal, newVal in
-            if newVal == .userSpeaking {
-                liveSpeechPlayer.stop()
-                isThinkingAfterTurn = false
-            } else if newVal == .botSpeaking {
-                isThinkingAfterTurn = false
-            } else if oldVal == .botSpeaking && newVal == .listening {
-                isThinkingAfterTurn = false
-                let reply = engine.botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !reply.isEmpty {
-                    let key = "\(engine.recordedTurns.count):\(reply)"
-                    liveSpeechPlayer.playReplyIfNeeded(
-                        turnKey: key,
-                        text: reply,
-                        agentId: agentId,
-                        voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                        speakerOn: engine.isSpeakerOn,
-                        http: session.http
-                    )
-                }
-            } else if newVal == .error && !didEndCall && reconnectAttempts < 2 {
-                reconnectAttempts += 1
-                Task {
-                    try? await Task.sleep(nanoseconds: UInt64(reconnectAttempts) * 900_000_000)
-                    guard !didEndCall else { return }
-                    await engine.startCall(
-                        agentId: agentId,
-                        voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                        speed: selectedSpeed
-                    )
-                }
-            }
-        }
-        .onChange(of: engine.isSpeakerOn) { _, speakerOn in
-            if !speakerOn {
-                liveSpeechPlayer.stop()
-            }
-        }
-        .onDisappear {
-            liveSpeechPlayer.stop()
-        }
     }
 
     private func triggerHangup() {
@@ -446,15 +516,7 @@ struct VoiceCallView: View {
         isExpandedPage = false
         liveSpeechPlayer.stop()
         RokBotHaptics.heavyClick()
-        let hasTurns = !engine.recordedTurns.isEmpty || !engine.botTranscript.isEmpty || !engine.userTranscript.isEmpty
-        if engine.isCallActive {
-            engine.stopCall(ending: "hung-up", recordReceipt: false)
-        }
-        if hasTurns {
-            showFeedbackSheet = true
-        } else {
-            onEndCall()
-        }
+        onEndCall()
     }
 
     private func sendCurrentTextTurn() {
@@ -765,9 +827,14 @@ struct VoiceCallView: View {
         }
     }
 
-    private func modalRollingCaptionsPanel(palette p: RokBotPalette) -> some View {
-        let maxHeight: CGFloat = showTranscriptDrawer ? 240 : 120
+    private func modalRollingCaptionsPanel(palette p: RokBotPalette, isLightCard: Bool = false) -> some View {
+        let maxHeight: CGFloat = showTranscriptDrawer ? (isExpandedPage ? 240 : 150) : 120
         let hasContent = !engine.recordedTurns.isEmpty || !engine.botTranscript.isEmpty || !engine.userTranscript.isEmpty
+        let textPrimary: Color = isLightCard ? p.textPrimary : .white.opacity(0.92)
+        let textMuted: Color = isLightCard ? p.textMuted : .white.opacity(0.56)
+        let cardBg: Color = isLightCard ? p.bgSurface2.opacity(0.9) : Color.white.opacity(0.08)
+        let strokeColor: Color = isLightCard ? p.border : Color.white.opacity(0.14)
+        let inputBg: Color = isLightCard ? p.bgCard : Color.white.opacity(0.10)
 
         return VStack(spacing: 10) {
             ScrollViewReader { proxy in
@@ -776,7 +843,7 @@ struct VoiceCallView: View {
                         if !hasContent {
                             Text(L10n.t("实时字幕将显示在这里，也可以直接输入文字回复…", "Live captions will appear here, or type a reply below…"))
                                 .font(.system(size: 13))
-                                .foregroundStyle(.white.opacity(0.56))
+                                .foregroundStyle(textMuted)
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, 12)
                         } else {
@@ -786,11 +853,11 @@ struct VoiceCallView: View {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(isUser ? L10n.t("你", "You") : (agent?.name ?? "Bot"))
                                         .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(isUser ? Color(rokHex: "#93C5FD") : accentColor)
+                                        .foregroundStyle(isUser ? Color(rokHex: "#3B82F6") : accentColor)
                                         .padding(.top, 1)
                                     Text(turn.text)
                                         .font(.system(size: 13.5))
-                                        .foregroundStyle(.white.opacity(0.92))
+                                        .foregroundStyle(textPrimary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 .id("cap-\(idx)")
@@ -804,7 +871,7 @@ struct VoiceCallView: View {
                                         .padding(.top, 1)
                                     Text(engine.botTranscript)
                                         .font(.system(size: 13.5))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(textPrimary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 .id("cap-streaming")
@@ -833,13 +900,13 @@ struct VoiceCallView: View {
                     text: $liveInputText
                 )
                 .font(.system(size: 13.5))
-                .foregroundStyle(.white)
+                .foregroundStyle(textPrimary)
                 .tint(accentColor)
                 .padding(.horizontal, 13)
                 .frame(height: 36)
-                .background(Color.white.opacity(0.10))
+                .background(inputBg)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                .overlay(Capsule().stroke(strokeColor, lineWidth: 0.8))
                 .onSubmit { sendCurrentTextTurn() }
 
                 Button {
@@ -855,7 +922,7 @@ struct VoiceCallView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(onAccentColor)
                         .frame(width: 36, height: 36)
-                        .background(engine.isReadyForTurns ? accentColor : Color.white.opacity(0.16))
+                        .background(engine.isReadyForTurns ? accentColor : strokeColor)
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -865,16 +932,20 @@ struct VoiceCallView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
-        .background(Color.white.opacity(0.08))
+        .background(cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+                .stroke(strokeColor, lineWidth: 0.8)
         )
     }
 
-    private func modalVoiceOptionsCard(palette p: RokBotPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func modalVoiceOptionsCard(palette p: RokBotPalette, compactForLightPill: Bool = false) -> some View {
+        let isLightCard = compactForLightPill && scheme != .dark
+        let cardBg: Color = isLightCard ? p.bgSurface2.opacity(0.92) : Color.white.opacity(0.10)
+        let strokeColor: Color = isLightCard ? p.border : Color.white.opacity(0.16)
+
+        return VStack(alignment: .leading, spacing: 10) {
             RokBotSegmentedTabs(
                 options: [
                     RokBotSegmentedTabOption(value: VoiceSettingsTab.voice, label: L10n.t("音色", "Voice")),
@@ -927,97 +998,59 @@ struct VoiceCallView: View {
                         }
                     }
                 case .language:
-                    VoiceChipFlowLayout(spacing: 6, rowSpacing: 6) {
-                        ForEach(iosVoiceLanguages) { langItem in
-                            let selected = selectedLanguage == langItem.id
-                            Button {
-                                RokBotHaptics.tick()
-                                selectedLanguage = langItem.id
-                                UserDefaults.standard.set(langItem.id, forKey: "rokbot.voiceLang.\(agentId)")
-                            } label: {
-                                Text(L10n.t(langItem.zh, langItem.en))
-                                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                                    .foregroundStyle(selected ? accentColor : p.textPrimary)
-                                    .padding(.horizontal, 11)
-                                    .frame(height: 30)
-                                    .background(selected ? accentColor.opacity(0.16) : p.bgSurface2)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
+                    VStack(alignment: .leading, spacing: 8) {
+                        VoiceChipFlowLayout(spacing: 6, rowSpacing: 6) {
+                            ForEach(iosVoiceLanguages) { langItem in
+                                let selected = selectedLanguage == langItem.id
+                                Button {
+                                    RokBotHaptics.tick()
+                                    selectedLanguage = langItem.id
+                                    UserDefaults.standard.set(langItem.id, forKey: "rokbot.voiceLang.\(agentId)")
+                                } label: {
+                                    Text(L10n.t(langItem.zh, langItem.en))
+                                        .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? accentColor : p.textPrimary)
+                                        .padding(.horizontal, 11)
+                                        .frame(height: 30)
+                                        .background(selected ? accentColor.opacity(0.16) : p.bgSurface2)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(selected ? accentColor : p.border, lineWidth: selected ? 1.5 : 1))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+
+                        Toggle(isOn: Binding(
+                            get: { engine.vadEnabled },
+                            set: { next in
+                                RokBotHaptics.switchToggle()
+                                engine.setVADEnabled(next)
+                                preferenceFeedback = next
+                                    ? L10n.t("已开启 900ms 静音自动提交 (VAD)", "900ms silence auto-commit (VAD) enabled")
+                                    : L10n.t("已关闭静音自动提交 (VAD)", "Silence auto-commit (VAD) disabled")
+                            }
+                        )) {
+                            Text(L10n.t("静音自动提交 (900ms VAD)", "Auto-commit on silence (900ms VAD)"))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                        }
+                        .tint(accentColor)
                     }
                 }
             }
-            .frame(maxHeight: 150)
+            .frame(maxHeight: compactForLightPill ? 130 : 155)
 
-            Text(preferenceFeedback ?? L10n.t("设置按 Bot 保存，下一句回复立即生效。", "Saved per Bot. Applies from next reply."))
+            Text(preferenceFeedback ?? L10n.t("设置按 Bot 保存，实时通话中立即生效。", "Saved per Bot. Updates active call live."))
                 .font(.system(size: 11))
                 .foregroundStyle(preferenceFeedback != nil ? accentColor : p.textMuted)
         }
         .padding(12)
-        .background(Color.white.opacity(0.10))
+        .background(cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                .stroke(strokeColor, lineWidth: 0.8)
         )
-    }
-
-    private func feedbackSheet(palette p: RokBotPalette) -> some View {
-        VStack(spacing: 14) {
-            Text(L10n.t("通话已结束 · 音质如何？", "Call ended · How was the audio?"))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(p.textPrimary)
-            Text(L10n.t("通话时长 \(timerOrStateHeading)", "Duration \(timerOrStateHeading)"))
-                .font(.system(size: 12.5))
-                .foregroundStyle(p.textSecondary)
-
-            HStack(spacing: 12) {
-                Button {
-                    RokBotHaptics.tick()
-                    session.showToast(L10n.t("感谢反馈", "Thanks for your feedback"))
-                    showFeedbackSheet = false
-                } label: {
-                    Label(L10n.t("清晰流畅", "Great"), systemImage: "hand.thumbsup.fill")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(p.bgCard)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    RokBotHaptics.tick()
-                    session.showToast(L10n.t("已记录问题反馈", "Feedback noted"))
-                    showFeedbackSheet = false
-                } label: {
-                    Label(L10n.t("有待改进", "Issues"), systemImage: "hand.thumbsdown.fill")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(p.bgCard)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Button {
-                showFeedbackSheet = false
-            } label: {
-                Text(L10n.t("跳过", "Skip"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.textMuted)
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(p.bgHeader.ignoresSafeArea())
     }
 
     private func voicePill(id: String, name: String, palette p: RokBotPalette) -> some View {
@@ -1307,6 +1340,7 @@ private struct VoiceCallDottedWaveform: View {
     let phase: VoiceCallPhase
     let activity: VoiceCallActivity
     let level: Float
+    var bins: [Float] = []
     let isMuted: Bool
     let accentColor: Color
     let palette: RokBotPalette
@@ -1331,7 +1365,13 @@ private struct VoiceCallDottedWaveform: View {
         let wave: Double = (sin(t * 5.2 + Double(index) * 0.65) + 1.0) * 0.5
         switch activity {
         case .agentSpeaking:
-            return CGFloat(3.5 + 6.5 * wave)
+            // Drive waveform bars directly from real PCM speaker RMS bins + overall output level.
+            let binVal: Float = bins.indices.contains(index) ? bins[index] : level
+            let energy = Double(max(binVal, level * 0.6))
+            if energy > 0.02 {
+                return CGFloat(3.5 + 8.5 * min(1.0, energy))
+            }
+            return CGFloat(3.5 + 3.0 * wave)
         case .callerSpeaking:
             let energy: Double = max(Double(level), 0.35)
             let amp: Double = 0.4 + 0.6 * wave
@@ -1357,6 +1397,240 @@ private struct VoiceCallDottedWaveform: View {
                 }
             }
             .frame(height: 12)
+        }
+    }
+}
+
+// MARK: - Green Pulsing Minimized Call Pill (Home / Settings / Chat Header)
+
+struct HiddenCallButton: View {
+    let durationSeconds: Int
+    var compact: Bool = false
+    let onTap: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var pulsing = false
+
+    private var formattedDuration: String {
+        let m = max(0, durationSeconds) / 60
+        let s = max(0, durationSeconds) % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let green = Color(rokHex: "#10B981")
+
+        Button {
+            RokBotHaptics.tick()
+            onTap()
+        } label: {
+            HStack(spacing: compact ? 5 : 6) {
+                ZStack {
+                    Circle()
+                        .fill(green.opacity(0.28))
+                        .frame(width: 14, height: 14)
+                        .scaleEffect(pulsing ? 1.35 : 0.85)
+                        .opacity(pulsing ? 0.2 : 0.9)
+                    Circle()
+                        .fill(green)
+                        .frame(width: 7.5, height: 7.5)
+                }
+
+                Image(systemName: "phone.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(green)
+
+                Text(formattedDuration)
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(p.textPrimary)
+            }
+            .padding(.horizontal, compact ? 10 : 12)
+            .frame(height: 36)
+            .background(green.opacity(scheme == .dark ? 0.18 : 0.12))
+            .background(.ultraThinMaterial)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(green.opacity(0.45), lineWidth: 1))
+            .shadow(color: green.opacity(0.18), radius: 6, y: 2)
+        }
+        .buttonStyle(RokBotTactileButtonStyle())
+        .accessibilityLabel(L10n.t("返回语音通话 \(formattedDuration)", "Return to voice call \(formattedDuration)"))
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
+    }
+}
+
+// MARK: - Post-Call Feedback Sheet (Rating + Comment + Submit)
+
+struct VoiceCallFeedbackSheet: View {
+    let agentId: String
+    let receipt: VoiceCallReceipt?
+    let session: AppSessionViewModel
+    let onDismissed: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var selectedRating: String? = nil
+    @State private var commentText: String = ""
+    @State private var isSubmitting = false
+
+    private let issueTags: [(zh: String, en: String)] = [
+        ("回音/杂音", "Echo / noise"),
+        ("延迟较高", "High latency"),
+        ("识别不准", "Transcription"),
+        ("意外断线", "Dropped"),
+    ]
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let canSubmit = (selectedRating != nil || !commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && !isSubmitting
+
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(spacing: 4) {
+                Text(L10n.t("通话已结束 · 音质如何？", "Call ended · How was the audio?"))
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                if let receipt {
+                    Text(L10n.t("通话时长 \(formatVoiceCallDuration(receipt.durationMs))", "Duration \(formatVoiceCallDuration(receipt.durationMs))"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 12) {
+                ratingChip(
+                    id: "great",
+                    title: L10n.t("清晰流畅", "Great"),
+                    icon: "hand.thumbsup.fill",
+                    palette: p
+                )
+                ratingChip(
+                    id: "issues",
+                    title: L10n.t("有待改进", "Issues"),
+                    icon: "hand.thumbsdown.fill",
+                    palette: p
+                )
+            }
+            .frame(maxWidth: .infinity)
+
+            if selectedRating == "issues" {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(issueTags, id: \.en) { tag in
+                            let label = L10n.t(tag.zh, tag.en)
+                            let active = commentText.contains(label)
+                            Button {
+                                RokBotHaptics.tick()
+                                if active {
+                                    commentText = commentText.replacingOccurrences(of: label, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                } else {
+                                    commentText = commentText.isEmpty ? label : "\(commentText); \(label)"
+                                }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? p.danger : p.textSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(active ? p.danger.opacity(0.12) : p.bgCard)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(active ? p.danger : p.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            TextField(L10n.t("补充说明（可选）", "Add a comment (optional)…"), text: $commentText, axis: .vertical)
+                .lineLimit(1...3)
+                .font(.system(size: 14))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p.bgCard)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+
+            HStack(spacing: 12) {
+                Button {
+                    onDismissed()
+                } label: {
+                    Text(L10n.t("跳过", "Skip"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(p.textMuted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    submitFeedback()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isSubmitting {
+                            ProgressView().scaleEffect(0.75).tint(p.accentText)
+                        }
+                        Text(L10n.t("提交反馈", "Submit"))
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(p.accentText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(canSubmit ? p.accent : p.textMuted.opacity(0.35))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSubmit)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(p.bgHeader.ignoresSafeArea())
+    }
+
+    private func ratingChip(id: String, title: String, icon: String, palette p: RokBotPalette) -> some View {
+        let selected = selectedRating == id
+        let activeColor: Color = id == "great" ? p.success : p.danger
+        return Button {
+            RokBotHaptics.tick()
+            selectedRating = id
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(selected ? activeColor : p.textPrimary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(selected ? activeColor.opacity(0.14) : p.bgCard)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(selected ? activeColor : p.border, lineWidth: selected ? 1.5 : RokBotSize.border))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func submitFeedback() {
+        isSubmitting = true
+        let rating = selectedRating ?? "comment"
+        let comment = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let callId = receipt?.callId
+        Task {
+            try? await session.http.submitVoiceCallFeedback(
+                agentId: agentId,
+                callId: callId,
+                rating: rating,
+                comment: comment.isEmpty ? nil : comment
+            )
+            await MainActor.run {
+                isSubmitting = false
+                RokBotHaptics.confirm()
+                session.showToast(rating == "issues" ? L10n.t("已记录问题反馈", "Feedback noted") : L10n.t("感谢反馈", "Thanks for your feedback"))
+                onDismissed()
+            }
         }
     }
 }

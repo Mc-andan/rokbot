@@ -1,5 +1,6 @@
 package dev.rokbot.nativeapp;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -8,8 +9,14 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Insets;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -21,16 +28,21 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
@@ -43,12 +55,20 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+
+import dev.rokbot.app.ui.components.RokBotHaptics;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -87,6 +107,56 @@ public class ComputerViewerActivity extends Activity {
     public static final String EXTRA_AGENT_ID = "agentId";
     public static final String EXTRA_AGENT_NAME = "agentName";
     public static final String EXTRA_INTERACTIVE = "interactive";
+    public static final String EXTRA_HANDOFF_REQUEST_ID = "handoffRequestId";
+
+    public static final class ImeDeltaResult {
+        public final int backspaceCount;
+        public final String textToInsert;
+        public final String nextCommittedText;
+        public final boolean shouldClearBuffer;
+
+        public ImeDeltaResult(int backspaceCount, String textToInsert, String nextCommittedText, boolean shouldClearBuffer) {
+            this.backspaceCount = backspaceCount;
+            this.textToInsert = textToInsert;
+            this.nextCommittedText = nextCommittedText;
+            this.shouldClearBuffer = shouldClearBuffer;
+        }
+    }
+
+    /**
+     * Pure CJK-safe composing-span delta extractor:
+     * - Never clears the EditText buffer while an IME composing span is active (`composingStart >= 0`).
+     * - Emits only the committed prefix delta before `composingStart` while composing, and finalizes + clears when `composingStart == -1`.
+     */
+    public static ImeDeltaResult extractComposingDelta(String lastCommitted, String fullText, int composingStart) {
+        String prev = lastCommitted != null ? lastCommitted : "";
+        String curr = fullText != null ? fullText : "";
+        if (composingStart >= 0) {
+            int safeEnd = Math.min(composingStart, curr.length());
+            String committedPrefix = curr.substring(0, safeEnd);
+            int common = commonPrefixLength(prev, committedPrefix);
+            int bs = prev.length() - common;
+            String insert = committedPrefix.substring(common);
+            return new ImeDeltaResult(bs, insert, committedPrefix, false);
+        }
+        int common = commonPrefixLength(prev, curr);
+        int bs = prev.length() - common;
+        String insert = curr.substring(common);
+        boolean shouldClear = !curr.isEmpty();
+        return new ImeDeltaResult(bs, insert, "", shouldClear);
+    }
+
+    private static int commonPrefixLength(String a, String b) {
+        int max = Math.min(a.length(), b.length());
+        int i = 0;
+        while (i < max && a.charAt(i) == b.charAt(i)) {
+            i++;
+        }
+        if (i > 0 && Character.isHighSurrogate(a.charAt(i - 1))) {
+            i--;
+        }
+        return i;
+    }
 
     private static final int COLOR_BG_ROOT = 0xFF000000;
     private static final int COLOR_CIRCLE_BTN_FILL = 0x26FFFFFF;
@@ -113,23 +183,31 @@ public class ComputerViewerActivity extends Activity {
     private String mAgentName;
     private boolean mInteractive = false;
     private boolean mHasActiveHandoff = false;
+    private String mHandoffRequestId = null;
     private final String mResizeMode = "scale";
     private String mPointerMode = "direct";
     private double mZoomScale = 1.0;
     private String mRemoteClipboard = "";
     private boolean mKeyboardVisible = false;
     private boolean mSuppressInputWatcher = false;
+    private String mLastCommittedText = "";
+
+    private boolean mStickyCtrl = false;
+    private boolean mStickyAlt = false;
+    private boolean mStickyCmd = false;
 
     private String mVncPhase = "connecting";
     private String mStatusError = null;
     private boolean mBoxReady = false;
     private boolean mSyncedOnConnect = false;
+    private boolean mHasHoldFrame = false;
 
     private volatile String mVncOrigin = null;
     private final String mLoopbackSecret = generateLoopbackSecret();
 
     private final List<AgentOption> mSwitchableBots = new ArrayList<>();
 
+    private FrameLayout mRootLayout;
     private FrameLayout mAvatarSlot;
     private TextView mTitleLabel;
     private LinearLayout mHeaderTitleRow;
@@ -137,18 +215,33 @@ public class ComputerViewerActivity extends Activity {
     private TextView mHelpButton;
 
     private LinearLayout mCenterLoadingView;
+    private BoxScreensaverView mScreensaverView;
     private TextView mCenterLoadingLabel;
     private LinearLayout mCenterErrorView;
     private TextView mCenterErrorText;
     private TextView mCenterRetryBtn;
 
+    private FrameLayout mReconnectOverlay;
+    private ImageView mHoldFrameImage;
+    private HoldFrameShimmerView mHoldShimmerView;
+    private TextView mReconnectLabel;
+    private TextView mReconnectRetryBtn;
+    private TextView mReconnectRecoverBtn;
+    private WatchTapHaloView mWatchHaloView;
+
     private FrameLayout mBottomBarScrim;
+    private LinearLayout mBottomBarsStack;
+    private HorizontalScrollView mKeyStripScroll;
+    private LinearLayout mKeyStripRow;
     private LinearLayout mActionRow;
     private TextView mWatchTakeControlBtn;
+    private TextView mCopyBtn;
+    private TextView mPasteBtn;
     private TextView mClipboardBtn;
     private TextView mControlStopOrDoneBtn;
-    private TextView mEscBtn;
-    private TextView mTabBtn;
+    private TextView mCtrlKeyBtn;
+    private TextView mAltKeyBtn;
+    private TextView mCmdKeyBtn;
     private TextView mKeyboardBtn;
     private EditText mHiddenImeInput;
 
@@ -200,7 +293,8 @@ public class ComputerViewerActivity extends Activity {
             mAgentName = Localize.t(this, "Bot", "Bot");
         }
         mInteractive = getIntent().getBooleanExtra(EXTRA_INTERACTIVE, false);
-        mHasActiveHandoff = mInteractive;
+        mHandoffRequestId = getIntent().getStringExtra(EXTRA_HANDOFF_REQUEST_ID);
+        mHasActiveHandoff = mInteractive || (mHandoffRequestId != null && !mHandoffRequestId.isEmpty());
         mPointerMode = loadPointerModePref();
 
         buildUi();
@@ -265,6 +359,7 @@ public class ComputerViewerActivity extends Activity {
         if (mWebView != null) {
             try {
                 mWebView.removeJavascriptInterface("RokBotVncBridge");
+                mWebView.removeJavascriptInterface("RokBotVNCBridge");
                 mWebView.destroy();
             } catch (Throwable ignored) {}
         }
@@ -273,6 +368,7 @@ public class ComputerViewerActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
+        mRootLayout = root;
         root.setBackgroundColor(COLOR_BG_ROOT);
 
         // 1. Pure #000000 Full-screen VNC WebView Canvas
@@ -289,7 +385,9 @@ public class ComputerViewerActivity extends Activity {
         ws.setUseWideViewPort(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(mWebView, true);
-        mWebView.addJavascriptInterface(new RokBotVncJsBridge(), "RokBotVncBridge");
+        RokBotVncJsBridge jsBridge = new RokBotVncJsBridge();
+        mWebView.addJavascriptInterface(jsBridge, "RokBotVncBridge");
+        mWebView.addJavascriptInterface(jsBridge, "RokBotVNCBridge");
         mWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
@@ -360,18 +458,82 @@ public class ComputerViewerActivity extends Activity {
         mWebView.setContentDescription("computer_vnc_webview");
         root.addView(mWebView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2. Centered Loading / Unreachable Overlay (matches d_computer_open.png on #000000)
+        // 1b. Watch-mode tap ripple halo overlay
+        mWatchHaloView = new WatchTapHaloView(this);
+        root.addView(mWatchHaloView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 1c. Frozen holdFrame shimmer overlay during VNC reconnect with Retry & Recover actions
+        mReconnectOverlay = new FrameLayout(this);
+        mReconnectOverlay.setVisibility(View.GONE);
+        mHoldFrameImage = new ImageView(this);
+        mHoldFrameImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mHoldFrameImage.setAlpha(0.75f);
+        mReconnectOverlay.addView(mHoldFrameImage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mHoldShimmerView = new HoldFrameShimmerView(this);
+        mReconnectOverlay.addView(mHoldShimmerView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout reconnectCard = new LinearLayout(this);
+        reconnectCard.setOrientation(LinearLayout.VERTICAL);
+        reconnectCard.setGravity(Gravity.CENTER);
+        reconnectCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        reconnectCard.setBackground(roundRect(0xDC18181B, dp(20), 0x33FFFFFF, Math.max(1, dp(0.75f))));
+
+        mReconnectLabel = new TextView(this);
+        mReconnectLabel.setText(Localize.t(this, "桌面连接恢复中…", "Reconnecting desktop…"));
+        mReconnectLabel.setTextColor(COLOR_TEXT_PRIMARY);
+        mReconnectLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        mReconnectLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        mReconnectLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams reconLblLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        reconLblLp.bottomMargin = dp(12);
+        reconnectCard.addView(mReconnectLabel, reconLblLp);
+
+        LinearLayout reconActions = new LinearLayout(this);
+        reconActions.setOrientation(LinearLayout.HORIZONTAL);
+        reconActions.setGravity(Gravity.CENTER);
+        mReconnectRetryBtn = makePillButton(
+                Localize.t(this, "重试", "Retry"),
+                0x26FFFFFF,
+                0x38FFFFFF,
+                COLOR_TEXT_PRIMARY,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    retryConnection();
+                }
+        );
+        mReconnectRetryBtn.setContentDescription("reconnect_retry_button");
+        reconActions.addView(mReconnectRetryBtn, makeActionGapLp());
+
+        mReconnectRecoverBtn = makePillButton(
+                Localize.t(this, "唤醒恢复", "Recover"),
+                COLOR_PILL_PRIMARY_FILL,
+                COLOR_PILL_PRIMARY_FILL,
+                COLOR_PILL_PRIMARY_TEXT,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    recoverBox();
+                }
+        );
+        mReconnectRecoverBtn.setContentDescription("reconnect_recover_button");
+        reconActions.addView(mReconnectRecoverBtn);
+        reconnectCard.addView(reconActions);
+
+        FrameLayout.LayoutParams reconCardLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        reconCardLp.gravity = Gravity.CENTER;
+        mReconnectOverlay.addView(reconnectCard, reconCardLp);
+        root.addView(mReconnectOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 2. Centered Animated BoxScreensaver / Booting Overlay
         mCenterLoadingView = new LinearLayout(this);
         mCenterLoadingView.setOrientation(LinearLayout.VERTICAL);
         mCenterLoadingView.setGravity(Gravity.CENTER);
         mCenterLoadingView.setVisibility(View.GONE);
-        ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminate(true);
-        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(dp(28), dp(28));
-        spinLp.bottomMargin = dp(12);
-        mCenterLoadingView.addView(spinner, spinLp);
+        mScreensaverView = new BoxScreensaverView(this);
+        LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(dp(96), dp(96));
+        ssLp.bottomMargin = dp(14);
+        mCenterLoadingView.addView(mScreensaverView, ssLp);
         mCenterLoadingLabel = new TextView(this);
-        mCenterLoadingLabel.setText(Localize.t(this, "正在启动桌面…", "Starting desktop…"));
+        mCenterLoadingLabel.setText(Localize.t(this, "正在唤醒云电脑…", "Waking cloud computer…"));
         mCenterLoadingLabel.setTextColor(COLOR_TEXT_SECONDARY);
         mCenterLoadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         mCenterLoadingView.addView(mCenterLoadingLabel);
@@ -453,13 +615,13 @@ public class ComputerViewerActivity extends Activity {
         topLp.gravity = Gravity.TOP;
         root.addView(topBar, topLp);
 
-        // 4. Hidden soft-keyboard text forwarder (keeps screen unobstructed when keyboard open)
-        mHiddenImeInput = new EditText(this);
+        // 4. Hidden soft-keyboard text forwarder (CJK ComposingSpan-safe + empty-buffer Backspace support)
+        mHiddenImeInput = new VncHiddenEditText(this);
         mHiddenImeInput.setBackgroundColor(Color.TRANSPARENT);
         mHiddenImeInput.setTextColor(Color.TRANSPARENT);
         mHiddenImeInput.setCursorVisible(false);
         mHiddenImeInput.setSingleLine(true);
-        mHiddenImeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        mHiddenImeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         mHiddenImeInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         mHiddenImeInput.setAlpha(0.01f);
         mHiddenImeInput.setOnEditorActionListener((tv, actionId, event) -> {
@@ -473,8 +635,12 @@ public class ComputerViewerActivity extends Activity {
         mHiddenImeInput.setOnKeyListener((v, keyCode, event) -> {
             if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (keyCode == KeyEvent.KEYCODE_DEL) {
-                    sendRemoteKey("Backspace", "Backspace");
-                    return true;
+                    Editable cur = mHiddenImeInput.getText();
+                    if (cur == null || cur.length() == 0) {
+                        sendRemoteKey("Backspace", "Backspace");
+                        return true;
+                    }
+                    return false;
                 }
                 if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
                     sendRemoteKey("Escape", "Escape");
@@ -496,12 +662,21 @@ public class ComputerViewerActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                if (mSuppressInputWatcher || s == null || s.length() == 0) return;
-                String typed = s.toString();
-                mSuppressInputWatcher = true;
-                s.clear();
-                mSuppressInputWatcher = false;
-                sendTypeText(typed);
+                if (mSuppressInputWatcher || s == null) return;
+                int compStart = BaseInputConnection.getComposingSpanStart(s);
+                ImeDeltaResult delta = extractComposingDelta(mLastCommittedText, s.toString(), compStart);
+                mLastCommittedText = delta.nextCommittedText;
+                if (delta.shouldClearBuffer) {
+                    mSuppressInputWatcher = true;
+                    s.clear();
+                    mSuppressInputWatcher = false;
+                }
+                for (int i = 0; i < delta.backspaceCount; i++) {
+                    sendRemoteKey("Backspace", "Backspace");
+                }
+                if (!delta.textToInsert.isEmpty()) {
+                    sendTypeText(delta.textToInsert);
+                }
             }
         });
         FrameLayout.LayoutParams imeLp = new FrameLayout.LayoutParams(dp(1), dp(1));
@@ -515,28 +690,92 @@ public class ComputerViewerActivity extends Activity {
                 new int[]{0x8C000000, 0x4D000000, 0x00000000}
         );
         mBottomBarScrim.setBackground(scrim);
-        mBottomBarScrim.setPadding(dp(16), dp(20), dp(16), dp(14));
+        mBottomBarScrim.setPadding(dp(16), dp(16), dp(16), dp(14));
 
+        mBottomBarsStack = new LinearLayout(this);
+        mBottomBarsStack.setOrientation(LinearLayout.VERTICAL);
+        mBottomBarsStack.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        // 5a. Horizontally scrollable Special Key Strip: Esc, Tab, Ctrl, Alt, Cmd, ←, ↑, ↓, →, Del
+        mKeyStripScroll = new HorizontalScrollView(this);
+        mKeyStripScroll.setHorizontalScrollBarEnabled(false);
+        mKeyStripRow = new LinearLayout(this);
+        mKeyStripRow.setOrientation(LinearLayout.HORIZONTAL);
+        mKeyStripRow.setGravity(Gravity.CENTER_VERTICAL);
+        mKeyStripRow.setPadding(dp(2), 0, dp(2), dp(8));
+
+        mKeyStripRow.addView(makeKeyStripChip("Esc", v -> sendRemoteKey("Escape", "Escape")), makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("Tab", v -> sendRemoteKey("Tab", "Tab")), makeKeyStripGapLp());
+        mCtrlKeyBtn = makeKeyStripChip("Ctrl", v -> toggleStickyModifier("ctrl"));
+        mKeyStripRow.addView(mCtrlKeyBtn, makeKeyStripGapLp());
+        mAltKeyBtn = makeKeyStripChip("Alt", v -> toggleStickyModifier("alt"));
+        mKeyStripRow.addView(mAltKeyBtn, makeKeyStripGapLp());
+        mCmdKeyBtn = makeKeyStripChip("Cmd", v -> toggleStickyModifier("cmd"));
+        mKeyStripRow.addView(mCmdKeyBtn, makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("←", v -> sendRemoteKey("ArrowLeft", "ArrowLeft")), makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("↑", v -> sendRemoteKey("ArrowUp", "ArrowUp")), makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("↓", v -> sendRemoteKey("ArrowDown", "ArrowDown")), makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("→", v -> sendRemoteKey("ArrowRight", "ArrowRight")), makeKeyStripGapLp());
+        mKeyStripRow.addView(makeKeyStripChip("Del", v -> sendRemoteKey("Delete", "Delete")));
+        mKeyStripScroll.addView(mKeyStripRow);
+
+        LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stripLp.gravity = Gravity.CENTER_HORIZONTAL;
+        mBottomBarsStack.addView(mKeyStripScroll, stripLp);
+
+        // 5b. Primary Action Row: Watch pill OR [Copy] [Paste] [Stop / I'm done] [Keyboard]
         mActionRow = new LinearLayout(this);
         mActionRow.setOrientation(LinearLayout.HORIZONTAL);
         mActionRow.setGravity(Gravity.CENTER);
 
         mWatchTakeControlBtn = makePillButton(
-                Localize.t(this, "取得控制权", "Take control"),
+                Localize.t(this, "👁 仅观看 · 取得控制权", "👁 Watch only · Take control"),
                 COLOR_PILL_FILL,
                 COLOR_PILL_STROKE,
                 COLOR_TEXT_PRIMARY,
-                v -> setInteractiveMode(true, false)
+                v -> {
+                    RokBotHaptics.INSTANCE.lightClick(v);
+                    setInteractiveMode(true, false);
+                }
         );
         mWatchTakeControlBtn.setContentDescription("toggle_control_button");
         mActionRow.addView(mWatchTakeControlBtn);
+
+        mCopyBtn = makePillButton(
+                Localize.t(this, "复制", "Copy"),
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    copySelectionFromRemote();
+                }
+        );
+        mCopyBtn.setContentDescription("copy_computer_button");
+        mActionRow.addView(mCopyBtn, makeActionGapLp());
+
+        mPasteBtn = makePillButton(
+                Localize.t(this, "粘贴", "Paste"),
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    pastePhoneToRemote();
+                }
+        );
+        mPasteBtn.setContentDescription("paste_computer_button");
+        mActionRow.addView(mPasteBtn, makeActionGapLp());
 
         mClipboardBtn = makePillButton(
                 "⎘",
                 COLOR_PILL_FILL,
                 COLOR_PILL_STROKE,
                 COLOR_TEXT_PRIMARY,
-                v -> showClipboardMenu()
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    showClipboardMenu();
+                }
         );
         mClipboardBtn.setContentDescription("clipboard_computer_button");
         mActionRow.addView(mClipboardBtn, makeActionGapLp());
@@ -546,44 +785,34 @@ public class ComputerViewerActivity extends Activity {
                 COLOR_PILL_FILL,
                 COLOR_PILL_STROKE,
                 COLOR_TEXT_PRIMARY,
-                v -> onStopOrDoneClicked()
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    onStopOrDoneClicked();
+                }
         );
         mControlStopOrDoneBtn.setContentDescription("stop_or_done_computer_button");
         mActionRow.addView(mControlStopOrDoneBtn, makeActionGapLp());
-
-        mEscBtn = makePillButton(
-                "Esc",
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> sendRemoteKey("Escape", "Escape")
-        );
-        mEscBtn.setContentDescription("esc_computer_button");
-        mActionRow.addView(mEscBtn, makeActionGapLp());
-
-        mTabBtn = makePillButton(
-                "Tab",
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> sendRemoteKey("Tab", "Tab")
-        );
-        mTabBtn.setContentDescription("tab_computer_button");
-        mActionRow.addView(mTabBtn, makeActionGapLp());
 
         mKeyboardBtn = makePillButton(
                 "⌨",
                 COLOR_PILL_FILL,
                 COLOR_PILL_STROKE,
                 COLOR_TEXT_PRIMARY,
-                v -> setKeyboardVisible(!mKeyboardVisible)
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    setKeyboardVisible(!mKeyboardVisible);
+                }
         );
         mKeyboardBtn.setContentDescription("keyboard_computer_button");
         mActionRow.addView(mKeyboardBtn);
 
-        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
-        mBottomBarScrim.addView(mActionRow, rowLp);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.gravity = Gravity.CENTER_HORIZONTAL;
+        mBottomBarsStack.addView(mActionRow, rowLp);
+
+        FrameLayout.LayoutParams stackLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stackLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM;
+        mBottomBarScrim.addView(mBottomBarsStack, stackLp);
 
         FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bottomLp.gravity = Gravity.BOTTOM;
@@ -596,8 +825,86 @@ public class ComputerViewerActivity extends Activity {
 
     private LinearLayout.LayoutParams makeActionGapLp() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
-        lp.rightMargin = dp(10);
+        lp.rightMargin = dp(8);
         return lp;
+    }
+
+    private LinearLayout.LayoutParams makeKeyStripGapLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lp.rightMargin = dp(6);
+        return lp;
+    }
+
+    private TextView makeKeyStripChip(String label, View.OnClickListener onClick) {
+        TextView chip = new TextView(this);
+        chip.setText(label);
+        chip.setTextColor(COLOR_TEXT_PRIMARY);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        chip.setTypeface(Typeface.DEFAULT_BOLD);
+        chip.setSingleLine(true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(dp(32));
+        chip.setMinWidth(dp(38));
+        chip.setPadding(dp(11), dp(5), dp(11), dp(5));
+        chip.setBackground(roundRect(COLOR_PILL_FILL, dp(16), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
+        chip.setOnClickListener(v -> {
+            RokBotHaptics.INSTANCE.tick(v);
+            onClick.onClick(v);
+        });
+        return chip;
+    }
+
+    private void toggleStickyModifier(String mod) {
+        switch (mod) {
+            case "ctrl":
+                mStickyCtrl = !mStickyCtrl;
+                break;
+            case "alt":
+                mStickyAlt = !mStickyAlt;
+                break;
+            case "cmd":
+                mStickyCmd = !mStickyCmd;
+                break;
+        }
+        updateModifierHighlights();
+        try {
+            execVncCommand(new JSONObject()
+                    .put("rokbotVncCmd", "setModifiers")
+                    .put("ctrl", mStickyCtrl)
+                    .put("alt", mStickyAlt)
+                    .put("meta", mStickyCmd));
+        } catch (Throwable ignored) {}
+    }
+
+    private void clearStickyModifiersIfAny() {
+        if (!mStickyCtrl && !mStickyAlt && !mStickyCmd) return;
+        mStickyCtrl = false;
+        mStickyAlt = false;
+        mStickyCmd = false;
+        updateModifierHighlights();
+        try {
+            execVncCommand(new JSONObject()
+                    .put("rokbotVncCmd", "setModifiers")
+                    .put("ctrl", false)
+                    .put("alt", false)
+                    .put("meta", false));
+        } catch (Throwable ignored) {}
+    }
+
+    private void updateModifierHighlights() {
+        applyModifierChipStyle(mCtrlKeyBtn, mStickyCtrl);
+        applyModifierChipStyle(mAltKeyBtn, mStickyAlt);
+        applyModifierChipStyle(mCmdKeyBtn, mStickyCmd);
+    }
+
+    private void applyModifierChipStyle(TextView chip, boolean active) {
+        if (chip == null) return;
+        chip.setBackground(roundRect(
+                active ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
+                dp(16),
+                active ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_STROKE,
+                Math.max(1, dp(0.75f))
+        ));
     }
 
     private void renderAvatarSlot(RokBotAvatars.Look look) {
@@ -766,35 +1073,28 @@ public class ComputerViewerActivity extends Activity {
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= 30) {
-                root.setOnApplyWindowInsetsListener((v, insets) -> {
-                    Insets bars = insets.getInsets(
-                            WindowInsets.Type.systemBars()
-                                    | WindowInsets.Type.displayCutout()
-                                    | WindowInsets.Type.ime()
-                    );
-                    if (topBar != null) {
-                        topBar.setPadding(bars.left + dp(16), bars.top + dp(10), bars.right + dp(16), dp(10));
-                    }
-                    if (bottomBar != null) {
-                        bottomBar.setPadding(bars.left + dp(16), dp(20), bars.right + dp(16), bars.bottom + dp(14));
-                    }
-                    return WindowInsets.CONSUMED;
-                });
-                root.requestApplyInsets();
-            } else {
-                int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
-                int topFallback = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
+            ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars()
+                                | WindowInsetsCompat.Type.displayCutout()
+                                | WindowInsetsCompat.Type.ime()
+                );
                 if (topBar != null) {
-                    topBar.setPadding(dp(16), topFallback + dp(10), dp(16), dp(10));
+                    topBar.setPadding(bars.left + dp(16), bars.top + dp(10), bars.right + dp(16), dp(10));
                 }
-            }
+                if (bottomBar != null) {
+                    bottomBar.setPadding(bars.left + dp(16), dp(14), bars.right + dp(16), bars.bottom + dp(14));
+                }
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(root);
         } catch (Throwable ignored) {}
     }
 
     private void updateStageAndChrome() {
         boolean hasError = mStatusError != null && !mStatusError.isEmpty();
         boolean isConnected = "connected".equals(mVncPhase) || "reconnected".equals(mVncPhase);
+        boolean isReconnecting = mBoxReady && !hasError && ("reconnecting".equals(mVncPhase) || "disconnected".equals(mVncPhase) || mHasHoldFrame);
         boolean isLive = mBoxReady && !hasError;
 
         if (mCenterErrorView != null) {
@@ -807,8 +1107,18 @@ public class ComputerViewerActivity extends Activity {
                 ));
             }
         }
+        if (mReconnectOverlay != null) {
+            mReconnectOverlay.setVisibility(isReconnecting ? View.VISIBLE : View.GONE);
+            if (mHoldShimmerView != null) {
+                mHoldShimmerView.setAnimating(isReconnecting);
+            }
+        }
         if (mCenterLoadingView != null) {
-            mCenterLoadingView.setVisibility(!hasError && (!mBoxReady || !isConnected) ? View.VISIBLE : View.GONE);
+            boolean showLoading = !hasError && !isReconnecting && (!mBoxReady || !isConnected);
+            mCenterLoadingView.setVisibility(showLoading ? View.VISIBLE : View.GONE);
+            if (mScreensaverView != null) {
+                mScreensaverView.setAnimating(showLoading);
+            }
         }
 
         // Top bar right: [?] only in Watch/Error/Loading; [⋯] + [?] in Control mode
@@ -823,13 +1133,16 @@ public class ComputerViewerActivity extends Activity {
         if (isLive) {
             if (!mInteractive) {
                 mWatchTakeControlBtn.setVisibility(View.VISIBLE);
+                mCopyBtn.setVisibility(View.GONE);
+                mPasteBtn.setVisibility(View.GONE);
                 mClipboardBtn.setVisibility(View.GONE);
                 mControlStopOrDoneBtn.setVisibility(View.GONE);
-                mEscBtn.setVisibility(View.GONE);
-                mTabBtn.setVisibility(View.GONE);
+                mKeyStripScroll.setVisibility(View.GONE);
                 mKeyboardBtn.setVisibility(View.GONE);
             } else {
                 mWatchTakeControlBtn.setVisibility(View.GONE);
+                mCopyBtn.setVisibility(View.VISIBLE);
+                mPasteBtn.setVisibility(View.VISIBLE);
                 mClipboardBtn.setVisibility(View.VISIBLE);
                 mControlStopOrDoneBtn.setVisibility(View.VISIBLE);
                 if (mHasActiveHandoff) {
@@ -841,8 +1154,8 @@ public class ComputerViewerActivity extends Activity {
                     mControlStopOrDoneBtn.setTextColor(COLOR_TEXT_PRIMARY);
                     mControlStopOrDoneBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(19), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
                 }
-                mEscBtn.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
-                mTabBtn.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
+                mKeyStripScroll.setVisibility(View.VISIBLE);
+                updateModifierHighlights();
                 mKeyboardBtn.setVisibility(View.VISIBLE);
                 mKeyboardBtn.setBackground(roundRect(
                         mKeyboardVisible ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
@@ -1007,18 +1320,61 @@ public class ComputerViewerActivity extends Activity {
 
     private void showClipboardMenu() {
         String[] options = new String[]{
-                Localize.t(this, "复制到手机", "Copy to phone"),
-                Localize.t(this, "从手机粘贴", "Paste from phone"),
+                Localize.t(this, "复制选中内容 (Ctrl+C)", "Copy selection (Ctrl+C)"),
+                Localize.t(this, "粘贴到电脑 (Ctrl+V)", "Paste to computer (Ctrl+V)"),
+                Localize.t(this, "读取远端剪贴板到手机", "Sync remote clipboard to phone"),
         };
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
-                        copyRemoteToPhone();
-                    } else {
+                        copySelectionFromRemote();
+                    } else if (which == 1) {
                         pastePhoneToRemote();
+                    } else {
+                        copyRemoteToPhone();
                     }
                 })
                 .show();
+    }
+
+    private void copySelectionFromRemote() {
+        try {
+            JSONObject cmd = new JSONObject().put("rokbotVncCmd", "copySelection");
+            if (mDestroyed || mWebView == null) return;
+            String payload = cmd.toString()
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029");
+            String js = "(async function(){try{var r=window.__rokbotVncExec&&await window.__rokbotVncExec(" + payload + ");"
+                    + "var t=(typeof r==='string')?r:(r&&r.text?r.text:'');"
+                    + "if(t&&window.RokBotVncBridge&&window.RokBotVncBridge.onClipboard){window.RokBotVncBridge.onClipboard(t);}"
+                    + "return t||'';}catch(e){return '';}})();";
+            mWebView.evaluateJavascript(js, value -> {
+                if (mDestroyed) return;
+                if (value != null && !"null".equals(value) && value.length() >= 2) {
+                    try {
+                        String decoded = new JSONObject("{\"v\":" + value + "}").optString("v", "");
+                        if (!decoded.isEmpty()) {
+                            writePhoneClipboard(decoded, false);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            Toast.makeText(this, Localize.t(this, "已发送复制指令 (Ctrl+C)", "Copy requested (Ctrl+C)"), Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {}
+    }
+
+    private void writePhoneClipboard(String text, boolean showToast) {
+        if (text == null || text.isEmpty()) return;
+        mRemoteClipboard = text;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("RokBot Remote", text));
+                if (showToast) {
+                    Toast.makeText(this, Localize.t(this, "已复制到手机", "Copied to phone"), Toast.LENGTH_SHORT).show();
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void copyRemoteToPhone() {
@@ -1026,13 +1382,7 @@ public class ComputerViewerActivity extends Activity {
             Toast.makeText(this, Localize.t(this, "云电脑剪贴板为空", "Remote clipboard is empty"), Toast.LENGTH_SHORT).show();
             return;
         }
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("RokBot Remote", mRemoteClipboard));
-                Toast.makeText(this, Localize.t(this, "已复制到手机", "Copied to phone"), Toast.LENGTH_SHORT).show();
-            }
-        } catch (Throwable ignored) {}
+        writePhoneClipboard(mRemoteClipboard, true);
     }
 
     private void pastePhoneToRemote() {
@@ -1051,9 +1401,10 @@ public class ComputerViewerActivity extends Activity {
         if (!clipInitial.isEmpty()) {
             try {
                 execVncCommand(new JSONObject()
-                        .put("rokbotVncCmd", "sendClipboard")
-                        .put("text", clipInitial));
-                Toast.makeText(this, Localize.t(this, "已粘贴到云电脑", "Pasted to computer"), Toast.LENGTH_SHORT).show();
+                        .put("rokbotVncCmd", "pasteText")
+                        .put("text", clipInitial)
+                        .put("autoPaste", true));
+                Toast.makeText(this, Localize.t(this, "已粘贴到云电脑 (Ctrl+V)", "Pasted to computer (Ctrl+V)"), Toast.LENGTH_SHORT).show();
                 return;
             } catch (Throwable ignored) {}
         }
@@ -1071,9 +1422,10 @@ public class ComputerViewerActivity extends Activity {
                     if (txt.isEmpty()) return;
                     try {
                         execVncCommand(new JSONObject()
-                                .put("rokbotVncCmd", "sendClipboard")
-                                .put("text", txt));
-                        Toast.makeText(this, Localize.t(this, "已粘贴到云电脑", "Pasted to computer"), Toast.LENGTH_SHORT).show();
+                                .put("rokbotVncCmd", "pasteText")
+                                .put("text", txt)
+                                .put("autoPaste", true));
+                        Toast.makeText(this, Localize.t(this, "已粘贴到云电脑 (Ctrl+V)", "Pasted to computer (Ctrl+V)"), Toast.LENGTH_SHORT).show();
                     } catch (Throwable ignored) {}
                 })
                 .setNegativeButton(Localize.t(this, "取消", "Cancel"), null)
@@ -1303,12 +1655,18 @@ public class ComputerViewerActivity extends Activity {
 
     private void callHandBackForeverBox() {
         final String agentId = mAgentId;
+        final String handoffReqId = mHandoffRequestId;
         new Thread(() -> {
             try {
                 String server = HostApiClient.resolveServer(this);
                 String token = Storage.getToken(this);
                 if (server == null || server.isEmpty() || token == null || token.isEmpty()) return;
-                byte[] payload = new JSONObject().put("id", agentId).toString().getBytes(StandardCharsets.UTF_8);
+                JSONObject body = new JSONObject().put("id", agentId);
+                if (handoffReqId != null && !handoffReqId.isEmpty()) {
+                    body.put("handoffRequestId", handoffReqId);
+                    body.put("requestId", handoffReqId);
+                }
+                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
                 HostApiClient.rawRequest(
                         server + "/api/handBackForeverBox",
                         "POST",
@@ -1330,6 +1688,11 @@ public class ComputerViewerActivity extends Activity {
     private void sendTypeText(String text) {
         if (text == null || text.isEmpty()) return;
         try {
+            if ((mStickyCtrl || mStickyAlt || mStickyCmd) && text.length() == 1) {
+                String ch = text;
+                sendRemoteKey(ch, ch);
+                return;
+            }
             execVncCommand(new JSONObject()
                     .put("rokbotVncCmd", "typeText")
                     .put("text", text));
@@ -1338,10 +1701,15 @@ public class ComputerViewerActivity extends Activity {
 
     private void sendRemoteKey(String key, String code) {
         try {
-            execVncCommand(new JSONObject()
+            JSONObject cmd = new JSONObject()
                     .put("rokbotVncCmd", "sendKey")
                     .put("key", key)
-                    .put("code", code));
+                    .put("code", code);
+            if (mStickyCtrl) cmd.put("ctrl", true);
+            if (mStickyAlt) cmd.put("alt", true);
+            if (mStickyCmd) cmd.put("meta", true);
+            execVncCommand(cmd);
+            clearStickyModifiersIfAny();
         } catch (Throwable ignored) {}
     }
 
@@ -1354,27 +1722,147 @@ public class ComputerViewerActivity extends Activity {
         mWebView.evaluateJavascript(js, null);
     }
 
+    private void triggerWatchModeHalo(float normX, float normY) {
+        if (mDestroyed) return;
+        if (mWatchTakeControlBtn != null) {
+            RokBotHaptics.INSTANCE.tick(mWatchTakeControlBtn);
+            mWatchTakeControlBtn.animate().cancel();
+            mWatchTakeControlBtn.animate()
+                    .scaleX(1.08f)
+                    .scaleY(1.08f)
+                    .setDuration(140L)
+                    .withEndAction(() -> {
+                        if (mWatchTakeControlBtn != null) {
+                            mWatchTakeControlBtn.animate().scaleX(1f).scaleY(1f).setDuration(180L).start();
+                        }
+                    })
+                    .start();
+        }
+        if (mWatchHaloView != null) {
+            mWatchHaloView.triggerAt(normX, normY);
+        }
+    }
+
+    private void applyHoldFrameDataUrl(String dataUrl) {
+        if (mHoldFrameImage == null || dataUrl == null || dataUrl.isEmpty()) return;
+        try {
+            int comma = dataUrl.indexOf(',');
+            String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+            byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
+            if (bmp != null) {
+                mHoldFrameImage.setImageBitmap(bmp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void recoverBox() {
+        mHasHoldFrame = false;
+        mStatusError = null;
+        mVncPhase = "connecting";
+        mBoxReady = false;
+        updateStageAndChrome();
+        ensureDesktop();
+    }
+
     private final class RokBotVncJsBridge {
+        @JavascriptInterface
+        public void onHaptic(String type) {
+            if (mDestroyed || mWebView == null) return;
+            String kind = type != null ? type.trim().toLowerCase(Locale.US) : "tap";
+            mMain.post(() -> {
+                if (mDestroyed || mWebView == null) return;
+                switch (kind) {
+                    case "click":
+                        RokBotHaptics.INSTANCE.lightClick(mWebView);
+                        break;
+                    case "heavy":
+                        RokBotHaptics.INSTANCE.heavyClick(mWebView);
+                        break;
+                    case "success":
+                        RokBotHaptics.INSTANCE.confirm(mWebView);
+                        break;
+                    case "error":
+                        RokBotHaptics.INSTANCE.reject(mWebView);
+                        break;
+                    case "tap":
+                    case "detent":
+                    default:
+                        RokBotHaptics.INSTANCE.tick(mWebView);
+                        break;
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void haptic(String type) {
+            onHaptic(type);
+        }
+
+        @JavascriptInterface
+        public void onClipboard(String text) {
+            if (mDestroyed || text == null || text.isEmpty()) return;
+            mMain.post(() -> {
+                if (mDestroyed) return;
+                writePhoneClipboard(text, true);
+            });
+        }
+
+        @JavascriptInterface
+        public void onWatchClick(float normX, float normY) {
+            if (mDestroyed) return;
+            mMain.post(() -> triggerWatchModeHalo(normX, normY));
+        }
+
         @JavascriptInterface
         public void onState(String rawJson) {
             if (rawJson == null || rawJson.isEmpty() || mDestroyed) return;
             try {
                 JSONObject obj = new JSONObject(rawJson);
-                if (obj.optInt("rokbotVnc", 0) != 1) return;
+                if (obj.optInt("rokbotVnc", 0) != 1 && !obj.has("event") && !obj.has("type")) return;
+                String eventName = obj.optString("event", obj.optString("type", ""));
+                if ("haptic".equalsIgnoreCase(eventName)) {
+                    onHaptic(obj.optString("kind", obj.optString("haptic", "tap")));
+                    return;
+                }
                 String phase = obj.optString("phase", "");
+                if ("reconnecting".equalsIgnoreCase(eventName)) phase = "reconnecting";
+                else if ("reconnected".equalsIgnoreCase(eventName)) phase = "reconnected";
+
+                boolean watchClick = "watchClick".equalsIgnoreCase(eventName) || obj.optBoolean("watchClick", false);
+                float tapX = (float) obj.optDouble("normX", obj.optDouble("x", 0.5));
+                float tapY = (float) obj.optDouble("normY", obj.optDouble("y", 0.5));
+                boolean hasHoldFrameFlag = obj.has("holdFrame") || "holdFrame".equalsIgnoreCase(eventName) || !obj.optString("holdFrameDataUrl", "").isEmpty();
+                boolean holdFrameActive = obj.optBoolean("holdFrame", "reconnecting".equals(phase));
+                String holdFrameDataUrl = obj.optString("holdFrameDataUrl", obj.optString("snapshot", ""));
+
                 boolean hasViewOnly = obj.has("viewOnly");
                 boolean bridgeViewOnly = obj.optBoolean("viewOnly", !mInteractive);
                 double bridgeZoom = obj.has("zoom") ? obj.optDouble("zoom", mZoomScale) : mZoomScale;
                 String bridgePointerMode = obj.optString("pointerMode", "");
                 boolean hasRemoteClip = obj.has("remoteClipboard");
                 String bridgeRemoteClip = obj.optString("remoteClipboard", "");
+                final String resolvedPhase = phase;
                 mMain.post(() -> {
                     if (mDestroyed) return;
-                    if (!phase.isEmpty()) {
-                        mVncPhase = phase;
-                        if ("connected".equals(phase) || "reconnected".equals(phase)) {
+                    if (!resolvedPhase.isEmpty()) {
+                        mVncPhase = resolvedPhase;
+                        if ("connected".equals(resolvedPhase) || "reconnected".equals(resolvedPhase)) {
                             mStatusError = null;
+                            mHasHoldFrame = false;
+                            if (mHoldFrameImage != null) mHoldFrameImage.setImageDrawable(null);
+                        } else if ("reconnecting".equals(resolvedPhase)) {
+                            mHasHoldFrame = true;
                         }
+                    }
+                    if (hasHoldFrameFlag) {
+                        mHasHoldFrame = holdFrameActive;
+                        if (!holdFrameDataUrl.isEmpty()) {
+                            applyHoldFrameDataUrl(holdFrameDataUrl);
+                        }
+                    }
+                    if (watchClick) {
+                        triggerWatchModeHalo(tapX, tapY);
                     }
                     if (Double.isFinite(bridgeZoom) && bridgeZoom >= 1.0 && bridgeZoom <= 4.0) {
                         mZoomScale = bridgeZoom;
@@ -1388,7 +1876,7 @@ public class ComputerViewerActivity extends Activity {
                     if (hasRemoteClip) {
                         mRemoteClipboard = bridgeRemoteClip;
                     }
-                    if (("connected".equals(phase) || "reconnected".equals(phase)) && !mSyncedOnConnect) {
+                    if (("connected".equals(resolvedPhase) || "reconnected".equals(resolvedPhase)) && !mSyncedOnConnect) {
                         mSyncedOnConnect = true;
                         if (hasViewOnly && bridgeViewOnly != !mInteractive) {
                             syncBridgeState();
@@ -1397,6 +1885,203 @@ public class ComputerViewerActivity extends Activity {
                     updateStageAndChrome();
                 });
             } catch (Throwable ignored) {}
+        }
+    }
+
+    private final class VncHiddenEditText extends EditText {
+        VncHiddenEditText(Context context) {
+            super(context);
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            InputConnection base = super.onCreateInputConnection(outAttrs);
+            if (base == null) return null;
+            return new InputConnectionWrapper(base, true) {
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    Editable cur = getText();
+                    if ((cur == null || cur.length() == 0) && beforeLength > 0) {
+                        for (int i = 0; i < beforeLength; i++) {
+                            sendRemoteKey("Backspace", "Backspace");
+                        }
+                        return true;
+                    }
+                    return super.deleteSurroundingText(beforeLength, afterLength);
+                }
+
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                            && event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
+                        Editable cur = getText();
+                        if (cur == null || cur.length() == 0) {
+                            sendRemoteKey("Backspace", "Backspace");
+                            return true;
+                        }
+                    }
+                    return super.sendKeyEvent(event);
+                }
+            };
+        }
+    }
+
+    private static final class WatchTapHaloView extends View {
+        private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float mCenterX = -1f;
+        private float mCenterY = -1f;
+        private float mProgress = 0f;
+        private boolean mActive = false;
+        private ValueAnimator mAnim;
+
+        WatchTapHaloView(Context context) {
+            super(context);
+            mRingPaint.setStyle(Paint.Style.STROKE);
+            mRingPaint.setStrokeWidth(context.getResources().getDisplayMetrics().density * 2.2f);
+            mFillPaint.setStyle(Paint.Style.FILL);
+        }
+
+        void triggerAt(float normX, float normY) {
+            int w = getWidth();
+            int h = getHeight();
+            float clampedX = normX > 1.0f ? normX : Math.max(0f, Math.min(1f, normX)) * Math.max(1, w);
+            float clampedY = normY > 1.0f ? normY : Math.max(0f, Math.min(1f, normY)) * Math.max(1, h);
+            mCenterX = clampedX;
+            mCenterY = clampedY;
+            mActive = true;
+            if (mAnim != null) mAnim.cancel();
+            mAnim = ValueAnimator.ofFloat(0f, 1f);
+            mAnim.setDuration(520L);
+            mAnim.setInterpolator(new DecelerateInterpolator());
+            mAnim.addUpdateListener(a -> {
+                mProgress = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            mAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator animation) {
+                    mActive = false;
+                    invalidate();
+                }
+            });
+            mAnim.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (!mActive || mCenterX < 0f || mCenterY < 0f) return;
+            float density = getResources().getDisplayMetrics().density;
+            float radius = density * (14f + 46f * mProgress);
+            int alpha = Math.round((1f - mProgress) * 180f);
+            mRingPaint.setColor(Color.argb(alpha, 255, 255, 255));
+            mFillPaint.setColor(Color.argb(Math.round((1f - mProgress) * 48f), 255, 255, 255));
+            canvas.drawCircle(mCenterX, mCenterY, radius, mFillPaint);
+            canvas.drawCircle(mCenterX, mCenterY, radius, mRingPaint);
+        }
+    }
+
+    private static final class HoldFrameShimmerView extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float mShift = 0f;
+        private ValueAnimator mAnim;
+
+        HoldFrameShimmerView(Context context) {
+            super(context);
+        }
+
+        void setAnimating(boolean active) {
+            if (active && mAnim == null) {
+                mAnim = ValueAnimator.ofFloat(0f, 1f);
+                mAnim.setDuration(1400L);
+                mAnim.setRepeatCount(ValueAnimator.INFINITE);
+                mAnim.setInterpolator(new LinearInterpolator());
+                mAnim.addUpdateListener(a -> {
+                    mShift = (float) a.getAnimatedValue();
+                    invalidate();
+                });
+                mAnim.start();
+            } else if (!active && mAnim != null) {
+                mAnim.cancel();
+                mAnim = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            setAnimating(false);
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            canvas.drawColor(0x55000000);
+            float startX = (mShift * 2f - 0.5f) * w;
+            mPaint.setShader(new LinearGradient(
+                    startX, 0f, startX + w * 0.45f, h * 0.35f,
+                    new int[]{0x00FFFFFF, 0x24FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.5f, 1f},
+                    Shader.TileMode.CLAMP
+            ));
+            canvas.drawRect(0f, 0f, w, h, mPaint);
+        }
+    }
+
+    private static final class BoxScreensaverView extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float mPhase = 0f;
+        private ValueAnimator mAnim;
+
+        BoxScreensaverView(Context context) {
+            super(context);
+        }
+
+        void setAnimating(boolean active) {
+            if (active && mAnim == null) {
+                mAnim = ValueAnimator.ofFloat(0f, 1f);
+                mAnim.setDuration(2200L);
+                mAnim.setRepeatCount(ValueAnimator.INFINITE);
+                mAnim.setInterpolator(new LinearInterpolator());
+                mAnim.addUpdateListener(a -> {
+                    mPhase = (float) a.getAnimatedValue();
+                    invalidate();
+                });
+                mAnim.start();
+            } else if (!active && mAnim != null) {
+                mAnim.cancel();
+                mAnim = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            setAnimating(false);
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float maxR = Math.min(w, h) * 0.46f;
+            for (int i = 0; i < 3; i++) {
+                float t = (mPhase + i / 3f) % 1f;
+                float r = maxR * (0.28f + 0.72f * t);
+                int alpha = Math.round((1f - t) * 140f);
+                mPaint.setStyle(Paint.Style.STROKE);
+                mPaint.setStrokeWidth(getResources().getDisplayMetrics().density * 2f);
+                mPaint.setColor(Color.argb(alpha, 96, 165, 250));
+                canvas.drawCircle(cx, cy, r, mPaint);
+            }
+            float coreR = maxR * (0.24f + 0.04f * (float) Math.sin(mPhase * 2.0 * Math.PI));
+            mPaint.setStyle(Paint.Style.FILL);
+            mPaint.setColor(0xFF2563EB);
+            canvas.drawCircle(cx, cy, coreR, mPaint);
         }
     }
 
@@ -1433,6 +2118,8 @@ public class ComputerViewerActivity extends Activity {
     }
 
     private void retryConnection() {
+        mHasHoldFrame = false;
+        if (mHoldFrameImage != null) mHoldFrameImage.setImageDrawable(null);
         mStatusError = null;
         mVncPhase = "connecting";
         mBoxReady = false;
@@ -1498,13 +2185,20 @@ public class ComputerViewerActivity extends Activity {
         String state = UiChrome.jsonStr(st, "state");
         if (state.isEmpty()) state = "unknown";
         String vncUrl = UiChrome.jsonStr(st, "vncUrl");
+        JSONObject handoffObj = st != null ? st.optJSONObject("handoff") : null;
         boolean hasHandoff = st != null && st.opt("handoff") != null && !JSONObject.NULL.equals(st.opt("handoff"));
+        String statusHandoffReqId = handoffObj != null
+                ? handoffObj.optString("requestId", handoffObj.optString("id", ""))
+                : "";
 
         final String finalState = state;
         mMain.post(() -> {
             if (mDestroyed) return;
             if (hasHandoff) {
                 mHasActiveHandoff = true;
+                if ((mHandoffRequestId == null || mHandoffRequestId.isEmpty()) && !statusHandoffReqId.isEmpty()) {
+                    mHandoffRequestId = statusHandoffReqId;
+                }
             }
             boolean isRunning = "running".equalsIgnoreCase(finalState);
             boolean ready = isRunning && !vncUrl.isEmpty();

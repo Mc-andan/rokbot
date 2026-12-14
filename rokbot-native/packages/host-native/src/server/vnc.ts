@@ -12,6 +12,30 @@ const VNC_ASSET_RE = new RegExp(
   `^(?:[a-zA-Z0-9_.-]+\\.(?:html|json)|(?:app|core|vendor|include|utils)\\/.+\\.${VNC_STATIC_EXT_RE})$`,
 );
 
+/**
+ * Encode a printable BMP Unicode code point (U+0100..U+FFFF, excluding UTF-16 surrogates)
+ * as a standard X11 Unicode keysym (`0x01000000 | cp`). Returns null for ASCII/Latin-1 or astral (> 0xFFFF).
+ */
+export function encodeX11UnicodeKeysym(cp: number): number | null {
+  if (!Number.isInteger(cp) || cp < 0x100 || cp > 0xffff) return null;
+  if (cp >= 0xd800 && cp <= 0xdfff) return null;
+  return 0x01000000 | cp;
+}
+
+/**
+ * Return true if the string requires clipboard-write + Ctrl+V fallback
+ * (astral code points > 0xFFFF such as emoji, or multi-codepoint emoji clusters).
+ */
+export function requiresClipboardFallback(text: string): boolean {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp > 0xffff || cp === 0x200d || cp === 0xfe0f || cp === 0x20e3) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   html: 'text/html; charset=utf-8',
   js: 'application/javascript; charset=utf-8',
@@ -90,6 +114,34 @@ html, body, #noVNC_container, #noVNC_screen {
   transform: translate3d(-9999px, -9999px, 0) !important;
   filter: drop-shadow(0 1.5px 2.5px rgba(0, 0, 0, 0.72)) !important;
   transition: opacity 120ms ease !important;
+}
+#rokbot-vnc-hold-frame {
+  position: fixed !important;
+  left: 50% !important;
+  top: 50% !important;
+  transform-origin: 50% 50% !important;
+  pointer-events: none !important;
+  z-index: 9998 !important;
+  display: none;
+  object-fit: contain !important;
+}
+.rokbot-vnc-ripple {
+  position: fixed !important;
+  width: 28px !important;
+  height: 28px !important;
+  margin-left: -14px !important;
+  margin-top: -14px !important;
+  border-radius: 9999px !important;
+  border: 2px solid rgba(59, 130, 246, 0.92) !important;
+  background: rgba(59, 130, 246, 0.22) !important;
+  pointer-events: none !important;
+  transform: scale(0.4) !important;
+  opacity: 0.95 !important;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease-out !important;
+}
+.rokbot-vnc-ripple.watch {
+  border-color: rgba(245, 158, 11, 0.95) !important;
+  background: rgba(245, 158, 11, 0.24) !important;
 }
 #noVNC_control_bar_anchor,
 #noVNC_hint_anchor,
@@ -193,6 +245,10 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   var lastRemoteClipboard = '';
   var lastSentClipboard = null;
   var activeAnimId = 0;
+  var activeScrollAnimId = 0;
+  var holdFrameActive = false;
+  var holdFrameEl = null;
+  var holdFrameSrc = '';
 
   function applyFitAttr(mode) {
     docEl.setAttribute('data-rokbot-fit', mode === 'off' ? 'off' : mode === 'remote' ? 'remote' : 'scale');
@@ -337,6 +393,17 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
   }
 
   var cursorEl = null;
+  function ensureCursorLayer() {
+    if (typeof document.createElement !== 'function' || !document.body) return null;
+    var layer = document.getElementById('rokbot-vnc-cursor-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'rokbot-vnc-cursor-layer';
+      document.body.appendChild(layer);
+    }
+    return layer;
+  }
+
   function ensureCursorEl() {
     if (cursorEl) return cursorEl;
     if (typeof document.createElement !== 'function' || !document.body) return null;
@@ -345,12 +412,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       cursorEl = existing;
       return cursorEl;
     }
-    var layer = document.getElementById('rokbot-vnc-cursor-layer');
-    if (!layer) {
-      layer = document.createElement('div');
-      layer.id = 'rokbot-vnc-cursor-layer';
-      document.body.appendChild(layer);
-    }
+    var layer = ensureCursorLayer();
+    if (!layer) return null;
     var wrap = document.createElement('div');
     wrap.id = 'rokbot-vnc-virtual-cursor';
     wrap.innerHTML =
@@ -360,6 +423,96 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     layer.appendChild(wrap);
     cursorEl = wrap;
     return cursorEl;
+  }
+
+  function showTapRipple(clientX, clientY, variant) {
+    var layer = ensureCursorLayer();
+    if (!layer || typeof document.createElement !== 'function') return;
+    var el = document.createElement('div');
+    el.className = 'rokbot-vnc-ripple' + (variant === 'watch' ? ' watch' : '');
+    if (el.style) {
+      el.style.left = Math.round(Number(clientX) || 0) + 'px';
+      el.style.top = Math.round(Number(clientY) || 0) + 'px';
+    }
+    layer.appendChild(el);
+    var expand = function () {
+      if (el.style) {
+        el.style.transform = 'scale(1.65)';
+        el.style.opacity = '0';
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(expand);
+    } else {
+      setTimeout(expand, 16);
+    }
+    setTimeout(function () {
+      try {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      } catch (_e) {}
+    }, 280);
+  }
+
+  function ensureHoldFrameEl() {
+    if (holdFrameEl) return holdFrameEl;
+    if (typeof document.createElement !== 'function' || !document.body) return null;
+    var existing = document.getElementById('rokbot-vnc-hold-frame');
+    if (existing) {
+      holdFrameEl = existing;
+      return holdFrameEl;
+    }
+    var img = document.createElement('img');
+    img.id = 'rokbot-vnc-hold-frame';
+    img.alt = '';
+    document.body.appendChild(img);
+    holdFrameEl = img;
+    return holdFrameEl;
+  }
+
+  function syncHoldFrameGeometry() {
+    if (!holdFrameEl || !holdFrameEl.style || !holdFrameActive) return;
+    var m = getStageMetrics();
+    var baseW = Math.round(m.fbWidth * m.baseScale);
+    var baseH = Math.round(m.fbHeight * m.baseScale);
+    holdFrameEl.style.width = baseW + 'px';
+    holdFrameEl.style.height = baseH + 'px';
+    holdFrameEl.style.marginLeft = -Math.round(baseW / 2) + 'px';
+    holdFrameEl.style.marginTop = -Math.round(baseH / 2) + 'px';
+    holdFrameEl.style.transform =
+      'translate3d(' + panX.toFixed(2) + 'px, ' + panY.toFixed(2) + 'px, 0) scale(' + zoomScale.toFixed(4) + ')';
+  }
+
+  function captureHoldFrame() {
+    var canvas = getCanvas();
+    var dataUrl = '';
+    if (canvas && typeof canvas.toDataURL === 'function') {
+      try {
+        dataUrl = canvas.toDataURL('image/png') || '';
+      } catch (_e) {
+        dataUrl = '';
+      }
+    }
+    holdFrameSrc = dataUrl;
+    holdFrameActive = true;
+    try { docEl.setAttribute('data-rokbot-hold-frame', '1'); } catch (_e) {}
+    var el = ensureHoldFrameEl();
+    if (el && el.style) {
+      if (dataUrl) el.src = dataUrl;
+      el.style.display = 'block';
+      syncHoldFrameGeometry();
+    }
+    return { active: holdFrameActive, hasSnapshot: Boolean(dataUrl) };
+  }
+
+  function releaseHoldFrame() {
+    holdFrameActive = false;
+    holdFrameSrc = '';
+    try { docEl.setAttribute('data-rokbot-hold-frame', '0'); } catch (_e) {}
+    if (holdFrameEl && holdFrameEl.style) {
+      holdFrameEl.style.display = 'none';
+      holdFrameEl.src = '';
+    }
+    return { active: false };
   }
 
   function renderCursorOverlay() {
@@ -411,6 +564,14 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       }
     }
     renderCursorOverlay();
+    syncHoldFrameGeometry();
+  }
+
+  function cancelWheelInertia() {
+    if (activeScrollAnimId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(activeScrollAnimId);
+    }
+    activeScrollAnimId = 0;
   }
 
   function cancelViewportAnim() {
@@ -418,6 +579,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       cancelAnimationFrame(activeAnimId);
     }
     activeAnimId = 0;
+    cancelWheelInertia();
   }
 
   function animateSnapBack() {
@@ -492,6 +654,32 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     activeAnimId = requestAnimationFrame(step);
   }
 
+  function startWheelInertia(vx, vy, fbX, fbY) {
+    cancelWheelInertia();
+    var speed = Math.hypot(vx, vy);
+    if (speed < COAST_REST_SPEED || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+    var lastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    function step(now) {
+      var curTs = now || Date.now();
+      var dt = Math.max(1, Math.min(40, curTs - lastTs));
+      lastTs = curTs;
+      var decay = Math.exp(-COAST_BRAKE_PER_MS * dt);
+      vx *= decay;
+      vy *= decay;
+      if (!getViewOnly() && zoomScale <= 1.02) {
+        dispatchCanvasWheel(fbX, fbY, vx * dt, vy * dt);
+      }
+      if (Math.hypot(vx, vy) >= COAST_REST_SPEED && !getViewOnly() && zoomScale <= 1.02) {
+        activeScrollAnimId = requestAnimationFrame(step);
+      } else {
+        activeScrollAnimId = 0;
+      }
+    }
+    activeScrollAnimId = requestAnimationFrame(step);
+  }
+
   function setZoomAt(nextZoom, focalClientX, focalClientY, opts) {
     cancelViewportAnim();
     var m = getStageMetrics();
@@ -512,6 +700,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     panY = clamped.y;
     applyViewportTransform();
     if (!opts || !opts.silent) {
+      if ((z0 > MIN_ZOOM && z1 === MIN_ZOOM) || (z0 < MAX_ZOOM && z1 === MAX_ZOOM)) {
+        emitHaptic('detent');
+      }
       emitState();
     }
     return zoomScale;
@@ -523,6 +714,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     panX = 0;
     panY = 0;
     applyViewportTransform();
+    emitHaptic('detent');
     emitState();
     return zoomScale;
   }
@@ -536,6 +728,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       ensureCursorInitialized(m);
     }
     applyViewportTransform();
+    emitHaptic('detent');
     emitState();
     return pointerMode;
   }
@@ -548,6 +741,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
     }
     renderCursorOverlay();
+    emitHaptic('detent');
     emitState();
     return { x: cursorFbX, y: cursorFbY };
   }
@@ -592,7 +786,58 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     base.panY = Math.round(panY * 10) / 10;
     base.pointerMode = pointerMode;
     base.remoteClipboard = lastRemoteClipboard;
+    base.holdFrame = holdFrameActive;
     return base;
+  }
+
+  function getAndroidBridges() {
+    var bridges = [];
+    var candidates = [window.RokBotVNCBridge, window.RokBotVncBridge];
+    for (var i = 0; i < candidates.length; i++) {
+      var b = candidates[i];
+      if (b && bridges.indexOf(b) === -1) bridges.push(b);
+    }
+    return bridges;
+  }
+
+  function postBridgeEvent(msg, androidMethod) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, '*');
+      }
+    } catch (_e) {}
+    try {
+      var bridges = getAndroidBridges();
+      for (var i = 0; i < bridges.length; i++) {
+        var b = bridges[i];
+        var payload = JSON.stringify(msg);
+        if (androidMethod && typeof b[androidMethod] === 'function') {
+          b[androidMethod](payload);
+        } else if (typeof b.onEvent === 'function') {
+          b.onEvent(payload);
+        } else if (typeof b.postMessage === 'function') {
+          b.postMessage(payload);
+        } else if (typeof b.onState === 'function') {
+          b.onState(payload);
+        }
+      }
+    } catch (_e) {}
+    try {
+      if (
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.rokbotVnc &&
+        typeof window.webkit.messageHandlers.rokbotVnc.postMessage === 'function'
+      ) {
+        window.webkit.messageHandlers.rokbotVnc.postMessage(msg);
+      }
+    } catch (_e) {}
+    return msg;
+  }
+
+  function emitHaptic(kind) {
+    var normalized = kind || 'tap';
+    return postBridgeEvent({ rokbotVnc: 1, event: 'haptic', haptic: normalized, kind: normalized }, 'onHaptic');
   }
 
   function emitState() {
@@ -606,8 +851,11 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       }
     } catch (_e) {}
     try {
-      if (window.RokBotVncBridge && typeof window.RokBotVncBridge.onState === 'function') {
-        window.RokBotVncBridge.onState(JSON.stringify(state));
+      var bridges = getAndroidBridges();
+      for (var i = 0; i < bridges.length; i++) {
+        if (typeof bridges[i].onState === 'function') {
+          bridges[i].onState(JSON.stringify(state));
+        }
       }
     } catch (_e) {}
     try {
@@ -714,12 +962,35 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     Next: 'PageDown',
   };
 
+  function encodeUnicodeKeysym(cp) {
+    if (typeof cp !== 'number' || cp < 0x100 || cp > 0xffff) return null;
+    if (cp >= 0xd800 && cp <= 0xdfff) return null;
+    return 0x01000000 | cp;
+  }
+
+  function requiresClipboardFallbackText(text) {
+    var chars = Array.from(text);
+    for (var i = 0; i < chars.length; i++) {
+      var ch = chars[i];
+      var cp = ch.codePointAt(0) || 0;
+      if (cp > 0xffff || cp === 0x200d || cp === 0xfe0f || cp === 0x20e3) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function resolveKeyInfo(keyOrSym, explicitCode) {
     if (typeof keyOrSym === 'number') {
       if (KEYSYM_MAP[keyOrSym]) return KEYSYM_MAP[keyOrSym];
-      if (keyOrSym >= 0x0020 && keyOrSym <= 0x007e) {
+      if ((keyOrSym >= 0x0020 && keyOrSym <= 0x007e) || (keyOrSym >= 0x00a0 && keyOrSym <= 0x00ff)) {
         var ch = String.fromCharCode(keyOrSym);
-        return { key: ch, code: resolveKeyCode(ch, explicitCode) };
+        return { key: ch, code: resolveKeyCode(ch, explicitCode), keysym: keyOrSym };
+      }
+      if (keyOrSym >= 0x01000000 && keyOrSym <= 0x0110ffff) {
+        var ucp = keyOrSym - 0x01000000;
+        var uch = String.fromCodePoint(ucp);
+        return { key: uch, code: explicitCode || '', keysym: keyOrSym };
       }
       return { key: '', code: explicitCode || '' };
     }
@@ -774,6 +1045,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       bubbles: true,
       cancelable: true,
     });
+    if (opts.keysym != null) {
+      try { evt.keysym = opts.keysym; } catch (_e) {}
+    }
     return target.dispatchEvent(evt);
   }
 
@@ -788,15 +1062,15 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       metaKey: info.key === 'Meta',
     };
     if (downOrOpts === true) {
-      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
+      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, keysym: info.keysym, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
     } else if (downOrOpts === false) {
-      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, keysym: info.keysym, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
     } else {
-      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
-      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+      dispatchKeyEvt(target, 'keydown', { key: info.key, code: info.code, keysym: info.keysym, ctrlKey: modFlags.ctrlKey, altKey: modFlags.altKey, shiftKey: modFlags.shiftKey, metaKey: modFlags.metaKey });
+      dispatchKeyEvt(target, 'keyup', { key: info.key, code: info.code, keysym: info.keysym, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
     }
     emitState();
-    return { ok: true };
+    return { ok: true, keysym: info.keysym };
   }
 
   function sendCombo(keysList, modifiers) {
@@ -927,11 +1201,74 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     return { ok: true };
   }
 
+  function writeClientClipboard(str) {
+    var cb = getClipboardInput();
+    lastSentClipboard = str;
+    if (cb) {
+      cb.value = str;
+      cb.dispatchEvent(new Event('input', { bubbles: true }));
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    emitState();
+    return Boolean(cb);
+  }
+
+  function pasteText(cmd) {
+    var str = typeof cmd.text === 'string' ? cmd.text : String(cmd.text == null ? '' : cmd.text);
+    var autoPaste = cmd.autoPaste !== false;
+    var cbOk = writeClientClipboard(str);
+    var pasted = false;
+    if (autoPaste) {
+      var comboRes = sendCombo(['Control_L', 'v']);
+      pasted = Boolean(comboRes && comboRes.ok);
+    }
+    var ok = cbOk || pasted;
+    emitHaptic(ok ? 'success' : 'error');
+    return { ok: ok, pasted: pasted, length: str.length };
+  }
+
+  function copySelection(cmd) {
+    var opts = cmd && typeof cmd === 'object' ? cmd : {};
+    var cb = getClipboardInput();
+    var beforeText = cb && typeof cb.value === 'string' ? cb.value : lastRemoteClipboard;
+    var waitMs = typeof opts.waitMs === 'number' && opts.waitMs >= 0 ? opts.waitMs : 120;
+    sendCombo(['Control_L', 'c']);
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        var curCb = getClipboardInput();
+        syncRemoteClipboardValue();
+        var copiedText = curCb && typeof curCb.value === 'string' ? curCb.value : lastRemoteClipboard;
+        lastRemoteClipboard = copiedText;
+        emitHaptic(copiedText.length > 0 ? 'success' : 'error');
+        emitState();
+        var result = {
+          ok: true,
+          text: copiedText,
+          changed: copiedText !== beforeText,
+        };
+        postBridgeEvent({
+          rokbotVnc: 1,
+          event: 'copySelection',
+          requestId: opts.requestId,
+          ok: result.ok,
+          text: result.text,
+          changed: result.changed,
+        });
+        resolve(result);
+      }, waitMs);
+    });
+  }
+
   function typeText(cmd) {
     var text = typeof cmd.text === 'string' ? cmd.text : String(cmd.text == null ? '' : cmd.text);
     if (!text) return { ok: true, length: 0 };
     var canvas = getCanvas();
     var kbi = getKeyboardInput();
+    if (canvas && requiresClipboardFallbackText(text)) {
+      var pasteRes = pasteText({ text: text, autoPaste: true });
+      return { ok: pasteRes.ok, length: text.length, method: 'clipboard' };
+    }
+    var encodedKeysyms = [];
     if (canvas) {
       var chars = Array.from(text);
       for (var i = 0; i < chars.length; i++) {
@@ -943,8 +1280,16 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           dispatchKeyEvt(canvas, 'keydown', { key: 'Tab', code: 'Tab' });
           dispatchKeyEvt(canvas, 'keyup', { key: 'Tab', code: 'Tab' });
         } else {
-          dispatchKeyEvt(canvas, 'keydown', { key: ch, code: '' });
-          dispatchKeyEvt(canvas, 'keyup', { key: ch, code: '' });
+          var cp = ch.codePointAt(0) || 0;
+          var uSym = encodeUnicodeKeysym(cp);
+          if (uSym !== null) {
+            encodedKeysyms.push(uSym);
+            dispatchKeyEvt(canvas, 'keydown', { key: ch, code: '', keysym: uSym });
+            dispatchKeyEvt(canvas, 'keyup', { key: ch, code: '', keysym: uSym });
+          } else {
+            dispatchKeyEvt(canvas, 'keydown', { key: ch, code: '' });
+            dispatchKeyEvt(canvas, 'keyup', { key: ch, code: '' });
+          }
         }
       }
     } else if (kbi) {
@@ -952,7 +1297,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       kbi.dispatchEvent(new Event('input', { bubbles: true }));
     }
     emitState();
-    return { ok: Boolean(canvas || kbi), length: text.length };
+    var out = { ok: Boolean(canvas || kbi), length: text.length };
+    if (encodedKeysyms.length > 0) out.keysyms = encodedKeysyms;
+    return out;
   }
 
   function dispatchCanvasMouse(type, fbX, fbY, button, buttons) {
@@ -1002,6 +1349,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       setTimeout(focusCanvas, 32);
     }
     renderCursorOverlay();
+    emitHaptic('detent');
     return emitState();
   }
 
@@ -1069,8 +1417,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       twoStartTime: 0,
       twoMoved: false,
       twoPinching: false,
+      twoScrollActive: false,
       velX: 0,
       velY: 0,
+      scrollVelX: 0,
+      scrollVelY: 0,
+      scrollFbX: 0,
+      scrollFbY: 0,
       lastMoveTs: 0,
     };
 
@@ -1115,11 +1468,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       document.addEventListener(pointerCaptureTypes[pi], function (e) {
         if (!e || !e.isTrusted) return;
         if (e.type === 'pointerdown' && e.pointerType !== 'touch' && getViewOnly() && isStageEvent(e)) {
-          try {
-            if (window.parent && window.parent !== window) {
-              window.parent.postMessage({ rokbotVnc: 1, event: 'watchClick' }, '*');
-            }
-          } catch (_e) {}
+          showTapRipple(e.clientX, e.clientY, 'watch');
+          postBridgeEvent({ rokbotVnc: 1, event: 'watchClick' });
+          emitHaptic('tap');
         }
         if (e.pointerType === 'touch' && isStageEvent(e)) {
           e.preventDefault();
@@ -1177,6 +1528,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
                 dispatchCanvasMouse('mousedown', lpPt.x, lpPt.y, 2, 2);
                 dispatchCanvasMouse('mouseup', lpPt.x, lpPt.y, 2, 0);
                 dispatchCanvasMouse('contextmenu', lpPt.x, lpPt.y, 2, 0);
+                showTapRipple(g.startX, g.startY, 'interactive');
+                emitHaptic('click');
                 try { if (navigator.vibrate) navigator.vibrate(15); } catch (_v) {}
               }
             }, LONG_PRESS_MS);
@@ -1200,8 +1553,11 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         g.twoStartTime = now;
         g.twoMoved = false;
         g.twoPinching = false;
+        g.twoScrollActive = false;
         g.velX = 0;
         g.velY = 0;
+        g.scrollVelX = 0;
+        g.scrollVelY = 0;
         g.lastMoveTs = now;
       }
     }, { capture: true, passive: false });
@@ -1306,18 +1662,26 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           g.velX = dMidX / dt;
           g.velY = dMidY / dt;
         } else if (g.twoMoved) {
-          if (zoomScale > 1.01 || getResizeMode() === 'off' || getViewOnly()) {
+          if (zoomScale > 1.02 || getResizeMode() === 'off' || getViewOnly()) {
             var nextPan = clampPan(panX + dMidX, panY + dMidY, zoomScale, true);
             panX = nextPan.x;
             panY = nextPan.y;
             g.velX = dMidX / dt;
             g.velY = dMidY / dt;
+            g.twoScrollActive = false;
             applyViewportTransform();
           } else if (!getViewOnly()) {
             var scrollFb = pointerMode === 'trackpad'
               ? { x: cursorFbX, y: cursorFbY }
               : clientToFb(pair.midX, pair.midY);
-            dispatchCanvasWheel(scrollFb.x, scrollFb.y, -dMidX * SCROLL_SENSITIVITY, -dMidY * SCROLL_SENSITIVITY);
+            var wheelDx = -dMidX * SCROLL_SENSITIVITY;
+            var wheelDy = -dMidY * SCROLL_SENSITIVITY;
+            dispatchCanvasWheel(scrollFb.x, scrollFb.y, wheelDx, wheelDy);
+            g.scrollVelX = g.scrollVelX * 0.4 + (wheelDx / dt) * 0.6;
+            g.scrollVelY = g.scrollVelY * 0.4 + (wheelDy / dt) * 0.6;
+            g.scrollFbX = scrollFb.x;
+            g.scrollFbY = scrollFb.y;
+            g.twoScrollActive = true;
           }
         }
 
@@ -1343,25 +1707,31 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         if (getViewOnly()) {
           if (g.moved && (zoomScale > 1.01 || getResizeMode() === 'off')) {
             startInertiaCoast(g.velX, g.velY);
+          } else if (!g.moved && (now - g.startTime) < LONG_PRESS_MS) {
+            showTapRipple(g.startX, g.startY, 'watch');
+            postBridgeEvent({ rokbotVnc: 1, event: 'watchClick' });
+            emitHaptic('tap');
           }
         } else if (pointerMode === 'trackpad') {
+          var cursorClientPt = fbToClient(cursorFbX, cursorFbY);
           if (g.dragLocked) {
             dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+            if (!g.moved && (now - g.startTime) < DOUBLE_TAP_MS) {
+              dispatchCanvasMouse('dblclick', cursorFbX, cursorFbY, 0, 0);
+            }
+            showTapRipple(cursorClientPt.x, cursorClientPt.y, 'interactive');
+            emitHaptic('click');
             g.dragLocked = false;
             g.lastTapTime = 0;
           } else if (!g.moved && (now - g.startTime) < DOUBLE_TAP_MS) {
             dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
             dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 0, 1);
             dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
-            if ((now - g.lastTapTime) <= DOUBLE_TAP_MS &&
-                Math.hypot(g.startX - g.lastTapX, g.startY - g.lastTapY) <= DOUBLE_TAP_SLOP_PX) {
-              dispatchCanvasMouse('dblclick', cursorFbX, cursorFbY, 0, 0);
-              g.lastTapTime = 0;
-            } else {
-              g.lastTapTime = now;
-              g.lastTapX = g.startX;
-              g.lastTapY = g.startY;
-            }
+            showTapRipple(cursorClientPt.x, cursorClientPt.y, 'interactive');
+            emitHaptic('tap');
+            g.lastTapTime = now;
+            g.lastTapX = g.startX;
+            g.lastTapY = g.startY;
           }
         } else {
           if (!g.longPressFired) {
@@ -1374,6 +1744,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
               dispatchCanvasMouse('mousemove', tapFb.x, tapFb.y, 0, 0);
               dispatchCanvasMouse('mousedown', tapFb.x, tapFb.y, 0, 1);
               dispatchCanvasMouse('mouseup', tapFb.x, tapFb.y, 0, 0);
+              showTapRipple(g.startX, g.startY, 'interactive');
+              emitHaptic('tap');
             }
           }
           g.longPressFired = false;
@@ -1388,9 +1760,15 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           dispatchCanvasMouse('mousedown', rcFb.x, rcFb.y, 2, 2);
           dispatchCanvasMouse('mouseup', rcFb.x, rcFb.y, 2, 0);
           dispatchCanvasMouse('contextmenu', rcFb.x, rcFb.y, 2, 0);
+          var rcClient = pointerMode === 'trackpad' ? fbToClient(rcFb.x, rcFb.y) : { x: g.twoLastMidX, y: g.twoLastMidY };
+          showTapRipple(rcClient.x, rcClient.y, 'interactive');
+          emitHaptic('click');
+        } else if (g.twoScrollActive && zoomScale <= 1.02 && !getViewOnly() && getResizeMode() !== 'off') {
+          startWheelInertia(g.scrollVelX, g.scrollVelY, g.scrollFbX, g.scrollFbY);
         } else {
           startInertiaCoast(g.velX, g.velY);
         }
+        g.twoScrollActive = false;
         emitState();
         g.mode = 'idle';
       } else if (g.mode === 'two' && remaining === 1) {
@@ -1425,6 +1803,33 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     }, { capture: true, passive: false });
   }
 
+  function triggerReconnect() {
+    if (isConnected()) {
+      return { ok: true, alreadyConnected: true };
+    }
+    if (hasConnectedOnce && !holdFrameActive) {
+      captureHoldFrame();
+    }
+    currentPhase = hasConnectedOnce ? 'reconnecting' : 'connecting';
+    postBridgeEvent({
+      rokbotVnc: 1,
+      event: 'reconnecting',
+      phase: currentPhase,
+      holdFrame: holdFrameActive,
+    });
+    var connectBtn = document.getElementById('noVNC_connect_button');
+    if (connectBtn && typeof connectBtn.click === 'function' && !connectBtn.disabled) {
+      try { connectBtn.click(); } catch (_e) {}
+    }
+    try {
+      if (typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('rokbot:vnc-reconnect'));
+      }
+    } catch (_e) {}
+    emitState();
+    return { ok: true, phase: currentPhase, holdFrame: holdFrameActive };
+  }
+
   window.__rokbotVnc = {
     setMode: setPointerMode,
     getMode: function () { return pointerMode; },
@@ -1435,8 +1840,14 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     recenter: recenterCursor,
     setViewOnly: setViewOnly,
     sendKeySym: sendKeySym,
+    encodeUnicodeKeysym: encodeUnicodeKeysym,
     sendText: function (text) { return typeText({ text: text }); },
+    pasteText: function (text, autoPaste) { return pasteText({ text: text, autoPaste: autoPaste }); },
+    copySelection: copySelection,
     sendCombo: sendCombo,
+    holdFrame: captureHoldFrame,
+    releaseHoldFrame: releaseHoldFrame,
+    reconnect: triggerReconnect,
     getState: buildFullState,
     clientToFb: clientToFb,
     fbToClient: fbToClient,
@@ -1491,20 +1902,25 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         return buildFullState();
       case 'sendClipboard': {
         var str = typeof cmd.text === 'string' ? cmd.text : String(cmd.text == null ? '' : cmd.text);
-        var cb = getClipboardInput();
-        lastSentClipboard = str;
-        if (cb) {
-          cb.value = str;
-          cb.dispatchEvent(new Event('input', { bubbles: true }));
-          cb.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        emitState();
-        return { ok: Boolean(cb), length: str.length };
+        var cbOk = writeClientClipboard(str);
+        emitHaptic(cbOk ? 'success' : 'error');
+        return { ok: cbOk, length: str.length };
       }
+      case 'pasteText':
+        return pasteText(cmd);
+      case 'copySelection':
+        return copySelection(cmd);
+      case 'holdFrame':
+        return captureHoldFrame();
+      case 'releaseHoldFrame':
+        return releaseHoldFrame();
+      case 'reconnect':
+        return triggerReconnect();
       case 'sendCtrlAltDel': {
         var btn = getCtrlAltDelButton();
         if (btn) {
           btn.click();
+          emitHaptic('click');
           emitState();
           return { ok: true };
         }
@@ -1529,6 +1945,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       case 'getState':
         return buildState();
       default:
+        emitHaptic('error');
         return { ok: false, error: 'unknown command' };
     }
   };
@@ -1620,19 +2037,41 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     if (nowConnected !== lastConnected) {
       lastConnected = nowConnected;
       if (nowConnected) {
-        currentPhase = hasConnectedOnce ? 'reconnected' : 'connected';
+        var wasReconnect = hasConnectedOnce;
+        currentPhase = wasReconnect ? 'reconnected' : 'connected';
         hasConnectedOnce = true;
+        releaseHoldFrame();
         syncControls();
         ensureCanvasObserved();
         ensureClipboardObserved();
         schedulePostConnectAdjust();
+        if (wasReconnect) {
+          postBridgeEvent({ rokbotVnc: 1, event: 'reconnected', phase: 'reconnected', holdFrame: false });
+          emitHaptic('success');
+        }
       } else {
-        currentPhase = 'disconnected';
+        if (hasConnectedOnce) {
+          captureHoldFrame();
+          currentPhase = 'reconnecting';
+          postBridgeEvent({ rokbotVnc: 1, event: 'reconnecting', phase: 'reconnecting', holdFrame: holdFrameActive });
+          emitHaptic('detent');
+        } else {
+          currentPhase = 'disconnected';
+          emitHaptic('error');
+        }
       }
       emitState();
     }
   });
   classObserver.observe(docEl, { attributes: true, attributeFilter: ['class'] });
+
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && !isConnected() && hasConnectedOnce) {
+        triggerReconnect();
+      }
+    });
+  }
 
   function onReady() {
     installGestureHandlers();

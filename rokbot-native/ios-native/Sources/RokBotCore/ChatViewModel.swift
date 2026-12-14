@@ -234,7 +234,7 @@ public final class ChatViewModel {
     // Tool outputs keyed by toolCallId
     public private(set) var toolResultsByCallId: [String: TranscriptEntry] = [:]
 
-    public let voiceCall: VoiceCallEngine
+    public var voiceCall: VoiceCallEngine { session.voiceCall }
     public let audioHelper = AudioHelper()
 
     private let session: AppSessionViewModel
@@ -264,7 +264,6 @@ public final class ChatViewModel {
         self.session = session
         self.http = session.http
         self.store = session.store
-        self.voiceCall = VoiceCallEngine(http: session.http, store: session.store)
     }
 
     public var failedOutboxCount: Int { failedOutboxItems.count }
@@ -379,8 +378,15 @@ public final class ChatViewModel {
             },
             extras: { _ in }
         )
+        session.onOptimisticVoiceReceiptCreated = { [weak self] targetAgentId, receipt in
+            guard let self, targetAgentId == self.agentId else { return }
+            self.appendOptimisticVoiceCallReceipt(receipt)
+        }
 
         await loadInitialWindow()
+        for receipt in session.consumeOptimisticVoiceReceipts(for: agentId) {
+            appendOptimisticVoiceCallReceipt(receipt)
+        }
         await prefetchSuggestions()
     }
 
@@ -389,6 +395,7 @@ public final class ChatViewModel {
         pendingJumpAgentId = nil
         flushDraftSaveSync()
         session.clearChatListeners()
+        session.onOptimisticVoiceReceiptCreated = nil
         completionTask?.cancel()
         suggestionDebounceTask?.cancel()
         streamFlushTask?.cancel()
@@ -1457,6 +1464,7 @@ public final class ChatViewModel {
     private func applyTranscriptList(_ newList: [TranscriptEntry], replace: Bool) {
         if replace {
             let localFailed = entries.filter { $0.localSendStatus != nil }
+            let localVoiceCalls = entries.filter { $0.id.hasPrefix("local-call-") && $0.voiceCallReceipt != nil }
             entries = newList
             reconcileToolResults()
             for item in localFailed {
@@ -1465,8 +1473,42 @@ public final class ChatViewModel {
                 }
                 entries.append(item)
             }
+            for item in localVoiceCalls {
+                if let cid = item.voiceCallReceipt?.callId,
+                   !cid.isEmpty,
+                   newList.contains(where: { $0.voiceCallReceipt?.callId == cid || $0.call?.callId == cid }) {
+                    continue
+                }
+                entries.append(item)
+            }
             updateRunningStateFromTail()
         }
+    }
+
+    public func appendOptimisticVoiceCallReceipt(_ receipt: VoiceCallReceipt) {
+        let localId = "local-call-\(receipt.callId)"
+        guard !entries.contains(where: {
+            $0.id == localId
+                || (!receipt.callId.isEmpty && ($0.voiceCallReceipt?.callId == receipt.callId || $0.call?.callId == receipt.callId))
+        }) else { return }
+
+        let entry = TranscriptEntry(
+            id: localId,
+            kind: "voice-call",
+            timestampMs: receipt.endedAtMs,
+            role: "assistant",
+            call: VoiceCallRecord(
+                callId: receipt.callId,
+                durationMs: receipt.durationMs,
+                startedAtMs: receipt.startedAtMs,
+                endedAtMs: receipt.endedAtMs,
+                ending: receipt.ending,
+                summary: receipt.summary,
+                turns: receipt.turns
+            ),
+            voiceCallReceipt: receipt
+        )
+        entries.append(entry)
     }
 
     private func prependOlder(_ older: [TranscriptEntry]) {
@@ -1509,6 +1551,14 @@ public final class ChatViewModel {
         if let nonce = entry.clientNonce,
            let localIdx = entries.firstIndex(where: { $0.localSendStatus != nil && $0.clientNonce == nonce }) {
             entries.remove(at: localIdx)
+        }
+
+        // Reconcile optimistic voice call receipt by callId
+        if let cid = entry.voiceCallReceipt?.callId ?? entry.call?.callId, !cid.isEmpty,
+           let localCallIdx = entries.firstIndex(where: {
+               $0.id.hasPrefix("local-call-") && ($0.voiceCallReceipt?.callId == cid || $0.call?.callId == cid)
+           }) {
+            entries.remove(at: localCallIdx)
         }
 
         let isNewVisibleEntry: Bool

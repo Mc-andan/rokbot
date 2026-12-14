@@ -53,6 +53,15 @@ export interface LightboxState {
   index: number;
 }
 
+export type VoiceCallPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'ending' | 'failed';
+
+export interface VoiceCallFeedbackState {
+  agentId: string;
+  agentName: string;
+  callId: string;
+  durationSec: number;
+}
+
 export interface ComputerModalState {
   agentId: string;
   initialInteractive?: boolean;
@@ -88,6 +97,10 @@ interface UiState {
   pluginRuntimeRevision: number;
   pluginDrawer: { pluginId: string; title: string; url: string } | null;
   voiceCallAgentId: string | null;
+  voiceCallPhase: VoiceCallPhase;
+  voiceCallElapsedSec: number;
+  voiceCallMinimized: boolean;
+  voiceCallFeedback: VoiceCallFeedbackState | null;
   pendingJumpEntryId: string | null;
   botColorInChatEnabled: boolean;
   lightbox: LightboxState | null;
@@ -118,6 +131,14 @@ interface UiState {
   bumpPluginRuntimeRevision: () => void;
   setPluginDrawer: (drawer: { pluginId: string; title: string; url: string } | null) => void;
   setVoiceCallAgentId: (agentId: string | null) => void;
+  setVoiceCallMeta: (
+    patch: Partial<{
+      voiceCallPhase: VoiceCallPhase;
+      voiceCallElapsedSec: number;
+      voiceCallMinimized: boolean;
+    }>,
+  ) => void;
+  setVoiceCallFeedback: (feedback: VoiceCallFeedbackState | null) => void;
   setPendingJumpEntryId: (entryId: string | null) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
   openLightbox: (images: LightboxImageItem[], index?: number) => void;
@@ -164,6 +185,10 @@ export const useUiStore = create<UiState>((set) => ({
   pluginRuntimeRevision: 0,
   pluginDrawer: null,
   voiceCallAgentId: null,
+  voiceCallPhase: 'idle',
+  voiceCallElapsedSec: 0,
+  voiceCallMinimized: false,
+  voiceCallFeedback: null,
   pendingJumpEntryId: null,
   botColorInChatEnabled: readStoredBotColorInChat(),
   lightbox: null,
@@ -194,7 +219,20 @@ export const useUiStore = create<UiState>((set) => ({
   bumpPluginRuntimeRevision: () =>
     set((s) => ({ pluginRuntimeRevision: s.pluginRuntimeRevision + 1 })),
   setPluginDrawer: (pluginDrawer) => set({ pluginDrawer }),
-  setVoiceCallAgentId: (voiceCallAgentId) => set({ voiceCallAgentId }),
+  setVoiceCallAgentId: (voiceCallAgentId) =>
+    set((s) => ({
+      voiceCallAgentId,
+      ...(voiceCallAgentId === null
+        ? { voiceCallPhase: 'idle', voiceCallElapsedSec: 0, voiceCallMinimized: false }
+        : {
+            voiceCallPhase: s.voiceCallAgentId === voiceCallAgentId ? s.voiceCallPhase : 'connecting',
+            voiceCallElapsedSec: s.voiceCallAgentId === voiceCallAgentId ? s.voiceCallElapsedSec : 0,
+            voiceCallMinimized: false,
+            voiceCallFeedback: null,
+          }),
+    })),
+  setVoiceCallMeta: (patch) => set(patch),
+  setVoiceCallFeedback: (voiceCallFeedback) => set({ voiceCallFeedback }),
   setPendingJumpEntryId: (pendingJumpEntryId) => set({ pendingJumpEntryId }),
   setBotColorInChatEnabled: (botColorInChatEnabled) => {
     try {

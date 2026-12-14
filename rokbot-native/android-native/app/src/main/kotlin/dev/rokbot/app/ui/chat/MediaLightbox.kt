@@ -47,14 +47,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -709,26 +712,47 @@ private fun LightboxPageContent(
     val activeSource = prepared
     when {
         activeSource != null -> {
-            AndroidView(
-                factory = { ctx ->
-                    ZoomImageView(ctx).apply {
-                        setListener(object : ZoomImageView.Listener {
-                            override fun onSingleTap() = onToggleChrome()
-                            override fun onPage(direction: Int) = onPageStep(direction)
-                        })
-                        tag = activeSource.key
-                        setSource(activeSource)
-                    }
-                },
-                update = { view ->
-                    if (view.tag != activeSource.key) {
-                        view.tag = activeSource.key
-                        view.setSource(activeSource)
-                    }
-                },
-                onRelease = { view -> view.release() },
-                modifier = Modifier.fillMaxSize()
-            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(activeSource.key) {
+                        detectTapGestures(onTap = { onToggleChrome() })
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val density = LocalDensity.current
+                val ow = (if (activeSource.rotation % 180 == 0) activeSource.width else activeSource.height).coerceAtLeast(1)
+                val oh = (if (activeSource.rotation % 180 == 0) activeSource.height else activeSource.width).coerceAtLeast(1)
+                val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                val contain = minOf(vw / ow, vh / oh)
+                val isTall = ow * contain < vw * 0.6f
+                val fitScale = if (isTall) vw / ow else contain
+                val fitW = with(density) { (ow * fitScale).coerceAtMost(vw).toDp() }
+                val fitH = with(density) { (oh * fitScale).coerceAtMost(vh).toDp() }
+                AndroidView(
+                    factory = { ctx ->
+                        ZoomImageView(ctx).apply {
+                            setListener(object : ZoomImageView.Listener {
+                                override fun onSingleTap() = onToggleChrome()
+                                override fun onPage(direction: Int) = onPageStep(direction)
+                            })
+                            tag = activeSource.key
+                            setSource(activeSource)
+                        }
+                    },
+                    update = { view ->
+                        if (view.tag != activeSource.key) {
+                            view.tag = activeSource.key
+                            view.setSource(activeSource)
+                        }
+                    },
+                    onRelease = { view -> view.release() },
+                    modifier = Modifier
+                        .size(fitW, fitH)
+                        .clip(RoundedCornerShape(16.dp))
+                )
+            }
         }
         !prepareDone -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -757,6 +781,7 @@ private fun ComposePinchZoomImage(
     var scale by remember(source) { mutableFloatStateOf(1f) }
     var offsetX by remember(source) { mutableFloatStateOf(0f) }
     var offsetY by remember(source) { mutableFloatStateOf(0f) }
+    var intrinsicSize by remember(source) { mutableStateOf(Size.Unspecified) }
 
     LaunchedEffect(scale) {
         onZoomChanged(scale > 1.05f)
@@ -773,7 +798,7 @@ private fun ComposePinchZoomImage(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(source) {
@@ -828,18 +853,30 @@ private fun ComposePinchZoomImage(
             },
         contentAlignment = Alignment.Center
     ) {
+        val density = LocalDensity.current
+        val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val photoModifier = if (intrinsicSize.width > 0f && intrinsicSize.height > 0f) {
+            val fitScale = minOf(vw / intrinsicSize.width, vh / intrinsicSize.height)
+            val fitW = with(density) { (intrinsicSize.width * fitScale).coerceAtMost(vw).toDp() }
+            val fitH = with(density) { (intrinsicSize.height * fitScale).coerceAtMost(vh).toDp() }
+            Modifier.size(fitW, fitH)
+        } else {
+            Modifier.fillMaxSize()
+        }
         AsyncImage(
             model = model,
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
+            onSuccess = { state -> intrinsicSize = state.painter.intrinsicSize },
+            modifier = photoModifier
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offsetX
                     translationY = offsetY
                 }
+                .clip(if (scale <= 1.01f) RoundedCornerShape(16.dp) else RectangleShape)
         )
     }
 }

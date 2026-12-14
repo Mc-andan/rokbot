@@ -75,7 +75,6 @@ import dev.rokbot.app.data.repo.HomeUiState
 import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.pairing.PairingScreen
-import dev.rokbot.app.ui.plugins.PluginSlotHost
 import dev.rokbot.app.ui.settings.ModelSettingsSubpage
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -403,7 +402,6 @@ fun HomeScreen(
                             showAccountSwitcherSheet = true
                         },
                         onAvatarLongClick = { showAccountSwitcherSheet = true },
-                        onSettingsClick = onOpenSettings,
                         onFailuresClick = {
                             rbHaptics.tick()
                             showFailuresSheet = true
@@ -445,15 +443,8 @@ fun HomeScreen(
                         onSwitchAccount = { showAccountSwitcherSheet = true }
                     )
 
-                    // Plugin home.banner declarative widgets
-                    PluginSlotHost(
-                        slotName = "home.banner",
-                        repository = repository,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-
-                    // Unread / Attention filter pills (auto-hidden when activeFilter == "all" and unreadNotificationCount == 0)
-                    AnimatedVisibility(visible = isFiltered || state.unreadNotificationCount > 0) {
+                    // Unread / Attention filter pills (only shown when an explicit filter is active)
+                    AnimatedVisibility(visible = isFiltered) {
                         UnreadFilterBar(
                             activeFilter = state.unreadFilter,
                             unreadCount = unreadCount,
@@ -1298,12 +1289,6 @@ fun HomeScreen(
             )
         }
     }
-
-    if (state.isPaired && !state.onboardingCompleted && !showAddAccountLogin && !showModelSettingsOverlay) {
-        OnboardingOverlay(
-            onDismiss = { repository.completeOnboarding() }
-        )
-    }
 }
 
 private fun zhEn(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en
@@ -1319,7 +1304,6 @@ private fun HomeTopBar(
     failedSendsCount: Int,
     onAvatarClick: () -> Unit,
     onAvatarLongClick: () -> Unit,
-    onSettingsClick: () -> Unit,
     onFailuresClick: () -> Unit,
     onBellClick: () -> Unit,
     onBellLongClick: () -> Unit,
@@ -1403,12 +1387,6 @@ private fun HomeTopBar(
             unreadCount = state.unreadNotificationCount,
             onClick = onBellClick,
             onLongClick = onBellLongClick
-        )
-        Spacer(Modifier.width(4.dp))
-        CircleIconButton(
-            icon = Icons.Rounded.Settings,
-            contentDescription = tr("设置", "Settings"),
-            onClick = onSettingsClick
         )
         Spacer(Modifier.width(4.dp))
         CircleIconButton(

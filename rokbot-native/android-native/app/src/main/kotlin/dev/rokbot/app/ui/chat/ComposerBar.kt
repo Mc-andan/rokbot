@@ -786,8 +786,8 @@ fun ComposerBar(
                         onAcceptInlineCompletion()
                     },
                     shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = if (colors.isDark) Color(0xFF1E293B) else Color(0xFFEFF6FF),
-                    border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.45f)),
+                    color = colors.bgCard,
+                    border = BorderStroke(RokBotSize.border, colors.border),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Row(
@@ -796,14 +796,14 @@ fun ComposerBar(
                     ) {
                         Text(
                             text = tr("⇥ 补全", "⇥ Accept"),
-                            color = colors.blueAccent,
+                            color = colors.textSecondary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = inlineCompletion.trim(),
-                            color = colors.textSecondary,
+                            color = colors.textMuted,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1907,10 +1907,7 @@ private fun DictationWaveformBars(level: Float, accent: Color) {
 }
 
 /**
- * Focus-gated Suggestions Strip matching `ref-05b-chat-suggestions.png` 1:1:
- *  - Quick Phrases: pale blue fill (`#EFF6FF`), subtle blue border, blue `⚡` bolt icon
- *  - AI Suggestions: white pill, light gray border, `✨` sparkle icon
- *  - Local-Match chips: compact tap-to-fill pills
+ * Focus-gated Suggestions Strip with subtle monochrome pills (`colors.bgCard` + `colors.border` hairline + muted icon/text):
  *  - Staggered `[86.dp, 118.dp, 72.dp]` shimmer skeleton pills while loading
  *  - Fixed trailing `×` dismiss button
  */
@@ -1923,9 +1920,6 @@ private fun SuggestionsBarRow(
     onDismiss: () -> Unit
 ) {
     val colors = RokBotPalette
-    val phraseFill = if (colors.isDark) Color(0xFF172554).copy(alpha = 0.65f) else Color(0xFFEFF6FF)
-    val phraseBorder = if (colors.isDark) Color(0xFF3B82F6).copy(alpha = 0.5f) else Color(0xFFBFDBFE)
-    val phraseIconTint = if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
 
     Row(
         modifier = Modifier
@@ -1952,20 +1946,10 @@ private fun SuggestionsBarRow(
                     animationSpec = tween(RokBotMotion.chipFadeInMs),
                     label = "chip_fade"
                 )
-                val isPhrase = chip.kind == SuggestionChipKind.PHRASE
-                val bg = when (chip.kind) {
-                    SuggestionChipKind.PHRASE -> phraseFill
-                    SuggestionChipKind.LOCAL_MATCH -> colors.bgSurface2
-                    else -> colors.bgCard
-                }
-                val border = when (chip.kind) {
-                    SuggestionChipKind.PHRASE -> phraseBorder
-                    else -> colors.border
-                }
                 Surface(
                     shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = bg,
-                    border = BorderStroke(RokBotSize.border, border),
+                    color = colors.bgCard,
+                    border = BorderStroke(RokBotSize.border, colors.border),
                     modifier = Modifier
                         .alpha(alpha)
                         .height(31.dp)
@@ -1986,21 +1970,16 @@ private fun SuggestionsBarRow(
                             SuggestionChipKind.FREQUENT -> Icons.Rounded.History
                             SuggestionChipKind.LOCAL_MATCH -> Icons.Rounded.SubdirectoryArrowRight
                         }
-                        val iconTint = when (chip.kind) {
-                            SuggestionChipKind.PHRASE -> phraseIconTint
-                            SuggestionChipKind.AI -> colors.textSecondary
-                            else -> colors.textMuted
-                        }
                         Icon(
                             imageVector = leadingIcon,
                             contentDescription = null,
-                            tint = iconTint,
+                            tint = colors.textMuted,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = chip.text,
-                            color = colors.textPrimary,
+                            color = colors.textSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,

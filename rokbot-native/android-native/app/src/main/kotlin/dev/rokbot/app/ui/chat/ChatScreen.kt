@@ -11,10 +11,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +49,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,6 +65,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,8 +86,8 @@ import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.plugins.PluginActionResultSheet
 import dev.rokbot.app.ui.plugins.PluginSlotHost
-import dev.rokbot.app.ui.plugins.parsePluginWidget
 import dev.rokbot.app.ui.theme.LocalIsChinese
+import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
 import dev.rokbot.app.ui.theme.tr
@@ -198,7 +206,6 @@ fun ChatScreen(
     }
 
     // UI overlays & dialogs
-    var showMoreMenu by remember { mutableStateOf(false) }
     var showStartFreshConfirm by remember { mutableStateOf(false) }
     var showFindBar by remember(agentId) { mutableStateOf(false) }
     var findQuery by remember(agentId) { mutableStateOf("") }
@@ -1117,18 +1124,11 @@ fun ChatScreen(
                 modifier = if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier
             ) { _ ->
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    val hasChatBanner = remember(homeState.pluginRuntime) {
-                        homeState.pluginRuntime?.slots?.get("chat.banner").orEmpty().any { item ->
-                            item.kind == "badge" || item.kind == "button" || parsePluginWidget(item.widget) != null
-                        }
-                    }
-                    val isHeaderDocked = hasChatBanner
-                    val isTopBarFloating = !isMultiSelect && !isHeaderDocked
-                    val floatingTopInset = (if (isTopBarFloating) 64.dp else 0.dp) +
+                    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                    val isTopBarFloating = !isMultiSelect
+                    val floatingTopInset = (if (isTopBarFloating) statusBarTop + 64.dp else 0.dp) +
                         (if (isTopBarFloating && showFindBar) 56.dp else 0.dp) +
                         (if (isTopBarFloating && isRunning) 4.dp else 0.dp) +
                         (if (isTopBarFloating && showVoiceCall) 86.dp else 0.dp) +
@@ -1151,67 +1151,9 @@ fun ChatScreen(
                                 },
                                 onBack = onBack,
                                 onOpenDetail = { onOpenBotDetail(agentId) },
-                                showMoreMenu = showMoreMenu,
-                                onToggleMoreMenu = { showMoreMenu = it },
                                 onOpenVoiceCall = {
-                                    showMoreMenu = false
                                     RokBotHaptics.tick(hostView)
                                     showVoiceCall = true
-                                },
-                                onSearchInChat = {
-                                    showMoreMenu = false
-                                    showFindBar = true
-                                },
-                                onOpenComputer = {
-                                    showMoreMenu = false
-                                    NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
-                                },
-                                onOpenContext = {
-                                    showMoreMenu = false
-                                    NativeActivityLauncher.launchBotContext(context, agentId, agent.name)
-                                },
-                                onOpenTaskProgress = {
-                                    showMoreMenu = false
-                                    NativeActivityLauncher.launchTaskProgress(context, agentId, agent.name)
-                                },
-                                onManageGroupMembers = {
-                                    showMoreMenu = false
-                                    onOpenBotDetail(agentId)
-                                },
-                                onEnterDeleteMode = {
-                                    showMoreMenu = false
-                                    isMultiSelect = true
-                                    selectedIds.clear()
-                                },
-                                onStartFresh = {
-                                    showMoreMenu = false
-                                    showStartFreshConfirm = true
-                                },
-                                onToggleNotify = {
-                                    showMoreMenu = false
-                                    val next = !agent.notifyOnUpdatesEnabled
-                                    scope.launch {
-                                        runCatching { repository.setAgentNotify(agentId, next) }
-                                            .onSuccess {
-                                                RokBotHaptics.tick(hostView)
-                                                Toast.makeText(
-                                                    context,
-                                                    if (next) trZh(isZh, "已开启通知", "Notifications on") else trZh(isZh, "已静音通知", "Notifications muted"),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                            .onFailure { err ->
-                                                Toast.makeText(context, err.message ?: trZh(isZh, "操作失败", "Failed"), Toast.LENGTH_SHORT).show()
-                                            }
-                                    }
-                                },
-                                pluginHeaderActions = {
-                                    PluginSlotHost(
-                                        slotName = "chat.header.actions",
-                                        repository = repository,
-                                        agentId = agentId,
-                                        onInsertText = ::insertTextIntoComposer
-                                    )
                                 }
                             )
 
@@ -1292,30 +1234,6 @@ fun ChatScreen(
                         )
                     }
 
-                    // Dedicated non-overlapping header + chat.banner strip above LazyColumn when banner is present
-                    if (isHeaderDocked) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.bgPaper)
-                        ) {
-                            TopHeaderContent()
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.bgPaper)
-                            ) {
-                                PluginSlotHost(
-                                    slotName = "chat.banner",
-                                    repository = repository,
-                                    agentId = agentId,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                    onInsertText = ::insertTextIntoComposer
-                                )
-                            }
-                        }
-                    }
-
                     // Transcript area (with floating frosted header + top scroll fade)
                     Box(
                         modifier = Modifier
@@ -1355,7 +1273,7 @@ fun ChatScreen(
                                 contentPadding = PaddingValues(
                                     start = 14.dp,
                                     end = 14.dp,
-                                    top = if (isHeaderDocked) 10.dp else floatingTopInset + 10.dp,
+                                    top = floatingTopInset + 10.dp,
                                     bottom = if (isMultiSelect) 78.dp else 12.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1524,21 +1442,6 @@ fun ChatScreen(
                             }
                         }
 
-                        // Animated working pill with multi-Bot group typing attribution
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = isRunning && !isMultiSelect,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 14.dp, bottom = 10.dp)
-                        ) {
-                            WorkingStepPill(
-                                label = humanizeTaskStep(agent.activeProgress?.currentStep ?: agent.activeProgress?.title, isZh),
-                                activeGroupMembers = activeGroupMembers,
-                                allAgents = homeState.agents,
-                                gatewayUrl = gatewayUrl
-                            )
-                        }
-
                         // Floating Multi-Select Bottom Pill (`N selected | Select All / Clear | Cancel | Delete`)
                         androidx.compose.animation.AnimatedVisibility(
                             visible = isMultiSelect,
@@ -1636,42 +1539,50 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = if (isHeaderDocked) 6.dp else 64.dp, start = 36.dp, end = 14.dp)
+                                    .padding(top = statusBarTop + 64.dp, start = 36.dp, end = 14.dp)
                             )
                         }
 
-                        // Subtle top scroll edge fade + floating frosted ChatTopBar + overlays (when no docked chat.banner)
-                        if (!isHeaderDocked) {
-                            if (isTopBarFloating) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .fillMaxWidth()
-                                        .height(74.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(
-                                                    colors.bgPaper,
-                                                    colors.bgPaper.copy(alpha = 0.86f),
-                                                    Color.Transparent
-                                                )
+                        // Smooth top vertical scroll fade + floating frosted ChatTopBar + overlays
+                        if (isTopBarFloating) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(statusBarTop + 68.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                colors.bgPaper.copy(alpha = 0.96f),
+                                                colors.bgPaper.copy(alpha = 0.78f),
+                                                colors.bgPaper.copy(alpha = 0f)
                                             )
                                         )
-                                )
-                            }
+                                    )
+                            )
 
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
+                                    .statusBarsPadding()
                             ) {
                                 TopHeaderContent()
                             }
                         }
                     }
 
-                    // Composer Bar + Plugin Composer Actions
+                    // Active/thinking Bot status row + Composer Bar + Plugin Composer Actions
                     if (!isMultiSelect) {
+                        AnimatedVisibility(visible = isRunning) {
+                            ActiveBotStatusRow(
+                                agent = agent,
+                                allAgents = homeState.agents,
+                                gatewayUrl = gatewayUrl,
+                                label = humanizeTaskStep(agent.activeProgress?.currentStep ?: agent.activeProgress?.title, isZh),
+                                activeGroupMembers = activeGroupMembers
+                            )
+                        }
                         PluginSlotHost(
                             slotName = "chat.composer.actions",
                             repository = repository,
@@ -2397,18 +2308,7 @@ private fun ChatTopBar(
     onToggleTaskPopover: () -> Unit,
     onBack: () -> Unit,
     onOpenDetail: () -> Unit,
-    showMoreMenu: Boolean,
-    onToggleMoreMenu: (Boolean) -> Unit,
-    onOpenVoiceCall: () -> Unit,
-    onSearchInChat: () -> Unit,
-    onOpenComputer: () -> Unit,
-    onOpenContext: () -> Unit,
-    onOpenTaskProgress: () -> Unit,
-    onManageGroupMembers: () -> Unit,
-    onEnterDeleteMode: () -> Unit,
-    onStartFresh: () -> Unit,
-    onToggleNotify: () -> Unit,
-    pluginHeaderActions: @Composable () -> Unit = {}
+    onOpenVoiceCall: () -> Unit
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -2669,111 +2569,23 @@ private fun ChatTopBar(
             }
         }
 
-        Spacer(Modifier.width(6.dp))
-
-        // Right controls: plugin header actions + frosted 40dp Voice Call handset button in 1:1 chats + frosted 40dp overflow `...`
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            pluginHeaderActions()
-            if (!agent.isGroup && !showTaskCapsule) {
-                Surface(
-                    onClick = onOpenVoiceCall,
-                    shape = CircleShape,
-                    color = colors.bgGlass,
-                    border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Call,
-                            contentDescription = tr("语音通话", "Voice call"),
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-
-            Box {
-                Surface(
-                    onClick = { onToggleMoreMenu(true) },
-                    shape = CircleShape,
-                    color = colors.bgGlass,
-                    border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = tr("更多", "More"),
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = { onToggleMoreMenu(false) },
-                    containerColor = colors.bgCard
-                ) {
-                    if (!agent.isGroup) {
-                        DropdownMenuItem(
-                            text = { Text(tr("语音通话", "Voice call")) },
-                            leadingIcon = { Icon(Icons.Rounded.Call, contentDescription = null) },
-                            onClick = onOpenVoiceCall
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(tr("查找聊天记录", "Find in chat")) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        onClick = onSearchInChat
-                    )
-                    if (agent.isGroup) {
-                        DropdownMenuItem(
-                            text = { Text(tr("管理成员", "Manage members")) },
-                            leadingIcon = { Icon(Icons.Rounded.Group, contentDescription = null) },
-                            onClick = onManageGroupMembers
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text(tr("电脑", "Computer")) },
-                            leadingIcon = { Icon(Icons.Rounded.Computer, contentDescription = null) },
-                            onClick = onOpenComputer
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(tr("上下文", "Context")) },
-                        leadingIcon = { Icon(Icons.Rounded.DataUsage, contentDescription = null) },
-                        onClick = onOpenContext
-                    )
-                    DropdownMenuItem(
-                        text = { Text(tr("任务进度", "Task progress")) },
-                        leadingIcon = { Icon(Icons.Rounded.ChecklistRtl, contentDescription = null) },
-                        onClick = onOpenTaskProgress
-                    )
-                    DropdownMenuItem(
-                        text = { Text(tr("多选删除消息", "Delete messages")) },
-                        leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
-                        onClick = onEnterDeleteMode
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (agent.notifyOnUpdatesEnabled) tr("静音通知", "Mute notifications")
-                                else tr("开启通知", "Enable notifications")
-                            )
-                        },
-                        leadingIcon = { Icon(Icons.Rounded.NotificationsNone, contentDescription = null) },
-                        onClick = onToggleNotify
-                    )
-                    DropdownMenuItem(
-                        text = { Text(tr("新对话", "Start fresh"), color = colors.danger) },
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger) },
-                        onClick = onStartFresh
+        // Right control: frosted 40dp Voice Call handset button in 1:1 chats
+        if (!agent.isGroup) {
+            Spacer(Modifier.width(6.dp))
+            Surface(
+                onClick = onOpenVoiceCall,
+                shape = CircleShape,
+                color = colors.bgGlass,
+                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = tr("语音通话", "Voice call"),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -3189,6 +3001,109 @@ private fun humanizeTaskStep(raw: String?, isZh: Boolean): String? {
 }
 
 @Composable
+private fun ActiveBotStatusRow(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    label: String?,
+    activeGroupMembers: List<AgentSummary>
+) {
+    val colors = RokBotPalette
+    val reducedMotion = LocalReducedMotion.current
+    val defaultText = tr("正在推进", "Chipping away")
+    val resolvedLabel = when {
+        activeGroupMembers.size == 1 -> {
+            val n = activeGroupMembers.first().name.ifBlank { activeGroupMembers.first().id }
+            label?.takeIf { it.isNotBlank() }?.let { "$n · $it" } ?: "$n · $defaultText"
+        }
+        activeGroupMembers.size > 1 -> {
+            tr("${activeGroupMembers.size} 位成员正在推进", "${activeGroupMembers.size} members chipping away")
+        }
+        !label.isNullOrBlank() -> label
+        else -> defaultText
+    }
+
+    val shimmerX = if (reducedMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "active_bot_status_shimmer")
+        val pos by transition.animateFloat(
+            initialValue = -160f,
+            targetValue = 520f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shimmer_x"
+        )
+        pos
+    }
+
+    val baseColor = colors.textMuted
+    val highlightColor = colors.textPrimary.copy(alpha = if (colors.isDark) 0.90f else 0.78f)
+    val textBrush = remember(shimmerX, baseColor, highlightColor, reducedMotion) {
+        if (reducedMotion) {
+            null
+        } else {
+            Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(shimmerX - 110f, 0f),
+                end = Offset(shimmerX + 110f, 0f)
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.bgPaper)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (activeGroupMembers.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                activeGroupMembers.take(3).forEach { member ->
+                    AgentAvatar(
+                        agent = member,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        size = 22.dp,
+                        showRunningDot = false
+                    )
+                }
+            }
+        } else {
+            AgentAvatar(
+                agent = agent,
+                allAgents = allAgents,
+                gatewayUrl = gatewayUrl,
+                size = 22.dp,
+                showRunningDot = false
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = resolvedLabel,
+            style = if (textBrush != null) {
+                TextStyle(
+                    brush = textBrush,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            } else {
+                TextStyle(
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun MultiSelectTopBar(
     selectedCount: Int,
     allSelected: Boolean,
@@ -3201,6 +3116,7 @@ private fun MultiSelectTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.bgHeader)
+            .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

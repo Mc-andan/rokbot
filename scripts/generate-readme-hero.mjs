@@ -15,23 +15,33 @@ const MAX_SOCIAL_BYTES = 1024 * 1024;
 const LOGO_SVG = readFileSync(path.join(REPO_ROOT, 'assets', 'logo', 'rokbot-logo.svg'), 'utf8');
 const LOGO_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(LOGO_SVG, 'utf8').toString('base64')}`;
 
-const HERO_BG_BUF = readFileSync(path.join(OUTPUT_DIR, 'hero-art-bg.webp'));
-const HERO_BG_DATA_URI = `data:image/webp;base64,${HERO_BG_BUF.toString('base64')}`;
+const HERO_BG_2_1_DATA_URI = `data:image/webp;base64,${readFileSync(path.join(OUTPUT_DIR, 'hero-art-bg.webp')).toString('base64')}`;
+const HERO_BG_WIDE_DATA_URI = `data:image/webp;base64,${readFileSync(path.join(OUTPUT_DIR, 'hero-art-bg-wide.webp')).toString('base64')}`;
 
-const ICON_SHIELD = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
-const ICON_SLIDERS = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>`;
-const ICON_WAVE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>`;
+function makeIcons(size) {
+  return {
+    shield: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    sliders: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>`,
+    wave: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>`,
+  };
+}
 
 const VARIANTS = [
   {
     id: 'zh',
     outFile: 'hero-card.png',
     rounded: true,
+    isSlim: true,
+    width: 1280,
+    height: 420,
+    cornerRadius: 22,
+    maskRadiusHi: 88,
+    bgDataUri: HERO_BG_WIDE_DATA_URI,
     lang: 'zh-CN',
     badgeText: '开源自托管',
     headlineLine1: '你的私有 AI 团队，',
     headlineLine2: '跑在自己服务器上。',
-    headlineSize: '52px',
+    headlineSize: '44px',
     headlineWeight: '600',
     tagline: '数据留本地 · 模型自由选 · 六端无缝接力',
     chips: ['本地隐私部署', '多模型自由路由', '语音与云桌面'],
@@ -42,11 +52,17 @@ const VARIANTS = [
     id: 'en',
     outFile: 'hero-card-en.png',
     rounded: true,
+    isSlim: true,
+    width: 1280,
+    height: 420,
+    cornerRadius: 22,
+    maskRadiusHi: 88,
+    bgDataUri: HERO_BG_WIDE_DATA_URI,
     lang: 'en',
     badgeText: 'Self-Hosted',
     headlineLine1: 'Your private AI team,',
     headlineLine2: 'on your own server.',
-    headlineSize: '48px',
+    headlineSize: '42px',
     headlineWeight: '700',
     tagline: 'Local data · Bring your own models · 6 native platforms',
     chips: ['Local Privacy', 'Any Model', 'Voice & Cloud Box'],
@@ -57,11 +73,17 @@ const VARIANTS = [
     id: 'tr',
     outFile: 'hero-card-tr.png',
     rounded: true,
+    isSlim: true,
+    width: 1280,
+    height: 420,
+    cornerRadius: 22,
+    maskRadiusHi: 88,
+    bgDataUri: HERO_BG_WIDE_DATA_URI,
     lang: 'tr',
     badgeText: 'Self-Hosted',
     headlineLine1: 'Özel AI ekibiniz,',
     headlineLine2: 'kendi sunucunuzda.',
-    headlineSize: '46px',
+    headlineSize: '40px',
     headlineWeight: '700',
     tagline: 'Yerel veri · Kendi modelleriniz · 6 yerel platform',
     chips: ['Yerel Gizlilik', 'Özgür Model', 'Ses ve Bulut PC'],
@@ -72,6 +94,12 @@ const VARIANTS = [
     id: 'social',
     outFile: 'social-preview.png',
     rounded: false,
+    isSlim: false,
+    width: 1280,
+    height: 640,
+    cornerRadius: 0,
+    maskRadiusHi: 0,
+    bgDataUri: HERO_BG_2_1_DATA_URI,
     lang: 'zh-CN',
     badgeText: '开源自托管',
     headlineLine1: '你的私有 AI 团队，',
@@ -95,6 +123,53 @@ function escapeHtml(text) {
 
 function buildHtml(variant) {
   const cardClass = variant.rounded ? 'card is-rounded' : 'card is-fullbleed';
+  const icons = makeIcons(variant.isSlim ? 14 : 15);
+
+  const layout = variant.isSlim
+    ? {
+        leftWidth: '760px',
+        leftPadding: '32px 20px 28px 56px',
+        logoSize: '36px',
+        logoRadius: '10px',
+        brandSize: '24px',
+        badgePadding: '4px 10px',
+        badgeFont: '12px',
+        heroCopyPadBottom: '6px',
+        headlineLineHeight: '1.16',
+        taglineTop: '12px',
+        taglineSize: '16.5px',
+        chipsTop: '16px',
+        chipsGap: '9px',
+        chipPadding: '7px 13px',
+        chipRadius: '10px',
+        chipFont: '12.5px',
+        dividerWidth: '540px',
+        dividerBottom: '11px',
+        deployFont: '12px',
+        platformFont: '13px',
+      }
+    : {
+        leftWidth: '690px',
+        leftPadding: '52px 20px 46px 64px',
+        logoSize: '44px',
+        logoRadius: '12px',
+        brandSize: '28px',
+        badgePadding: '5px 12px',
+        badgeFont: '12.5px',
+        heroCopyPadBottom: '12px',
+        headlineLineHeight: '1.18',
+        taglineTop: '18px',
+        taglineSize: '18.5px',
+        chipsTop: '26px',
+        chipsGap: '10px',
+        chipPadding: '9px 15px',
+        chipRadius: '12px',
+        chipFont: '13.5px',
+        dividerWidth: '520px',
+        dividerBottom: '16px',
+        deployFont: '12.5px',
+        platformFont: '13.5px',
+      };
 
   return `<!DOCTYPE html>
 <html lang="${variant.lang}">
@@ -107,8 +182,8 @@ function buildHtml(variant) {
     padding: 0;
   }
   html, body {
-    width: 1280px;
-    height: 640px;
+    width: ${variant.width}px;
+    height: ${variant.height}px;
     overflow: hidden;
     background: #eef7fc;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Inter, sans-serif;
@@ -117,19 +192,19 @@ function buildHtml(variant) {
   }
   .card {
     position: relative;
-    width: 1280px;
-    height: 640px;
+    width: ${variant.width}px;
+    height: ${variant.height}px;
     overflow: hidden;
     background: #eef7fc;
   }
   .card.is-rounded {
-    border-radius: 24px;
+    border-radius: ${variant.cornerRadius}px;
   }
   .card.is-rounded::after {
     content: "";
     position: absolute;
     inset: 0;
-    border-radius: 24px;
+    border-radius: ${variant.cornerRadius}px;
     border: 1px solid rgba(15, 23, 42, 0.09);
     pointer-events: none;
     z-index: 20;
@@ -162,9 +237,9 @@ function buildHtml(variant) {
   .left-col {
     position: relative;
     z-index: 10;
-    width: 690px;
+    width: ${layout.leftWidth};
     height: 100%;
-    padding: 52px 20px 46px 64px;
+    padding: ${layout.leftPadding};
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -174,16 +249,16 @@ function buildHtml(variant) {
   .brand-lockup {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
   }
   .brand-logo {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
-    filter: drop-shadow(0 8px 20px rgba(14, 74, 92, 0.14));
+    width: ${layout.logoSize};
+    height: ${layout.logoSize};
+    border-radius: ${layout.logoRadius};
+    filter: drop-shadow(0 6px 16px rgba(14, 74, 92, 0.14));
   }
   .brand-name {
-    font-size: 28px;
+    font-size: ${layout.brandSize};
     font-weight: 700;
     color: #0f172a;
     letter-spacing: -0.03em;
@@ -191,7 +266,7 @@ function buildHtml(variant) {
   }
   .brand-badge {
     margin-left: 2px;
-    padding: 5px 12px;
+    padding: ${layout.badgePadding};
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.88);
     border: 1px solid rgba(15, 23, 42, 0.08);
@@ -208,7 +283,7 @@ function buildHtml(variant) {
     box-shadow: 0 0 8px rgba(14, 165, 233, 0.55);
   }
   .badge-text {
-    font-size: 12.5px;
+    font-size: ${layout.badgeFont};
     font-weight: 600;
     color: #334155;
     line-height: 1;
@@ -218,12 +293,12 @@ function buildHtml(variant) {
   /* 2. Two-Tone Sculpted Hero Copy */
   .hero-copy {
     margin: auto 0;
-    padding-bottom: 12px;
+    padding-bottom: ${layout.heroCopyPadBottom};
   }
   .headline {
     font-size: ${variant.headlineSize};
     font-weight: ${variant.headlineWeight};
-    line-height: 1.18;
+    line-height: ${layout.headlineLineHeight};
     letter-spacing: -0.035em;
   }
   .headline-line {
@@ -240,8 +315,8 @@ function buildHtml(variant) {
   }
 
   .tagline {
-    margin-top: 18px;
-    font-size: 18.5px;
+    margin-top: ${layout.taglineTop};
+    font-size: ${layout.taglineSize};
     font-weight: 500;
     color: #475569;
     line-height: 1.4;
@@ -249,18 +324,18 @@ function buildHtml(variant) {
   }
 
   .chips-row {
-    margin-top: 26px;
+    margin-top: ${layout.chipsTop};
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: ${layout.chipsGap};
   }
   .chip {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 9px 15px;
-    border-radius: 12px;
-    font-size: 13.5px;
+    padding: ${layout.chipPadding};
+    border-radius: ${layout.chipRadius};
+    font-size: ${layout.chipFont};
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
@@ -290,9 +365,9 @@ function buildHtml(variant) {
     flex-direction: column;
   }
   .bottom-divider {
-    width: 520px;
+    width: ${layout.dividerWidth};
     height: 1px;
-    margin-bottom: 16px;
+    margin-bottom: ${layout.dividerBottom};
     background: linear-gradient(
       90deg,
       rgba(15, 23, 42, 0.11) 0%,
@@ -311,7 +386,7 @@ function buildHtml(variant) {
     background: rgba(14, 165, 233, 0.09);
     border: 1px solid rgba(14, 165, 233, 0.18);
     color: #0369a1;
-    font-size: 12.5px;
+    font-size: ${layout.deployFont};
     font-weight: 600;
     line-height: 1.3;
     white-space: nowrap;
@@ -323,7 +398,7 @@ function buildHtml(variant) {
     flex-shrink: 0;
   }
   .platform-text {
-    font-size: 13.5px;
+    font-size: ${layout.platformFont};
     font-weight: 500;
     color: #475569;
     line-height: 1.4;
@@ -334,7 +409,7 @@ function buildHtml(variant) {
 </head>
 <body>
   <div class="${cardClass}">
-    <img class="bg-art" src="${HERO_BG_DATA_URI}" alt="" />
+    <img class="bg-art" src="${variant.bgDataUri}" alt="" />
     <div class="left-scrim"></div>
 
     <div class="left-col">
@@ -355,9 +430,9 @@ function buildHtml(variant) {
         <p class="tagline">${escapeHtml(variant.tagline)}</p>
 
         <div class="chips-row">
-          <span class="chip chip-primary">${ICON_SHIELD}<span>${escapeHtml(variant.chips[0])}</span></span>
-          <span class="chip chip-glass">${ICON_SLIDERS}<span>${escapeHtml(variant.chips[1])}</span></span>
-          <span class="chip chip-glass">${ICON_WAVE}<span>${escapeHtml(variant.chips[2])}</span></span>
+          <span class="chip chip-primary">${icons.shield}<span>${escapeHtml(variant.chips[0])}</span></span>
+          <span class="chip chip-glass">${icons.sliders}<span>${escapeHtml(variant.chips[1])}</span></span>
+          <span class="chip chip-glass">${icons.wave}<span>${escapeHtml(variant.chips[2])}</span></span>
         </div>
       </div>
 
@@ -375,7 +450,7 @@ function buildHtml(variant) {
 </html>`;
 }
 
-function renderChromeScreenshot(htmlPath, rawPngPath, scaleFactor) {
+function renderChromeScreenshot(htmlPath, rawPngPath, width, height, scaleFactor) {
   execFileSync(
     CHROME_BIN,
     [
@@ -383,7 +458,7 @@ function renderChromeScreenshot(htmlPath, rawPngPath, scaleFactor) {
       '--disable-gpu',
       '--no-sandbox',
       '--hide-scrollbars',
-      '--window-size=1280,640',
+      `--window-size=${width},${height}`,
       `--force-device-scale-factor=${scaleFactor}`,
       `--screenshot=${rawPngPath}`,
       pathToFileURL(htmlPath).href,
@@ -392,12 +467,12 @@ function renderChromeScreenshot(htmlPath, rawPngPath, scaleFactor) {
   );
 }
 
-function postprocessWithPillow(rawPngPath, finalPngPath, rounded) {
+function postprocessWithPillow(rawPngPath, finalPngPath, rounded, maskRadiusHi) {
   const pyScript = `
 import sys
 from PIL import Image, ImageDraw
 
-raw_path, out_path, rounded_flag = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
+raw_path, out_path, rounded_flag, radius_hi = sys.argv[1], sys.argv[2], sys.argv[3] == '1', int(sys.argv[4])
 img = Image.open(raw_path)
 
 if rounded_flag:
@@ -405,7 +480,7 @@ if rounded_flag:
     w, h = img.size
     mask_hi = Image.new('L', (w * 2, h * 2), 0)
     draw = ImageDraw.Draw(mask_hi)
-    draw.rounded_rectangle([(0, 0), (w * 2 - 1, h * 2 - 1)], radius=96, fill=255)
+    draw.rounded_rectangle([(0, 0), (w * 2 - 1, h * 2 - 1)], radius=radius_hi, fill=255)
     mask = mask_hi.resize((w, h), Image.Resampling.LANCZOS)
     img.putalpha(mask)
     img.save(out_path, format='PNG', optimize=True, compress_level=9)
@@ -413,9 +488,11 @@ else:
     img = img.convert('RGB')
     img.save(out_path, format='PNG', optimize=True, compress_level=9)
 `;
-  execFileSync('python3', ['-c', pyScript, rawPngPath, finalPngPath, rounded ? '1' : '0'], {
-    stdio: 'inherit',
-  });
+  execFileSync(
+    'python3',
+    ['-c', pyScript, rawPngPath, finalPngPath, rounded ? '1' : '0', String(maskRadiusHi)],
+    { stdio: 'inherit' },
+  );
 }
 
 function main() {
@@ -429,8 +506,8 @@ function main() {
 
       if (variant.rounded) {
         const rawPngPath = path.join(tmpDir, `${variant.id}-2x.png`);
-        renderChromeScreenshot(htmlPath, rawPngPath, 2);
-        postprocessWithPillow(rawPngPath, outPngPath, true);
+        renderChromeScreenshot(htmlPath, rawPngPath, variant.width, variant.height, 2);
+        postprocessWithPillow(rawPngPath, outPngPath, true, variant.maskRadiusHi);
         const kb = (statSync(outPngPath).size / 1024).toFixed(1);
         console.log(`Generated ${path.relative(REPO_ROOT, outPngPath)} (${kb} KB @ 2x)`);
       } else {
@@ -439,8 +516,8 @@ function main() {
         for (const scale of scales) {
           const rawPngPath = path.join(tmpDir, `${variant.id}-${scale}x.png`);
           const candPngPath = path.join(tmpDir, `${variant.id}-${scale}x-opt.png`);
-          renderChromeScreenshot(htmlPath, rawPngPath, scale);
-          postprocessWithPillow(rawPngPath, candPngPath, false);
+          renderChromeScreenshot(htmlPath, rawPngPath, variant.width, variant.height, scale);
+          postprocessWithPillow(rawPngPath, candPngPath, false, 0);
           const bytes = statSync(candPngPath).size;
           if (bytes < MAX_SOCIAL_BYTES || scale === 1) {
             copyFileSync(candPngPath, outPngPath);

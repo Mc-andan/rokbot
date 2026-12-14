@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import dev.rokbot.app.data.local.SavedAccountStore
+import dev.rokbot.app.data.model.AutomationWebhookCredential
 import dev.rokbot.app.data.model.SavedAccountRecord
 import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.HostEventDecoder
+import dev.rokbot.app.ui.detail.buildAbsoluteWebhookUrl
 import dev.rokbot.app.ui.plugins.PluginWidget
 import dev.rokbot.app.ui.plugins.parsePluginWidget
 import dev.rokbot.app.ui.theme.PluginThemeTokenBridge
@@ -278,6 +280,48 @@ class Round16ProductCompletenessTest {
             assertEquals(1, logs.size)
             assertEquals(42L, logs.first().latencyMs)
             assertEquals("/local/webhooks/wh-1/logs", server.takeRequest().path)
+
+            // 6. Routine triggerType="webhook", AutomationWebhookCredential, and getAgentExchange
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"id":"auto-wh-1","name":"Deploy Hook","triggerType":"webhook","cron":"","enabled":true,"prompt":"Summarize deploy","agentId":"bot-1"}"""
+                )
+            )
+            val createdAuto = api.createAgentAutomation(
+                agentId = "bot-1",
+                name = "Deploy Hook",
+                cron = "",
+                prompt = "Summarize deploy",
+                triggerType = "webhook"
+            )
+            assertEquals("webhook", createdAuto.triggerType)
+            assertEquals("", createdAuto.cron)
+            val createAutoReq = server.takeRequest()
+            assertEquals("/api/createAgentAutomation", createAutoReq.path)
+            val createAutoBody = createAutoReq.body.readUtf8()
+            assertTrue(createAutoBody.contains("\"triggerType\":\"webhook\""))
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"automationId":"auto-wh-1","webhookId":"wh-9","url":"/webhooks/trigger/wh-9","webhookUrl":"/webhooks/trigger/wh-9","secret":"sec-xyz","key":"sec-xyz","header":"Authorization: Bearer sec-xyz"}"""
+                )
+            )
+            val cred: AutomationWebhookCredential = api.getAutomationWebhookCredential("bot-1", "auto-wh-1")
+            assertEquals("/webhooks/trigger/wh-9", cred.resolvedUrl)
+            assertEquals("sec-xyz", cred.resolvedKey)
+            assertEquals("Authorization: Bearer sec-xyz", cred.resolvedHeader)
+            assertEquals("/api/getAutomationWebhookCredential", server.takeRequest().path)
+            assertEquals("https://box.rokbot.test/webhooks/trigger/wh-9", buildAbsoluteWebhookUrl("https://box.rokbot.test/", cred.resolvedUrl))
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"entries":[{"kind":"message","id":"m1","role":"assistant","text":"Done","timestampMs":1001}]}"""
+                )
+            )
+            val exchange = api.getAgentExchange("bot-1", "bot-2", limit = 60)
+            assertEquals(1, exchange.size)
+            assertEquals("m1", exchange.first().id)
+            assertEquals("/api/getAgentExchange", server.takeRequest().path)
         } finally {
             server.shutdown()
         }

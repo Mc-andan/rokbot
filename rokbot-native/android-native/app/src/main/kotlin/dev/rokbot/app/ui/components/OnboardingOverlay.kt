@@ -78,12 +78,12 @@ private val ONBOARDING_STEPS = listOf(
     ),
     OnboardingStep(
         icon = Icons.Rounded.Hub,
-        badgeZh = "第 4 步 · 多账号与 Webhooks",
-        badgeEn = "Step 4 · Accounts & Webhooks",
-        titleZh = "多账号切换与自动化联动",
-        titleEn = "Multi-Account & Webhooks",
-        bodyZh = "点击首页左上角头像即可 1 键切换多个已保存账号；在 Bot 详情或设置中配置双向 Webhooks，打通外部工作流。",
-        bodyEn = "Tap the top-left avatar on Home to switch saved accounts in 1 tap, and configure inbound/outbound Webhooks with HMAC logs.",
+        badgeZh = "第 4 步 · 设置与例行任务",
+        badgeEn = "Step 4 · Settings & Routines",
+        titleZh = "快捷设置与 Webhook 触发",
+        titleEn = "Quick Settings & Webhook Routines",
+        bodyZh = "点击首页左上角头像直达设置（长按可快速切换账号）；在 Bot 详情 → 例行任务 中配置定时计划或 Webhook 触发器。",
+        bodyEn = "Tap the top-left avatar on Home to open Settings (long-press to switch accounts), and configure scheduled or Webhook routines inside Bot Detail → Routines.",
         tipZh = "可随时在 设置 → 关于 中重新播放此引导。",
         tipEn = "You can replay this guide anytime from Settings → About."
     )

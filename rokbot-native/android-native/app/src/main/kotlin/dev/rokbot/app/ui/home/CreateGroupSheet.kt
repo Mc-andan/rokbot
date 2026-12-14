@@ -2,29 +2,48 @@ package dev.rokbot.app.ui.home
 
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -35,7 +54,6 @@ import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.LocalAvatarStyle
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
-import dev.rokbot.app.ui.components.SectionLabel
 import dev.rokbot.app.ui.components.normalizeShapeKey
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.AvatarHelpers
@@ -51,6 +69,22 @@ import kotlinx.coroutines.launch
 private const val GROUP_MIN_MEMBERS = 2
 private const val GROUP_MAX_MEMBERS = 6
 
+/** Exact Cleanroom 1.31.0 GroupAvatarGeometry ratios for overlapping group avatars. */
+internal object GroupAvatarGeometry {
+    const val RATIO_2_UP = 0.68f
+    const val RATIO_3_UP = 0.58f
+    const val RATIO_4_UP = 0.5628f
+
+    fun cutoutDp(frameDp: Dp): Dp = (2f * (frameDp.value / 36f)).dp
+
+    fun itemDiameter(frameDp: Dp, memberCount: Int): Dp = when {
+        memberCount <= 1 -> frameDp * 0.84f
+        memberCount == 2 -> frameDp * RATIO_2_UP
+        memberCount == 3 -> frameDp * RATIO_3_UP
+        else -> frameDp * RATIO_4_UP
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateGroupSheet(
@@ -65,20 +99,35 @@ fun CreateGroupSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val candidates = remember(agents) { agents.filter { !it.isGroup && it.id.isNotBlank() } }
+    var step by remember { mutableIntStateOf(1) } // 1 = member picker, 2 = preview + name
+    var memberQuery by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<String>() }
     var creating by remember { mutableStateOf(false) }
 
-    val selectedAgents = selectedIds.mapNotNull { id -> candidates.find { it.id == id } }
+    val selectedAgents = remember(selectedIds.toList(), candidates) {
+        selectedIds.mapNotNull { id -> candidates.find { it.id == id } }
+    }
+    val filteredCandidates = remember(candidates, memberQuery) {
+        val q = memberQuery.trim().lowercase()
+        if (q.isEmpty()) candidates
+        else candidates.filter {
+            it.name.lowercase().contains(q) ||
+                it.title.lowercase().contains(q) ||
+                it.id.lowercase().contains(q)
+        }
+    }
     val autoName = selectedAgents.take(3).joinToString(if (isZh) "、" else ", ") { it.name.ifBlank { it.id } }
-    val canCreate = selectedIds.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS && !creating
+    val canProceed = selectedIds.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS && !creating
 
     ModalBottomSheet(
         onDismissRequest = { if (!creating) onDismiss() },
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
@@ -90,206 +139,380 @@ fun CreateGroupSheet(
             }
             onDispose {}
         }
-        val nameBringIntoView = remember { BringIntoViewRequester() }
+
+        if (step == 2) {
+            BackHandler(enabled = !creating) { step = 1 }
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.9f)
+                .fillMaxHeight(0.95f)
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .padding(horizontal = 16.dp)
         ) {
-            Text(
-                text = tr("新建群组", "New Group"),
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-            )
-
+            // Top bar: Step 1 -> Title + Close; Step 2 -> "<" Back + Title + Close
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                GroupLivePreview(members = selectedAgents, size = 88.dp)
+                if (step == 2) {
+                    IconButton(
+                        onClick = { if (!creating) step = 1 },
+                        enabled = !creating,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurface2)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = tr("返回", "Back"),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = tr("新建群组", "New Group"),
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                IconButton(
+                    onClick = { if (!creating) onDismiss() },
+                    enabled = !creating,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.bgSurface2)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("关闭", "Close"),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-            Text(
-                text = name.trim().ifBlank { autoName.ifBlank { tr("未命名群组", "Untitled group") } },
-                color = colors.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-            Text(
-                text = tr(
-                    "已选 ${selectedIds.size} / $GROUP_MAX_MEMBERS · 至少 $GROUP_MIN_MEMBERS 个 Bot",
-                    "${selectedIds.size} / $GROUP_MAX_MEMBERS selected · at least $GROUP_MIN_MEMBERS Bots"
-                ),
-                color = if (selectedIds.size < GROUP_MIN_MEMBERS) colors.textMuted else colors.success,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 2.dp)
-            )
 
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(tr("群组名称（可选）", "Group name (optional)")) },
-                placeholder = { if (autoName.isNotBlank()) Text(autoName, maxLines = 1) },
-                singleLine = true,
-                enabled = !creating,
-                shape = RoundedCornerShape(RokBotRadius.input),
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally { dir * it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -dir * it / 3 } + fadeOut())
+                },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .bringIntoViewRequester(nameBringIntoView)
-                    .onFocusEvent { fs ->
-                        if (fs.isFocused) {
-                            scope.launch {
-                                delay(200L)
-                                nameBringIntoView.bringIntoView()
+                    .weight(1f)
+                    .fillMaxWidth(),
+                label = "create_group_step"
+            ) { currentStep ->
+                if (currentStep == 1) {
+                    // Step 1: Searchable member picker (min=2, max=6)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = memberQuery,
+                            onValueChange = { memberQuery = it },
+                            placeholder = { Text(tr("搜索 Bot…", "Search Bots…")) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (memberQuery.isNotEmpty()) {
+                                    IconButton(onClick = { memberQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr("选择成员", "Select members"),
+                                color = colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = tr(
+                                    "${selectedIds.size} / $GROUP_MAX_MEMBERS（至少 $GROUP_MIN_MEMBERS 个）",
+                                    "${selectedIds.size} / $GROUP_MAX_MEMBERS (min $GROUP_MIN_MEMBERS)"
+                                ),
+                                color = if (selectedIds.size < GROUP_MIN_MEMBERS) colors.textMuted else colors.success,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        if (candidates.size < GROUP_MIN_MEMBERS) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = tr("至少需要 2 个 Bot 才能创建群组，请先新建 Bot。", "You need at least 2 Bots to create a group. Create a Bot first."),
+                                    color = colors.textMuted,
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.card),
+                                color = colors.bgCard,
+                                border = BorderStroke(RokBotSize.border, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                if (filteredCandidates.isEmpty()) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(tr("没有匹配的 Bot", "No matching Bots"), color = colors.textMuted, fontSize = 14.sp)
+                                    }
+                                } else {
+                                    LazyColumn {
+                                        items(filteredCandidates, key = { it.id }) { agent ->
+                                            val selected = agent.id in selectedIds
+                                            val atLimit = !selected && selectedIds.size >= GROUP_MAX_MEMBERS
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = !creating) {
+                                                        if (selected) {
+                                                            haptics.tick()
+                                                            selectedIds.remove(agent.id)
+                                                        } else if (atLimit) {
+                                                            haptics.reject()
+                                                            Toast.makeText(
+                                                                context,
+                                                                if (isZh) "群组最多 $GROUP_MAX_MEMBERS 个 Bot" else "A group can have at most $GROUP_MAX_MEMBERS Bots",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        } else {
+                                                            haptics.tick()
+                                                            selectedIds.add(agent.id)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                AgentAvatar(
+                                                    agent = agent,
+                                                    allAgents = agents,
+                                                    gatewayUrl = gatewayUrl,
+                                                    size = 42.dp,
+                                                    dimmed = atLimit
+                                                )
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = agent.name.ifBlank { agent.id },
+                                                        color = if (atLimit) colors.textMuted else colors.textPrimary,
+                                                        fontSize = 15.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (agent.title.isNotBlank()) {
+                                                        Text(
+                                                            text = agent.title,
+                                                            color = colors.textSecondary,
+                                                            fontSize = 12.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                SelectionDot(selected = selected)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-            )
+                } else {
+                    // Step 2: 96.dp live overlapping ChannelAvatarPreview + auto-focused centered 22.sp NameField
+                    val nameFocusRequester = remember { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        delay(160L)
+                        runCatching { nameFocusRequester.requestFocus() }
+                    }
 
-            SectionLabel(tr("选择成员", "Choose members"), modifier = Modifier.padding(top = 12.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(Modifier.height(28.dp))
+                        ChannelAvatarPreview(
+                            members = selectedAgents,
+                            size = 96.dp,
+                            cutoutColor = colors.bgHeader
+                        )
+                        Spacer(Modifier.height(20.dp))
 
-            if (candidates.size < GROUP_MIN_MEMBERS) {
+                        // Auto-focused centered 22.sp semibold NameField
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (name.isEmpty()) {
+                                Text(
+                                    text = autoName.ifBlank { tr("群组名称", "Group name") },
+                                    color = colors.textMuted,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = name,
+                                onValueChange = { if (!creating) name = it.take(48) },
+                                enabled = !creating,
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = colors.textPrimary,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                ),
+                                cursorBrush = SolidColor(colors.blueAccent),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Words,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { focusManager.clearFocus() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(nameFocusRequester)
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = tr(
+                                "${selectedAgents.size} 位成员 · ${selectedAgents.joinToString("、") { it.name.ifBlank { it.id } }}",
+                                "${selectedAgents.size} members · ${selectedAgents.joinToString(", ") { it.name.ifBlank { it.id } }}"
+                            ),
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Sticky 48.dp footer button ("Next" on Step 1, "Create" on Step 2)
+            Surface(
+                color = colors.bgHeader,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = tr("至少需要 2 个 Bot 才能创建群组，请先新建 Bot。", "You need at least 2 Bots to create a group. Create a Bot first."),
-                        color = colors.textMuted,
-                        fontSize = 14.sp
-                    )
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.card),
-                    color = colors.bgCard,
-                    border = BorderStroke(RokBotSize.border, colors.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(top = 6.dp)
-                ) {
-                    LazyColumn {
-                        items(candidates, key = { it.id }) { agent ->
-                            val selected = agent.id in selectedIds
-                            val atLimit = !selected && selectedIds.size >= GROUP_MAX_MEMBERS
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !creating) {
-                                        if (selected) {
-                                            haptics.tick()
-                                            selectedIds.remove(agent.id)
-                                        } else if (atLimit) {
-                                            haptics.reject()
-                                            Toast.makeText(
-                                                context,
-                                                if (isZh) "群组最多 $GROUP_MAX_MEMBERS 个 Bot" else "A group can have at most $GROUP_MAX_MEMBERS Bots",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            haptics.tick()
-                                            selectedIds.add(agent.id)
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AgentAvatar(
-                                    agent = agent,
-                                    allAgents = agents,
-                                    gatewayUrl = gatewayUrl,
-                                    size = 40.dp,
-                                    dimmed = atLimit
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = agent.name.ifBlank { agent.id },
-                                        color = if (atLimit) colors.textMuted else colors.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (agent.title.isNotBlank()) {
-                                        Text(
-                                            text = agent.title,
-                                            color = colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                    if (step == 1) {
+                        Button(
+                            onClick = {
+                                haptics.tick()
+                                step = 2
+                            },
+                            enabled = canProceed,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.accentText
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text(tr("下一步", "Next"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (!canProceed) return@Button
+                                creating = true
+                                haptics.tick()
+                                val members = selectedIds.toList()
+                                scope.launch {
+                                    runCatching {
+                                        repository.createGroup(name.trim().ifBlank { null }, members)
+                                    }.onSuccess { created ->
+                                        haptics.confirm()
+                                        creating = false
+                                        val label = created.name.ifBlank { autoName.ifBlank { created.id } }
+                                        Toast.makeText(
+                                            context,
+                                            if (isZh) "已创建群组「$label」" else "Created group \"$label\"",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        onCreated(created.id)
+                                    }.onFailure { err ->
+                                        creating = false
+                                        haptics.reject()
+                                        Toast.makeText(
+                                            context,
+                                            (if (isZh) "创建群组失败：" else "Failed to create group: ") + (err.message ?: "unknown"),
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     }
                                 }
-                                SelectionDot(selected = selected)
+                            },
+                            enabled = canProceed,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.accentText
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            if (creating) {
+                                CircularProgressIndicator(
+                                    color = colors.accentText,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(tr("创建中…", "Creating…"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                            } else {
+                                Text(tr("创建", "Create"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                             }
                         }
                     }
                 }
             }
-
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    if (!canCreate) return@Button
-                    creating = true
-                    haptics.tick()
-                    val members = selectedIds.toList()
-                    scope.launch {
-                        runCatching {
-                            repository.createGroup(name.trim().ifBlank { null }, members)
-                        }.onSuccess { created ->
-                            haptics.confirm()
-                            creating = false
-                            val label = created.name.ifBlank { autoName.ifBlank { created.id } }
-                            Toast.makeText(
-                                context,
-                                if (isZh) "已创建群组「$label」" else "Created group \"$label\"",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            onCreated(created.id)
-                        }.onFailure { err ->
-                            creating = false
-                            haptics.reject()
-                            Toast.makeText(
-                                context,
-                                (if (isZh) "创建群组失败：" else "Failed to create group: ") + (err.message ?: "unknown"),
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                },
-                enabled = canCreate,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                if (creating) {
-                    CircularProgressIndicator(color = colors.accentText, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(tr("创建中…", "Creating…"), fontWeight = FontWeight.SemiBold)
-                } else {
-                    Text(tr("创建群组", "Create group"), fontWeight = FontWeight.SemiBold)
-                }
-            }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -301,10 +524,7 @@ private fun SelectionDot(selected: Boolean) {
         modifier = Modifier
             .size(24.dp)
             .clip(CircleShape)
-            .background(if (selected) colors.blueAccent else Color.Transparent)
-            .then(
-                if (selected) Modifier else Modifier.background(colors.bgSurface2, CircleShape)
-            ),
+            .background(if (selected) colors.blueAccent else colors.bgSurface2),
         contentAlignment = Alignment.Center
     ) {
         if (selected) {
@@ -313,36 +533,114 @@ private fun SelectionDot(selected: Boolean) {
     }
 }
 
-/** 2x2 live mosaic of the selected Bots (single avatar for 1, placeholder for 0). */
+/**
+ * 96.dp live overlapping ChannelAvatarPreview using exact GroupAvatarGeometry:
+ * 2-up = 0.68, 3-up = 0.58, 4-up = 0.5628, +N overflow, cutout = 2*(F/36).
+ */
 @Composable
-internal fun GroupLivePreview(members: List<AgentSummary>, size: Dp) {
+internal fun ChannelAvatarPreview(
+    members: List<AgentSummary>,
+    size: Dp = 96.dp,
+    cutoutColor: Color = RokBotPalette.bgHeader
+) {
     val colors = RokBotPalette
     val globalStyle = LocalAvatarStyle.current
-    val shown = members.take(4)
+    val count = members.size
+    val cutout = GroupAvatarGeometry.cutoutDp(size)
+    val itemDia = GroupAvatarGeometry.itemDiameter(size, count)
+
     Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(colors.bgSurface2),
+        modifier = Modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        when (shown.size) {
-            0 -> Icon(
-                Icons.Rounded.Groups,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(size * 0.45f)
-            )
-            1 -> MemberLeaf(shown[0], globalStyle, size * 0.82f)
-            else -> {
-                val cell = size * 0.42f
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        when {
+            count == 0 -> {
+                Box(
+                    modifier = Modifier
+                        .size(size)
+                        .clip(CircleShape)
+                        .background(colors.bgSurface2),
+                    contentAlignment = Alignment.Center
                 ) {
-                    shown.chunked(2).forEach { rowMembers ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            rowMembers.forEach { m -> MemberLeaf(m, globalStyle, cell) }
+                    Icon(
+                        Icons.Rounded.Groups,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(size * 0.45f)
+                    )
+                }
+            }
+            count == 1 -> {
+                OverlappingMemberOrb(members[0], globalStyle, itemDia, cutout, cutoutColor)
+            }
+            count == 2 -> {
+                val shift = (size - itemDia)
+                Box(modifier = Modifier.size(size)) {
+                    Box(modifier = Modifier.offset(x = 0.dp, y = 0.dp)) {
+                        OverlappingMemberOrb(members[0], globalStyle, itemDia, cutout, cutoutColor)
+                    }
+                    Box(modifier = Modifier.offset(x = shift, y = shift)) {
+                        OverlappingMemberOrb(members[1], globalStyle, itemDia, cutout, cutoutColor)
+                    }
+                }
+            }
+            count == 3 -> {
+                val side = size - itemDia
+                Box(modifier = Modifier.size(size)) {
+                    Box(modifier = Modifier.offset(x = side / 2f, y = 0.dp)) {
+                        OverlappingMemberOrb(members[0], globalStyle, itemDia, cutout, cutoutColor)
+                    }
+                    Box(modifier = Modifier.offset(x = 0.dp, y = side)) {
+                        OverlappingMemberOrb(members[1], globalStyle, itemDia, cutout, cutoutColor)
+                    }
+                    Box(modifier = Modifier.offset(x = side, y = side)) {
+                        OverlappingMemberOrb(members[2], globalStyle, itemDia, cutout, cutoutColor)
+                    }
+                }
+            }
+            else -> {
+                val side = size - itemDia
+                val overflow = count - 3
+                val positions = listOf(
+                    0.dp to 0.dp,
+                    side to 0.dp,
+                    0.dp to side,
+                    side to side
+                )
+                Box(modifier = Modifier.size(size)) {
+                    if (count == 4) {
+                        members.take(4).forEachIndexed { idx, m ->
+                            val (ox, oy) = positions[idx]
+                            Box(modifier = Modifier.offset(x = ox, y = oy)) {
+                                OverlappingMemberOrb(m, globalStyle, itemDia, cutout, cutoutColor)
+                            }
+                        }
+                    } else {
+                        members.take(3).forEachIndexed { idx, m ->
+                            val (ox, oy) = positions[idx]
+                            Box(modifier = Modifier.offset(x = ox, y = oy)) {
+                                OverlappingMemberOrb(m, globalStyle, itemDia, cutout, cutoutColor)
+                            }
+                        }
+                        // 4th slot: +N badge
+                        Box(
+                            modifier = Modifier
+                                .offset(x = side, y = side)
+                                .size(itemDia)
+                                .clip(CircleShape)
+                                .background(cutoutColor)
+                                .padding(cutout)
+                                .clip(CircleShape)
+                                .background(colors.bgSurface2)
+                                .border(1.dp, colors.border, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "+$overflow",
+                                color = colors.textPrimary,
+                                fontSize = (itemDia.value * 0.34f).sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -352,17 +650,37 @@ internal fun GroupLivePreview(members: List<AgentSummary>, size: Dp) {
 }
 
 @Composable
-private fun MemberLeaf(agent: AgentSummary, globalStyle: BotAvatarStyle, size: Dp) {
+private fun OverlappingMemberOrb(
+    agent: AgentSummary,
+    globalStyle: BotAvatarStyle,
+    diameter: Dp,
+    cutout: Dp,
+    cutoutColor: Color
+) {
     val style = BotAvatarStyle.fromId(agent.avatarStyle?.takeIf { it.isNotBlank() } ?: globalStyle.id)
     val color = remember(agent.id, agent.avatarColor) { previewAgentColor(agent) }
     val shape = remember(agent.id, agent.avatarShape) { previewShapeKey(agent) }
-    RokBotLivingAvatar(
-        id = agent.id,
-        style = style,
-        shapeKey = shape,
-        baseColor = color,
-        size = size
-    )
+    Box(
+        modifier = Modifier
+            .size(diameter)
+            .clip(CircleShape)
+            .background(cutoutColor)
+            .padding(cutout),
+        contentAlignment = Alignment.Center
+    ) {
+        RokBotLivingAvatar(
+            id = agent.id,
+            style = style,
+            shapeKey = shape,
+            baseColor = color,
+            size = (diameter - cutout * 2).coerceAtLeast(12.dp)
+        )
+    }
+}
+
+@Composable
+internal fun GroupLivePreview(members: List<AgentSummary>, size: Dp) {
+    ChannelAvatarPreview(members = members, size = size)
 }
 
 internal fun previewAgentColor(agent: AgentSummary): Color {

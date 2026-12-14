@@ -515,7 +515,11 @@ async function showWorkspace() {
           ...info,
           errorFile: installErrorFile,
           beforeQuit: prepareBeforeQuit,
-          quitApp: () => { quitting = true; app.quit(); },
+          quitApp: () => {
+            quitting = true;
+            app.quit();
+            if (isWindows) setTimeout(() => app.exit(0), 2500).unref();
+          },
         });
       } catch (err) {
         showInstallErrorDialog(localText('更新安装失败', 'Update installation failed'), err);
@@ -540,7 +544,7 @@ async function showWorkspace() {
         } catch {
           const cleanFile = String(file).replace(/"/g, '');
           const cleanInstallDir = String(installDir).replace(/"/g, '');
-          spawn('cmd.exe', ['/d', '/s', '/c', `"${cleanFile}" /S /LAUNCH "/D=${cleanInstallDir}"`], {
+          spawn('cmd.exe', ['/d', '/s', '/c', `""${cleanFile}" /S /LAUNCH "/D=${cleanInstallDir}""`], {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
@@ -548,6 +552,7 @@ async function showWorkspace() {
           }).unref();
         }
         app.quit();
+        setTimeout(() => app.exit(0), 2500).unref();
         return;
       }
       if (process.platform === 'darwin') {
@@ -559,7 +564,11 @@ async function showWorkspace() {
             execPath: process.execPath,
             errorFile: installErrorFile,
             beforeQuit: prepareBeforeQuit,
-            quitApp: () => { quitting = true; app.quit(); },
+            quitApp: () => {
+            quitting = true;
+            app.quit();
+            if (isWindows) setTimeout(() => app.exit(0), 2500).unref();
+          },
           });
           return;
         } catch (err) {

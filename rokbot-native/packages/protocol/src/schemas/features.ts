@@ -218,20 +218,28 @@ export const AutomationSummarySchema = z.object({
   name: z.string(),
   prompt: z.string(),
   enabled: z.boolean(),
+  triggerType: z.enum(['cron', 'webhook']).or(z.string()).optional(),
   schedule: AutomationScheduleSchema.optional(),
   cron: z.string().optional(),
+  lastRunAt: z.number().nullable().optional(),
+  nextRunAt: z.number().nullable().optional(),
   lastRunAtMs: z.number().nullable().optional(),
   nextRunAtMs: z.number().nullable().optional(),
   lastStatus: z.enum(['ok', 'error', 'running']).nullable().optional(),
-});
+  webhook: z.object({ id: z.string().min(1) }).optional(),
+}).passthrough();
 export type AutomationSummary = z.infer<typeof AutomationSummarySchema>;
 
 export const AutomationWebhookCredentialSchema = z.object({
   automationId: z.string().min(1),
-  webhookUrl: z.string().url(),
+  webhookId: z.string().min(1).optional(),
+  url: z.string().min(1).optional(),
+  webhookUrl: z.string().min(1),
   secret: z.string().optional(),
+  key: z.string().optional(),
+  header: z.string().optional(),
   hasSecret: z.boolean().optional(),
-});
+}).passthrough();
 export type AutomationWebhookCredential = z.infer<typeof AutomationWebhookCredentialSchema>;
 
 export const WorkflowSummarySchema = z.object({

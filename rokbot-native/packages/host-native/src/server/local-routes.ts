@@ -2594,12 +2594,28 @@ export async function handleLocalRoute(
     const agentId = String(body.agentId ?? '');
     deps.auth.assertAgentAccess(auth, agentId);
     const name = String(body.name ?? '').trim() || 'Routine';
-    const cron = String(body.cron ?? '').trim();
+    const rawSchedule = body.schedule && typeof body.schedule === 'object' && !Array.isArray(body.schedule)
+      ? (body.schedule as Record<string, unknown>)
+      : undefined;
+    const rawTrigger = typeof body.triggerType === 'string'
+      ? body.triggerType
+      : typeof rawSchedule?.kind === 'string'
+        ? rawSchedule.kind
+        : undefined;
+    if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
+      throw badRequest('triggerType must be cron or webhook');
+    }
+    const triggerType = rawTrigger === 'webhook' ? 'webhook' : 'cron';
+    const cron =
+      triggerType === 'webhook'
+        ? ''
+        : String(body.cron ?? rawSchedule?.cron ?? '').trim();
     const prompt = String(body.prompt ?? '').trim();
-    if (!cron || !isValidCron(cron)) throw badRequest('invalid cron expression');
+    if (triggerType === 'cron' && (!cron || !isValidCron(cron))) throw badRequest('invalid cron expression');
     if (!prompt) throw badRequest('prompt is required');
     const created = deps.scheduler.createAutomation(agentId, {
       name,
+      triggerType,
       cron,
       prompt,
       enabled: body.enabled !== false,
@@ -2608,7 +2624,7 @@ export async function handleLocalRoute(
     return true;
   }
 
-  const autoMatch = /^\/local\/automations\/([^/]+)(\/run)?$/.exec(pathname);
+  const autoMatch = /^\/local\/automations\/([^/]+)(\/run|\/webhook)?$/.exec(pathname);
   if (autoMatch) {
     const autoId = decodeURIComponent(autoMatch[1]!);
     const sub = autoMatch[2] ?? '';
@@ -2621,12 +2637,39 @@ export async function handleLocalRoute(
       sendJson(res, 200, { ok: true, id: autoId, triggered: true });
       return true;
     }
+    if (sub === '/webhook' && method === 'GET') {
+      const cred = deps.scheduler.getWebhookCredential(row.agent_id, autoId);
+      if (!cred) throw notFound(`webhook not found for automation: ${autoId}`);
+      sendJson(res, 200, { ok: true, ...cred });
+      return true;
+    }
     if (!sub && (method === 'PUT' || method === 'PATCH')) {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-      if (typeof body.cron === 'string' && !isValidCron(body.cron)) throw badRequest('invalid cron expression');
+      const rawSchedule = body.schedule && typeof body.schedule === 'object' && !Array.isArray(body.schedule)
+        ? (body.schedule as Record<string, unknown>)
+        : undefined;
+      const rawTrigger = typeof body.triggerType === 'string'
+        ? body.triggerType
+        : typeof rawSchedule?.kind === 'string'
+          ? rawSchedule.kind
+          : undefined;
+      if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
+        throw badRequest('triggerType must be cron or webhook');
+      }
+      const triggerType = rawTrigger as 'cron' | 'webhook' | undefined;
+      const cron =
+        typeof body.cron === 'string'
+          ? body.cron
+          : typeof rawSchedule?.cron === 'string'
+            ? rawSchedule.cron
+            : undefined;
+      if (triggerType !== 'webhook' && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
+        throw badRequest('invalid cron expression');
+      }
       const updated = deps.scheduler.updateAutomation(row.agent_id, autoId, {
         name: typeof body.name === 'string' ? body.name : undefined,
-        cron: typeof body.cron === 'string' ? body.cron : undefined,
+        triggerType,
+        cron,
         prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
         enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
       });

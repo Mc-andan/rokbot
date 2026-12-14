@@ -125,7 +125,6 @@ function isChatEntry(entry: TolerantTranscriptEntry): boolean {
   if (entry.kind === 'message') {
     const ch = (entry as { channel?: string }).channel;
     if (typeof ch === 'string' && OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p))) return false;
-    if ((entry as { fromAgent?: unknown }).fromAgent) return false;
     return true;
   }
   return entry.kind === 'send-message' || entry.kind === 'user-attachment';
@@ -1218,6 +1217,29 @@ export class HostDatabase {
     const entries = sliced.map((r) => JSON.parse(r.payload_json) as TolerantTranscriptEntry);
     const nextBeforeSeq = hasMore && entries.length > 0 ? entries[0]!.seq : undefined;
     return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
+  }
+
+  getAgentExchange(agentId: string, peerAgentId: string, limit = 100): TolerantTranscriptEntry[] {
+    const capped = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json FROM transcript_entries
+         WHERE agent_id = ? AND branched = 0
+           AND kind IN ('message', 'agent-message', 'send-message')
+         ORDER BY seq ASC`,
+      )
+      .all(agentId) as { payload_json: string }[];
+    const matches: TolerantTranscriptEntry[] = [];
+    for (const r of rows) {
+      const entry = safeJsonParse<TolerantTranscriptEntry | null>(r.payload_json, null);
+      if (!entry) continue;
+      const fromId = (entry as { fromAgent?: { id?: string } }).fromAgent?.id;
+      const toId = (entry as { toAgent?: { id?: string } }).toAgent?.id;
+      if (fromId === peerAgentId || toId === peerAgentId) {
+        matches.push(entry);
+      }
+    }
+    return matches.slice(-capped);
   }
 
   deleteTranscriptEntries(agentId: string, ids: string[]): string[] {

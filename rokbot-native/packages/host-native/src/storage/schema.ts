@@ -141,11 +141,13 @@ CREATE TABLE IF NOT EXISTS automations (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  trigger_type TEXT NOT NULL DEFAULT 'cron',
   cron TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   prompt TEXT NOT NULL,
   last_run_at_ms INTEGER,
   next_run_at_ms INTEGER,
+  last_status TEXT,
   webhook_id TEXT,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
@@ -552,5 +554,7 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'agent_tasks', 'task_key', 'TEXT');
   ensureColumn(db, 'agent_tasks', 'notes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");
+  ensureColumn(db, 'automations', 'trigger_type', "TEXT NOT NULL DEFAULT 'cron'");
+  ensureColumn(db, 'automations', 'last_status', 'TEXT');
   return db;
 }

@@ -200,6 +200,7 @@ export function normaliseTranscriptEntry(
       requestId: readString(container, 'requestId') ?? send.requestId ?? send.id,
       formType: msgType,
       prompt,
+      ...(readString(container, 'helpText') ? { helpText: readString(container, 'helpText') } : {}),
       ...(readString(container, 'title') ? { title: readString(container, 'title') } : {}),
       ...(readString(container, 'description')
         ? { description: readString(container, 'description') }

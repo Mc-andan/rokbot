@@ -220,6 +220,35 @@ const TEXT_ATTACHMENT_EXTS = new Set([
   '.log',
 ]);
 
+function normalizeCardOptions(raw: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
+    .map((o) => ({
+      ...o,
+      ...(o.id !== undefined ? { id: String(o.id) } : {}),
+      label: String(o.label ?? o.value ?? ''),
+      ...(o.value !== undefined ? { value: o.value } : {}),
+      ...(o.description !== undefined ? { description: String(o.description) } : {}),
+    }));
+}
+
+function normalizeCardSteps(raw: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out = raw
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+    .map((s) => ({
+      ...s,
+      ...(s.id !== undefined ? { id: String(s.id) } : {}),
+      prompt: String(s.prompt ?? ''),
+      ...(typeof s.helpText === 'string' && s.helpText ? { helpText: s.helpText } : {}),
+      ...(typeof s.multiSelect === 'boolean' ? { multiSelect: s.multiSelect } : {}),
+      ...(typeof s.allowCustom === 'boolean' ? { allowCustom: s.allowCustom } : {}),
+      options: normalizeCardOptions(s.options),
+    }));
+  return out.length > 0 ? out : undefined;
+}
+
 export class AgentKernel {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly activeAborts = new Map<string, AbortController>();
@@ -237,9 +266,100 @@ export class AgentKernel {
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
   ) {
-    this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay);
+    this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay, (params) => this.sendAgentMessage(params));
     this.db.onTaskCompleted = (agentId, task) => {
       this.emitWebhookEvent(agentId, 'task.completed', { agentId, task });
+    };
+  }
+
+  sendAgentMessage(params: {
+    fromAgentId: string;
+    userId: string;
+    toAgentId?: string;
+    toAgentName?: string;
+    message: string;
+    dispatchTurn?: boolean;
+  }): {
+    ok: boolean;
+    error?: string;
+    fromAgentId?: string;
+    toAgentId?: string;
+    senderEntryId?: string;
+    recipientEntryId?: string;
+    dispatched?: boolean;
+  } {
+    const sender = this.db.getAgentRecord(params.fromAgentId);
+    if (!sender) return { ok: false, error: `unknown sender agent: ${params.fromAgentId}` };
+
+    let target: AgentRecord | null = null;
+    if (params.toAgentId) {
+      target = this.db.getAgentRecord(params.toAgentId);
+    } else if (params.toAgentName) {
+      const needle = params.toAgentName.trim().toLowerCase();
+      const candidates = this.db.listAgentRecordsForUser(sender.ownerUserId, 'member');
+      target = candidates.find((a) => a.name.toLowerCase() === needle) ?? null;
+    }
+
+    if (!target || (target.ownerUserId !== sender.ownerUserId && target.ownerUserId !== params.userId)) {
+      return { ok: false, error: 'Target agent not found' };
+    }
+    if (target.id === sender.id) {
+      return { ok: false, error: 'Cannot send message to self' };
+    }
+
+    const text = params.message.trim();
+    if (!text) return { ok: false, error: 'message is required' };
+
+    const now = Date.now();
+    const fromAgent = { id: sender.id, name: sender.name, kind: 'agent' as const };
+    const toAgent = { id: target.id, name: target.name, kind: 'agent' as const };
+
+    const senderEntry = this.db.appendTranscriptEntry(sender.id, {
+      kind: 'message',
+      id: `msg-${uuid().slice(0, 12)}`,
+      role: 'assistant',
+      content: text,
+      toAgent,
+      isStreaming: false,
+      timestampMs: now,
+    });
+    const updatedSender = this.db.updateAgentFields(sender.id, { lastActivityAtMs: now });
+    this.bus.publish('transcript', { type: 'appended', agentId: sender.id, entry: senderEntry }, { ownerUserId: sender.ownerUserId, agentId: sender.id });
+    if (updatedSender) {
+      this.bus.publish('agent-upserted', { activeAgentId: sender.id, agent: this.db.toAgentSummary(updatedSender, false) }, { ownerUserId: updatedSender.ownerUserId, agentId: sender.id });
+    }
+
+    const recipientEntry = this.db.appendTranscriptEntry(target.id, {
+      kind: 'message',
+      id: `msg-${uuid().slice(0, 12)}`,
+      role: 'assistant',
+      content: text,
+      fromAgent,
+      isStreaming: false,
+      timestampMs: now,
+    });
+    const updatedTarget = this.db.updateAgentFields(target.id, {
+      lastActivityAtMs: now,
+      hasUnread: true,
+      unreadCount: target.unreadCount + 1,
+    });
+    this.bus.publish('transcript', { type: 'appended', agentId: target.id, entry: recipientEntry }, { ownerUserId: target.ownerUserId, agentId: target.id });
+    if (updatedTarget) {
+      this.bus.publish('agent-upserted', { activeAgentId: target.id, agent: this.db.toAgentSummary(updatedTarget, false) }, { ownerUserId: updatedTarget.ownerUserId, agentId: target.id });
+    }
+
+    const shouldDispatch = params.dispatchTurn !== false;
+    if (shouldDispatch) {
+      this.runFollowUpTurn(target.id, target.ownerUserId, text);
+    }
+
+    return {
+      ok: true,
+      fromAgentId: sender.id,
+      toAgentId: target.id,
+      senderEntryId: senderEntry.id,
+      recipientEntryId: recipientEntry.id,
+      dispatched: shouldDispatch,
     };
   }
 
@@ -908,10 +1028,11 @@ export class AgentKernel {
         const m = e as {
           role: 'user' | 'assistant' | 'system';
           content: string;
+          fromAgent?: { id?: string; name?: string };
           batchId?: string;
           clientNonce?: string;
         } & Record<string, unknown>;
-        if (m.role === 'user') {
+        if (m.role === 'user' || m.fromAgent) {
           const sameBatch =
             pendingRefs.length > 0 &&
             (!pendingBatchId || !m.batchId || pendingBatchId === m.batchId) &&
@@ -926,7 +1047,10 @@ export class AgentKernel {
             flushPending();
           }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
-          msgs.push(this.buildUserChatMessage(conversationAgentId, m.content, combinedRefs));
+          const msgText = m.fromAgent
+            ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${m.content}`
+            : m.content;
+          msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
         } else if (m.role === 'assistant') {
           flushPending();
           msgs.push({ role: m.role, content: m.content });
@@ -936,7 +1060,36 @@ export class AgentKernel {
 
       if (e.kind === 'send-message') {
         flushPending();
-        const sm = e as { message?: { type?: string; content?: string; text?: string } };
+        const sm = e as {
+          message?: {
+            type?: string;
+            content?: string;
+            text?: string;
+            widget?: Record<string, unknown>;
+            form?: Record<string, unknown>;
+          };
+          respondedValue?: unknown;
+          formResolution?: Record<string, unknown> | null;
+          widgetDismissed?: boolean;
+        };
+        if (sm.message?.type === 'widget' || sm.message?.type === 'user-form') {
+          const card = sm.message.type === 'widget' ? sm.message.widget : sm.message.form;
+          const cardPrompt =
+            typeof card?.prompt === 'string' && card.prompt
+              ? card.prompt
+              : typeof card?.title === 'string' && card.title
+                ? card.title
+                : 'Interactive selection';
+          msgs.push({ role: 'assistant', content: `[Choice prompt] ${cardPrompt}` });
+          if (!sm.widgetDismissed && sm.respondedValue !== null && sm.respondedValue !== undefined) {
+            const valStr = typeof sm.respondedValue === 'string' ? sm.respondedValue : JSON.stringify(sm.respondedValue);
+            msgs.push({ role: 'user', content: `[Selection] ${valStr}` });
+          } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
+            const vals = sm.formResolution.values ?? sm.formResolution;
+            msgs.push({ role: 'user', content: `[Selection] ${JSON.stringify(vals)}` });
+          }
+          continue;
+        }
         const txt = sm.message?.content ?? sm.message?.text;
         if (txt) msgs.push({ role: 'assistant', content: txt });
         continue;
@@ -1201,6 +1354,8 @@ export class AgentKernel {
       for (const tc of toolCalls) {
         if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
           const isWidget = tc.name === 'emit_widget';
+          const options = normalizeCardOptions(tc.arguments.options);
+          const steps = normalizeCardSteps(tc.arguments.steps);
           const cardEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'send-message',
             id: `card-${uuid().slice(0, 12)}`,
@@ -1214,7 +1369,12 @@ export class AgentKernel {
                   widget: {
                     requestId: tc.id,
                     prompt: String(tc.arguments.prompt ?? 'Select an option'),
-                    options: Array.isArray(tc.arguments.options) ? tc.arguments.options : [],
+                    ...(typeof tc.arguments.helpText === 'string' && tc.arguments.helpText ? { helpText: tc.arguments.helpText } : {}),
+                    ...(typeof tc.arguments.description === 'string' && tc.arguments.description ? { description: tc.arguments.description } : {}),
+                    ...(typeof tc.arguments.multiSelect === 'boolean' ? { multiSelect: tc.arguments.multiSelect } : {}),
+                    ...(typeof tc.arguments.allowCustom === 'boolean' ? { allowCustom: tc.arguments.allowCustom } : {}),
+                    options,
+                    ...(steps ? { steps } : {}),
                   },
                 }
               : {
@@ -1225,7 +1385,12 @@ export class AgentKernel {
                     title: String(tc.arguments.title ?? 'Form'),
                     description: String(tc.arguments.description ?? ''),
                     prompt: String(tc.arguments.prompt ?? 'Complete this form'),
+                    ...(typeof tc.arguments.helpText === 'string' && tc.arguments.helpText ? { helpText: tc.arguments.helpText } : {}),
+                    ...(typeof tc.arguments.multiSelect === 'boolean' ? { multiSelect: tc.arguments.multiSelect } : {}),
+                    ...(typeof tc.arguments.allowCustom === 'boolean' ? { allowCustom: tc.arguments.allowCustom } : {}),
                     fields: Array.isArray(tc.arguments.fields) ? tc.arguments.fields : [],
+                    ...(options.length > 0 ? { options } : {}),
+                    ...(steps ? { steps } : {}),
                   },
                 },
             formResolution: null,
@@ -1615,6 +1780,11 @@ export class AgentKernel {
   submitUserForm(agentId: string, entryId: string, values: Record<string, unknown>): void {
     const entry = this.db.getTranscriptEntry(agentId, entryId);
     if (!entry || entry.kind !== 'send-message') throw new HttpError(404, `form entry not found: ${entryId}`);
+    const prevResolution = (entry as { formResolution?: { status?: string } | null }).formResolution;
+    const wasDismissed =
+      prevResolution?.status === 'dismissed' || Boolean((entry as { widgetDismissed?: boolean }).widgetDismissed);
+    const prevRespondedVal = (entry as { respondedValue?: unknown }).respondedValue;
+    const wasResponded = prevResolution != null || (prevRespondedVal !== null && prevRespondedVal !== undefined);
     const updated = this.db.updateTranscriptEntry(agentId, {
       ...entry,
       formResolution: { status: 'submitted', values, submittedAtMs: Date.now() },
@@ -1623,6 +1793,9 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      if (!wasDismissed && !wasResponded && !this.activeAborts.has(agentId) && !this.queues.has(agentId)) {
+        this.runFollowUpTurn(agentId, agent.ownerUserId, `[Selection] ${JSON.stringify(values)}`);
+      }
     }
   }
 
@@ -1643,6 +1816,9 @@ export class AgentKernel {
   respondToWidget(agentId: string, entryId: string, value: unknown): void {
     const entry = this.db.getTranscriptEntry(agentId, entryId);
     if (!entry || entry.kind !== 'send-message') throw new HttpError(404, `widget entry not found: ${entryId}`);
+    const wasDismissed = Boolean((entry as { widgetDismissed?: boolean }).widgetDismissed);
+    const prevVal = (entry as { respondedValue?: unknown }).respondedValue;
+    const wasResponded = prevVal !== null && prevVal !== undefined;
     const updated = this.db.updateTranscriptEntry(agentId, {
       ...entry,
       respondedValue: value,
@@ -1651,6 +1827,17 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      if (
+        !wasDismissed &&
+        !wasResponded &&
+        value !== null &&
+        value !== undefined &&
+        !this.activeAborts.has(agentId) &&
+        !this.queues.has(agentId)
+      ) {
+        const summary = typeof value === 'string' ? value : JSON.stringify(value);
+        this.runFollowUpTurn(agentId, agent.ownerUserId, `[Selection] ${summary}`);
+      }
     }
   }
 

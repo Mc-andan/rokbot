@@ -12,7 +12,7 @@ import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
-import { AutomationScheduler, verifyWebhookHmac } from '../kernel/scheduler.js';
+import { AutomationScheduler, verifyWebhookBearer, verifyWebhookHmac } from '../kernel/scheduler.js';
 import { HostDatabase } from '../storage/db.js';
 import { badRequest, cookie, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -475,7 +475,7 @@ export class HostServer {
         return;
       }
 
-      /* ---------------------- 5. Inbound HMAC Webhooks ---------------------- */
+      /* ---------------------- 5. Inbound HMAC / Bearer Webhooks ---------------------- */
       const hookMatch = /^\/webhooks\/trigger\/([^/]+)$/.exec(pathname);
       if (hookMatch && method === 'POST') {
         const webhookId = decodeURIComponent(hookMatch[1]!);
@@ -487,9 +487,12 @@ export class HostServer {
           throw badRequest('webhook is configured as outbound-only');
         }
         const rawBody = await readBody(req, 256 * 1024);
+        const authHeader = Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization;
         const sigHeader = req.headers['x-rokbot-signature-256'] ?? req.headers['x-rokbot-signature'];
         const sigStr = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
-        if (!verifyWebhookHmac(String(row.secret), rawBody, sigStr)) {
+        const bearerValid = verifyWebhookBearer(String(row.secret), authHeader);
+        const hmacValid = verifyWebhookHmac(String(row.secret), rawBody, sigStr);
+        if (!bearerValid && !hmacValid) {
           this.db.db
             .prepare(
               `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, source_ip, signature_valid, error, received_at_ms)
@@ -498,16 +501,47 @@ export class HostServer {
             .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, Date.now());
           throw new HttpError(401, 'invalid HMAC-SHA256 webhook signature');
         }
+
+        const boundedRaw = rawBody.subarray(0, 16 * 1024).toString('utf8');
         let parsed: Record<string, unknown> = {};
+        let jsonParsed: unknown;
         try {
-          parsed = rawBody.length > 0 ? (JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>) : {};
+          if (boundedRaw.length > 0) {
+            jsonParsed = JSON.parse(boundedRaw);
+            if (jsonParsed && typeof jsonParsed === 'object' && !Array.isArray(jsonParsed)) {
+              parsed = jsonParsed as Record<string, unknown>;
+            }
+          }
         } catch {
           // ignore non-json payload
         }
+
+        if (row.automation_id) {
+          const autoRow = this.db.db
+            .prepare('SELECT id, agent_id, enabled FROM automations WHERE id = ?')
+            .get(String(row.automation_id)) as { id: string; agent_id: string; enabled: number } | undefined;
+          if (autoRow && !autoRow.enabled) {
+            const pausedAt = Date.now();
+            this.db.db
+              .prepare(
+                `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, source_ip, signature_valid, error, payload_json, received_at_ms)
+                 VALUES (?, ?, ?, 409, 0, ?, 1, 'routine is paused', ?, ?)`,
+              )
+              .run(uuid(), webhookId, String(row.automation_id), req.socket.remoteAddress ?? null, boundedRaw.slice(0, 4096), pausedAt);
+            sendJson(res, 409, { ok: false, error: 'routine is paused' });
+            return;
+          }
+        }
+
         let dispatchedAgentId: string | null = null;
         if (row.agent_id && row.automation_id) {
           dispatchedAgentId = String(row.agent_id);
-          await this.scheduler.triggerNow(dispatchedAgentId, String(row.automation_id));
+          await this.scheduler.triggerNow(dispatchedAgentId, String(row.automation_id), {
+            rawBody: boundedRaw,
+            ...(jsonParsed !== undefined ? { parsed: jsonParsed } : {}),
+            contentType: typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined,
+            sourceIp: req.socket.remoteAddress ?? null,
+          });
         } else {
           const targetAgentId = row.agent_id
             ? String(row.agent_id)
@@ -525,7 +559,7 @@ export class HostServer {
                   ? parsed.message.trim()
                   : typeof parsed.text === 'string' && parsed.text.trim()
                     ? parsed.text.trim()
-                    : `[Webhook "${String(row.name)}" triggered]\n${rawBody.length > 0 ? rawBody.toString('utf8').slice(0, 2000) : '{}'}`;
+                    : `[Webhook "${String(row.name)}" triggered]\n${boundedRaw.length > 0 ? boundedRaw.slice(0, 2000) : '{}'}`;
             this.kernel.sendPrompt({
               agentId: ag.id,
               userId: ag.ownerUserId,
@@ -545,7 +579,7 @@ export class HostServer {
             `INSERT INTO webhook_deliveries (id, webhook_id, automation_id, status_code, ok, source_ip, signature_valid, payload_json, received_at_ms)
              VALUES (?, ?, ?, 200, 1, ?, 1, ?, ?)`,
           )
-          .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, rawBody.toString('utf8').slice(0, 4096), nowHook);
+          .run(uuid(), webhookId, row.automation_id ? String(row.automation_id) : null, req.socket.remoteAddress ?? null, boundedRaw.slice(0, 4096), nowHook);
         sendJson(res, 200, {
           ok: true,
           triggered: true,

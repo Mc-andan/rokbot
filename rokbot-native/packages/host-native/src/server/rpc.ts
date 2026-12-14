@@ -628,6 +628,16 @@ export class RpcRouter {
         return { entries };
       }
 
+      case 'getAgentExchange': {
+        const id = optStr(args, 'id', method) ?? str(args, 'agentId', method, { min: 1 });
+        const peerAgentId = str(args, 'peerAgentId', method, { min: 1 });
+        const limit = optNum(args, 'limit', method) ?? 100;
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.auth.assertAgentAccess(auth, peerAgentId);
+        const entries = this.deps.db.getAgentExchange(id, peerAgentId, limit);
+        return { ok: true, agentId: id, peerAgentId, entries };
+      }
+
       case 'getConversationOutline': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
@@ -1234,28 +1244,66 @@ export class RpcRouter {
       case 'createAgentAutomation': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const auto = args.automation && typeof args.automation === 'object' ? (args.automation as Args) : {};
-        const name = str(auto, 'name', `${method}.automation`, { min: 1 });
-        const cron = str(auto, 'cron', `${method}.automation`, { min: 1 });
-        const prompt = str(auto, 'prompt', `${method}.automation`, { min: 1 });
-        const enabled = optBool(auto, 'enabled', `${method}.automation`);
-        if (!isValidCron(cron)) throw badRequest(`${method}: invalid cron expression`);
-        return this.deps.scheduler.createAutomation(id, { name, cron, prompt, enabled });
+        const hasNested = Boolean(args.automation && typeof args.automation === 'object' && !Array.isArray(args.automation));
+        const auto = hasNested ? (args.automation as Args) : args;
+        const scope = hasNested ? `${method}.automation` : method;
+        const rawSchedule = auto.schedule && typeof auto.schedule === 'object' && !Array.isArray(auto.schedule)
+          ? (auto.schedule as Args)
+          : undefined;
+        const rawTrigger =
+          optStr(auto, 'triggerType', scope) ??
+          (rawSchedule ? optStr(rawSchedule, 'kind', `${scope}.schedule`) : undefined);
+        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
+          throw badRequest(`${scope}.triggerType: must be cron|webhook`);
+        }
+        const triggerType = rawTrigger === 'webhook' ? 'webhook' : 'cron';
+        const name = str(auto, 'name', scope, { min: 1 });
+        const cron =
+          triggerType === 'webhook'
+            ? ''
+            : (optStr(auto, 'cron', scope) ??
+                (rawSchedule ? optStr(rawSchedule, 'cron', `${scope}.schedule`) : undefined) ??
+                '').trim();
+        if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
+          throw badRequest(`${method}: invalid cron expression`);
+        }
+        const prompt = str(auto, 'prompt', scope, { min: 1 });
+        const enabled = optBool(auto, 'enabled', scope);
+        return this.deps.scheduler.createAutomation(id, { name, triggerType, cron, prompt, enabled });
       }
 
       case 'updateAgentAutomation': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const auto = args.automation && typeof args.automation === 'object' ? (args.automation as Args) : {};
-        const automationId = optStr(auto, 'id', `${method}.automation`) ?? optStr(args, 'automationId', method);
+        const hasNested = Boolean(args.automation && typeof args.automation === 'object' && !Array.isArray(args.automation));
+        const auto = hasNested ? (args.automation as Args) : args;
+        const scope = hasNested ? `${method}.automation` : method;
+        const automationId = hasNested
+          ? (optStr(auto, 'id', scope) ?? optStr(args, 'automationId', method))
+          : optStr(args, 'automationId', method);
         if (!automationId) throw badRequest(`${method}: missing automation id`);
-        const cron = optStr(auto, 'cron', `${method}.automation`);
-        if (cron && !isValidCron(cron)) throw badRequest(`${method}: invalid cron expression`);
+        const rawSchedule = auto.schedule && typeof auto.schedule === 'object' && !Array.isArray(auto.schedule)
+          ? (auto.schedule as Args)
+          : undefined;
+        const rawTrigger =
+          optStr(auto, 'triggerType', scope) ??
+          (rawSchedule ? optStr(rawSchedule, 'kind', `${scope}.schedule`) : undefined);
+        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
+          throw badRequest(`${scope}.triggerType: must be cron|webhook`);
+        }
+        const triggerType = rawTrigger as 'cron' | 'webhook' | undefined;
+        const cron =
+          optStr(auto, 'cron', scope) ??
+          (rawSchedule ? optStr(rawSchedule, 'cron', `${scope}.schedule`) : undefined);
+        if (triggerType !== 'webhook' && cron !== undefined && cron.trim().length > 0 && !isValidCron(cron)) {
+          throw badRequest(`${method}: invalid cron expression`);
+        }
         const updated = this.deps.scheduler.updateAutomation(id, automationId, {
-          name: optStr(auto, 'name', `${method}.automation`),
+          name: optStr(auto, 'name', scope),
+          triggerType,
           cron,
-          prompt: optStr(auto, 'prompt', `${method}.automation`),
-          enabled: optBool(auto, 'enabled', `${method}.automation`),
+          prompt: optStr(auto, 'prompt', scope),
+          enabled: optBool(auto, 'enabled', scope),
         });
         if (!updated) throw notFound(`automation not found: ${automationId}`);
         return updated;
@@ -1294,6 +1342,15 @@ export class RpcRouter {
         this.deps.auth.assertAgentAccess(auth, id);
         const automationId = str(args, 'automationId', method, { min: 1 });
         const cred = this.deps.scheduler.getWebhookCredential(id, automationId);
+        if (!cred) throw notFound(`webhook not found for automation: ${automationId}`);
+        return cred;
+      }
+
+      case 'rotateAutomationWebhookSecret': {
+        const id = str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const automationId = str(args, 'automationId', method, { min: 1 });
+        const cred = this.deps.scheduler.rotateWebhookSecret(id, automationId);
         if (!cred) throw notFound(`webhook not found for automation: ${automationId}`);
         return cred;
       }

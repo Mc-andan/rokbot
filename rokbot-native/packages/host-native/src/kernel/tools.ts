@@ -174,6 +174,139 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       },
     },
   },
+  {
+    name: 'emit_widget',
+    description:
+      'Present an interactive choice card (single/multi-select, optional custom input, or multi-step choices) and pause for the user to respond.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        helpText: { type: 'string' },
+        description: { type: 'string' },
+        multiSelect: { type: 'boolean' },
+        allowCustom: { type: 'boolean' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              value: {},
+              description: { type: 'string' },
+            },
+            required: ['label'],
+          },
+        },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              prompt: { type: 'string' },
+              helpText: { type: 'string' },
+              multiSelect: { type: 'boolean' },
+              allowCustom: { type: 'boolean' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    value: {},
+                    description: { type: 'string' },
+                  },
+                  required: ['label'],
+                },
+              },
+            },
+            required: ['prompt', 'options'],
+          },
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'emit_user_form',
+    description:
+      'Present a structured user form or choice card and pause until the user submits or dismisses it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        prompt: { type: 'string' },
+        helpText: { type: 'string' },
+        multiSelect: { type: 'boolean' },
+        allowCustom: { type: 'boolean' },
+        fields: {
+          type: 'array',
+          items: { type: 'object' },
+        },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              value: {},
+              description: { type: 'string' },
+            },
+            required: ['label'],
+          },
+        },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              prompt: { type: 'string' },
+              helpText: { type: 'string' },
+              multiSelect: { type: 'boolean' },
+              allowCustom: { type: 'boolean' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    value: {},
+                    description: { type: 'string' },
+                  },
+                  required: ['label'],
+                },
+              },
+            },
+            required: ['prompt', 'options'],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'message_agent',
+    description:
+      'Send a message to another Bot/agent (recording toAgent on sender and fromAgent on recipient) and optionally trigger a turn on the recipient.',
+    parameters: {
+      type: 'object',
+      properties: {
+        toAgentId: { type: 'string', description: 'Target agent ID.' },
+        targetAgentId: { type: 'string', description: 'Alias for toAgentId.' },
+        toAgentName: { type: 'string', description: 'Target agent name if ID is unknown.' },
+        message: { type: 'string', description: 'Message content to deliver to the target agent.' },
+        content: { type: 'string', description: 'Alias for message.' },
+        dispatchTurn: { type: 'boolean', description: 'Whether to run a response turn on the recipient agent (default true).' },
+      },
+      required: ['message'],
+    },
+  },
 ];
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
@@ -260,12 +393,30 @@ export interface ToolExecutionResult {
   };
 }
 
+export type AgentMessageDispatchFn = (params: {
+  fromAgentId: string;
+  userId: string;
+  toAgentId?: string;
+  toAgentName?: string;
+  message: string;
+  dispatchTurn?: boolean;
+}) => {
+  ok: boolean;
+  error?: string;
+  fromAgentId?: string;
+  toAgentId?: string;
+  senderEntryId?: string;
+  recipientEntryId?: string;
+  dispatched?: boolean;
+};
+
 export class ToolRunner {
   constructor(
     private readonly db: HostDatabase,
     private readonly boxManager: BoxManager,
     private readonly connectors?: ConnectorsManager,
     private readonly cuaRelay?: CuaRelay,
+    private readonly agentMessageFn?: AgentMessageDispatchFn,
   ) {}
 
   getToolsForAgent(agentId: string): ToolSpec[] {
@@ -733,6 +884,40 @@ export class ToolRunner {
       const expr = String(args.expression ?? '0');
       const value = evalArithmetic(expr);
       return { output: { expression: expr, result: value, label: args.label ?? null } };
+    }
+
+    if (toolName === 'message_agent') {
+      if (!this.agentMessageFn) {
+        return { output: { error: 'Inter-agent messaging is not configured' }, isError: true };
+      }
+      const message = String(args.message ?? args.content ?? args.text ?? '').trim();
+      if (!message) {
+        return { output: { error: 'message is required' }, isError: true };
+      }
+      const toAgentId =
+        typeof args.toAgentId === 'string' && args.toAgentId.trim()
+          ? args.toAgentId.trim()
+          : typeof args.targetAgentId === 'string' && args.targetAgentId.trim()
+            ? args.targetAgentId.trim()
+            : typeof args.agentId === 'string' && args.agentId.trim()
+              ? args.agentId.trim()
+              : undefined;
+      const toAgentName =
+        typeof args.toAgentName === 'string' && args.toAgentName.trim()
+          ? args.toAgentName.trim()
+          : typeof args.name === 'string' && args.name.trim()
+            ? args.name.trim()
+            : undefined;
+      const dispatchTurn = args.dispatchTurn !== false;
+      const res = this.agentMessageFn({
+        fromAgentId: agentId,
+        userId,
+        toAgentId,
+        toAgentName,
+        message,
+        dispatchTurn,
+      });
+      return { output: res, isError: !res.ok };
     }
 
     if (toolName === 'library_list') {

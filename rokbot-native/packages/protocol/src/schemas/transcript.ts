@@ -235,7 +235,10 @@ export const FormFieldSchema = z.object({
 export type FormField = z.infer<typeof FormFieldSchema>;
 
 export const WidgetStepSchema = z.object({
+  id: z.string().optional(),
   prompt: z.string(),
+  helpText: z.string().optional(),
+  description: z.string().optional(),
   options: z.array(z.unknown()).default([]),
   multiSelect: z.boolean().optional(),
   allowCustom: z.boolean().optional(),
@@ -249,6 +252,7 @@ export const FormTranscriptEntrySchema = z.object({
   formType: z.enum(['widget', 'user-form']).default('user-form'),
   formId: z.string().optional(),
   prompt: z.string().optional(),
+  helpText: z.string().optional(),
   title: z.string().optional(),
   description: z.string().optional(),
   fields: z.array(FormFieldSchema).default([]),

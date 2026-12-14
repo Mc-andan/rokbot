@@ -13,6 +13,91 @@ const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
 const VOICE_CALL_DEDUPE_WINDOW_MS = 10_000;
 const SAMPLE_RATE = 24_000;
+export const DEFAULT_VAD_SPEECH_THRESHOLD = 0.015;
+export const DEFAULT_VAD_ONSET_MS = 120;
+export const DEFAULT_VAD_SILENCE_MS = 900;
+export const VAD_FRAME_MS = 20;
+export const VAD_FRAME_BYTES = (SAMPLE_RATE * 2 * VAD_FRAME_MS) / 1000; // 960 bytes (480 PCM16 samples)
+
+export interface VoiceVadConfig {
+  vadEnabled: boolean;
+  speechThreshold: number;
+  onsetMs: number;
+  silenceMs: number;
+}
+
+/** Compute normalized RMS amplitude in [0, 1] for a mono PCM16LE buffer. */
+export function computePcm16Rms(pcm: Buffer): number {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (sampleCount <= 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const sample = pcm.readInt16LE(i * 2) / 32768;
+    sumSq += sample * sample;
+  }
+  return Math.sqrt(sumSq / sampleCount);
+}
+
+function normalizeVadThreshold(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return fallback;
+  return raw > 1 ? Math.min(1, raw / 32768) : raw;
+}
+
+export function resolveVadConfigUpdate(
+  sessionObj: Record<string, unknown>,
+  current: VoiceVadConfig = {
+    vadEnabled: true,
+    speechThreshold: DEFAULT_VAD_SPEECH_THRESHOLD,
+    onsetMs: DEFAULT_VAD_ONSET_MS,
+    silenceMs: DEFAULT_VAD_SILENCE_MS,
+  },
+): VoiceVadConfig {
+  const next: VoiceVadConfig = { ...current };
+  if (typeof sessionObj.vadEnabled === 'boolean') {
+    next.vadEnabled = sessionObj.vadEnabled;
+  }
+  if (typeof sessionObj.silenceMs === 'number' && Number.isFinite(sessionObj.silenceMs)) {
+    next.silenceMs = Math.max(20, Math.round(sessionObj.silenceMs));
+  }
+  if (typeof sessionObj.onsetMs === 'number' && Number.isFinite(sessionObj.onsetMs)) {
+    next.onsetMs = Math.max(20, Math.round(sessionObj.onsetMs));
+  }
+  if (sessionObj.speechThreshold !== undefined) {
+    next.speechThreshold = normalizeVadThreshold(sessionObj.speechThreshold, next.speechThreshold);
+  }
+  if ('turn_detection' in sessionObj) {
+    const rawTd = sessionObj.turn_detection;
+    if (rawTd === null) {
+      next.vadEnabled = false;
+    } else if (rawTd && typeof rawTd === 'object' && !Array.isArray(rawTd)) {
+      const td = rawTd as Record<string, unknown>;
+      if (td.type === 'none' || td.enabled === false || td.vadEnabled === false) {
+        next.vadEnabled = false;
+      } else if (td.type === 'server_vad' || td.enabled === true || td.vadEnabled === true) {
+        next.vadEnabled = true;
+      }
+      if (td.threshold !== undefined) {
+        next.speechThreshold = normalizeVadThreshold(td.threshold, next.speechThreshold);
+      }
+      if (td.speechThreshold !== undefined) {
+        next.speechThreshold = normalizeVadThreshold(td.speechThreshold, next.speechThreshold);
+      }
+      if (typeof td.silence_duration_ms === 'number' && Number.isFinite(td.silence_duration_ms)) {
+        next.silenceMs = Math.max(20, Math.round(td.silence_duration_ms));
+      }
+      if (typeof td.silenceMs === 'number' && Number.isFinite(td.silenceMs)) {
+        next.silenceMs = Math.max(20, Math.round(td.silenceMs));
+      }
+      if (typeof td.onset_ms === 'number' && Number.isFinite(td.onset_ms)) {
+        next.onsetMs = Math.max(20, Math.round(td.onset_ms));
+      }
+      if (typeof td.onsetMs === 'number' && Number.isFinite(td.onsetMs)) {
+        next.onsetMs = Math.max(20, Math.round(td.onsetMs));
+      }
+    }
+  }
+  return next;
+}
 
 export interface NormalizedVoicePreference {
   id: string;
@@ -76,6 +161,7 @@ export async function synthesizeSpeechAudio(opts: {
   text: string;
   voice?: string;
   speed?: number;
+  signal?: AbortSignal;
 }): Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }> {
   const inputText = opts.text.trim() || ' ';
   const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
@@ -86,7 +172,12 @@ export async function synthesizeSpeechAudio(opts: {
 
   const ttsUrl = resolveTtsEndpointUrl();
   if (ttsUrl) {
+    if (opts.signal?.aborted) {
+      return { buffer: Buffer.alloc(0), contentType: 'audio/wav', isFallback: true };
+    }
     const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
+    const timeoutSig = AbortSignal.timeout(12000);
+    const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
     try {
       const resp = await fetch(ttsUrl, {
         method: 'POST',
@@ -101,7 +192,7 @@ export async function synthesizeSpeechAudio(opts: {
           speed: resolvedSpeed,
           response_format: 'mp3',
         }),
-        signal: AbortSignal.timeout(12000),
+        signal,
       });
       if (resp.ok) {
         const buf = Buffer.from(await resp.arrayBuffer());
@@ -116,6 +207,9 @@ export async function synthesizeSpeechAudio(opts: {
         }
       }
     } catch {
+      if (opts.signal?.aborted) {
+        return { buffer: Buffer.alloc(0), contentType: 'audio/wav', isFallback: true };
+      }
       // Fall through to deterministic local WAV synthesis when rokbot-tts is unreachable
     }
   }
@@ -1022,6 +1116,23 @@ export class VoiceGateway {
       }
     };
 
+    let vadConfig: VoiceVadConfig = {
+      vadEnabled: true,
+      speechThreshold: DEFAULT_VAD_SPEECH_THRESHOLD,
+      onsetMs: DEFAULT_VAD_ONSET_MS,
+      silenceMs: DEFAULT_VAD_SILENCE_MS,
+    };
+
+    const formatTurnDetection = () =>
+      vadConfig.vadEnabled
+        ? {
+            type: 'server_vad',
+            threshold: vadConfig.speechThreshold,
+            onset_ms: vadConfig.onsetMs,
+            silence_duration_ms: vadConfig.silenceMs,
+          }
+        : null;
+
     sendEvent('session.created', {
       session: {
         id: callId,
@@ -1033,16 +1144,64 @@ export class VoiceGateway {
           input: { format: { type: 'audio/pcm', rate: SAMPLE_RATE } },
           output: { format: { type: 'audio/pcm', rate: SAMPLE_RATE } },
         },
-        turn_detection: { type: 'server_vad', silence_duration_ms: 700 },
+        turn_detection: formatTurnDetection(),
       },
     });
     sendEvent('conversation.created', { conversation: { id: `conv-${session.agentId}` } });
 
     let speechChunks = 0;
     let userPcmBuffers: Buffer[] = [];
+    let userPcmBytes = 0;
+    const MAX_USER_PCM_BYTES = 2000 * VAD_FRAME_BYTES;
+    let inSpeech = false;
+    let speechAccumMs = 0;
+    let silenceAccumMs = 0;
+    let candidateStartMs = 0;
+    let totalBufferMs = 0;
+    let turnCounter = 1;
+    let currentTurnItemId = `item-${callId}-${turnCounter}`;
+    let pendingAutoCommitDedup = false;
+    let lastAutoCommittedItemId: string | null = null;
+    let activeResponse: {
+      respId: string;
+      outItemId: string;
+      cancelled: boolean;
+      completed: boolean;
+      abortController: AbortController;
+    } | null = null;
+
     const callTurns: VoiceCallTurnRecord[] = [];
     let closedHandled = false;
     let turnQueue: Promise<void> = Promise.resolve();
+
+    const resetTurnAudioState = () => {
+      speechChunks = 0;
+      userPcmBuffers = [];
+      userPcmBytes = 0;
+      inSpeech = false;
+      speechAccumMs = 0;
+      silenceAccumMs = 0;
+      candidateStartMs = 0;
+      totalBufferMs = 0;
+    };
+
+    const cancelActiveResponse = () => {
+      if (activeResponse && !activeResponse.cancelled && !activeResponse.completed) {
+        activeResponse.cancelled = true;
+        activeResponse.abortController.abort();
+        sendEvent('response.cancelled', { response_id: activeResponse.respId });
+        return true;
+      }
+      return false;
+    };
+
+    const enqueueTurn = (itemId: string, userText: string, userPcm: Buffer | null) => {
+      turnQueue = turnQueue.then(() =>
+        this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, userPcm, callTurns, (next) => {
+          activeResponse = next;
+        }),
+      );
+    };
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
@@ -1071,6 +1230,12 @@ export class VoiceGateway {
             activeCall.voice,
           );
         }
+        vadConfig = resolveVadConfigUpdate(sObj, vadConfig);
+        if (!vadConfig.vadEnabled) {
+          inSpeech = false;
+          speechAccumMs = 0;
+          silenceAccumMs = 0;
+        }
         sendEvent('session.updated', {
           session: {
             ...sObj,
@@ -1079,44 +1244,140 @@ export class VoiceGateway {
             voice: activeCall.voice.voiceId,
             speed: activeCall.voice.speed,
             ...(activeCall.voice.language ? { language: activeCall.voice.language } : {}),
+            turn_detection: formatTurnDetection(),
           },
         });
       } else if (type === 'input_audio_buffer.append') {
-        if (speechChunks === 0) {
-          sendEvent('input_audio_buffer.speech_started', { item_id: `item-${callId}`, audio_start_ms: 0 });
-        }
+        let chunk: Buffer | null = null;
         if (typeof msg.audio === 'string' && msg.audio.length > 0) {
           try {
-            const chunk = Buffer.from(msg.audio, 'base64');
-            if (chunk.length > 0 && userPcmBuffers.length < 2000) {
-              userPcmBuffers.push(chunk);
-            }
+            chunk = Buffer.from(msg.audio, 'base64');
           } catch {
-            // ignore invalid base64 chunk
+            chunk = null;
           }
         }
-        speechChunks += 1;
+        if (!chunk || chunk.length < 2) {
+          speechChunks += 1;
+          return;
+        }
+        for (let offset = 0; offset + 2 <= chunk.length; offset += VAD_FRAME_BYTES) {
+          const end = Math.min(chunk.length, offset + VAD_FRAME_BYTES);
+          const alignedEnd = end - ((end - offset) % 2);
+          const frame = chunk.subarray(offset, alignedEnd);
+          const sampleCount = Math.floor(frame.length / 2);
+          if (sampleCount <= 0) continue;
+
+          if (userPcmBytes + frame.length <= MAX_USER_PCM_BYTES) {
+            userPcmBuffers.push(frame);
+            userPcmBytes += frame.length;
+          }
+          const frameMs = (sampleCount / SAMPLE_RATE) * 1000;
+          totalBufferMs += frameMs;
+          speechChunks += 1;
+
+          if (!vadConfig.vadEnabled) continue;
+
+          const rms = computePcm16Rms(frame);
+          if (rms >= vadConfig.speechThreshold) {
+            pendingAutoCommitDedup = false;
+            silenceAccumMs = 0;
+            if (!inSpeech) {
+              if (speechAccumMs === 0) {
+                candidateStartMs = totalBufferMs - frameMs;
+              }
+              speechAccumMs += frameMs;
+              if (speechAccumMs >= vadConfig.onsetMs) {
+                inSpeech = true;
+                cancelActiveResponse();
+                sendEvent('input_audio_buffer.speech_started', {
+                  item_id: currentTurnItemId,
+                  audio_start_ms: Math.round(candidateStartMs),
+                });
+              }
+            }
+          } else {
+            if (!inSpeech) {
+              speechAccumMs = 0;
+            } else {
+              silenceAccumMs += frameMs;
+              if (silenceAccumMs >= vadConfig.silenceMs) {
+                const committedItemId = currentTurnItemId;
+                const audioEndMs = Math.round(totalBufferMs);
+                const userPcm = userPcmBuffers.length > 0 ? Buffer.concat(userPcmBuffers) : null;
+                resetTurnAudioState();
+                turnCounter += 1;
+                currentTurnItemId = `item-${callId}-${turnCounter}`;
+                pendingAutoCommitDedup = true;
+                lastAutoCommittedItemId = committedItemId;
+                sendEvent('input_audio_buffer.speech_stopped', {
+                  item_id: committedItemId,
+                  audio_end_ms: audioEndMs,
+                });
+                const userText = this.extractVoiceText(msg) || '语音对话输入';
+                enqueueTurn(committedItemId, userText, userPcm);
+              }
+            }
+          }
+        }
       } else if (type === 'input_audio_buffer.commit') {
-        const itemId = `item-${uuid().slice(0, 8)}`;
-        sendEvent('input_audio_buffer.speech_stopped', { item_id: itemId, audio_end_ms: speechChunks * 20 });
+        const reqItemId = typeof msg.item_id === 'string' && msg.item_id.trim() ? msg.item_id.trim() : '';
+        if (
+          (reqItemId && reqItemId === lastAutoCommittedItemId) ||
+          (pendingAutoCommitDedup && !inSpeech && speechAccumMs === 0)
+        ) {
+          pendingAutoCommitDedup = false;
+          return;
+        }
+        const itemId = reqItemId || `item-${uuid().slice(0, 8)}`;
+        const audioEndMs = totalBufferMs > 0 ? Math.round(totalBufferMs) : speechChunks * 20;
+        sendEvent('input_audio_buffer.speech_stopped', { item_id: itemId, audio_end_ms: audioEndMs });
         const userPcm = userPcmBuffers.length > 0 ? Buffer.concat(userPcmBuffers) : null;
-        speechChunks = 0;
-        userPcmBuffers = [];
+        resetTurnAudioState();
+        pendingAutoCommitDedup = false;
+        turnCounter += 1;
+        currentTurnItemId = `item-${callId}-${turnCounter}`;
         const userText = this.extractVoiceText(msg) || '语音对话输入';
-        turnQueue = turnQueue.then(() =>
-          this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, userPcm, callTurns),
-        );
+        enqueueTurn(itemId, userText, userPcm);
+      } else if (type === 'input_audio_buffer.clear') {
+        resetTurnAudioState();
+        pendingAutoCommitDedup = false;
+        sendEvent('input_audio_buffer.cleared', {});
       } else if (type === 'conversation.item.create') {
         const item = msg.item && typeof msg.item === 'object' ? (msg.item as Record<string, unknown>) : null;
         const role = typeof item?.role === 'string' ? item.role : 'user';
         if (role !== 'user') return;
         const itemId = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : `item-${uuid().slice(0, 8)}`;
         const userText = this.extractVoiceText(msg) || '语音对话输入';
-        turnQueue = turnQueue.then(() =>
-          this.processVoiceTurn(session, activeCall, sendEvent, itemId, userText, null, callTurns),
-        );
+        pendingAutoCommitDedup = false;
+        enqueueTurn(itemId, userText, null);
+      } else if (type === 'conversation.item.truncate') {
+        const itemId = typeof msg.item_id === 'string' ? msg.item_id.trim() : '';
+        const contentIndex =
+          typeof msg.content_index === 'number' && Number.isFinite(msg.content_index)
+            ? Math.max(0, Math.trunc(msg.content_index))
+            : 0;
+        const audioEndMs =
+          typeof msg.audio_end_ms === 'number' && Number.isFinite(msg.audio_end_ms)
+            ? Math.max(0, Math.round(msg.audio_end_ms))
+            : 0;
+        if (
+          activeResponse &&
+          !activeResponse.cancelled &&
+          !activeResponse.completed &&
+          (!itemId || activeResponse.outItemId === itemId)
+        ) {
+          activeResponse.cancelled = true;
+          activeResponse.abortController.abort();
+        }
+        sendEvent('conversation.item.truncated', {
+          item_id: itemId || activeResponse?.outItemId || '',
+          content_index: contentIndex,
+          audio_end_ms: audioEndMs,
+        });
       } else if (type === 'response.cancel') {
-        sendEvent('response.cancelled', {});
+        if (!cancelActiveResponse()) {
+          sendEvent('response.cancelled', {});
+        }
       } else if (type === 'session.close') {
         ws.close(1000, 'session closed');
       }
@@ -1125,6 +1386,10 @@ export class VoiceGateway {
     ws.on('close', () => {
       if (closedHandled) return;
       closedHandled = true;
+      if (activeResponse && !activeResponse.completed) {
+        activeResponse.cancelled = true;
+        activeResponse.abortController.abort();
+      }
       const cur = this.activeCallsByDevice.get(deviceKey);
       if (cur?.callId === callId) this.activeCallsByDevice.delete(deviceKey);
       const ag = this.activeCallsByAgent.get(session.agentId);
@@ -1216,6 +1481,15 @@ export class VoiceGateway {
     userText: string,
     userPcm: Buffer | null,
     callTurns: VoiceCallTurnRecord[],
+    setActiveResponse?: (
+      resp: {
+        respId: string;
+        outItemId: string;
+        cancelled: boolean;
+        completed: boolean;
+        abortController: AbortController;
+      } | null,
+    ) => void,
   ): Promise<void> {
     const now = Date.now();
     const agent = this.db.getAgentRecord(session.agentId);
@@ -1284,15 +1558,30 @@ export class VoiceGateway {
 
     const respId = `resp-${uuid().slice(0, 8)}`;
     const outItemId = `out-${respId}`;
+    const respState = {
+      respId,
+      outItemId,
+      cancelled: false,
+      completed: false,
+      abortController: new AbortController(),
+    };
+    setActiveResponse?.(respState);
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
     sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
     sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
+
+    if (respState.cancelled) return;
 
     const synth = await synthesizeSpeechAudio({
       text: replyText,
       voice: activeCall.voice.voiceId,
       speed: activeCall.voice.speed,
+      signal: respState.abortController.signal,
     });
+
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      return;
+    }
 
     if (!synth.isFallback && synth.contentType.includes('mpeg')) {
       botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
@@ -1321,8 +1610,14 @@ export class VoiceGateway {
       sendEvent('response.audio.delta', { response_id: respId, item_id: outItemId, delta: pcmDelta });
     }
 
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      return;
+    }
+
+    respState.completed = true;
     sendEvent('response.audio.done', { response_id: respId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });
+    setActiveResponse?.(null);
   }
 
   closeAll(): void {

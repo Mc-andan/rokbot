@@ -38,6 +38,7 @@ export const AccountSwitcherModal: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; label: string } | null>(null);
 
   const displayList = savedAccounts.length > 0 ? savedAccounts : accounts;
 
@@ -276,11 +277,7 @@ export const AccountSwitcherModal: React.FC = () => {
                     <button
                       type="button"
                       data-testid={`switcher-remove-${acc.id}`}
-                      onClick={() =>
-                        void removeAccount(acc.id).then(() =>
-                          pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
-                        )
-                      }
+                      onClick={() => setRemoveTarget({ id: acc.id, label: displayName })}
                       aria-label={bi('移除账号', 'Remove account', lang)}
                       title={bi('移除账号', 'Remove account', lang)}
                       className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer"
@@ -294,6 +291,51 @@ export const AccountSwitcherModal: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Confirm Remove Account Modal */}
+      <Modal
+        open={Boolean(removeTarget)}
+        onClose={() => setRemoveTarget(null)}
+        title={bi('移除账号', 'Remove Account', lang)}
+        maxWidthClass="max-w-sm"
+        testId="switcher-confirm-remove-modal"
+      >
+        <div className="p-4 space-y-4">
+          <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+            {bi(
+              `确定要移除已保存账号“${removeTarget?.label ?? ''}”吗？`,
+              `Remove saved account "${removeTarget?.label ?? ''}"?`,
+              lang,
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="switcher-confirm-remove-cancel-btn"
+              onClick={() => setRemoveTarget(null)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="switcher-confirm-remove-confirm-btn"
+              onClick={() => {
+                const target = removeTarget;
+                setRemoveTarget(null);
+                if (target) {
+                  void removeAccount(target.id).then(() =>
+                    pushToast(bi('已移除账号', 'Account removed', lang), 'info'),
+                  );
+                }
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('确认移除', 'Remove', lang)}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </Modal>
   );
 };

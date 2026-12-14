@@ -30,6 +30,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { api, type ComputerNodeInfo } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
+import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
 
@@ -220,6 +221,7 @@ export const SuggestionsSettingsPanel: React.FC = () => {
   const [editingPhraseId, setEditingPhraseId] = useState<string | null>(null);
   const [editingPhraseText, setEditingPhraseText] = useState('');
   const [clearingHabits, setClearingHabits] = useState(false);
+  const [clearHabitsConfirmOpen, setClearHabitsConfirmOpen] = useState(false);
 
   const load = () => {
     void api.getSuggestionsSettings().then(setSettings).catch(() => setSettings(null));
@@ -372,7 +374,7 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                 type="button"
                 data-testid="suggestions-clear-habits-btn"
                 disabled={clearingHabits}
-                onClick={() => void handleClearHabits()}
+                onClick={() => setClearHabitsConfirmOpen(true)}
                 className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
               >
                 {clearingHabits ? bi('清空中…', 'Clearing…', lang) : bi('清空', 'Clear', lang)}
@@ -531,6 +533,49 @@ export const SuggestionsSettingsPanel: React.FC = () => {
           })}
         </div>
       </div>
+
+      {/* Clear Learned Habits Confirmation Modal */}
+      <Modal
+        open={clearHabitsConfirmOpen}
+        onClose={() => !clearingHabits && setClearHabitsConfirmOpen(false)}
+        closeDisabled={clearingHabits}
+        title={bi('清空学习记录', 'Clear Learned Habits', lang)}
+        maxWidthClass="max-w-sm"
+        testId="confirm-clear-habits-modal"
+      >
+        <div className="p-4 space-y-4">
+          <p className="text-sm text-[var(--rok-text-secondary)] m-0">
+            {bi(
+              '确定要清空 Host 上学到的常用说法与点选习惯吗？您的自定义常用语不会被删除。',
+              'Clear learned phrases and tap history on your Host? Your custom quick phrases will be kept.',
+              lang,
+            )}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              data-testid="confirm-clear-habits-cancel-btn"
+              disabled={clearingHabits}
+              onClick={() => setClearHabitsConfirmOpen(false)}
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('取消', 'Cancel', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-clear-habits-confirm-btn"
+              disabled={clearingHabits}
+              onClick={() => {
+                setClearHabitsConfirmOpen(false);
+                void handleClearHabits();
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('确认清空', 'Clear Habits', lang)}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

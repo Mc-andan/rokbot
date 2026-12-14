@@ -1,11 +1,15 @@
 package dev.rokbot.app.ui.chat
 
 import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.os.Build
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -19,9 +23,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,7 +86,10 @@ fun VoiceCallReceiptCard(
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val botTint = LocalBotTint.current
+    val haptics = rememberRokBotHaptics()
     val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardPressed by cardInteraction.collectIsPressedAsState()
 
     val uniqueTurns = remember(item.turns) { dedupeConsecutiveVoiceTurns(item.turns) }
     val durationText = formatVoiceCallDuration(item.durationMs, isZh)
@@ -91,12 +100,18 @@ fun VoiceCallReceiptCard(
     }
 
     Surface(
-        onClick = onOpenSheet,
+        onClick = {
+            haptics.lightClick()
+            onOpenSheet()
+        },
+        interactionSource = cardInteraction,
         shape = RoundedCornerShape(16.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (cardPressed) 0.70f else 1f)
     ) {
         Column(
             modifier = Modifier
@@ -135,6 +150,7 @@ fun VoiceCallReceiptCard(
                         text = durationText,
                         color = colors.textSecondary,
                         fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1
                     )
                 }
@@ -206,6 +222,7 @@ fun VoiceCallTranscriptSheet(
     var activeState by remember { mutableStateOf(TurnReplayState.IDLE) }
     var errorTurnIdx by remember { mutableIntStateOf(-1) }
     var playingFullCall by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
 
     val requestSeqRef = remember { mutableIntStateOf(0) }
     val playerRef = remember { mutableStateOf<MediaPlayer?>(null) }
@@ -339,6 +356,9 @@ fun VoiceCallTranscriptSheet(
                 }
 
                 playerRef.value = mp
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed != 1f) {
+                    runCatching { mp.playbackParams = PlaybackParams().setSpeed(playbackSpeed) }
+                }
                 activeState = TurnReplayState.PLAYING
                 mp.start()
             } catch (e: Throwable) {
@@ -418,23 +438,66 @@ fun VoiceCallTranscriptSheet(
                     Text(
                         text = meta,
                         color = colors.textSecondary,
-                        fontSize = 12.5.sp
+                        fontSize = 12.5.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 }
 
                 if (activeTurns.isNotEmpty()) {
+                    val speedInteraction = remember { MutableInteractionSource() }
+                    val speedPressed by speedInteraction.collectIsPressedAsState()
                     Surface(
                         onClick = {
-                            haptics.tick()
+                            haptics.lightClick()
+                            val next = when (playbackSpeed) {
+                                1f -> 1.25f
+                                1.25f -> 1.5f
+                                1.5f -> 2f
+                                else -> 1f
+                            }
+                            playbackSpeed = next
+                            playerRef.value?.let { mp ->
+                                runCatching { mp.playbackParams = PlaybackParams().setSpeed(next) }
+                            }
+                        },
+                        interactionSource = speedInteraction,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgSurface2,
+                        border = BorderStroke(RokBotSize.border, colors.border),
+                        modifier = Modifier.alpha(if (speedPressed) 0.70f else 1f)
+                    ) {
+                        val speedLabel = when (playbackSpeed) {
+                            1.25f -> "1.25×"
+                            1.5f -> "1.5×"
+                            2f -> "2×"
+                            else -> "1×"
+                        }
+                        Text(
+                            text = speedLabel,
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    val fullCallInteraction = remember { MutableInteractionSource() }
+                    val fullCallPressed by fullCallInteraction.collectIsPressedAsState()
+                    Surface(
+                        onClick = {
+                            haptics.lightClick()
                             if (playingFullCall) {
                                 stopPlayback(resetFullCall = true)
                             } else {
                                 playTurn(0, sequential = true)
                             }
                         },
+                        interactionSource = fullCallInteraction,
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         color = if (playingFullCall) colors.danger.copy(alpha = 0.14f) else accent,
-                        border = if (playingFullCall) BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.5f)) else null
+                        border = if (playingFullCall) BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.5f)) else null,
+                        modifier = Modifier.alpha(if (fullCallPressed) 0.70f else 1f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -514,7 +577,7 @@ fun VoiceCallTranscriptSheet(
                             agentName = agentName,
                             replayState = state,
                             onToggleReplay = {
-                                haptics.tick()
+                                haptics.lightClick()
                                 playTurn(idx, sequential = false)
                             }
                         )
@@ -600,6 +663,8 @@ private fun TurnReplayButton(
 ) {
     val colors = RokBotPalette
     val playingColor = Color(0xFF10A37F)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val bgColor = when (state) {
         TurnReplayState.PLAYING -> playingColor.copy(alpha = 0.16f)
         TurnReplayState.ERROR -> colors.danger.copy(alpha = 0.14f)
@@ -614,10 +679,13 @@ private fun TurnReplayButton(
     Surface(
         onClick = onClick,
         enabled = state != TurnReplayState.LOADING,
+        interactionSource = interaction,
         shape = CircleShape,
         color = bgColor,
         border = BorderStroke(if (state == TurnReplayState.PLAYING || state == TurnReplayState.ERROR) 1.2.dp else RokBotSize.border, borderColor),
-        modifier = Modifier.size(36.dp)
+        modifier = Modifier
+            .size(36.dp)
+            .alpha(if (pressed) 0.70f else 1f)
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (state) {

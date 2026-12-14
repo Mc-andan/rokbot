@@ -3,8 +3,16 @@ package dev.rokbot.app.ui.chat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +24,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
@@ -23,8 +32,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -278,7 +289,9 @@ fun InteractiveFormCard(
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing))
     ) {
         AnimatedContent(targetState = isLocked, label = "form_lock_state") { locked ->
             if (locked) {
@@ -389,6 +402,7 @@ private fun LockedSubmittedReceipt(
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    var answersExpanded by remember(item.entryId) { mutableStateOf(true) }
     val settledSteps = remember(item, rawAnswer, stepSelections.size) {
         buildSettledStepReceipts(item, rawAnswer, stepSelections)
     }
@@ -396,6 +410,14 @@ private fun LockedSubmittedReceipt(
     val matchedChoices = remember(rawAnswer, effectiveOptions, isDismissed) {
         if (isDismissed) emptyList() else resolveReceiptChoices(rawAnswer, effectiveOptions)
     }
+    val hasExpandableAnswers = !isDismissed && (settledSteps.size >= 2 || matchedChoices.isNotEmpty() || formattedSummary.isNotBlank())
+    val headerInteraction = remember { MutableInteractionSource() }
+    val headerPressed by headerInteraction.collectIsPressedAsState()
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (answersExpanded) 180f else 0f,
+        animationSpec = tween(200),
+        label = "settled_form_chevron"
+    )
 
     Column(
         modifier = Modifier
@@ -404,7 +426,20 @@ private fun LockedSubmittedReceipt(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (headerPressed) 0.70f else 1f)
+                .then(
+                    if (hasExpandableAnswers) {
+                        Modifier.clickable(
+                            interactionSource = headerInteraction,
+                            indication = LocalIndication.current
+                        ) {
+                            haptics.tick()
+                            answersExpanded = !answersExpanded
+                        }
+                    } else Modifier
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -447,9 +482,19 @@ private fun LockedSubmittedReceipt(
                     )
                 }
             }
+            if (hasExpandableAnswers) {
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = chevronDeg }
+                )
+            }
         }
 
-        if (!isDismissed && settledSteps.size >= 2) {
+        if (answersExpanded && !isDismissed && settledSteps.size >= 2) {
             val safeIdx = settledStepIdx.coerceIn(0, settledSteps.lastIndex)
             val curStep = settledSteps[safeIdx]
             Surface(
@@ -537,7 +582,7 @@ private fun LockedSubmittedReceipt(
                     }
                 }
             }
-        } else if (!isDismissed && matchedChoices.isNotEmpty() && matchedChoices.any { it.badge != null }) {
+        } else if (answersExpanded && !isDismissed && matchedChoices.isNotEmpty() && matchedChoices.any { it.badge != null }) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = colors.bgSurface2,
@@ -552,7 +597,7 @@ private fun LockedSubmittedReceipt(
                     }
                 }
             }
-        } else if (formattedSummary.isNotBlank() && !isDismissed) {
+        } else if (answersExpanded && formattedSummary.isNotBlank() && !isDismissed) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = colors.bgSurface2,

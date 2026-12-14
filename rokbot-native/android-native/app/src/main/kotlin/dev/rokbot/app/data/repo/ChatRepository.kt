@@ -39,7 +39,6 @@ data class HomeUiState(
     val agents: List<AgentSummary> = emptyList(),
     val hostSettings: HostSettings = HostSettings(),
     val profile: ProfileResponse = ProfileResponse(),
-    val draftsByAgent: Map<String, DraftEntity> = emptyMap(),
     val outboxCountByAgent: Map<String, Int> = emptyMap(),
     val sectionCollapsed: Map<String, Boolean> = emptyMap(),
     val notifications: List<NotificationItem> = emptyList(),
@@ -71,6 +70,8 @@ data class ChatSessionState(
     val isLoadingInitial: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val initialLastViewedAt: Long = 0L,
+    val windowReachesBoundary: Boolean = false,
+    val unreadAnchorEntryId: String? = null,
     val suggestions: SuggestionsResponse? = null,
     val isSuggestionsLoading: Boolean = false,
     val suggestionsDismissed: Boolean = false,
@@ -89,6 +90,9 @@ class ChatRepository(
 
     private val _homeState = MutableStateFlow(loadInitialPreferences())
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+
+    private val _draftsByAgent = MutableStateFlow<Map<String, DraftEntity>>(emptyMap())
+    val draftsByAgent: StateFlow<Map<String, DraftEntity>> = _draftsByAgent.asStateFlow()
 
     private val _chatState = MutableStateFlow(ChatSessionState())
     val chatState: StateFlow<ChatSessionState> = _chatState.asStateFlow()
@@ -112,6 +116,10 @@ class ChatRepository(
     private var activeAgentId: String? = null
     @Volatile
     private var currentHostId: String = "default"
+    private val suggestionsLock = Any()
+    private var inFlightSuggestionsKey: String? = null
+    private var lastSuggestionsKey: String? = null
+    private var lastSuggestionsAtMs: Long = 0L
 
     init {
         observeEventStream()
@@ -233,6 +241,7 @@ class ChatRepository(
             agentTranscriptCache.clear()
             synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
             _chatState.value = ChatSessionState()
+            _draftsByAgent.value = emptyMap()
             eventStream.resetSession()
             _homeState.update {
                 it.copy(
@@ -274,6 +283,7 @@ class ChatRepository(
             synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
             activeAgentId = null
             _chatState.value = ChatSessionState()
+            _draftsByAgent.value = emptyMap()
             _homeState.update {
                 it.copy(
                     agents = emptyList(),
@@ -568,7 +578,7 @@ class ChatRepository(
         localObserversJob = scope.launch {
             launch {
                 db.draftDao().observeDrafts(hostId).collect { list ->
-                    _homeState.update { it.copy(draftsByAgent = list.associateBy { d -> d.agentId }) }
+                    _draftsByAgent.value = list.associateBy { d -> d.agentId }
                 }
             }
             launch {
@@ -1081,6 +1091,7 @@ class ChatRepository(
             normalizedItems = TranscriptNormalizer.normalizeTranscript(withOutbox),
             isLoadingInitial = withOutbox.isEmpty(),
             initialLastViewedAt = lastViewedAt,
+            windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, lastViewedAt),
             suggestionsDismissed = isSuggestionsDismissed(agentId)
         )
 
@@ -1101,12 +1112,14 @@ class ChatRepository(
                 merged.forEach { pendingTranscriptMap[it.id] = it }
             }
             agentTranscriptCache[agentId] = window.entries.takeLast(80)
+            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, window.nextBeforeSeq, lastViewedAt)
             _chatState.update {
                 it.copy(
                     entries = merged,
                     normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = window.threadCounts),
                     nextBeforeSeq = window.nextBeforeSeq,
                     threadCounts = window.threadCounts,
+                    windowReachesBoundary = reachesBoundary,
                     isLoadingInitial = false
                 )
             }
@@ -1153,12 +1166,15 @@ class ChatRepository(
                 combined.forEach { pendingTranscriptMap[it.id] = it }
                 val list = pendingTranscriptMap.values.toList()
                 val nextCounts = _chatState.value.threadCounts + res.threadCounts
+                val lastViewed = _chatState.value.initialLastViewedAt
+                val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(list, res.nextBeforeSeq, lastViewed)
                 _chatState.update {
                     it.copy(
                         entries = list,
                         normalizedItems = TranscriptNormalizer.normalizeTranscript(list, threadCounts = nextCounts),
                         nextBeforeSeq = res.nextBeforeSeq,
                         threadCounts = nextCounts,
+                        windowReachesBoundary = reachesBoundary,
                         isLoadingOlder = false
                     )
                 }
@@ -1189,7 +1205,10 @@ class ChatRepository(
                         url = p.localUri,
                         fileName = p.name,
                         mimeType = p.mimeType,
-                        sizeBytes = p.size
+                        sizeBytes = p.size,
+                        durationMs = p.durationMs,
+                        width = p.width,
+                        height = p.height
                     )
                 )
             }
@@ -1200,6 +1219,7 @@ class ChatRepository(
     private suspend fun mergeOutboxEntries(agentId: String, hostEntries: List<TranscriptEntry>): List<TranscriptEntry> {
         val outbox = db.outboxDao().getOutboxForAgent(currentHostId, agentId)
         if (outbox.isEmpty()) return hostEntries
+        val isOfflineNow = _homeState.value.isOffline || eventStream.connectionState.value != StreamConnectionState.CONNECTED
         val hostNonces = hostEntries.mapNotNull { it.clientNonce }.toSet()
         val extra = mutableListOf<TranscriptEntry>()
         for (item in outbox) {
@@ -1218,7 +1238,10 @@ class ChatRepository(
                     role = "user",
                     content = item.prompt,
                     attachments = atts,
-                    localStatus = if (item.attempts == 0 && !item.permanentFailure) "sending" else "failed",
+                    localStatus = when {
+                        item.attempts == 0 && !item.permanentFailure -> if (isOfflineNow) "queued" else "sending"
+                        else -> "failed"
+                    },
                     localError = item.lastError
                 )
             )
@@ -1295,7 +1318,7 @@ class ChatRepository(
         val committedPaths = attachments.mapNotNull { it.committedPath }.toMutableList()
         val names = attachments.map { it.name }.toMutableList()
         val pendingItems = attachments.filter { it.committedPath == null }.map {
-            PendingUploadItem(it.uploadId, it.localUri, it.name, it.size, null, it.mimeType)
+            PendingUploadItem(it.uploadId, it.localUri, it.name, it.size, null, it.mimeType, it.durationMs, it.width, it.height)
         }
         val optimisticAttachments = attachments.map { att ->
             AttachmentRef(
@@ -1303,9 +1326,13 @@ class ChatRepository(
                 url = att.localUri.takeIf { it.isNotBlank() },
                 fileName = att.name,
                 mimeType = att.mimeType,
-                sizeBytes = att.size
+                sizeBytes = att.size,
+                durationMs = att.durationMs,
+                width = att.width,
+                height = att.height
             )
         }.takeIf { it.isNotEmpty() }
+        val isOfflineNow = _homeState.value.isOffline || eventStream.connectionState.value != StreamConnectionState.CONNECTED
 
         val optimistic = TranscriptEntry(
             kind = "message",
@@ -1317,7 +1344,7 @@ class ChatRepository(
             content = promptText,
             replyTo = replyTo,
             attachments = optimisticAttachments,
-            localStatus = "sending"
+            localStatus = if (isOfflineNow) "queued" else "sending"
         )
         upsertLocalEntry(optimistic)
         onOptimisticInserted?.invoke()
@@ -1634,16 +1661,55 @@ class ChatRepository(
 
     suspend fun loadSuggestions(agentId: String, quotes: List<Pair<String, String>> = emptyList()) {
         if (isSuggestionsDismissed(agentId)) return
+        val lastId = _chatState.value.entries.lastOrNull()?.id.orEmpty()
+        val dedupeKey = "$agentId|$lastId|${quotes.joinToString(",") { "${it.first}:${it.second}" }}"
+        val now = System.currentTimeMillis()
+        synchronized(suggestionsLock) {
+            if (inFlightSuggestionsKey == dedupeKey) return
+            if (lastSuggestionsKey == dedupeKey && now - lastSuggestionsAtMs < 2000L && _chatState.value.suggestions != null) {
+                return
+            }
+            inFlightSuggestionsKey = dedupeKey
+        }
         _chatState.update { it.copy(isSuggestionsLoading = true) }
         try {
             val locale = if (Localize.isChinese(context)) "zh" else "en"
-            val lastId = _chatState.value.entries.lastOrNull()?.id
-            val res = api.fetchSuggestions(agentId, lastEntryId = lastId, locale = locale, quotes = quotes)
+            val res = api.fetchSuggestions(agentId, lastEntryId = lastId.ifBlank { null }, locale = locale, quotes = quotes)
+            synchronized(suggestionsLock) {
+                if (inFlightSuggestionsKey == dedupeKey) inFlightSuggestionsKey = null
+                lastSuggestionsKey = dedupeKey
+                lastSuggestionsAtMs = System.currentTimeMillis()
+            }
             if (activeAgentId == agentId) {
                 _chatState.update { it.copy(suggestions = res, isSuggestionsLoading = false) }
             }
         } catch (_: Throwable) {
+            synchronized(suggestionsLock) {
+                if (inFlightSuggestionsKey == dedupeKey) inFlightSuggestionsKey = null
+            }
             _chatState.update { it.copy(isSuggestionsLoading = false) }
+        }
+    }
+
+    suspend fun markEntryUnread(agentId: String, entryId: String): Result<Unit> = runCatching {
+        api.setAgentUnread(agentId, true)
+        _chatState.update { st ->
+            if (st.agentId == agentId) st.copy(unreadAnchorEntryId = entryId) else st
+        }
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { ag ->
+                    if (ag.id == agentId) ag.copy(hasUnread = true, unreadCount = maxOf(1, ag.unreadCount)) else ag
+                }
+            )
+        }
+    }
+
+    fun reconnectNow() {
+        eventStream.triggerReconnect()
+        scope.launch {
+            runCatching { refreshHomeFromHost() }
+            scheduleOutboxRetrySweep(100L)
         }
     }
 
@@ -1751,6 +1817,7 @@ class ChatRepository(
                         scheduleHomeSnapshotSave()
                     }
                     is HostEvent.AgentUpserted -> {
+                        val wasRunning = _homeState.value.agents.find { it.id == ev.agent.id }?.isRunning == true
                         _homeState.update { st ->
                             val idx = st.agents.indexOfFirst { it.id == ev.agent.id }
                             val updated = if (idx >= 0) {
@@ -1760,9 +1827,8 @@ class ChatRepository(
                             }
                             st.copy(agents = updated, isOffline = false)
                         }
-                        if (!ev.agent.isRunning && activeAgentId == ev.agent.id) {
+                        if (wasRunning && !ev.agent.isRunning && activeAgentId == ev.agent.id) {
                             clearSuggestionsDismissed(ev.agent.id)
-                            scope.launch { loadSuggestions(ev.agent.id) }
                         }
                         scheduleHomeSnapshotSave()
                     }

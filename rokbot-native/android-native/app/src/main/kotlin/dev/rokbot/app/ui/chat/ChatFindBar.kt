@@ -20,6 +20,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -269,6 +274,15 @@ fun ChatFindBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                                        haptics.tick()
+                                        onClose()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                         )
                     }
 
@@ -288,7 +302,8 @@ fun ChatFindBar(
                             text = "$ordinal / $totalMatches",
                             color = if (totalMatches == 0 && !isSearchingOlder) colors.danger else colors.textMuted,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum")
                         )
                         Spacer(Modifier.width(4.dp))
                         Box(

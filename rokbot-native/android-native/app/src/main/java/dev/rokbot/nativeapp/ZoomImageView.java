@@ -44,6 +44,7 @@ public final class ZoomImageView extends View {
         void onSingleTap();
         /** A horizontal fling at the edge of the image: -1 previous, +1 next. */
         void onPage(int direction);
+        default void onZoomChanged(boolean isZoomed) {}
     }
 
     /** A prepared image file: its path, raw size and EXIF rotation. */
@@ -133,6 +134,7 @@ public final class ZoomImageView extends View {
     private boolean scaling;
     private boolean zoomAnimating;
     private boolean flinging;
+    private boolean lastReportedZoomed = false;
     private boolean pagingActive;
     private ValueAnimator zoomAnimator;
 
@@ -334,6 +336,10 @@ public final class ZoomImageView extends View {
         }
         if (old != null) TILE_DECODER.execute(old::recycle);
         base = null;
+        if (lastReportedZoomed) {
+            lastReportedZoomed = false;
+            if (listener != null) listener.onZoomChanged(false);
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -372,7 +378,16 @@ public final class ZoomImageView extends View {
         laidOut = true;
         laidOutW = vw;
         laidOutH = vh;
+        notifyZoomState();
         invalidate();
+    }
+
+    private void notifyZoomState() {
+        boolean zoomed = initialScale > 0f && scale > initialScale * 1.05f;
+        if (zoomed != lastReportedZoomed) {
+            lastReportedZoomed = zoomed;
+            if (listener != null) listener.onZoomChanged(zoomed);
+        }
     }
 
     private void clamp() {
@@ -406,6 +421,7 @@ public final class ZoomImageView extends View {
         transY = fy - (fy - transY) * ratio;
         scale = next;
         clamp();
+        notifyZoomState();
         invalidate();
     }
 

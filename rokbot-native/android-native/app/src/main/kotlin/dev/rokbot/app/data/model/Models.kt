@@ -170,6 +170,7 @@ data class AttachmentRef(
     val width: Int? = null,
     val height: Int? = null,
     val sizeBytes: Long? = null,
+    @SerialName("size_bytes") val sizeBytesSnake: Long? = null,
     val transcript: String? = null,
     val durationMs: Long? = null,
     @SerialName("duration_ms") val durationMsSnake: Long? = null,
@@ -178,6 +179,7 @@ data class AttachmentRef(
     val resolvedPath: String? get() = path ?: filePathSnake ?: url ?: dataUrl
     val resolvedName: String get() = fileName ?: fileNameSnake ?: name ?: resolvedPath?.substringAfterLast('/') ?: "file"
     val resolvedMime: String? get() = mimeType ?: mimeTypeSnake ?: type
+    val resolvedSizeBytes: Long? get() = sizeBytes ?: sizeBytesSnake
     val resolvedDurationMs: Long? get() = durationMs ?: durationMsSnake
 }
 
@@ -220,9 +222,16 @@ data class TranscriptEntry(
     val mimeType: String? = null,
     @SerialName("mime_type") val mimeTypeSnake: String? = null,
     val type: String? = null,
+    val sizeBytes: Long? = null,
+    @SerialName("size_bytes") val sizeBytesSnake: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val peaks: List<Float>? = null,
+    val transcript: String? = null,
     // reasoning / thinking fields
     val text: String? = null,
     val durationMs: Long? = null,
+    @SerialName("duration_ms") val durationMsSnake: Long? = null,
     // tool-call / tool-result fields
     val toolCallId: String? = null,
     val name: String? = null,
@@ -272,6 +281,12 @@ data class TranscriptEntry(
     val resolvedMimeType: String?
         get() = mimeType ?: mimeTypeSnake ?: type
 
+    val resolvedSizeBytes: Long?
+        get() = sizeBytes ?: sizeBytesSnake
+
+    val resolvedDurationMs: Long?
+        get() = durationMs ?: durationMsSnake
+
     fun allAttachments(): List<AttachmentRef> {
         val combined = buildList {
             attachments?.let { addAll(it) }
@@ -295,7 +310,7 @@ data class TranscriptEntry(
                                     mimeType = obj["mimeType"]?.str ?: obj["mime_type"]?.str ?: obj["type"]?.str,
                                     width = obj["width"]?.intVal,
                                     height = obj["height"]?.intVal,
-                                    sizeBytes = obj["sizeBytes"]?.longVal,
+                                    sizeBytes = obj["sizeBytes"]?.longVal ?: obj["size_bytes"]?.longVal,
                                     transcript = obj["transcript"]?.str,
                                     durationMs = obj["durationMs"]?.longVal ?: obj["duration_ms"]?.longVal,
                                     peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal }

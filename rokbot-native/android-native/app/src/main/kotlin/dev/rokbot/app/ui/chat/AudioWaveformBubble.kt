@@ -2,16 +2,22 @@ package dev.rokbot.app.ui.chat
 
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -19,6 +25,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,24 +36,27 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.repo.ChatRepository
-import dev.rokbot.app.ui.components.LocalBotTint
-import dev.rokbot.app.ui.components.dampedColorSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.RokBotSandTokens
+import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
-import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 
 private val BASE_WAVEFORM_PATTERN = floatArrayOf(
@@ -73,9 +84,43 @@ private fun resamplePeaks(source: List<Float>, targetCount: Int): List<Float> {
 }
 
 /**
- * VoiceMemoPellet / scrubbable multi-bar Canvas audio waveform bubble (`26.dp` capsule radius,
- * `9.dp` padding, `8.dp` gap, `2.dp` bars / `2.dp` gaps / `20.dp` visual / `44.dp` touch height,
- * `1×/1.5×/2×` fixed-width speed chip + `tabular-nums` remaining duration, and tap-to-transcript).
+ * Estimates spoken duration immediately from transcript text so voice memos never display `0:00`
+ * before audio finishes loading or for text-only voice memos.
+ */
+fun estimateSpokenDurationMs(text: String?): Long {
+    val clean = text?.trim().orEmpty()
+    if (clean.isEmpty()) return 0L
+    var cjkCount = 0
+    var nonCjkChars = 0
+    for (ch in clean) {
+        if (ch.isWhitespace()) continue
+        val block = Character.UnicodeBlock.of(ch)
+        if (block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            block == Character.UnicodeBlock.HIRAGANA ||
+            block == Character.UnicodeBlock.KATAKANA ||
+            block == Character.UnicodeBlock.HANGUL_SYLLABLES
+        ) {
+            cjkCount++
+        } else {
+            nonCjkChars++
+        }
+    }
+    val wordCount = if (nonCjkChars > 0) clean.split(Regex("\\s+")).count { it.any { c -> c.code < 0x2E80 && c.isLetterOrDigit() } } else 0
+    val cjkMs = cjkCount * 240L
+    val wordMs = maxOf(wordCount * 380L, (nonCjkChars * 75L))
+    return (cjkMs + wordMs).coerceIn(1000L, 600_000L)
+}
+
+/**
+ * Option A borderless `26.dp` VoiceMemoPellet:
+ * - `bgCard`, `padding = 9.dp`, `paddingEnd = 13.dp`, NO border
+ * - `38.dp` transparent ghost Play button with `18.dp` `textPrimary` icon & `0.75f` press opacity
+ * - `textPrimary` `1.0` / `0.35` bars with NO circular dot
+ * - Vertical `VoiceMemoSpeedStack`: `38.dp` borderless `quaternaryFill` chip + `1.dp` gap + `12.sp` `textTertiary` `tnum` countdown
+ * - Immediate `estimateSpokenDurationMs` fallback so never `0:00`
+ * - `tapMaxMs = 400ms` -> opens `VoiceMemoTranscriptSheet`
+ * - Inline `FailureNotice` + retry
  */
 @Composable
 fun VoiceMemoPellet(
@@ -114,29 +159,76 @@ fun AudioWaveformBubble(
     val context = LocalContext.current
     val density = LocalDensity.current
     val colors = RokBotPalette
-    val botTint = LocalBotTint.current
+    val sand = RokBotSandTokens
+    val isZh = LocalIsChinese.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
 
-    val accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent
-    val onAccentColor = if (botTint.enabled) botTint.onSolid else Color.White
-    val waveformBars = remember(ref.resolvedPath, ref.resolvedName, peaks) {
+    val seedSource = remember(ref.resolvedPath, ref.resolvedName, transcript) {
+        ref.resolvedPath?.takeIf { it.isNotBlank() } ?: transcript?.take(64) ?: ref.resolvedName
+    }
+    val waveformBars = remember(seedSource, peaks) {
         val provided = peaks?.takeIf { it.isNotEmpty() }?.map { it.coerceIn(0.18f, 1.0f) }
-        provided ?: buildWaveformBars(ref.resolvedPath ?: ref.resolvedName)
+        provided ?: buildWaveformBars(seedSource)
+    }
+    val estimatedFallbackMs = remember(initialDurationMs, ref.resolvedDurationMs, transcript) {
+        val explicit = initialDurationMs ?: ref.resolvedDurationMs ?: 0L
+        if (explicit > 0L) explicit else estimateSpokenDurationMs(transcript)
     }
 
-    var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
-    var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
+    var streamSpec by remember(ref.resolvedPath, transcript) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
+    var loading by remember(ref.resolvedPath, transcript) { mutableStateOf(false) }
+    var loadError by remember(ref.resolvedPath, transcript) { mutableStateOf<String?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember(ref.resolvedPath, initialDurationMs) {
-        mutableLongStateOf((initialDurationMs ?: ref.resolvedDurationMs ?: 0L).coerceAtLeast(0L))
+    var durationMs by remember(ref.resolvedPath, estimatedFallbackMs) {
+        mutableLongStateOf(estimatedFallbackMs.coerceAtLeast(0L))
     }
     var speed by remember { mutableFloatStateOf(1f) }
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     val latestOnOpenTranscript by rememberUpdatedState(onOpenTranscript)
+
+    suspend fun loadOrSynthesizeAudio() {
+        loading = true
+        loadError = null
+        try {
+            val resolved = if (!ref.resolvedPath.isNullOrBlank()) {
+                resolvePlaybackSpec(context, ref, agentId, repository)
+            } else {
+                val txt = transcript?.trim().orEmpty()
+                if (txt.isEmpty()) null
+                else {
+                    val pref = repository.getBotVoicePreference(agentId)
+                    val (bytes, mime) = repository.api.synthesizeSpeech(
+                        text = txt,
+                        voiceId = pref?.resolvedId,
+                        agentId = agentId
+                    )
+                    if (bytes.isEmpty()) null
+                    else {
+                        val ext = if (mime.contains("mpeg", true) || mime.contains("mp3", true)) "mp3" else "wav"
+                        val cachedFile = withContext(Dispatchers.IO) {
+                            File(context.cacheDir, "voice_memo_${txt.hashCode()}.$ext").apply {
+                                writeBytes(bytes)
+                            }
+                        }
+                        Uri.fromFile(cachedFile) to emptyMap()
+                    }
+                }
+            }
+            if (resolved == null) {
+                loadError = if (isZh) "无法加载语音" else "Unable to load audio"
+            } else {
+                streamSpec = resolved
+            }
+        } catch (e: Throwable) {
+            loadError = e.message?.takeIf { it.isNotBlank() } ?: if (isZh) "语音播放失败" else "Playback failed"
+        } finally {
+            loading = false
+        }
+    }
 
     DisposableEffect(streamSpec) {
         val spec = streamSpec
@@ -160,6 +252,11 @@ fun AudioWaveformBubble(
                         positionMs = 0L
                     }
                     if (player.duration > 0) durationMs = player.duration
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    isPlaying = false
+                    loadError = error.message ?: "Playback error"
                 }
             }
             player.addListener(listener)
@@ -192,221 +289,252 @@ fun AudioWaveformBubble(
     val isPaused = playerInstance != null && !isPlaying
     val isActivePlayback = isPlaying || isPaused
 
-    Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = colors.bgCard,
+            border = null,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Surface(
-                onClick = {
-                    haptics.tick()
-                    val p = playerInstance
-                    if (p != null) {
-                        if (p.isPlaying) p.pause() else p.play()
-                    } else if (!loading) {
-                        loading = true
-                        scope.launch {
-                            streamSpec = resolvePlaybackSpec(context, ref, agentId, repository)
-                            loading = false
-                        }
-                    }
-                },
-                shape = CircleShape,
-                color = accentColor,
-                modifier = Modifier.size(36.dp)
+            Row(
+                modifier = Modifier.padding(start = 9.dp, top = 9.dp, bottom = 9.dp, end = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                // 38.dp transparent ghost Play button with 18.dp textPrimary icon & 0.75f press opacity
+                val playInteraction = remember { MutableInteractionSource() }
+                val playPressed by playInteraction.collectIsPressedAsState()
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .alpha(if (playPressed) 0.75f else 1f)
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = LocalIndication.current
+                        ) {
+                            haptics.tick()
+                            val p = playerInstance
+                            if (p != null) {
+                                if (p.isPlaying) p.pause() else p.play()
+                            } else if (!loading) {
+                                scope.launch { loadOrSynthesizeAudio() }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     when {
                         loading -> CircularProgressIndicator(
-                            color = onAccentColor,
+                            color = colors.textPrimary,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp)
                         )
                         isPlaying -> Icon(
                             Icons.Rounded.Pause,
                             contentDescription = "Pause",
-                            tint = onAccentColor,
-                            modifier = Modifier.size(19.dp)
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                         else -> Icon(
                             Icons.Rounded.PlayArrow,
                             contentDescription = "Play",
-                            tint = onAccentColor,
-                            modifier = Modifier.size(20.dp)
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-            }
 
-            // Center waveform (`2.dp` bar / `2.dp` gap / `20.dp` visual / `44.dp` touch height)
-            // Arbitration Race(scrubPan, tap): never consumes DOWN so parent 320ms long-press works.
-            val scrubActivatePx = with(density) { 6.dp.toPx() }
-            val verticalFailPx = with(density) { 10.dp.toPx() }
-            val tapTravelPx = with(density) { 10.dp.toPx() }
+                // Center waveform (`2.dp` bar / `2.dp` gap / `20.dp` visual / `44.dp` touch height)
+                // textPrimary 1.0 / 0.35 bars, NO circular dot, tapMaxMs = 400ms -> VoiceMemoTranscriptSheet
+                val scrubActivatePx = with(density) { 6.dp.toPx() }
+                val verticalFailPx = with(density) { 10.dp.toPx() }
+                val tapTravelPx = with(density) { 10.dp.toPx() }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .pointerInput(playerInstance, durationMs, isActivePlayback) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                            val downPos = down.position
-                            val downTime = down.uptimeMillis
-                            var scrubbingHere = false
-                            var failedVertical = false
-                            var exceededTap = false
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .pointerInput(playerInstance, durationMs, isActivePlayback) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                                val downPos = down.position
+                                val downTime = down.uptimeMillis
+                                var scrubbingHere = false
+                                var failedVertical = false
+                                var exceededTap = false
 
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Main)
-                                val ch = event.changes.firstOrNull { it.id == down.id }
-                                if (ch == null || !ch.pressed) {
-                                    if (scrubbingHere) {
-                                        val player = playerInstance
-                                        if (player != null && durationMs > 0L) {
-                                            val target = (scrubFraction * durationMs).toLong()
-                                            player.seekTo(target)
-                                            positionMs = target
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val ch = event.changes.firstOrNull { it.id == down.id }
+                                    if (ch == null || !ch.pressed) {
+                                        if (scrubbingHere) {
+                                            val player = playerInstance
+                                            if (player != null && durationMs > 0L) {
+                                                val target = (scrubFraction * durationMs).toLong()
+                                                player.seekTo(target)
+                                                positionMs = target
+                                            }
+                                            isScrubbing = false
+                                        } else if (ch != null && !failedVertical && !exceededTap) {
+                                            val elapsed = ch.uptimeMillis - downTime
+                                            val dist = (ch.position - downPos).getDistance()
+                                            if (elapsed <= 400L && dist <= tapTravelPx) {
+                                                latestOnOpenTranscript?.invoke()
+                                            }
                                         }
-                                        isScrubbing = false
-                                    } else if (ch != null && !failedVertical && !exceededTap) {
-                                        val elapsed = ch.uptimeMillis - downTime
-                                        val dist = (ch.position - downPos).getDistance()
-                                        if (elapsed < 320L && dist <= tapTravelPx) {
-                                            latestOnOpenTranscript?.invoke()
-                                        }
+                                        break
                                     }
-                                    break
-                                }
 
-                                val dx = ch.position.x - downPos.x
-                                val dy = ch.position.y - downPos.y
-                                val dist = (ch.position - downPos).getDistance()
-                                if (dist > tapTravelPx) exceededTap = true
+                                    val dx = ch.position.x - downPos.x
+                                    val dy = ch.position.y - downPos.y
+                                    val dist = (ch.position - downPos).getDistance()
+                                    if (dist > tapTravelPx) exceededTap = true
 
-                                if (!scrubbingHere) {
-                                    if (abs(dy) >= verticalFailPx && abs(dy) > abs(dx)) {
-                                        failedVertical = true
-                                    } else if (!failedVertical && isActivePlayback && durationMs > 0L && abs(dx) >= scrubActivatePx) {
-                                        scrubbingHere = true
-                                        isScrubbing = true
+                                    if (!scrubbingHere) {
+                                        if (abs(dy) >= verticalFailPx && abs(dy) > abs(dx)) {
+                                            failedVertical = true
+                                        } else if (!failedVertical && isActivePlayback && durationMs > 0L && abs(dx) >= scrubActivatePx) {
+                                            scrubbingHere = true
+                                            isScrubbing = true
+                                            ch.consume()
+                                            scrubFraction = (ch.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        }
+                                    } else {
                                         ch.consume()
                                         scrubFraction = (ch.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     }
-                                } else {
-                                    ch.consume()
-                                    scrubFraction = (ch.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                 }
                             }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                val activeBarColor = accentColor
-                val inactiveBarColor = colors.textMuted.copy(alpha = 0.30f)
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(20.dp)
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    val totalW = size.width
-                    val totalH = size.height
-                    val barW = 2.dp.toPx()
-                    val gap = 2.dp.toPx()
-                    val step = barW + gap
-                    val count = ((totalW + gap) / step).toInt().coerceIn(12, 72)
-                    val bars = resamplePeaks(waveformBars, count)
-                    val corner = CornerRadius(barW / 2f, barW / 2f)
-
-                    for (i in 0 until bars.size) {
-                        val amp = bars[i]
-                        val barH = (totalH * amp).coerceAtLeast(3.dp.toPx())
-                        val x = i * step
-                        val y = (totalH - barH) * 0.5f
-                        val barFrac = (i + 0.5f) / bars.size.toFloat()
-                        val color = if (barFrac <= displayProgress) activeBarColor else inactiveBarColor
-                        drawRoundRect(
-                            color = color,
-                            topLeft = Offset(x, y),
-                            size = Size(barW, barH),
-                            cornerRadius = corner
-                        )
-                    }
-
-                    if (isScrubbing || displayProgress > 0f) {
-                        val headX = (displayProgress * totalW).coerceIn(2.dp.toPx(), totalW - 2.dp.toPx())
-                        drawCircle(
-                            color = activeBarColor,
-                            radius = if (isScrubbing) 4.dp.toPx() else 2.5.dp.toPx(),
-                            center = Offset(headX, totalH * 0.5f)
-                        )
-                    }
-                }
-            }
-
-            // Right side: tabular-nums remaining duration + fixed-width speed chip (`1×/1.5×/2×`)
-            val remainingMs = if (durationMs > 0L) (durationMs - displayPosMs).coerceAtLeast(0L) else 0L
-            val timeLabel = if (durationMs > 0L) formatDurationSeconds(remainingMs) else "0:00"
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = timeLabel,
-                    color = colors.textMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip
-                )
-
-                val speedHighlighted = speed > 1f
-                val speedBg by animateColorAsState(
-                    targetValue = if (speedHighlighted) accentColor.copy(alpha = 0.14f) else colors.bgSurface2,
-                    animationSpec = RokBotMotion.dampedColorSpring,
-                    label = "speed_pill_bg"
-                )
-                Surface(
-                    onClick = {
-                        haptics.tick()
-                        val next = when (speed) {
-                            1f -> 1.5f
-                            1.5f -> 2f
-                            else -> 1f
-                        }
-                        speed = next
-                        playerInstance?.setPlaybackSpeed(next)
-                    },
-                    shape = CircleShape,
-                    color = speedBg,
-                    border = BorderStroke(
-                        RokBotSize.border,
-                        if (speedHighlighted) accentColor.copy(alpha = 0.45f) else colors.border
-                    ),
-                    modifier = Modifier.width(42.dp)
-                ) {
-                    Text(
-                        text = if (speed == 1.5f) "1.5×" else "${speed.toInt()}×",
-                        color = if (speedHighlighted) accentColor else colors.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
+                    val activeBarColor = colors.textPrimary
+                    val inactiveBarColor = colors.textPrimary.copy(alpha = 0.35f)
+                    Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp)
+                            .height(20.dp)
+                    ) {
+                        val totalW = size.width
+                        val totalH = size.height
+                        val barW = 2.dp.toPx()
+                        val gap = 2.dp.toPx()
+                        val step = barW + gap
+                        val count = ((totalW + gap) / step).toInt().coerceIn(12, 72)
+                        val bars = resamplePeaks(waveformBars, count)
+                        val corner = CornerRadius(barW / 2f, barW / 2f)
+
+                        for (i in bars.indices) {
+                            val amp = bars[i]
+                            val barH = (totalH * amp).coerceAtLeast(3.dp.toPx())
+                            val x = i * step
+                            val y = (totalH - barH) * 0.5f
+                            val barFrac = (i + 0.5f) / bars.size.toFloat()
+                            val color = if (barFrac <= displayProgress) activeBarColor else inactiveBarColor
+                            drawRoundRect(
+                                color = color,
+                                topLeft = Offset(x, y),
+                                size = Size(barW, barH),
+                                cornerRadius = corner
+                            )
+                        }
+                    }
+                }
+
+                // Vertical VoiceMemoSpeedStack: 38.dp borderless quaternaryFill chip + 1.dp gap + footnote-1sp tertiary countdown
+                val remainingMs = if (durationMs > 0L) (durationMs - displayPosMs).coerceAtLeast(0L) else 0L
+                val timeLabel = formatDurationSeconds(remainingMs)
+                val speedHighlighted = speed > 1f
+                val speedBg by animateColorAsState(
+                    targetValue = if (speedHighlighted) colors.textPrimary.copy(alpha = 0.14f) else sand.quaternaryFill,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "speed_pill_bg"
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            val next = when (speed) {
+                                1f -> 1.5f
+                                1.5f -> 2f
+                                else -> 1f
+                            }
+                            speed = next
+                            playerInstance?.setPlaybackSpeed(next)
+                        },
+                        shape = CircleShape,
+                        color = speedBg,
+                        border = null,
+                        modifier = Modifier.width(38.dp)
+                    ) {
+                        Text(
+                            text = if (speed == 1.5f) "1.5×" else "${speed.toInt()}×",
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = timeLabel,
+                        color = sand.textTertiary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip
                     )
                 }
+            }
+        }
+
+        // Inline FailureNotice + Retry
+        if (!loadError.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 10.dp)
+                    .clickable {
+                        haptics.tick()
+                        scope.launch { loadOrSynthesizeAudio() }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = colors.danger,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = loadError.orEmpty(),
+                    color = colors.danger,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = tr("重试", "Retry"),
+                    tint = colors.danger,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = tr("重试", "Retry"),
+                    color = colors.danger,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

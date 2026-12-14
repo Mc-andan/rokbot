@@ -32,6 +32,8 @@ import androidx.navigation.navArgument
 import androidx.lifecycle.lifecycleScope
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.ChatScreen
+import dev.rokbot.app.ui.chat.LocalInAppLinkHandler
+import dev.rokbot.app.ui.chat.isInAppDeepLinkUrl
 import dev.rokbot.app.ui.components.LocalAvatarStyle
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
@@ -168,7 +170,15 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalIsChinese provides isChinese,
-                LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle)
+                LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle),
+                LocalInAppLinkHandler provides { rawUrl ->
+                    if (isInAppDeepLinkUrl(rawUrl)) {
+                        dispatchDeepLink(Uri.parse(rawUrl), navController)
+                        true
+                    } else {
+                        false
+                    }
+                }
             ) {
                 RokBotTheme(appearance = homeState.appearance) {
                     Surface(

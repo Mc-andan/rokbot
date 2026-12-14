@@ -8,17 +8,20 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.LinkPreviewData
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -281,9 +285,12 @@ private fun RichLinkCardFace(
     onLongPress: () -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     val heroModel = rememberDataUrlCoilModel(data.imageDataUrl)
     val faviconModel = rememberDataUrlCoilModel(data.faviconDataUrl)
     val siteLabel = data.siteName.ifBlank { data.hostname.ifBlank { fallbackHost } }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -291,8 +298,17 @@ private fun RichLinkCardFace(
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (pressed) 0.70f else 1f)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpen)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onOpen,
+                onLongClick = {
+                    haptics.lightClick()
+                    onLongPress()
+                }
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (heroModel != null) {
@@ -341,12 +357,6 @@ private fun RichLinkCardFace(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(13.dp)
-                    )
                 }
                 if (data.title.isNotBlank()) {
                     Text(
@@ -357,16 +367,6 @@ private fun RichLinkCardFace(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 19.sp
-                    )
-                }
-                if (data.description.isNotBlank()) {
-                    Text(
-                        text = data.description,
-                        color = colors.textSecondary,
-                        fontSize = 12.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 17.sp
                     )
                 }
             }
@@ -382,8 +382,11 @@ private fun LinkCardFace(
     onLongPress: () -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     val faviconModel = rememberDataUrlCoilModel(data.faviconDataUrl)
     val siteLabel = data.siteName.ifBlank { data.hostname.ifBlank { fallbackHost } }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -391,8 +394,17 @@ private fun LinkCardFace(
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (pressed) 0.70f else 1f)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpen)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onOpen,
+                onLongClick = {
+                    haptics.lightClick()
+                    onLongPress()
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -443,12 +455,6 @@ private fun LinkCardFace(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.OpenInNew,
-                contentDescription = null,
-                tint = colors.textMuted,
-                modifier = Modifier.size(15.dp)
-            )
         }
     }
 }
@@ -461,14 +467,26 @@ private fun LinkLoadPromptFace(
     onLongPress: () -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (pressed) 0.70f else 1f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+                onLongClick = {
+                    haptics.lightClick()
+                    onLongPress()
+                }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),

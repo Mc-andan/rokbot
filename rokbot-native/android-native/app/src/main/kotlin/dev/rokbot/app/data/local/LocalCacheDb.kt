@@ -38,7 +38,10 @@ data class DraftAttachment(
     val size: Long = 0L,
     val mimeType: String? = null,
     val committedPath: String? = null,
-    val uploadId: String = ""
+    val uploadId: String = "",
+    val durationMs: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null
 )
 
 @Serializable
@@ -48,7 +51,10 @@ data class PendingUploadItem(
     val name: String = "",
     val size: Long = 0L,
     val committedPath: String? = null,
-    val mimeType: String? = null
+    val mimeType: String? = null,
+    val durationMs: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null
 )
 
 @Entity(tableName = "home_snapshots")

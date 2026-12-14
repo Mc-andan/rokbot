@@ -2,6 +2,7 @@ package dev.rokbot.app.ui.chat
 
 import android.content.Context
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -173,6 +175,34 @@ object EmojiRecentsStore {
     }
 }
 
+/** Shared pointer bridge enabling continuous hold -> slide -> release selection on lifted messages. */
+@Stable
+class LiftGestureBridge {
+    var isTracking by mutableStateOf(false)
+    var pointerWindowPos by mutableStateOf<Offset?>(null)
+    var releaseSeq by mutableIntStateOf(0)
+
+    fun startTracking(windowPos: Offset) {
+        pointerWindowPos = windowPos
+        isTracking = true
+    }
+
+    fun updatePosition(windowPos: Offset) {
+        pointerWindowPos = windowPos
+    }
+
+    fun finishTracking(windowPos: Offset?) {
+        pointerWindowPos = windowPos
+        isTracking = false
+        releaseSeq += 1
+    }
+
+    fun reset() {
+        isTracking = false
+        pointerWindowPos = null
+    }
+}
+
 /** A message lifted by long-press: the item plus its bubble bounds in *screen* coordinates (px). */
 data class LongPressTarget(
     val itemKey: String,
@@ -206,6 +236,8 @@ fun MessageLongPressOverlay(
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
     onAction: (String) -> Unit,
+    liftBridge: LiftGestureBridge? = null,
+    inlineMode: Boolean = false,
     preview: @Composable () -> Unit
 ) {
     val colors = RokBotPalette
@@ -219,6 +251,10 @@ fun MessageLongPressOverlay(
     var exiting by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     var recents by remember { mutableStateOf(EmojiRecentsStore.load(context)) }
+    val emojiBounds = remember { mutableStateMapOf<String, Rect>() }
+    val actionBounds = remember { mutableStateMapOf<String, Rect>() }
+    var hoveredEmoji by remember { mutableStateOf<String?>(null) }
+    var hoveredActionId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { entered = true }
 
     // MessageLiftMenu scrim (#00000026 light / #00000080 dark) + spring enter (0.85, 380) / critically damped close (1.0, 460)
@@ -277,29 +313,55 @@ fun MessageLongPressOverlay(
         close(immediate = true) { onReact(emoji) }
     }
 
-    Dialog(
-        onDismissRequest = { close() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
-        val dialogView = LocalView.current
-        SideEffect {
-            (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
-                w.setDimAmount(0f)
-                w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+    // Track continuous hold-slide-release pointer position
+    LaunchedEffect(liftBridge?.pointerWindowPos, liftBridge?.isTracking) {
+        val pos = liftBridge?.pointerWindowPos
+        if (liftBridge == null || !liftBridge.isTracking || pos == null || exiting) {
+            return@LaunchedEffect
+        }
+        val nextEmoji = if (target.reactable) {
+            emojiBounds.entries.firstOrNull { (_, r) -> r.contains(pos) }?.key
+        } else null
+        val nextAction = if (nextEmoji == null) {
+            actionBounds.entries.firstOrNull { (_, r) -> r.contains(pos) }?.key
+        } else null
+        if (nextEmoji != hoveredEmoji || nextAction != hoveredActionId) {
+            hoveredEmoji = nextEmoji
+            hoveredActionId = nextAction
+            if (nextEmoji != null || nextAction != null) {
+                RokBotHaptics.selection(view)
             }
         }
-        var dialogOrigin by remember {
+    }
+
+    val initialReleaseSeq = remember { liftBridge?.releaseSeq ?: 0 }
+    LaunchedEffect(liftBridge?.releaseSeq) {
+        val seq = liftBridge?.releaseSeq ?: 0
+        if (seq > initialReleaseSeq && !exiting) {
+            val em = hoveredEmoji
+            val act = hoveredActionId
+            hoveredEmoji = null
+            hoveredActionId = null
+            liftBridge?.reset()
+            when {
+                em != null -> pickReaction(em)
+                act != null -> {
+                    RokBotHaptics.menuSelect(view)
+                    close(immediate = true) { onAction(act) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun OverlaySurfaceContent(originView: android.view.View) {
+        var hostOrigin by remember {
             val loc = IntArray(2)
-            dialogView.getLocationOnScreen(loc)
+            originView.getLocationOnScreen(loc)
             mutableStateOf(Offset(loc[0].toFloat(), loc[1].toFloat()))
         }
-        val localBounds = remember(target, dialogOrigin) {
-            target.screenBounds.translate(-dialogOrigin.x, -dialogOrigin.y)
+        val localBounds = remember(target, hostOrigin) {
+            target.screenBounds.translate(-hostOrigin.x, -hostOrigin.y)
         }
 
         val safeInsets = WindowInsets.safeDrawing
@@ -318,9 +380,9 @@ fun MessageLongPressOverlay(
                 ) { if (showPicker) showPicker = false else close() }
                 .onGloballyPositioned {
                     val loc = IntArray(2)
-                    dialogView.getLocationOnScreen(loc)
+                    originView.getLocationOnScreen(loc)
                     val next = Offset(loc[0].toFloat(), loc[1].toFloat())
-                    if (next != dialogOrigin) dialogOrigin = next
+                    if (next != hostOrigin) hostOrigin = next
                 }
         ) {
             Layout(
@@ -332,6 +394,8 @@ fun MessageLongPressOverlay(
                                 reacted = reactedEmojis,
                                 visible = entered && !exiting,
                                 reducedMotion = reducedMotion,
+                                hoveredEmoji = hoveredEmoji,
+                                onEmojiBounds = { em, rect -> emojiBounds[em] = rect },
                                 onPick = ::pickReaction,
                                 onExpand = {
                                     RokBotHaptics.menuSelect(view)
@@ -413,6 +477,8 @@ fun MessageLongPressOverlay(
                         if (actions.isNotEmpty()) {
                             FrostedActionCard(
                                 actions = actions,
+                                hoveredActionId = hoveredActionId,
+                                onActionBounds = { id, rect -> actionBounds[id] = rect },
                                 onAction = { id ->
                                     RokBotHaptics.menuSelect(view)
                                     close(immediate = true) { onAction(id) }
@@ -483,6 +549,32 @@ fun MessageLongPressOverlay(
             }
         }
     }
+
+    if (inlineMode) {
+        BackHandler(enabled = !exiting) {
+            if (showPicker) showPicker = false else close()
+        }
+        OverlaySurfaceContent(originView = view)
+    } else {
+        Dialog(
+            onDismissRequest = { close() },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false
+            )
+        ) {
+            val dialogView = LocalView.current
+            SideEffect {
+                (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
+                    w.setDimAmount(0f)
+                    w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+            }
+            OverlaySurfaceContent(originView = dialogView)
+        }
+    }
 }
 
 @Composable
@@ -490,6 +582,8 @@ private fun EmojiReactionPillBar(
     reacted: Set<String>,
     visible: Boolean,
     reducedMotion: Boolean,
+    hoveredEmoji: String? = null,
+    onEmojiBounds: (String, Rect) -> Unit = { _, _ -> },
     onPick: (String) -> Unit,
     onExpand: () -> Unit
 ) {
@@ -513,11 +607,24 @@ private fun EmojiReactionPillBar(
             QuickReactionEmojis.forEachIndexed { index, emoji ->
                 StaggeredPop(index = index, visible = visible, reducedMotion = reducedMotion) {
                     val active = emoji in reacted
+                    val isHovered = hoveredEmoji == emoji
+                    val hoverScale by animateFloatAsState(
+                        targetValue = if (isHovered) 1.5f else 1f,
+                        animationSpec = RokBotMotion.TactileSpring,
+                        label = "emoji_hover_scale"
+                    )
+                    val hoverAlpha = if (hoveredEmoji != null && !isHovered) 0.7f else 1f
                     Box(
                         modifier = Modifier
                             .size(38.dp)
+                            .onGloballyPositioned { coords -> onEmojiBounds(emoji, coords.boundsInWindow()) }
+                            .graphicsLayer {
+                                scaleX = hoverScale
+                                scaleY = hoverScale
+                                alpha = hoverAlpha
+                            }
                             .clip(CircleShape)
-                            .background(if (active) activeBg else Color.Transparent)
+                            .background(if (active || isHovered) activeBg else Color.Transparent)
                             .clickable { onPick(emoji) },
                         contentAlignment = Alignment.Center
                     ) {
@@ -581,6 +688,8 @@ private fun StaggeredPop(index: Int, visible: Boolean, reducedMotion: Boolean, c
 @Composable
 private fun FrostedActionCard(
     actions: List<OverlayAction>,
+    hoveredActionId: String? = null,
+    onActionBounds: (String, Rect) -> Unit = { _, _ -> },
     onAction: (String) -> Unit
 ) {
     val colors = RokBotPalette
@@ -613,19 +722,38 @@ private fun FrostedActionCard(
                         color = colors.border
                     )
                 }
-                groupItems.forEach { a -> ActionRow(a, onAction) }
+                groupItems.forEach { a ->
+                    ActionRow(
+                        action = a,
+                        isHovered = hoveredActionId == a.id,
+                        onBounds = { rect -> onActionBounds(a.id, rect) },
+                        onAction = onAction
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ActionRow(action: OverlayAction, onAction: (String) -> Unit) {
+private fun ActionRow(
+    action: OverlayAction,
+    isHovered: Boolean = false,
+    onBounds: (Rect) -> Unit = {},
+    onAction: (String) -> Unit
+) {
     val colors = RokBotPalette
     val tint = if (action.destructive) colors.danger else colors.textPrimary
+    val hoverBg = when {
+        !isHovered -> Color.Transparent
+        action.destructive -> colors.danger.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+        else -> colors.blueAccent.copy(alpha = if (colors.isDark) 0.20f else 0.11f)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords -> onBounds(coords.boundsInWindow()) }
+            .background(hoverBg)
             .clickable { onAction(action.id) }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -849,10 +977,11 @@ private fun EmojiGridPickerSheet(
 
 /** Standard grouped overlay actions (matching ref-06 grouping + RokBot Round 7 action matrix). */
 object OverlayActions {
-    // Group 0: Reply & Threading / Unread
+    // Group 0: Reply & Threading / Unread / Copy table
     val Reply = OverlayAction("reply", "引用回复", "Reply", Icons.AutoMirrored.Rounded.Reply, group = 0)
     val MarkUnread = OverlayAction("mark_unread", "标为未读", "Mark as unread", Icons.Rounded.MarkChatUnread, group = 0)
     val BranchThread = OverlayAction("branch", "从此处分支对话", "Branch thread", Icons.Rounded.CallSplit, group = 0)
+    val CopyTable = OverlayAction("copy_table", "复制表格", "Copy table", Icons.Rounded.TableChart, group = 0)
 
     // Group 1: Copy / Select / Media / Read
     val Copy = OverlayAction("copy", "复制", "Copy", Icons.Rounded.ContentCopy, group = 1)

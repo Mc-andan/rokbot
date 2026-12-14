@@ -520,11 +520,36 @@ class HostApiService(
 
     // ---- Cards: Approvals, Widgets, Forms, Secrets ----
 
-    suspend fun resolveApproval(agentId: String, entryId: String, approvalType: String, decision: String) {
+    suspend fun resolveApproval(
+        agentId: String,
+        entryId: String,
+        approvalType: String,
+        decision: String,
+        extraPayload: JsonObject? = null
+    ) {
+        if (approvalType == "credential-request") {
+            val secretVal = extraPayload?.get("value")?.str
+            if (!secretVal.isNullOrBlank()) {
+                submitSecret(agentId, entryId, secretVal)
+                return
+            }
+            rpcUnit("resolveCredentialRequest", buildJsonObject {
+                put("agentId", agentId)
+                put("entryId", entryId)
+                put("decision", decision)
+                extraPayload?.forEach { (k, v) ->
+                    if (k != "agentId" && k != "entryId" && k != "decision") put(k, v)
+                }
+            })
+            return
+        }
         val method = when (approvalType) {
             "local-tool-permission" -> "resolveLocalToolPermission"
             "connector-grant" -> "resolveConnectorGrant"
             "virtual-card-approval" -> "resolveVirtualCardApproval"
+            "x-money-challenge" -> "resolveXMoneyChallenge"
+            "cookie-origin-approval" -> "resolveCookieOriginApproval"
+            "publish-approval" -> "resolvePublishApproval"
             else -> "resolveAutoReviewApproval"
         }
         val mappedDecision = when (method) {
@@ -538,6 +563,9 @@ class HostApiService(
             put("agentId", agentId)
             put("entryId", entryId)
             put("decision", mappedDecision)
+            extraPayload?.forEach { (k, v) ->
+                if (k != "agentId" && k != "entryId" && k != "decision") put(k, v)
+            }
         })
     }
 

@@ -238,6 +238,7 @@ fun HomeScreen(
     onOpenBotDetail: (String) -> Unit = { onOpenChat(it) }
 ) {
     val state by repository.homeState.collectAsState()
+    val draftsByAgent by repository.draftsByAgent.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
@@ -625,7 +626,7 @@ fun HomeScreen(
                                                         key = { "${groupKey.name}:${it.id}" }
                                                     ) { agent ->
                                                         val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                                        val draft = state.draftsByAgent[agent.id]
+                                                        val draft = draftsByAgent[agent.id]
                                                         val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
                                                         HomeAgentRow(
                                                             agent = agent,
@@ -771,7 +772,7 @@ fun HomeScreen(
                                                         ) { agent ->
                                                             val groupKey = TranscriptNormalizer.classifyGroup(agent)
                                                             val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                                            val draft = state.draftsByAgent[agent.id]
+                                                            val draft = draftsByAgent[agent.id]
                                                             val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
                                                             HomeAgentRow(
                                                                 agent = agent,
@@ -854,7 +855,7 @@ fun HomeScreen(
                                             ) { agent ->
                                                 val groupKey = TranscriptNormalizer.classifyGroup(agent)
                                                 val isPinned = agent.id in state.hostSettings.pinnedAgentIds
-                                                val draft = state.draftsByAgent[agent.id]
+                                                val draft = draftsByAgent[agent.id]
                                                 val outboxCount = state.outboxCountByAgent[agent.id] ?: 0
                                                 HomeAgentRow(
                                                     agent = agent,

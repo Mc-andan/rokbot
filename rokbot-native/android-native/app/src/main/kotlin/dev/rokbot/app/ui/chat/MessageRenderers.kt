@@ -27,18 +27,24 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -51,12 +57,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +78,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -82,6 +93,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import androidx.compose.animation.core.animateFloatAsState
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.remote.StreamRequestSpec
@@ -93,7 +105,9 @@ import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.components.LocalAuthorTint
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
+import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.SandChatType
@@ -188,6 +202,7 @@ fun MessageBubbleView(
     showGroupAuthor: Boolean,
     onRetry: () -> Unit,
     onOpenImage: (String) -> Unit,
+    onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
     currentUserId: String = "",
     onToggleReaction: ((String) -> Unit)? = null,
     bubbleModifier: Modifier = Modifier,
@@ -391,7 +406,8 @@ fun MessageBubbleView(
                 val imageAttachments = remember(item.attachments) { item.attachments.filter { isImageAttachment(it) } }
                 val nonImageAttachments = remember(item.attachments) { item.attachments.filterNot { isImageAttachment(it) } }
                 val hasAudioAttachment = remember(nonImageAttachments) { nonImageAttachments.any { isAudioAttachment(it) } }
-                val suppressVoiceMemoText = item.voiceMemo && hasAudioAttachment
+                val isTextOnlyVoiceMemo = !item.isUser && item.voiceMemo && !hasAudioAttachment && displayContent.isNotBlank()
+                val suppressVoiceMemoText = item.voiceMemo && (hasAudioAttachment || isTextOnlyVoiceMemo)
 
                 val hasTextBubble = if (suppressVoiceMemoText && !hasQuote && !hasEditedBadge) {
                     false
@@ -424,6 +440,37 @@ fun MessageBubbleView(
                             Spacer(Modifier.height(4.dp))
                         }
 
+                        // Text-only Assistant Voice Memo (Option A: renders VoiceMemoPellet even without audio file!)
+                        if (isTextOnlyVoiceMemo) {
+                            val textOnlyRef = remember(item.entryId, item.content) {
+                                AttachmentRef(
+                                    kind = "audio",
+                                    fileName = "voice_memo.mp3",
+                                    transcript = item.content,
+                                    durationMs = estimateSpokenDurationMs(item.content)
+                                )
+                            }
+                            Box(
+                                modifier = (if (!hasTextBubble && nonImageAttachments.isEmpty() && imageAttachments.isEmpty()) bubbleModifier else Modifier)
+                                    .widthIn(max = bubbleMaxWidth)
+                                    .alpha(sendingAlpha)
+                            ) {
+                                VoiceMemoPellet(
+                                    ref = textOnlyRef,
+                                    agentId = agentId,
+                                    repository = repository,
+                                    transcript = item.content,
+                                    initialDurationMs = textOnlyRef.durationMs,
+                                    onOpenTranscript = onOpenVoiceMemoTranscript?.let { cb ->
+                                        { cb(textOnlyRef, item.content) }
+                                    }
+                                )
+                            }
+                            if (hasTextBubble || nonImageAttachments.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
+
                         // Non-image attachments (files, audio, video) outside above text bubble
                         if (nonImageAttachments.isNotEmpty()) {
                             Box(
@@ -437,6 +484,8 @@ fun MessageBubbleView(
                                     gatewayUrl = gatewayUrl,
                                     repository = repository,
                                     onOpenImage = onOpenImage,
+                                    onOpenImageGallery = onOpenImageGallery,
+                                    isVoiceMemo = item.voiceMemo,
                                     transcriptOverride = item.content.takeIf { it.isNotBlank() },
                                     onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
                                 )
@@ -591,7 +640,8 @@ fun MessageBubbleView(
                                     agentId = agentId,
                                     gatewayUrl = gatewayUrl,
                                     repository = repository,
-                                    onOpenImage = onOpenImage
+                                    onOpenImage = onOpenImage,
+                                    onOpenImageGallery = onOpenImageGallery
                                 )
                             }
                         }
@@ -943,13 +993,20 @@ fun UserAttachmentTileView(
     gatewayUrl: String?,
     repository: ChatRepository,
     onOpenImage: (String) -> Unit,
+    onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
     onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
 ) {
     val ref = remember(item) {
         AttachmentRef(
             path = item.filePath,
             fileName = item.fileName,
-            mimeType = item.mimeType
+            mimeType = item.mimeType,
+            width = item.width,
+            height = item.height,
+            sizeBytes = item.sizeBytes,
+            durationMs = item.durationMs,
+            peaks = item.peaks,
+            transcript = item.transcript
         )
     }
     Row(
@@ -963,6 +1020,8 @@ fun UserAttachmentTileView(
                 gatewayUrl = gatewayUrl,
                 repository = repository,
                 onOpenImage = onOpenImage,
+                onOpenImageGallery = onOpenImageGallery,
+                isVoiceMemo = false,
                 onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
             )
         }
@@ -976,12 +1035,38 @@ private fun AttachmentListSection(
     gatewayUrl: String?,
     repository: ChatRepository,
     onOpenImage: (String) -> Unit,
+    onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
+    isVoiceMemo: Boolean = false,
     transcriptOverride: String? = null,
     onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
 ) {
     val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
     var lightboxGallery by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
     var previewFileRef by remember { mutableStateOf<AttachmentRef?>(null) }
+
+    fun openGalleryAt(imageRefs: List<AttachmentRef>, resolvedMap: Map<Int, Pair<String, Map<String, String>>>, index: Int, resolvedSrc: String) {
+        val galleryItems = imageRefs.mapIndexed { idx, refItem ->
+            val entry = resolvedMap[idx]
+            MediaLightboxItem(
+                source = entry?.first ?: (if (idx == index) resolvedSrc else refItem.dataUrl.orEmpty()),
+                name = refItem.resolvedName,
+                mimeType = refItem.resolvedMime ?: "image/png",
+                headers = entry?.second ?: emptyMap(),
+                lazyResolver = { resolveAttachmentImageSource(refItem, agentId, repository) }
+            )
+        }
+        if (onOpenImageGallery != null) {
+            onOpenImageGallery(galleryItems, index)
+        } else if (imageRefs.size == 1 && galleryItems.first().headers.isEmpty() && galleryItems.first().source.isNotBlank()) {
+            onOpenImage(galleryItems.first().source)
+        } else {
+            lightboxGallery = galleryItems to index
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val imageRefs = attachments.filter { isImageAttachment(it) }
@@ -989,75 +1074,55 @@ private fun AttachmentListSection(
 
         if (imageRefs.isNotEmpty()) {
             val resolvedMap = remember(imageRefs) { mutableStateMapOf<Int, Pair<String, Map<String, String>>>() }
-            val rows = imageRefs.chunked(2)
-            var runningIdx = 0
-            rows.forEach { pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    pair.forEach { img ->
-                        val itemIndex = runningIdx++
-                        val singleImageModifier = if (imageRefs.size == 1) {
-                            val ratio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
-                                (img.width.toFloat() / img.height.toFloat()).coerceIn(0.62f, 1.85f)
-                            } else {
-                                null
-                            }
-                            Modifier
-                                .widthIn(min = 148.dp, max = 272.dp)
-                                .then(
-                                    if (ratio != null) {
-                                        Modifier.aspectRatio(ratio).heightIn(max = 272.dp)
-                                    } else {
-                                        Modifier.fillMaxWidth().heightIn(min = 124.dp, max = 220.dp)
-                                    }
-                                )
-                        } else {
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 110.dp, max = 210.dp)
-                        }
-                        AttachmentImageCard(
-                            ref = img,
-                            agentId = agentId,
-                            repository = repository,
-                            onResolved = { src, headers -> resolvedMap[itemIndex] = src to headers },
-                            onOpenImage = { resolvedSrc ->
-                                if (imageRefs.size > 1) {
-                                    val galleryItems = imageRefs.mapIndexed { idx, refItem ->
-                                        val entry = resolvedMap[idx]
-                                        MediaLightboxItem(
-                                            source = entry?.first ?: (if (idx == itemIndex) resolvedSrc else refItem.dataUrl ?: refItem.resolvedPath.orEmpty()),
-                                            name = refItem.resolvedName,
-                                            mimeType = refItem.resolvedMime ?: "image/png",
-                                            headers = entry?.second ?: emptyMap()
-                                        )
-                                    }
-                                    lightboxGallery = galleryItems to itemIndex
-                                } else {
-                                    val entry = resolvedMap[itemIndex]
-                                    if (entry != null && entry.second.isNotEmpty()) {
-                                        lightboxGallery = listOf(
-                                            MediaLightboxItem(
-                                                source = entry.first,
-                                                name = img.resolvedName,
-                                                mimeType = img.resolvedMime ?: "image/png",
-                                                headers = entry.second
-                                            )
-                                        ) to 0
-                                    } else {
-                                        onOpenImage(resolvedSrc)
-                                    }
-                                }
-                            },
-                            modifier = singleImageModifier
-                        )
+            when (imageRefs.size) {
+                1 -> {
+                    val img = imageRefs.first()
+                    val ratio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
+                        (img.width.toFloat() / img.height.toFloat()).coerceIn(1f / 3f, 3f)
+                    } else null
+                    val singleMod = if (ratio != null) {
+                        Modifier
+                            .widthIn(max = 260.dp)
+                            .heightIn(max = 300.dp)
+                            .aspectRatio(ratio)
+                    } else {
+                        Modifier.size(width = 200.dp, height = 140.dp)
                     }
+                    AttachmentImageCard(
+                        ref = img,
+                        agentId = agentId,
+                        repository = repository,
+                        onResolved = { src, headers -> resolvedMap[0] = src to headers },
+                        onOpenImage = { resolvedSrc ->
+                            openGalleryAt(imageRefs, resolvedMap, 0, resolvedSrc)
+                        },
+                        modifier = singleMod
+                    )
+                }
+                2 -> {
+                    ImagePairPile(
+                        imageRefs = imageRefs,
+                        agentId = agentId,
+                        repository = repository,
+                        resolvedMap = resolvedMap,
+                        onOpenAt = { idx, src -> openGalleryAt(imageRefs, resolvedMap, idx, src) }
+                    )
+                }
+                else -> {
+                    ImageFanPile(
+                        imageRefs = imageRefs,
+                        agentId = agentId,
+                        repository = repository,
+                        resolvedMap = resolvedMap,
+                        onOpenAt = { idx, src -> openGalleryAt(imageRefs, resolvedMap, idx, src) }
+                    )
                 }
             }
         }
 
         otherRefs.forEach { ref ->
             when {
-                isAudioAttachment(ref) -> {
+                isAudioAttachment(ref) && isVoiceMemo -> {
                     val resolvedTranscript = ref.transcript?.takeIf { it.isNotBlank() }
                         ?: transcriptOverride?.takeIf { it.isNotBlank() }
                     VoiceMemoPellet(
@@ -1080,69 +1145,22 @@ private fun AttachmentListSection(
                     )
                 }
                 else -> {
-                    val extBadge = ref.resolvedName.substringAfterLast('.', "").uppercase().take(5).ifBlank { "FILE" }
-                    val sizeLabel = ref.sizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
-                    val mimeLabel = ref.resolvedMime?.takeIf {
-                        it.isNotBlank() && it != "application/octet-stream" && !it.equals(extBadge, ignoreCase = true)
-                    }
-                    val metaLine = listOfNotNull(
-                        extBadge,
-                        sizeLabel ?: mimeLabel
-                    ).joinToString(" · ")
-                    Surface(
-                        onClick = { previewFileRef = ref },
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.bgCard,
-                        border = BorderStroke(1.dp, colors.border),
-                        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.blueAccent.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.InsertDriveFile,
-                                    contentDescription = null,
-                                    tint = colors.blueAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                    FileAttachmentCardView(
+                        ref = ref,
+                        onClick = {
+                            haptics.tick()
+                            previewFileRef = ref
+                        },
+                        onLongPressShare = {
+                            haptics.lightClick()
+                            scope.launch {
+                                val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                                if (!ok) {
+                                    Toast.makeText(context, if (isZh) "无法分享此文件" else "Unable to share file", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = ref.resolvedName,
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = metaLine,
-                                    color = colors.textMuted,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = tr("打开文件", "Open file"),
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(17.dp)
-                            )
                         }
-                    }
+                    )
                 }
             }
         }
@@ -1161,9 +1179,231 @@ private fun AttachmentListSection(
             ref = ref,
             agentId = agentId,
             repository = repository,
-            onDismiss = { previewFileRef = null }
+            onDismiss = { previewFileRef = null },
+            onOpenTranscript = onOpenVoiceMemoTranscript
         )
     }
+}
+
+@Composable
+private fun ImagePairPile(
+    imageRefs: List<AttachmentRef>,
+    agentId: String,
+    repository: ChatRepository,
+    resolvedMap: MutableMap<Int, Pair<String, Map<String, String>>>,
+    onOpenAt: (Int, String) -> Unit
+) {
+    Row(
+        modifier = Modifier.widthIn(max = 272.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        imageRefs.take(2).forEachIndexed { idx, img ->
+            AttachmentImageCard(
+                ref = img,
+                agentId = agentId,
+                repository = repository,
+                onResolved = { src, headers -> resolvedMap[idx] = src to headers },
+                onOpenImage = { resolvedSrc -> onOpenAt(idx, resolvedSrc) },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 120.dp, max = 190.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Swipable fanned `ImageFanPile` for 3+ images (`200×280.dp`, `16/10.dp` step, `5°` tilt, `22.dp` counter pill).
+ */
+@Composable
+private fun ImageFanPile(
+    imageRefs: List<AttachmentRef>,
+    agentId: String,
+    repository: ChatRepository,
+    resolvedMap: MutableMap<Int, Pair<String, Map<String, String>>>,
+    onOpenAt: (Int, String) -> Unit
+) {
+    val haptics = rememberRokBotHaptics()
+    var frontIndex by remember(imageRefs) { mutableIntStateOf(0) }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .size(width = 248.dp, height = 292.dp)
+            .pointerInput(imageRefs.size) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dragAccum < -40f) {
+                            haptics.tick()
+                            frontIndex = (frontIndex + 1) % imageRefs.size
+                        } else if (dragAccum > 40f) {
+                            haptics.tick()
+                            frontIndex = (frontIndex - 1 + imageRefs.size) % imageRefs.size
+                        }
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f }
+                ) { _, dragAmount ->
+                    dragAccum += dragAmount
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val visibleLayers = minOf(3, imageRefs.size)
+        for (layer in (visibleLayers - 1) downTo 0) {
+            val itemIdx = (frontIndex + layer) % imageRefs.size
+            val ref = imageRefs[itemIdx]
+            val offsetX = (layer * 16).dp
+            val offsetY = (layer * 10).dp
+            val tiltDeg = when (layer) {
+                0 -> 0f
+                1 -> 5f
+                else -> -5f
+            }
+            AttachmentImageCard(
+                ref = ref,
+                agentId = agentId,
+                repository = repository,
+                onResolved = { src, headers -> resolvedMap[itemIdx] = src to headers },
+                onOpenImage = { resolvedSrc -> onOpenAt(itemIdx, resolvedSrc) },
+                modifier = Modifier
+                    .zIndex((visibleLayers - layer).toFloat())
+                    .offset(x = offsetX, y = offsetY)
+                    .graphicsLayer { rotationZ = tiltDeg }
+                    .size(width = 200.dp, height = 280.dp)
+            )
+        }
+
+        // 22.dp counter pill
+        Surface(
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.65f),
+            modifier = Modifier
+                .zIndex(10f)
+                .align(Alignment.BottomStart)
+                .padding(start = 10.dp, bottom = 18.dp)
+                .height(22.dp)
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${frontIndex + 1} / ${imageRefs.size}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cleanroom `FileAttachmentCardView`:
+ * - `24.dp` radius, `0.5.dp` fine ring (`0.12` alpha)
+ * - `44.dp` `FileKindIcon` tile
+ * - Base filename (strip extension + middle ellipsis)
+ * - Non-monospace `<TYPE> · <size>`
+ * - NO trailing `OpenInNew` icon
+ * - `0.70f` press opacity, long-press Share
+ */
+@Composable
+fun FileAttachmentCardView(
+    ref: AttachmentRef,
+    onClick: () -> Unit,
+    onLongPressShare: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    val fullName = ref.resolvedName
+    val baseName = remember(fullName) {
+        val dot = fullName.lastIndexOf('.')
+        if (dot > 0) fullName.substring(0, dot) else fullName
+    }
+    val extLabel = remember(fullName, ref.resolvedMime) {
+        val ext = fullName.substringAfterLast('.', "").uppercase()
+        if (ext.isNotBlank() && ext.length <= 6) ext
+        else classifyFileKind(fullName, ref.resolvedMime).badge
+    }
+    val sizeLabel = ref.resolvedSizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
+    val metaLine = listOfNotNull(extLabel, sizeLabel).joinToString(" · ")
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = colors.bgCard,
+        border = BorderStroke(0.5.dp, colors.textPrimary.copy(alpha = 0.12f)),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (pressed) 0.70f else 1f)
+            .clip(RoundedCornerShape(24.dp))
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+                onLongClick = onLongPressShare
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FileKindIcon(
+                fileName = fullName,
+                mimeType = ref.resolvedMime,
+                size = 44.dp
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = baseName,
+                    color = colors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis
+                )
+                Text(
+                    text = metaLine,
+                    color = colors.textMuted,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Default,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+internal suspend fun resolveAttachmentImageSource(
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository
+): Pair<String, Map<String, String>>? {
+    ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
+    val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
+    if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
+        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+        return (spec?.url ?: p) to (spec?.headers ?: emptyMap())
+    }
+    if (p.startsWith("data:", true) || p.startsWith("content://", true) || p.startsWith("file://", true)) {
+        return p to emptyMap()
+    }
+    val dataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
+    if (!dataUrl.isNullOrBlank()) {
+        return dataUrl to emptyMap()
+    }
+    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+    if (spec != null) {
+        return spec.url to spec.headers
+    }
+    return null
 }
 
 @Composable
@@ -1176,32 +1416,21 @@ private fun AttachmentImageCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
     var resolvedSource by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl) }
     var streamHeaders by remember(ref.resolvedPath) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var resolveDone by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl != null) }
+    var imageDecodeError by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(false) }
+    var retryNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(ref.resolvedPath, ref.dataUrl) {
-        if (resolvedSource == null) {
-            val p = ref.resolvedPath
-            if (!p.isNullOrBlank()) {
-                if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
-                    val spec = repository.api.attachmentStreamSpec(agentId, p)
-                    streamHeaders = spec?.headers ?: emptyMap()
-                    resolvedSource = spec?.url ?: p
-                } else if (p.startsWith("data:", true) || p.startsWith("content://", true) || p.startsWith("file://", true)) {
-                    resolvedSource = p
-                } else {
-                    val dataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
-                    if (!dataUrl.isNullOrBlank()) {
-                        resolvedSource = dataUrl
-                    } else {
-                        val spec = repository.api.attachmentStreamSpec(agentId, p)
-                        if (spec != null) {
-                            streamHeaders = spec.headers
-                            resolvedSource = spec.url
-                        }
-                    }
-                }
-            }
+    LaunchedEffect(ref.resolvedPath, ref.dataUrl, retryNonce) {
+        imageDecodeError = false
+        if (resolvedSource == null || retryNonce > 0) {
+            resolveDone = false
+            val res = resolveAttachmentImageSource(ref, agentId, repository)
+            resolvedSource = res?.first
+            streamHeaders = res?.second ?: emptyMap()
+            resolveDone = true
         }
         resolvedSource?.let { onResolved(it, streamHeaders) }
     }
@@ -1220,25 +1449,60 @@ private fun AttachmentImageCard(
 
     val colors = RokBotPalette
     val imageShape = RoundedCornerShape(16.dp)
+    val unavailable = (resolveDone && resolvedSource == null) || imageDecodeError
+
     Box(
         modifier = modifier
             .clip(imageShape)
             .background(colors.bgSurface2)
-            .border(RokBotSize.border, colors.border.copy(alpha = 0.65f), imageShape)
-            .clickable(enabled = resolvedSource != null) {
-                resolvedSource?.let(onOpenImage)
+            .clickable(enabled = resolvedSource != null || unavailable) {
+                if (unavailable) {
+                    haptics.tick()
+                    retryNonce++
+                } else {
+                    resolvedSource?.let(onOpenImage)
+                }
             },
         contentAlignment = Alignment.Center
     ) {
-        if (model != null) {
-            AsyncImage(
-                model = model,
-                contentDescription = ref.resolvedName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+        when {
+            unavailable -> {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BrokenImage,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = tr("图片无法加载", "Media unavailable"),
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp
+                    )
+                    Text(
+                        text = tr("点按重试", "Tap to retry"),
+                        color = colors.blueAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            model != null -> {
+                AsyncImage(
+                    model = model,
+                    contentDescription = ref.resolvedName,
+                    contentScale = ContentScale.Crop,
+                    onError = { imageDecodeError = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
         }
     }
 }
@@ -1444,7 +1708,7 @@ private suspend fun exportAttachmentToMediaStoreOrShare(
     return true
 }
 
-private fun inferMimeFromExtension(name: String): String {
+internal fun inferMimeFromExtension(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when (ext) {
         "mp4", "m4v" -> "video/mp4"
@@ -1476,441 +1740,213 @@ private fun StreamingVideoAttachmentCard(
 ) {
     val context = LocalContext.current
     val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
-    var streamSpec by remember(ref.resolvedPath) { mutableStateOf<Pair<Uri, Map<String, String>>?>(null) }
     var posterBitmap by remember(ref.resolvedPath) { mutableStateOf<ImageBitmap?>(null) }
+    var durationMs by remember(ref.resolvedPath, ref.resolvedDurationMs) {
+        mutableLongStateOf(ref.resolvedDurationMs ?: 0L)
+    }
+    var lightboxItem by remember(ref.resolvedPath) { mutableStateOf<MediaLightboxItem?>(null) }
     var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
-    var muted by remember { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
 
     LaunchedEffect(ref.resolvedPath, agentId) {
         if (posterBitmap == null) {
             posterBitmap = loadVideoPosterThumbnail(context, ref, agentId, repository)
         }
+        if (durationMs <= 0L && !ref.resolvedPath.isNullOrBlank()) {
+            val probed = withContext(Dispatchers.IO) {
+                val r = MediaMetadataRetriever()
+                try {
+                    val p = ref.resolvedPath!!
+                    when {
+                        p.startsWith("content://", true) || p.startsWith("file://", true) ->
+                            r.setDataSource(context, Uri.parse(p))
+                        File(p).exists() && File(p).canRead() ->
+                            r.setDataSource(p)
+                        else -> {
+                            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+                            if (spec != null) r.setDataSource(spec.url, spec.headers)
+                        }
+                    }
+                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                } finally {
+                    runCatching { r.release() }
+                }
+            }
+            if (probed > 0L) durationMs = probed
+        }
     }
 
-    DisposableEffect(streamSpec) {
-        val spec = streamSpec
-        if (spec == null) {
-            onDispose {}
+    val aspectRatio = remember(posterBitmap, ref.width, ref.height) {
+        val w = ref.width ?: posterBitmap?.width
+        val h = ref.height ?: posterBitmap?.height
+        if (w != null && h != null && w > 0 && h > 0) {
+            (w.toFloat() / h.toFloat()).coerceIn(0.55f, 2.4f)
         } else {
-            val player = createStreamingExoPlayer(context, spec.first, spec.second).apply {
-                volume = if (muted) 0f else 1f
-                playWhenReady = true
-            }
-            val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (player.duration > 0) durationMs = player.duration
-                }
-            }
-            player.addListener(listener)
-            playerInstance = player
-            onDispose {
-                player.removeListener(listener)
-                player.release()
-                playerInstance = null
-            }
+            1.4f // 280x200 fallback aspect
         }
     }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
 
-    LaunchedEffect(playerInstance, isPlaying) {
-        val player = playerInstance ?: return@LaunchedEffect
-        while (true) {
-            if (player.duration > 0) durationMs = player.duration
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            if (!isPlaying) break
-            delay(200)
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF101218),
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column {
-            if (streamSpec == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(186.dp)
-                        .background(Color(0xFF12141A))
-                        .clickable(enabled = !loading) {
-                            loading = true
-                            scope.launch {
-                                streamSpec = resolvePlaybackSpec(context, ref, agentId, repository)
-                                loading = false
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    posterBitmap?.let { poster ->
-                        Image(
-                            bitmap = poster,
-                            contentDescription = ref.resolvedName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = if (posterBitmap != null) 0.12f else 0.0f),
-                                        Color.Black.copy(alpha = 0.56f)
-                                    )
-                                )
+    Box(
+        modifier = Modifier
+            .widthIn(max = 280.dp)
+            .heightIn(max = 360.dp)
+            .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    if (loading) return@combinedClickable
+                    haptics.tick()
+                    loading = true
+                    scope.launch {
+                        val spec = resolvePlaybackSpec(context, ref, agentId, repository)
+                        loading = false
+                        if (spec != null) {
+                            lightboxItem = MediaLightboxItem(
+                                source = spec.first.toString(),
+                                name = ref.resolvedName,
+                                mimeType = ref.resolvedMime ?: inferMimeFromExtension(ref.resolvedName),
+                                headers = spec.second,
+                                isVideo = true,
+                                durationMs = durationMs.takeIf { it > 0L },
+                                lazyResolver = {
+                                    resolvePlaybackSpec(context, ref, agentId, repository)?.let { (uri, hdrs) ->
+                                        uri.toString() to hdrs
+                                    }
+                                }
                             )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.46f))
-                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (loading) {
-                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                         } else {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = tr("播放视频", "Play video"), tint = Color.White, modifier = Modifier.size(30.dp))
+                            Toast.makeText(context, if (isZh) "无法播放视频" else "Unable to play video", Toast.LENGTH_SHORT).show()
                         }
                     }
+                },
+                onLongClick = {
+                    haptics.lightClick()
+                    scope.launch {
+                        exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                    }
                 }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        posterBitmap?.let { poster ->
+            Image(
+                bitmap = poster,
+                contentDescription = ref.resolvedName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // Centered 56.dp play circle (rgba(0,0,0,0.45 -> 0.65))
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(
+                    Color.Black.copy(alpha = if (pressed) 0.65f else 0.45f)
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(22.dp)
+                )
             } else {
-                val activePlayer = playerInstance
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                ) {
-                    if (activePlayer != null) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = activePlayer
-                                    useController = false
-                                }
-                            },
-                            update = { pv -> pv.player = activePlayer },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable {
-                                    if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play()
-                                }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                muted = !muted
-                                activePlayer?.volume = if (muted) 0f else 1f
-                            },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                        ) {
-                            Icon(
-                                imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                                contentDescription = "Mute",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { fullscreen = true },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                        ) {
-                            Icon(Icons.Rounded.Fullscreen, contentDescription = "Fullscreen", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-                if (activePlayer != null && durationMs > 0L) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF14161D))
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Slider(
-                            value = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
-                            onValueChange = { frac ->
-                                val t = (frac * durationMs).toLong()
-                                activePlayer.seekTo(t)
-                                positionMs = t
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "${formatDurationSeconds(positionMs)}/${formatDurationSeconds(durationMs)}",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = tr("播放视频", "Play video"),
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp)
+                )
             }
-
-            Row(
+        }
+        // Bottom-left 6.dp VideoDurationPill
+        if (durationMs > 0L) {
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = Color.Black.copy(alpha = 0.62f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF181A22))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
             ) {
                 Text(
-                    text = ref.resolvedName,
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = formatDurationSeconds(durationMs),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val videoSavedMsg = tr("视频已保存", "Video saved")
-                    val videoSaveFailedMsg = tr("保存失败", "Save failed")
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = true)
-                                Toast.makeText(
-                                    context,
-                                    if (ok) videoSavedMsg else videoSaveFailedMsg,
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = tr("保存", "Save"), tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
-                            }
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = tr("分享", "Share"), tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                }
             }
         }
     }
 
-    if (fullscreen && playerInstance != null) {
-        Dialog(
-            onDismissRequest = { fullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            BackHandler { fullscreen = false }
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = playerInstance
-                            useController = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                IconButton(
-                    onClick = { fullscreen = false },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(12.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                }
-            }
-        }
+    lightboxItem?.let { item ->
+        MediaLightboxDialog(
+            images = listOf(item),
+            initialIndex = 0,
+            onDismiss = { lightboxItem = null }
+        )
     }
 }
 
-@Composable
-private fun FilePreviewSheet(
-    ref: AttachmentRef,
-    agentId: String,
-    repository: ChatRepository,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val colors = RokBotPalette
-    val scope = rememberCoroutineScope()
-    var previewText by remember(ref.resolvedPath) { mutableStateOf<String?>(null) }
-    var loadingPreview by remember(ref.resolvedPath) { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-
-    val ext = ref.resolvedName.substringAfterLast('.', "").lowercase()
-    val isTextLike = ext in setOf("txt", "md", "markdown", "json", "csv", "log", "xml", "yaml", "yml")
-    LaunchedEffect(ref.resolvedPath) {
-        val p = ref.resolvedPath
-        if (isTextLike && !p.isNullOrBlank()) {
-            loadingPreview = true
-            previewText = runCatching { repository.api.readAttachmentText(agentId, p).text }.getOrNull()
-            loadingPreview = false
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgCard
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.blueAccent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.InsertDriveFile, contentDescription = null, tint = colors.blueAccent)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = ref.resolvedName,
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = ref.resolvedMime ?: inferMimeFromExtension(ref.resolvedName),
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            if (loadingPreview) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            } else if (!previewText.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.bgSurface2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                ) {
-                    Text(
-                        text = previewText!!,
-                        color = colors.textPrimary,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val fileSavedMsg = tr("已保存到下载", "Saved to Downloads")
-                val fileSaveFailedMsg = tr("保存失败", "Save failed")
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = true)
-                            busy = false
-                            Toast.makeText(
-                                context,
-                                if (ok) fileSavedMsg else fileSaveFailedMsg,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("保存", "Save"))
-                }
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
-                            busy = false
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("打开 / 分享", "Open / Share"))
-                }
-            }
-        }
-    }
+private fun formatThoughtDuration(durationMs: Long?): String? {
+    val ms = durationMs ?: return null
+    if (ms <= 0L) return null
+    val totalSec = (ms / 1000L).coerceAtLeast(1L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return if (mins > 0L) "${mins}m ${secs}s" else "${secs}s"
 }
 
 @Composable
 fun ReasoningCardView(item: NormalizedChatItem.ReasoningCard) {
     val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     var expanded by remember(item.entryId) { mutableStateOf(false) }
-    val sec = item.durationMs?.let { (it / 1000L).coerceAtLeast(1L) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "reasoning_chevron"
+    )
+    val durationText = formatThoughtDuration(item.durationMs)
     val label = when {
         item.isStreaming -> tr("思考中…", "Thinking…")
-        sec != null -> tr("已思考 ${sec}s", "Thought for ${sec}s")
+        durationText != null -> tr("已思考 $durationText", "Thought for $durationText")
         else -> tr("思考过程", "Thought process")
     }
+    val streamingSnippet = remember(item.text, item.isStreaming, expanded) {
+        if (!item.isStreaming || expanded || item.text.isBlank()) null
+        else item.text.trim().lineSequence().filter { it.isNotBlank() }.lastOrNull()?.take(80)
+    }
 
-    Column {
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = tween(220))
+    ) {
         Surface(
-            onClick = { expanded = !expanded },
+            onClick = {
+                haptics.tick()
+                expanded = !expanded
+            },
+            interactionSource = interactionSource,
             shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.toolBubble
+            color = colors.toolBubble,
+            modifier = Modifier.alpha(if (pressed) 0.70f else 1f)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1924,12 +1960,25 @@ fun ReasoningCardView(item: NormalizedChatItem.ReasoningCard) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(label, color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                if (!streamingSnippet.isNullOrBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = streamingSnippet,
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp)
+                    )
+                }
                 Spacer(Modifier.width(4.dp))
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = null,
                     tint = colors.textMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRot }
                 )
             }
         }
@@ -1939,43 +1988,106 @@ fun ReasoningCardView(item: NormalizedChatItem.ReasoningCard) {
                 color = colors.toolBubble,
                 modifier = Modifier
                     .padding(top = 6.dp)
-                    .fillMaxWidth(0.9f)
+                    .fillMaxWidth(0.94f)
             ) {
-                Text(
-                    text = item.text,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(RokBotRadius.pill))
+                                .clickable {
+                                    haptics.tick()
+                                    copyToClipboard(context, item.text)
+                                    Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.textMuted, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("复制", "Copy"), color = colors.textMuted, fontSize = 11.5.sp)
+                        }
+                    }
+                    RokBotMarkdown(
+                        content = item.text,
+                        textColor = colors.textSecondary,
+                        isStreaming = item.isStreaming
+                    )
+                }
             }
         }
     }
 }
 
+private fun toolIconForName(name: String): ImageVector {
+    val n = name.lowercase()
+    return when {
+        n.contains("bash") || n.contains("exec") || n.contains("shell") || n.contains("terminal") -> Icons.Rounded.Terminal
+        n.contains("search") || n.contains("web") || n.contains("fetch") || n.contains("browse") -> Icons.Rounded.Public
+        n.contains("read") || n.contains("write") || n.contains("edit") || n.contains("file") -> Icons.Rounded.Description
+        n.contains("computer") || n.contains("click") || n.contains("screen") || n.contains("gui") -> Icons.Rounded.Computer
+        n.contains("memory") || n.contains("recall") -> Icons.Rounded.Psychology
+        else -> Icons.Rounded.Build
+    }
+}
+
+private fun localizedToolStatus(status: String, isError: Boolean, isZh: Boolean): String {
+    if (isError) return if (isZh) "失败" else "Failed"
+    return when (status.lowercase()) {
+        "running", "in_progress", "starting" -> if (isZh) "运行中" else "Running"
+        "pending", "queued" -> if (isZh) "排队中" else "Queued"
+        "done", "completed", "success", "ok" -> if (isZh) "完成" else "Done"
+        "error", "failed" -> if (isZh) "失败" else "Failed"
+        else -> status
+    }
+}
+
+private fun extractToolScreenshotPath(tc: NormalizedChatItem.ToolCallItem): String? {
+    val combined = "${tc.inputJson}\n${tc.outputJson.orEmpty()}"
+    val match = Regex("""(/[^"\s]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE).find(combined)
+    return match?.groupValues?.getOrNull(1)
+}
+
 @Composable
 fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
     val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     var showDetailSheet by remember { mutableStateOf(false) }
-    val anyRunning = item.items.any { it.status == "running" }
+    val anyRunning = item.items.any { it.status == "running" || it.status == "in_progress" }
     val anyError = item.items.any { it.isError }
+    val firstToolName = item.items.firstOrNull()?.name.orEmpty()
     val title = if (item.items.size == 1) {
-        item.items.first().name
+        firstToolName
     } else {
         tr("调用了 ${item.items.size} 个工具", "${item.items.size} tool calls")
     }
+    val cuaThumbPath = remember(item.items) {
+        item.items.firstNotNullOfOrNull { extractToolScreenshotPath(it) }
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
 
     Surface(
-        onClick = { showDetailSheet = true },
+        onClick = {
+            haptics.tick()
+            showDetailSheet = true
+        },
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(14.dp),
-        color = colors.toolBubble
+        color = colors.toolBubble,
+        modifier = Modifier.alpha(if (pressed) 0.70f else 1f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.Build,
+                imageVector = toolIconForName(firstToolName),
                 contentDescription = null,
                 tint = if (anyError) colors.danger else colors.textSecondary,
                 modifier = Modifier.size(15.dp)
@@ -1990,6 +2102,20 @@ fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
+            if (!cuaThumbPath.isNullOrBlank()) {
+                val localThumb = File(cuaThumbPath)
+                if (localThumb.exists() && localThumb.canRead()) {
+                    Spacer(Modifier.width(8.dp))
+                    AsyncImage(
+                        model = localThumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                    )
+                }
+            }
             Spacer(Modifier.width(8.dp))
             when {
                 anyRunning -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
@@ -2013,12 +2139,32 @@ fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = tr("工具详情", "Tool Details"),
-                    color = colors.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr("工具详情", "Tool Details"),
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            val jsonDump = item.items.joinToString("\n\n") { tc ->
+                                "// ${tc.name} (${tc.status})\nInput:\n${tc.inputJson}\nOutput:\n${tc.outputJson.orEmpty()}"
+                            }
+                            copyToClipboard(context, jsonDump)
+                            Toast.makeText(context, if (isZh) "已复制 JSON" else "Copied JSON", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("复制 JSON", "Copy JSON"), color = colors.blueAccent, fontSize = 13.sp)
+                    }
+                }
                 item.items.forEach { tc ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -2027,196 +2173,54 @@ fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = toolIconForName(tc.name),
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Text(tc.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 Text(
-                                    text = tc.status,
+                                    text = localizedToolStatus(tc.status, tc.isError, isZh),
                                     color = if (tc.isError) colors.danger else colors.textMuted,
                                     fontSize = 12.sp
                                 )
                             }
                             if (tc.inputJson.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text("Input", color = colors.textMuted, fontSize = 11.sp)
+                                Text(tr("输入", "Input"), color = colors.textMuted, fontSize = 11.sp)
                                 Surface(color = colors.bgSurface2, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = tc.inputJson,
-                                        color = colors.textPrimary,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            text = tc.inputJson,
+                                            color = colors.textPrimary,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
                                 }
                             }
                             if (!tc.outputJson.isNullOrBlank()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text("Output", color = colors.textMuted, fontSize = 11.sp)
+                                Text(tr("输出", "Output"), color = colors.textMuted, fontSize = 11.sp)
                                 Surface(color = colors.bgSurface2, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = tc.outputJson,
-                                        color = if (tc.isError) colors.danger else colors.textPrimary,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            text = tc.outputJson,
+                                            color = if (tc.isError) colors.danger else colors.textPrimary,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 Spacer(Modifier.height(20.dp))
-            }
-        }
-    }
-}
-
-@Composable
-fun ApprovalCardView(
-    item: NormalizedChatItem.ApprovalCard,
-    onResolve: (decision: String) -> Unit
-) {
-    val colors = RokBotPalette
-    var showAlwaysMenu by remember { mutableStateOf(false) }
-    var remainingSec by remember(item.expiresAtMs) {
-        mutableLongStateOf(item.expiresAtMs?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L) } ?: -1L)
-    }
-
-    LaunchedEffect(item.expiresAtMs, item.status) {
-        val exp = item.expiresAtMs ?: return@LaunchedEffect
-        if (item.status != "pending") return@LaunchedEffect
-        while (true) {
-            val rem = ((exp - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-            remainingSec = rem
-            if (rem <= 0L) break
-            delay(1000L)
-        }
-    }
-
-    val effectiveStatus = if (item.status == "pending" && remainingSec == 0L) "expired" else item.status
-
-    Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        if (effectiveStatus != "pending") {
-            val label = when (effectiveStatus) {
-                "approved" -> tr("已允许", "Allowed")
-                "denied" -> tr("已拒绝", "Denied")
-                else -> tr("已过期", "Expired")
-            }
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = if (effectiveStatus == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
-                    contentDescription = null,
-                    tint = if (effectiveStatus == "approved") colors.success else colors.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(item.title, color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.width(8.dp))
-                Text(label, color = colors.textMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            }
-        } else {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.bgSurface2,
-                        modifier = Modifier.size(22.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Terminal,
-                                contentDescription = null,
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = tr("电脑权限", "Computer"),
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (remainingSec > 0L) {
-                        val m = remainingSec / 60L
-                        val s = remainingSec % 60L
-                        Text(
-                            text = "%d:%02d".format(m, s),
-                            color = colors.warning,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(item.title, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                if (!item.subtitle.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(item.subtitle, color = colors.textSecondary, fontSize = 14.sp)
-                }
-                if (!item.detail.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.bgSurface2,
-                        border = BorderStroke(RokBotSize.border, colors.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = item.detail,
-                            color = colors.codeCommand,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box {
-                        IconButton(onClick = { showAlwaysMenu = true }) {
-                            Icon(Icons.Rounded.MoreHoriz, contentDescription = tr("更多选项", "More options"), tint = colors.textMuted)
-                        }
-                        DropdownMenu(expanded = showAlwaysMenu, onDismissRequest = { showAlwaysMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(tr("始终允许（24h）", "Always allow (24h)")) },
-                                onClick = {
-                                    showAlwaysMenu = false
-                                    onResolve("always")
-                                }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Button(
-                        onClick = { onResolve("deny") },
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.bgSurface2, contentColor = colors.textPrimary)
-                    ) {
-                        Text(tr("拒绝", "Deny"), color = colors.textPrimary)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = { onResolve("allow-once") },
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-                    ) {
-                        Text(tr("允许一次", "Allow once"), color = colors.accentText)
-                    }
-                }
             }
         }
     }
@@ -2249,55 +2253,190 @@ fun HandoffBannerView(
     onTakeOver: () -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     Surface(
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.6f)),
+        border = BorderStroke(
+            RokBotSize.border,
+            if (item.resolved) colors.border else colors.warning.copy(alpha = 0.6f)
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.Computer, contentDescription = null, tint = colors.warning, modifier = Modifier.size(24.dp))
+            Icon(
+                imageVector = if (item.resolved) Icons.Rounded.CheckCircle else Icons.Rounded.Computer,
+                contentDescription = null,
+                tint = if (item.resolved) colors.success else colors.warning,
+                modifier = Modifier.size(24.dp)
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(tr("接管电脑", "Take over computer"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (item.resolved) tr("已完成人工接管", "Computer handoff completed") else tr("接管电脑", "Take over computer"),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
                 if (item.reason.isNotBlank()) {
                     Text(item.reason, color = colors.textSecondary, fontSize = 13.sp)
                 }
             }
-            Button(
-                onClick = onTakeOver,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-            ) {
-                Text(tr("打开", "Open"))
+            if (item.resolved) {
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.success.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = tr("已接管", "Resolved"),
+                        color = colors.success,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                Button(
+                    onClick = {
+                        haptics.lightClick()
+                        onTakeOver()
+                    },
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+                ) {
+                    Text(tr("打开", "Open"))
+                }
             }
         }
     }
 }
 
 @Composable
-fun SubagentRowView(item: NormalizedChatItem.SubagentRow) {
+fun SubagentRowView(
+    item: NormalizedChatItem.SubagentRow,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null
+) {
+    AgentCommChip(item = item, allAgents = allAgents, gatewayUrl = gatewayUrl)
+}
+
+@Composable
+fun AgentCommChip(
+    item: NormalizedChatItem.SubagentRow,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null
+) {
     val colors = RokBotPalette
-    var expanded by remember { mutableStateOf(false) }
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    var showExchangeSheet by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val statusLower = item.status.lowercase()
+    val isRunning = statusLower in setOf("running", "starting", "spawning", "queued", "pending", "in_progress")
+    val isError = statusLower in setOf("error", "failed")
+    val peerBot = remember(allAgents, item.toAgentId, item.fromAgentId, item.subagentId, item.name) {
+        allAgents.find { it.id == item.toAgentId || it.id == item.subagentId || it.id == item.fromAgentId || it.name == item.name }
+    }
+
     Surface(
-        onClick = { expanded = !expanded },
-        shape = RoundedCornerShape(12.dp),
-        color = colors.toolBubble
+        onClick = {
+            haptics.tick()
+            showExchangeSheet = true
+        },
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.toolBubble,
+        modifier = Modifier.alpha(if (pressed) 0.60f else 1f)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.AccountTree, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(item.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                Text(item.status, color = colors.textMuted, fontSize = 12.sp)
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (peerBot != null) {
+                AgentAvatar(
+                    agent = peerBot,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    size = 20.dp
+                )
+            } else {
+                Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
             }
-            if (expanded && !item.summary.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(item.summary, color = colors.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = item.name,
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(8.dp))
+            when {
+                isRunning -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.blueAccent)
+                isError -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(15.dp))
+                else -> Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, tint = colors.success, modifier = Modifier.size(15.dp))
+            }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+
+    if (showExchangeSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showExchangeSheet = false },
+            containerColor = colors.bgHeader,
+            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (peerBot != null) {
+                        AgentAvatar(agent = peerBot, allAgents = allAgents, gatewayUrl = gatewayUrl, size = 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.name, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(localizedToolStatus(item.status, isError, isZh), color = if (isError) colors.danger else colors.textMuted, fontSize = 12.5.sp)
+                    }
+                }
+                if (!item.promptText.isNullOrBlank()) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.bgCard, border = BorderStroke(RokBotSize.border, colors.border)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(tr("委派任务", "Delegated Prompt"), color = colors.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            SelectionContainer {
+                                Text(item.promptText, color = colors.textPrimary, fontSize = 13.5.sp, lineHeight = 19.sp)
+                            }
+                        }
+                    }
+                }
+                if (!item.summary.isNullOrBlank()) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.bgCard, border = BorderStroke(RokBotSize.border, colors.border)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(tr("执行结果", "Exchange Summary"), color = colors.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(4.dp))
+                            SelectionContainer {
+                                RokBotMarkdown(content = item.summary, textColor = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }

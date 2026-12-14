@@ -3,8 +3,11 @@ package dev.rokbot.app.ui.chat
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -42,6 +45,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -106,7 +111,10 @@ data class MediaLightboxItem(
     val name: String = "image.png",
     val caption: String? = null,
     val mimeType: String = "image/png",
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val isVideo: Boolean = false,
+    val durationMs: Long? = null,
+    val lazyResolver: (suspend () -> Pair<String, Map<String, String>>?)? = null
 )
 
 data class LightboxActionBridge(
@@ -155,15 +163,38 @@ private suspend fun readItemBytesForExport(
     item: MediaLightboxItem
 ): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
     runCatching {
-        val src = item.source
-        val cached = prepareViewerImageSource(context, src)?.let { File(it.path) }
-            ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, src, item.headers)
-            } else {
-                null
+        val resolvedPair = if (item.source.isBlank() && item.lazyResolver != null) {
+            item.lazyResolver.invoke()
+        } else {
+            item.source to item.headers
+        }
+        val src = resolvedPair?.first?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val headers = resolvedPair.second
+        val mime = inferMimeFromFile(item.name, item.mimeType)
+        if (src.startsWith("content://", true) || src.startsWith("file://", true)) {
+            val uri = Uri.parse(src)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                return@runCatching input.readBytes() to mime
             }
+        }
+        val localFile = File(src)
+        if (localFile.exists() && localFile.canRead()) {
+            return@runCatching localFile.readBytes() to mime
+        }
+        val cached = if (item.isVideo) {
+            if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
+                resolveHttpImageToCache(context, src, headers)
+            } else null
+        } else {
+            prepareViewerImageSource(context, src)?.let { File(it.path) }
+                ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
+                    resolveHttpImageToCache(context, src, headers)
+                } else {
+                    null
+                }
+        }
         if (cached != null && cached.exists()) {
-            return@runCatching cached.readBytes() to inferMimeFromFile(item.name, item.mimeType)
+            return@runCatching cached.readBytes() to mime
         }
         null
     }.getOrNull()
@@ -172,6 +203,9 @@ private suspend fun readItemBytesForExport(
 private fun inferMimeFromFile(name: String, fallback: String): String {
     val lower = name.lowercase()
     return when {
+        lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+        lower.endsWith(".mov") -> "video/quicktime"
+        lower.endsWith(".webm") -> "video/webm"
         lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
         lower.endsWith(".webp") -> "image/webp"
         lower.endsWith(".gif") -> "image/gif"
@@ -226,9 +260,9 @@ fun MediaLightboxDialog(
     val dismissVelThresholdPx = with(density) { 950.dp.toPx() }
     val fullDragRangePx = with(density) { 320.dp.toPx() }
     val dragProgress = (abs(dismissDragY.value) / fullDragRangePx).coerceIn(0f, 1f)
-    val imageScale = 1f - 0.16f * dragProgress
+    val imageScale = 1f - 0.14f * dragProgress
     val imageCornerRadius = 16.dp + (8.dp * dragProgress)
-    val backdropAlpha = (1f - 0.88f * dragProgress).coerceIn(0.12f, 1f)
+    val backdropAlpha = (1f - (abs(dismissDragY.value) / 55f).coerceIn(0f, 1f) * 0.88f).coerceIn(0.12f, 1f)
     val dragChromeAlpha = (1f - dragProgress * 2.5f).coerceIn(0f, 1f)
 
     suspend fun shareActiveImage() {
@@ -351,7 +385,7 @@ fun MediaLightboxDialog(
                                 },
                                 onVerticalDrag = { change, dragAmount ->
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val next = dismissDragY.value + dragAmount
+                                    val next = dismissDragY.value + dragAmount * 0.5f
                                     scope.launch { dismissDragY.snapTo(next) }
                                 }
                             )
@@ -359,20 +393,29 @@ fun MediaLightboxDialog(
                     }
             ) { page ->
                 val item = images[page]
-                LightboxPageContent(
-                    item = item,
-                    imageCornerRadius = imageCornerRadius,
-                    onToggleChrome = { chromeVisible = !chromeVisible },
-                    onZoomChanged = { zoomed ->
-                        if (page == pagerState.currentPage) isCurrentZoomed = zoomed
-                    },
-                    onPageStep = { direction ->
-                        val target = (page + direction).coerceIn(0, images.lastIndex)
-                        if (target != page) {
-                            scope.launch { pagerState.animateScrollToPage(target) }
+                if (item.isVideo) {
+                    LightboxVideoPageContent(
+                        item = item,
+                        chromeVisible = chromeVisible,
+                        dragChromeAlpha = dragChromeAlpha,
+                        onToggleChrome = { chromeVisible = !chromeVisible }
+                    )
+                } else {
+                    LightboxPageContent(
+                        item = item,
+                        imageCornerRadius = imageCornerRadius,
+                        onToggleChrome = { chromeVisible = !chromeVisible },
+                        onZoomChanged = { zoomed ->
+                            if (page == pagerState.currentPage) isCurrentZoomed = zoomed
+                        },
+                        onPageStep = { direction ->
+                            val target = (page + direction).coerceIn(0, images.lastIndex)
+                            if (target != page) {
+                                scope.launch { pagerState.animateScrollToPage(target) }
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
             // Top Chrome Bar (Close, Edit/Caption, More -> Forward / Share / Save) matching e_image_viewer.png 1:1
@@ -402,17 +445,21 @@ fun MediaLightboxDialog(
                         Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = Color.White, modifier = Modifier.size(20.dp))
                     }
 
-                    IconButton(
-                        onClick = {
-                            captionDraft = editedCaptions[activePage] ?: activeItem.caption ?: activeDisplayName
-                            showCaptionDialog = true
-                        },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                    ) {
-                        Icon(Icons.Outlined.Edit, contentDescription = tr("编辑说明", "Edit caption"), tint = Color.White, modifier = Modifier.size(19.dp))
+                    if (!activeItem.isVideo) {
+                        IconButton(
+                            onClick = {
+                                captionDraft = editedCaptions[activePage] ?: activeItem.caption ?: activeDisplayName
+                                showCaptionDialog = true
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = tr("编辑说明", "Edit caption"), tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    } else {
+                        Spacer(Modifier.size(40.dp))
                     }
 
                     val savedToastMsg = tr("已保存到相册", "Saved to Photos")
@@ -740,6 +787,175 @@ fun MediaLightboxDialog(
 }
 
 @Composable
+private fun LightboxVideoPageContent(
+    item: MediaLightboxItem,
+    chromeVisible: Boolean,
+    dragChromeAlpha: Float,
+    onToggleChrome: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
+    var resolvedPair by remember(item.source) {
+        mutableStateOf<Pair<String, Map<String, String>>?>(
+            item.source.takeIf { it.isNotBlank() }?.let { it to item.headers }
+        )
+    }
+    LaunchedEffect(item) {
+        if (resolvedPair == null && item.lazyResolver != null) {
+            resolvedPair = item.lazyResolver.invoke()
+        }
+    }
+    val spec = resolvedPair
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember(item.durationMs) { mutableLongStateOf((item.durationMs ?: 0L).coerceAtLeast(0L)) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubMs by remember { mutableLongStateOf(0L) }
+    var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
+
+    val player = remember(spec) {
+        spec?.let { (src, hdrs) ->
+            createStreamingExoPlayer(context, Uri.parse(src), hdrs).apply {
+                playWhenReady = true
+            }
+        }
+    }
+
+    if (player != null) {
+        DisposableEffect(player) {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (player.duration > 0) durationMs = player.duration
+                    if (playbackState == Player.STATE_ENDED) {
+                        isPlaying = false
+                        player.seekTo(0L)
+                        player.pause()
+                        positionMs = 0L
+                    }
+                }
+
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoAspect = videoSize.width.toFloat() / videoSize.height.toFloat()
+                    }
+                }
+            }
+            player.addListener(listener)
+            onDispose {
+                player.removeListener(listener)
+                player.release()
+            }
+        }
+
+        LaunchedEffect(player, isPlaying) {
+            while (true) {
+                if (player.duration > 0) durationMs = player.duration
+                if (!isScrubbing) positionMs = player.currentPosition.coerceAtLeast(0L)
+                if (!isPlaying) break
+                kotlinx.coroutines.delay(80L)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(item.source) {
+                detectTapGestures(onTap = { onToggleChrome() })
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (player == null) {
+            CircularProgressIndicator(color = Color.White)
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).also { tv ->
+                        player.setVideoTextureView(tv)
+                    }
+                },
+                update = { tv ->
+                    player.setVideoTextureView(tv)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(videoAspect.coerceIn(0.4f, 2.5f))
+            )
+
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer { alpha = dragChromeAlpha }
+            ) {
+                val displayPos = if (isScrubbing) scrubMs else positionMs
+                val remaining = (durationMs - displayPos).coerceAtLeast(0L)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            if (player.isPlaying) player.pause() else player.play()
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Slider(
+                        value = if (durationMs > 0L) (displayPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { frac ->
+                            if (durationMs > 0L) {
+                                isScrubbing = true
+                                scrubMs = (frac * durationMs).toLong()
+                            }
+                        },
+                        onValueChangeFinished = {
+                            if (isScrubbing) {
+                                player.seekTo(scrubMs)
+                                positionMs = scrubMs
+                                isScrubbing = false
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "-${formatDurationSeconds(remaining)}",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LightboxPageContent(
     item: MediaLightboxItem,
     imageCornerRadius: Dp,
@@ -748,18 +964,30 @@ private fun LightboxPageContent(
     onPageStep: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    var prepared by remember(item.source) { mutableStateOf<ZoomImageView.Source?>(null) }
-    var prepareDone by remember(item.source) { mutableStateOf(false) }
+    var resolvedSrc by remember(item.source) { mutableStateOf(item.source) }
+    var resolvedHeaders by remember(item.source, item.headers) { mutableStateOf(item.headers) }
+    var prepared by remember(resolvedSrc) { mutableStateOf<ZoomImageView.Source?>(null) }
+    var prepareDone by remember(resolvedSrc) { mutableStateOf(false) }
 
-    LaunchedEffect(item.source) {
+    LaunchedEffect(item) {
+        if (resolvedSrc.isBlank() && item.lazyResolver != null) {
+            item.lazyResolver.invoke()?.let { (s, h) ->
+                resolvedSrc = s
+                resolvedHeaders = h
+            }
+        }
+    }
+
+    LaunchedEffect(resolvedSrc, resolvedHeaders) {
+        if (resolvedSrc.isBlank()) return@LaunchedEffect
         prepared = null
         prepareDone = false
         prepared = withContext(Dispatchers.IO) {
-            val local = prepareViewerImageSource(context, item.source)
+            val local = prepareViewerImageSource(context, resolvedSrc)
             if (local != null) {
                 local
-            } else if (item.source.startsWith("http://", true) || item.source.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, item.source, item.headers)?.let { cachedFile ->
+            } else if (resolvedSrc.startsWith("http://", true) || resolvedSrc.startsWith("https://", true)) {
+                resolveHttpImageToCache(context, resolvedSrc, resolvedHeaders)?.let { cachedFile ->
                     prepareViewerImageSource(context, cachedFile.absolutePath)
                 }
             } else {
@@ -796,6 +1024,7 @@ private fun LightboxPageContent(
                             setListener(object : ZoomImageView.Listener {
                                 override fun onSingleTap() = onToggleChrome()
                                 override fun onPage(direction: Int) = onPageStep(direction)
+                                override fun onZoomChanged(isZoomed: Boolean) = onZoomChanged(isZoomed)
                             })
                             tag = activeSource.key
                             setSource(activeSource)
@@ -821,8 +1050,8 @@ private fun LightboxPageContent(
         }
         else -> {
             ComposePinchZoomImage(
-                source = item.source,
-                headers = item.headers,
+                source = resolvedSrc,
+                headers = resolvedHeaders,
                 imageCornerRadius = imageCornerRadius,
                 onTap = onToggleChrome,
                 onZoomChanged = onZoomChanged

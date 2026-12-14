@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
 
 enum class HomeGroupKey {
@@ -121,7 +122,13 @@ interface NormalizedChatItem {
         val localStatus: String?,
         val localError: String?,
         val clientNonce: String?,
-        override val isDeletable: Boolean = true
+        override val isDeletable: Boolean = true,
+        val sizeBytes: Long? = null,
+        val durationMs: Long? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val peaks: List<Float>? = null,
+        val transcript: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "uatt:$entryId"
     }
@@ -169,7 +176,20 @@ interface NormalizedChatItem {
         val detail: String?,
         val expiresAtMs: Long?,
         val actions: List<ApprovalAction>,
-        override val isDeletable: Boolean = true
+        override val isDeletable: Boolean = true,
+        val toolName: String? = null,
+        val command: String? = null,
+        val path: String? = null,
+        val host: String? = null,
+        val domain: String? = null,
+        val url: String? = null,
+        val connectorName: String? = null,
+        val reason: String? = null,
+        val cautionText: String? = null,
+        val secretPrompt: String? = null,
+        val secretFieldLabel: String? = null,
+        val isCredentialRequest: Boolean = false,
+        val resolvedDecision: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "appr:$entryId"
     }
@@ -217,7 +237,10 @@ interface NormalizedChatItem {
         val name: String,
         val status: String,
         val summary: String?,
-        override val isDeletable: Boolean = false
+        override val isDeletable: Boolean = false,
+        val fromAgentId: String? = null,
+        val toAgentId: String? = null,
+        val promptText: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "subagent:$entryId"
     }
@@ -781,17 +804,41 @@ object TranscriptNormalizer {
                     }
                 }
                 "user-attachment" -> {
+                    val firstAtt = entry.attachments?.firstOrNull()
+                    val msgObj = entry.message
+                    val attSize = entry.resolvedSizeBytes
+                        ?: msgObj?.get("sizeBytes")?.longVal
+                        ?: msgObj?.get("size_bytes")?.longVal
+                        ?: firstAtt?.resolvedSizeBytes
+                    val attDur = entry.resolvedDurationMs
+                        ?: msgObj?.get("durationMs")?.longVal
+                        ?: msgObj?.get("duration_ms")?.longVal
+                        ?: firstAtt?.resolvedDurationMs
+                    val attW = entry.width ?: msgObj?.get("width")?.intVal ?: firstAtt?.width
+                    val attH = entry.height ?: msgObj?.get("height")?.intVal ?: firstAtt?.height
+                    val attPeaks = entry.peaks
+                        ?: (msgObj?.get("peaks") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.floatOrNull }
+                        ?: firstAtt?.peaks
+                    val attTranscript = entry.transcript
+                        ?: msgObj?.get("transcript")?.str
+                        ?: firstAtt?.transcript
                     out.add(
                         NormalizedChatItem.UserAttachmentTile(
                             entryId = entry.id,
                             seq = entry.seq,
                             timestampMs = entry.effectiveTimestampMs,
-                            filePath = entry.filePath.orEmpty(),
-                            fileName = entry.fileName ?: entry.filePath?.substringAfterLast('/') ?: "attachment",
-                            mimeType = entry.resolvedMimeType,
+                            filePath = entry.filePath ?: firstAtt?.resolvedPath.orEmpty(),
+                            fileName = entry.fileName ?: firstAtt?.resolvedName ?: entry.filePath?.substringAfterLast('/') ?: "attachment",
+                            mimeType = entry.resolvedMimeType ?: firstAtt?.resolvedMime,
                             localStatus = entry.localStatus,
                             localError = entry.localError,
-                            clientNonce = entry.clientNonce
+                            clientNonce = entry.clientNonce,
+                            sizeBytes = attSize,
+                            durationMs = attDur,
+                            width = attW,
+                            height = attH,
+                            peaks = attPeaks,
+                            transcript = attTranscript
                         )
                     )
                 }
@@ -811,18 +858,21 @@ object TranscriptNormalizer {
                     }
                 }
                 "approval" -> {
+                    val apprType = entry.approvalType ?: "auto-review-approval"
                     out.add(
                         NormalizedChatItem.ApprovalCard(
                             entryId = entry.id,
                             seq = entry.seq,
                             timestampMs = entry.effectiveTimestampMs,
-                            approvalType = entry.approvalType ?: "auto-review-approval",
+                            approvalType = apprType,
                             status = entry.status ?: "pending",
                             title = entry.title ?: "Approval required",
                             subtitle = entry.subtitle,
                             detail = entry.detail,
                             expiresAtMs = entry.expiresAtMs,
-                            actions = defaultApprovalActions()
+                            actions = defaultApprovalActions(),
+                            reason = entry.reason,
+                            isCredentialRequest = apprType == "credential-request"
                         )
                     )
                 }
@@ -846,6 +896,8 @@ object TranscriptNormalizer {
                     )
                 }
                 "subagent" -> {
+                    val (parsedFrom, _) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+                    val parsedTo = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
                     out.add(
                         NormalizedChatItem.SubagentRow(
                             entryId = entry.id,
@@ -854,7 +906,10 @@ object TranscriptNormalizer {
                             subagentId = entry.subagentId ?: entry.id,
                             name = entry.name ?: "Subagent",
                             status = entry.status ?: "running",
-                            summary = entry.summary
+                            summary = entry.summary,
+                            fromAgentId = parsedFrom?.id,
+                            toAgentId = parsedTo?.id,
+                            promptText = entry.prompt ?: entry.content ?: entry.message?.get("prompt")?.str
                         )
                     )
                 }
@@ -989,6 +1044,18 @@ object TranscriptNormalizer {
             ?: stateObj?.get("detail")?.str
             ?: stateObj?.get("tool")?.str
             ?: msg?.get("detail")?.str
+        val toolName = stateObj?.get("tool")?.str ?: stateObj?.get("toolName")?.str ?: msg?.get("tool")?.str
+        val command = stateObj?.get("command")?.str ?: msg?.get("command")?.str
+        val path = stateObj?.get("path")?.str ?: stateObj?.get("filePath")?.str ?: msg?.get("path")?.str
+        val host = stateObj?.get("host")?.str ?: msg?.get("host")?.str
+        val domain = stateObj?.get("domain")?.str ?: stateObj?.get("origin")?.str ?: msg?.get("domain")?.str
+        val url = stateObj?.get("url")?.str ?: msg?.get("url")?.str
+        val connectorName = stateObj?.get("connectorName")?.str ?: stateObj?.get("connector")?.str ?: msg?.get("connectorName")?.str
+        val reason = stateObj?.get("reason")?.str ?: msg?.get("reason")?.str
+        val cautionText = stateObj?.get("caution")?.str ?: stateObj?.get("warning")?.str ?: msg?.get("caution")?.str
+        val secretPrompt = stateObj?.get("prompt")?.str ?: stateObj?.get("label")?.str ?: msg?.get("prompt")?.str
+        val secretFieldLabel = stateObj?.get("fieldLabel")?.str ?: stateObj?.get("key")?.str
+        val resolvedDecision = stateObj?.get("decision")?.str ?: stateObj?.get("resolution")?.str
         return NormalizedChatItem.ApprovalCard(
             entryId = entry.id,
             seq = entry.seq,
@@ -999,8 +1066,35 @@ object TranscriptNormalizer {
             subtitle = subtitle,
             detail = detail,
             expiresAtMs = expiresAt,
-            actions = defaultApprovalActions()
+            actions = defaultApprovalActions(),
+            toolName = toolName,
+            command = command,
+            path = path,
+            host = host,
+            domain = domain,
+            url = url,
+            connectorName = connectorName,
+            reason = reason,
+            cautionText = cautionText,
+            secretPrompt = secretPrompt,
+            secretFieldLabel = secretFieldLabel,
+            isCredentialRequest = msgType == "credential-request",
+            resolvedDecision = resolvedDecision
         )
+    }
+
+    /**
+     * Checks whether the loaded transcript window reaches back to [lastViewedAtMs] so we only
+     * place a `NEW` unread divider when the read/unread boundary actually lies within loaded entries.
+     */
+    fun windowReachesBoundary(
+        entries: List<TranscriptEntry>,
+        nextBeforeSeq: Long?,
+        lastViewedAtMs: Long
+    ): Boolean {
+        if (lastViewedAtMs <= 0L) return false
+        if (nextBeforeSeq == null) return true
+        return entries.any { it.effectiveTimestampMs in 1L..lastViewedAtMs }
     }
 
     private fun parseAgentRef(elem: JsonElement?): Pair<EntryAgentRef?, String?> {

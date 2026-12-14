@@ -57,6 +57,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="rokbot" />
+                <data android:scheme="grokbot" />
             </intent-filter>
         </activity>
 

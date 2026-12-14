@@ -3,6 +3,7 @@ package dev.rokbot.app.ui.chat
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -19,12 +20,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,11 +66,14 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.dampedSpring
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
@@ -116,6 +124,14 @@ sealed interface RichSegment {
 /** Shared lock toggled while user drags horizontally inside a TableCard so parent swipes yield. */
 val LocalTableHorizontalDragLock = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
+/** Optional in-app URL / deep-link router (`grokbot://`, `rokbot://`). Returns true if handled in-app. */
+val LocalInAppLinkHandler = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+
+fun isInAppDeepLinkUrl(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    return lower.startsWith("grokbot://") || lower.startsWith("rokbot://") || lower.startsWith("rokbot-local://")
+}
+
 private val TASK_LINE_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
 private val THINK_OPEN_REGEX = Regex("^<(think|thinking)>\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val THINK_CLOSE_REGEX = Regex("</(think|thinking)>", RegexOption.IGNORE_CASE)
@@ -123,8 +139,47 @@ private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$
 private val HEADING_LINE_REGEX = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$")
 private val BULLET_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val ORDERED_LINE_REGEX = Regex("^(\\s*)(\\d{1,3}[.)])\\s+(.*)$")
-private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://)[^)\\s]+)\\)")
+private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://)[^\\s<>\\[\\]\"']+")
 private val MENTION_TOKEN_REGEX = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
+
+internal fun trimBareUrlPunctuation(rawUrl: String): String {
+    var out = rawUrl
+    while (out.isNotEmpty()) {
+        val last = out.last()
+        if (last in charArrayOf('.', ',', ';', ':', '!', '?')) {
+            out = out.dropLast(1)
+        } else if (last == ')' && out.count { it == '(' } < out.count { it == ')' }) {
+            out = out.dropLast(1)
+        } else {
+            break
+        }
+    }
+    return out
+}
+
+fun extractDeepAndWebUrls(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    val results = LinkedHashSet<String>()
+    var i = 0
+    while (i < raw.length) {
+        val md = MD_LINK_REGEX.matchAt(raw, i)
+        if (md != null) {
+            results.add(md.groupValues[2])
+            i = md.range.last + 1
+            continue
+        }
+        val bare = BARE_URL_REGEX.matchAt(raw, i)
+        if (bare != null) {
+            val cleaned = trimBareUrlPunctuation(bare.value)
+            if (cleaned.isNotEmpty()) results.add(cleaned)
+            i += cleaned.length.coerceAtLeast(1)
+            continue
+        }
+        i++
+    }
+    return results.toList()
+}
 
 object RokBotMarkdownParser {
     fun parseBlocks(raw: String): List<MarkdownBlock> {
@@ -666,6 +721,7 @@ fun SandRichInlineText(
     val colors = RokBotPalette
     val sand = RokBotSandTokens
     val context = LocalContext.current
+    val inAppLinkHandler = LocalInAppLinkHandler.current
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val mentionTargets = remember { mutableStateMapOf<String, MentionTarget>() }
@@ -691,10 +747,13 @@ fun SandRichInlineText(
             allAgents = allAgents,
             outTargets = localTargets,
             onOpenUrl = { url ->
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
+                val handledInApp = inAppLinkHandler?.invoke(url) == true
+                if (!handledInApp) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
                 }
             }
         )
@@ -873,6 +932,34 @@ private fun buildInlineAnnotatedString(
             }
         }
 
+        // 1.5 Bare URL (https://, http://, grokbot://, rokbot://, rokbot-local://)
+        if ((raw[i] == 'h' || raw[i] == 'g' || raw[i] == 'r' || raw[i] == 'H' || raw[i] == 'G' || raw[i] == 'R') &&
+            (i == 0 || !raw[i - 1].isLetterOrDigit())
+        ) {
+            val bare = BARE_URL_REGEX.matchAt(raw, i)
+            if (bare != null) {
+                val url = trimBareUrlPunctuation(bare.value)
+                if (url.isNotEmpty()) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = url,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            ),
+                            linkInteractionListener = { onOpenUrl(url) }
+                        )
+                    ) {
+                        append(url)
+                    }
+                    i += url.length
+                    continue
+                }
+            }
+        }
+
         // 2. Bold **...**
         if (raw.startsWith("**", i)) {
             val end = raw.indexOf("**", i + 2)
@@ -1009,6 +1096,7 @@ private fun CodeBlockCard(
     val sand = RokBotSandTokens
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -1020,11 +1108,11 @@ private fun CodeBlockCard(
 
     val displayCode = if (showStreamingCursor) "$code ▍" else code
     val baseStyle = SandChatType.codeBlock(colors.textSecondary)
-    val highlighted = remember(displayCode, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.textSecondary) {
-        val base = AnnotatedString(displayCode)
+    val highlighted = remember(displayCode, lang, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.isDark, colors.textSecondary) {
+        val syntaxHighlighted = CodeHighlighter.highlight(displayCode, lang, isDark = colors.isDark)
         if (findQuery.isNotEmpty()) {
-            applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
-        } else base
+            applyFindHighlights(syntaxHighlighted, findQuery, isActiveFindEntry, activeOccurrenceIndex)
+        } else syntaxHighlighted
     }
 
     Box(
@@ -1048,6 +1136,7 @@ private fun CodeBlockCard(
                 .size(34.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable {
+                    haptics.tick()
                     copyToClipboard(context, code)
                     copied = true
                     Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
@@ -1064,6 +1153,31 @@ private fun CodeBlockCard(
             }
         }
     }
+}
+
+fun formatTableAsCsv(table: MarkdownBlock.Table): String {
+    fun escapeCsv(cell: String): String {
+        val clean = cell.replace("\r\n", " ").replace("\n", " ")
+        return if (clean.contains(',') || clean.contains('"')) {
+            "\"${clean.replace("\"", "\"\"")}\""
+        } else {
+            clean
+        }
+    }
+    return buildString {
+        if (table.headers.isNotEmpty()) {
+            appendLine(table.headers.joinToString(",") { escapeCsv(it) })
+        }
+        table.rows.forEach { row ->
+            appendLine(row.joinToString(",") { escapeCsv(it) })
+        }
+    }.trimEnd()
+}
+
+fun formatFirstMarkdownTable(raw: String): String? {
+    val firstTable = RokBotMarkdownParser.parseBlocks(raw).filterIsInstance<MarkdownBlock.Table>().firstOrNull()
+        ?: return null
+    return formatTableAsCsv(firstTable)
 }
 
 /**
@@ -1085,7 +1199,11 @@ fun StandaloneTableCard(
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
     val scrollState = rememberScrollState()
+    var showFullscreenReader by remember { mutableStateOf(false) }
     val horizontalLock = LocalTableHorizontalDragLock.current
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
 
@@ -1231,6 +1349,159 @@ fun StandaloneTableCard(
                             .clip(RoundedCornerShape(2.dp))
                             .background(sand.textTertiary)
                     )
+                }
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(RokBotRadius.pill))
+                        .clickable {
+                            haptics.tick()
+                            copyToClipboard(context, formatTableAsCsv(table))
+                            Toast.makeText(context, if (isZh) "已复制表格" else "Table copied", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制表格", "Copy table"), tint = sand.textTertiary, modifier = Modifier.size(13.dp))
+                    Text(tr("复制", "Copy"), color = sand.textTertiary, fontSize = 11.5.sp)
+                }
+                Spacer(Modifier.width(4.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(RokBotRadius.pill))
+                        .clickable {
+                            haptics.tick()
+                            showFullscreenReader = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.OpenInFull, contentDescription = tr("全屏表格", "Fullscreen table"), tint = sand.textTertiary, modifier = Modifier.size(13.dp))
+                    Text(tr("全屏", "Expand"), color = sand.textTertiary, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+
+    if (showFullscreenReader) {
+        FullscreenTableReaderDialog(
+            table = table,
+            textColor = textColor,
+            onDismiss = { showFullscreenReader = false }
+        )
+    }
+}
+
+@Composable
+private fun FullscreenTableReaderDialog(
+    table: MarkdownBlock.Table,
+    textColor: Color,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        BackHandler { onDismiss() }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = tr("表格视图", "Table Reader"),
+                        color = colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        haptics.tick()
+                        copyToClipboard(context, formatTableAsCsv(table))
+                        Toast.makeText(context, if (isZh) "已复制 CSV" else "Copied CSV", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.blueAccent)
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("复制 CSV", "Copy CSV"), color = colors.blueAccent)
+                    }
+                }
+                HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(vScroll)
+                        .horizontalScroll(hScroll)
+                        .padding(14.dp)
+                ) {
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .width(IntrinsicSize.Max)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(sand.bgCard)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                for (c in 0 until colCount) {
+                                    if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                    TableCellBox(
+                                        text = formatTableCellText(table.headers.getOrElse(c) { "" }, textColor),
+                                        textColor = textColor,
+                                        isHeader = true,
+                                        align = table.alignments.getOrElse(c) { TableAlign.LEFT }
+                                    )
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                            table.rows.forEachIndexed { rIdx, row ->
+                                if (rIdx > 0) HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                    for (c in 0 until colCount) {
+                                        if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                        TableCellBox(
+                                            text = formatTableCellText(row.getOrElse(c) { "" }, textColor),
+                                            textColor = textColor,
+                                            isHeader = false,
+                                            align = table.alignments.getOrElse(c) { TableAlign.LEFT }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

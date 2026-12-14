@@ -8,6 +8,7 @@ import { WebSocket } from 'ws';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 import { clearExternalServiceConfigCache } from '../src/server/external-services.js';
 import { LOCAL_MODEL_IDENTITY_PROMPT_LINE } from '../src/kernel/prompt-assembler.js';
+import { createAnthropicProvider, buildAnthropicMessagesUrl } from '../src/kernel/providers/anthropic.js';
 import type { FetchLike } from '../src/kernel/providers/types.js';
 import { uuid } from '../src/util/ids.js';
 
@@ -897,5 +898,30 @@ describe('Phase E: Original Host Parity, Prompt Assembler, Silent Tool Approval 
     expect(cmpRes.status).toBe(200);
     expect(((await cmpRes.json()) as { completion: string }).completion).toBe(' and verify all tests pass.');
     void pass;
+  });
+
+  it('resolves Anthropic bare-origin URLs to /v1/messages and rejects 200 text/html SPA responses', async () => {
+    expect(buildAnthropicMessagesUrl('https://cc.cosfoc.com')).toBe('https://cc.cosfoc.com/v1/messages');
+    expect(buildAnthropicMessagesUrl('https://api.anthropic.com/')).toBe('https://api.anthropic.com/v1/messages');
+    expect(buildAnthropicMessagesUrl('https://cc.cosfoc.com/v1')).toBe('https://cc.cosfoc.com/v1/messages');
+    expect(buildAnthropicMessagesUrl('http://127.0.0.1:9999/anthropic')).toBe('http://127.0.0.1:9999/anthropic/messages');
+
+    const htmlFetch: FetchLike = async () =>
+      new Response('<!doctype html><html><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    const provider = createAnthropicProvider(
+      { id: 'prov-html', name: 'sub2api', apiFormat: 'anthropic', baseUrl: 'https://cc.cosfoc.com', apiKey: 'test' },
+      htmlFetch,
+    );
+    await expect(async () => {
+      for await (const _ of provider.stream({
+        model: 'claude-haiku-5-5',
+        messages: [{ role: 'user', content: 'hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toThrow(/HTML/i);
   });
 });

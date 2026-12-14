@@ -331,11 +331,25 @@ class AnthropicDecoder implements StreamDecoder {
   }
 }
 
+export function buildAnthropicMessagesUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  if (trimmed.endsWith('/messages')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.pathname === '' || parsed.pathname === '/') {
+      return `${trimmed}/v1/messages`;
+    }
+  } catch {
+    // non-URL relative base path
+  }
+  return joinUrl(trimmed, '/messages');
+}
+
 export function createAnthropicProvider(
   cfg: ProviderConfig,
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
 ): LlmProvider {
-  const url = joinUrl(cfg.baseUrl, '/messages');
+  const url = buildAnthropicMessagesUrl(cfg.baseUrl);
 
   return {
     id: cfg.id,

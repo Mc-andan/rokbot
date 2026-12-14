@@ -252,6 +252,10 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
     }
     throw new ProviderError(errorMessageFromBody(text, res.status), res.status, isRetryableStatus(res.status), providerId);
   }
+  const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+  if (ct.includes('text/html')) {
+    throw new ProviderError('Upstream returned HTML instead of an API stream', 502, true, providerId);
+  }
   if (!res.body) {
     throw new ProviderError('Upstream returned an empty body', res.status, true, providerId);
   }

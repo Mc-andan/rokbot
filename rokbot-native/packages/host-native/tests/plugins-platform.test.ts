@@ -7,6 +7,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HostHttpClient } from '@rokbot/protocol';
+import { BUILTIN_PLUGIN_CATALOG } from '../src/plugins/catalog.js';
 import { handlePluginRoutes } from '../src/plugins/routes.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 import { HostDatabase } from '../src/storage/db.js';
@@ -180,7 +181,8 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     ).json()) as { themeTokens: Record<string, string>; slots: Record<string, { pluginId: string }[]> };
     expect(rt1.themeTokens['--rok-blue-accent']).toBe('#8B5CF6');
     expect(rt1.themeTokens.accentHex).toBe('#8B5CF6');
-    expect(rt1.slots['chat.banner'].some((s) => s.pluginId === 'ui-aurora-theme')).toBe(true);
+    expect(rt1.slots['settings.panel'].some((s) => s.pluginId === 'ui-aurora-theme')).toBe(true);
+    expect(rt1.slots['chat.banner']).toEqual([]);
 
     // Toggle off removes themeTokens & slots from runtime
     const togOff = await fetch(`${server.url}/local/plugins/marketplace/toggle`, {
@@ -193,6 +195,7 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
       await fetch(`${server.url}/local/plugins/runtime`, { headers: { Authorization: `Bearer ${token}` } })
     ).json()) as { themeTokens: Record<string, string>; slots: Record<string, { pluginId: string }[]> };
     expect(rt2.themeTokens['--rok-blue-accent']).toBeUndefined();
+    expect(rt2.slots['settings.panel']).toEqual([]);
     expect(rt2.slots['chat.banner']).toEqual([]);
 
     // GetEffectiveUserPlugins RPC reflects disabled state and config
@@ -350,7 +353,14 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     const rt = (await rtRes.json()) as {
       ok: boolean;
       themeTokens: Record<string, string>;
-      slots: Record<string, { pluginId: string; widget?: { type: string; items?: { value: number }[]; value?: number } }[]>;
+      slots: Record<
+        string,
+        {
+          pluginId: string;
+          slotDefId: string;
+          widget?: { type: string; items?: { value: number }[]; value?: number };
+        }[]
+      >;
       slashCommands: { command: string; pluginId: string }[];
       tools: { name: string; pluginId: string }[];
     };
@@ -360,12 +370,39 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     expect(rt.slashCommands.some((c) => c.command === '/tr')).toBe(true);
     expect(rt.tools.some((t) => t.name === 'plugin_translate_text')).toBe(true);
 
-    // workspace-metrics hydrated from SQLite
-    const homeStats = rt.slots['home.banner'].find((s) => s.widget?.type === 'stat_grid');
-    expect(homeStats).toBeTruthy();
+    // Zero built-in plugins inject home.banner, botDetail.sections, or chat.banner clutter
+    expect(rt.slots['home.banner']).toEqual([]);
+    expect(rt.slots['botDetail.sections']).toEqual([]);
+    expect(rt.slots['chat.banner']).toEqual([]);
+
+    // ui-aurora-theme & workspace-metrics hydrated from SQLite under settings.panel
+    const settingsSlots = rt.slots['settings.panel'];
+    expect(settingsSlots.some((s) => s.pluginId === 'ui-aurora-theme' && s.widget?.type === 'kv_list')).toBe(true);
+    const homeStats = settingsSlots.find(
+      (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-home-stats',
+    );
+    expect(homeStats?.widget?.type).toBe('stat_grid');
     const msgStat = homeStats!.widget!.items![1]!;
     expect(Number(msgStat.value)).toBeGreaterThanOrEqual(2);
-    expect(rt.slots['botDetail.sections'].some((s) => s.widget?.type === 'progress')).toBe(true);
+    expect(
+      settingsSlots.some(
+        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-home-progress' && s.widget?.type === 'progress',
+      ),
+    ).toBe(true);
+    expect(
+      settingsSlots.some(
+        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-bot-stats' && s.widget?.type === 'stat_grid',
+      ),
+    ).toBe(true);
+    expect(
+      settingsSlots.some(
+        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-bot-progress' && s.widget?.type === 'progress',
+      ),
+    ).toBe(true);
+    expect(settingsSlots.some((s) => s.pluginId === 'prompt-studio' && s.widget?.type === 'button_row')).toBe(true);
+    expect(rt.slots['chat.composer.actions'].some((s) => s.pluginId === 'prompt-studio')).toBe(true);
+    expect(rt.slots['chat.composer.actions'].some((s) => s.pluginId === 'quick-translate')).toBe(true);
+    expect(rt.slots['chat.header.actions'].some((s) => s.pluginId === 'markdown-exporter')).toBe(true);
 
     // Action: ui-aurora-theme cycle-preset
     const auroraAct = (await (
@@ -510,5 +547,54 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
       body: JSON.stringify({ pluginId: 'quick-translate', enabled: false }),
     });
     expect(server.kernel.tools.getToolsForAgent('main').some((t) => t.name === 'plugin_translate_text')).toBe(false);
+  });
+
+  it('keeps zero built-in plugins injecting home.banner, botDetail.sections, or chat.banner across all 6 marketplace plugins', async () => {
+    expect(BUILTIN_PLUGIN_CATALOG.map((p) => p.id)).toEqual([
+      'ui-aurora-theme',
+      'prompt-studio',
+      'workspace-metrics',
+      'quick-translate',
+      'markdown-exporter',
+      'webhook-automator',
+    ]);
+
+    for (const manifest of BUILTIN_PLUGIN_CATALOG) {
+      for (const s of manifest.ui?.slots ?? []) {
+        expect(['home.banner', 'botDetail.sections', 'chat.banner']).not.toContain(s.slot);
+      }
+      const res = await fetch(`${server.url}/local/plugins/marketplace/install`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pluginId: manifest.id }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    const rt = (await (
+      await fetch(`${server.url}/local/plugins/runtime?agentId=main`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as {
+      themeTokens: Record<string, string>;
+      slots: Record<string, { pluginId: string; slotDefId: string }[]>;
+      slashCommands: { command: string }[];
+      tools: { name: string }[];
+    };
+
+    expect(rt.slots['home.banner']).toEqual([]);
+    expect(rt.slots['botDetail.sections']).toEqual([]);
+    expect(rt.slots['chat.banner']).toEqual([]);
+    expect(rt.themeTokens['--rok-blue-accent']).toBe('#0EA5E9');
+    expect(rt.slots['settings.panel'].filter((s) => s.pluginId === 'workspace-metrics')).toHaveLength(4);
+    expect(rt.slots['settings.panel'].filter((s) => s.pluginId === 'ui-aurora-theme')).toHaveLength(1);
+    expect(rt.slots['chat.composer.actions'].map((s) => s.pluginId).sort()).toEqual([
+      'prompt-studio',
+      'quick-translate',
+      'webhook-automator',
+    ]);
+    expect(rt.slots['chat.header.actions'].map((s) => s.pluginId)).toEqual(['markdown-exporter']);
+    expect(rt.slashCommands.map((c) => c.command).sort()).toEqual(['/prompt', '/tr']);
+    expect(rt.tools.map((t) => t.name).sort()).toEqual(['plugin_fire_webhook', 'plugin_translate_text']);
   });
 });

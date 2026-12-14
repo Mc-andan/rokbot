@@ -57,8 +57,8 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
     id: 'ui-aurora-theme',
     name: { zh: '极光主题引擎', en: 'Aurora UI Theme' },
     description: {
-      zh: '实时修改全局强调色、纸张背景色与聊天顶部极光状态徽章，支持多预设与自定义色值。',
-      en: 'Live UI theme token overrides (--rok-blue-accent, --rok-bg-paper, accentHex) with chat banner badge & presets.',
+      zh: '实时修改全局强调色、纸张背景色与设置面板极光状态徽章，支持多预设与自定义色值。',
+      en: 'Live UI theme token overrides (--rok-blue-accent, --rok-bg-paper, accentHex) with settings panel badge & presets.',
     },
     version: '1.2.0',
     author: 'RokBot Official',
@@ -95,7 +95,7 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
       slots: [
         {
           id: 'aurora-chat-banner',
-          slot: 'chat.banner',
+          slot: 'settings.panel',
           title: { zh: '极光主题已开启', en: 'Aurora Theme Active' },
           kind: 'badge',
           icon: 'sparkles',
@@ -179,8 +179,8 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
     id: 'workspace-metrics',
     name: { zh: '工作区实时指标', en: 'Workspace Metrics' },
     description: {
-      zh: '从宿主 SQLite 实时统计 Bot 数量、对话消息量与工具可用数，渲染到首页与 Bot 详情面板。',
-      en: 'Queries live SQLite stats (agents, messages, tools) and renders stat_grid & progress widgets on Home and Bot Detail.',
+      zh: '从宿主 SQLite 实时统计 Bot 数量、对话消息量与工具可用数，在设置面板展示工作区与 Bot 指标卡片。',
+      en: 'Queries live SQLite stats (agents, messages, tools) and renders stat_grid & progress widgets in Settings Panel.',
     },
     version: '1.0.0',
     author: 'RokBot Official',
@@ -205,7 +205,7 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
       slots: [
         {
           id: 'workspace-metrics-home-stats',
-          slot: 'home.banner',
+          slot: 'settings.panel',
           title: { zh: '工作区概览', en: 'Workspace Overview' },
           kind: 'widget',
           widget: {
@@ -216,7 +216,7 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
         },
         {
           id: 'workspace-metrics-home-progress',
-          slot: 'home.banner',
+          slot: 'settings.panel',
           title: { zh: '消息活跃度', en: 'Activity Goal' },
           kind: 'widget',
           widget: {
@@ -228,7 +228,7 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
         },
         {
           id: 'workspace-metrics-bot-stats',
-          slot: 'botDetail.sections',
+          slot: 'settings.panel',
           title: { zh: 'Bot 运行指标', en: 'Bot Activity Metrics' },
           kind: 'widget',
           widget: {
@@ -239,7 +239,7 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
         },
         {
           id: 'workspace-metrics-bot-progress',
-          slot: 'botDetail.sections',
+          slot: 'settings.panel',
           title: { zh: '任务完成度', en: 'Task Completion' },
           kind: 'widget',
           widget: {

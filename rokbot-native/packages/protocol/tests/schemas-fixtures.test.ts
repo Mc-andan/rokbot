@@ -397,4 +397,57 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
     expect(parseRokBotConnectUri('https://host.example.com/connect?url=https://a.com')).toBeNull();
     expect(parseRokBotConnectUri('')).toBeNull();
   });
+
+  it('supports optional voice_memo and attachment transcript/durationMs/peaks fields backward-compatibly', () => {
+    const legacyMsg = TranscriptEntrySchema.parse({
+      kind: 'message',
+      id: 'legacy-msg-1',
+      timestampMs: 1000,
+      role: 'user',
+      content: 'hello',
+      attachments: [{ file_name: 'note.txt', custom: 42 }],
+    });
+    expect(legacyMsg.kind).toBe('message');
+
+    const voiceMemoMsg = TranscriptEntrySchema.parse({
+      kind: 'message',
+      id: 'vm-msg-1',
+      timestampMs: 2000,
+      role: 'user',
+      content: '',
+      voice_memo: true,
+      attachments: [
+        {
+          file_name: 'memo.m4a',
+          transcript: 'Hello world',
+          durationMs: 4200,
+          peaks: [0.1, 0.5, 0.9, 0.3],
+        },
+      ],
+    });
+    expect(voiceMemoMsg.voice_memo).toBe(true);
+    if (voiceMemoMsg.kind === 'message') {
+      expect(voiceMemoMsg.attachments?.[0]?.transcript).toBe('Hello world');
+      expect(voiceMemoMsg.attachments?.[0]?.durationMs).toBe(4200);
+      expect(voiceMemoMsg.attachments?.[0]?.peaks).toEqual([0.1, 0.5, 0.9, 0.3]);
+    }
+
+    const voiceAttachmentEntry = TranscriptEntrySchema.parse({
+      kind: 'user-attachment',
+      id: 'vm-att-1',
+      timestampMs: 3000,
+      file_path: '/tmp/memo.webm',
+      file_name: 'memo.webm',
+      voice_memo: true,
+      transcript: 'Transcribed memo',
+      durationMs: 3100,
+      peaks: [0.2, 0.8],
+    });
+    expect(voiceAttachmentEntry.voice_memo).toBe(true);
+    if (voiceAttachmentEntry.kind === 'user-attachment') {
+      expect(voiceAttachmentEntry.transcript).toBe('Transcribed memo');
+      expect(voiceAttachmentEntry.durationMs).toBe(3100);
+      expect(voiceAttachmentEntry.peaks).toEqual([0.2, 0.8]);
+    }
+  });
 });

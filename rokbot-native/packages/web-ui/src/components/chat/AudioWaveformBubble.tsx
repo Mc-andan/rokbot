@@ -1,5 +1,8 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { Download, Pause, Play } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, AlertTriangle, Check, Copy, Download, Loader2, Pause, Play, RefreshCw } from 'lucide-react';
+import { bi } from '@/lib/i18n';
+import { Modal } from '@/components/common/Modal';
+import { MarkdownContent } from './MarkdownContent';
 
 export const WAVEFORM_BARS = [
   0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38, 0.79, 0.95,
@@ -24,12 +27,153 @@ export function cycleWaveformSpeed(speed: WaveformSpeed): WaveformSpeed {
   return speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
 }
 
+export type VoiceMemoTranscriptState = 'loading' | 'ready' | 'failed' | 'gone';
+
+export interface VoiceMemoTranscriptModalProps {
+  open: boolean;
+  onClose: () => void;
+  state: VoiceMemoTranscriptState;
+  transcript?: string;
+  error?: string;
+  onRetry?: () => void;
+  lang?: 'zh' | 'en';
+}
+
+export const VoiceMemoTranscriptModal: React.FC<VoiceMemoTranscriptModalProps> = ({
+  open,
+  onClose,
+  state,
+  transcript = '',
+  error,
+  onRetry,
+  lang = 'zh',
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) setCopied(false);
+  }, [open]);
+
+  const handleCopy = async () => {
+    if (!transcript) return;
+    try {
+      await navigator.clipboard?.writeText(transcript);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={bi('语音转文字', 'Voice Transcript', lang)}
+      maxWidthClass="max-w-lg"
+      testId="voice-memo-transcript-modal"
+    >
+      <div className="p-4 sm:p-5">
+        {state === 'loading' && (
+          <div
+            data-testid="voice-memo-transcript-loading"
+            className="py-10 flex flex-col items-center justify-center gap-3 text-[var(--rok-text-secondary)]"
+          >
+            <Loader2 className="w-6 h-6 animate-spin text-[var(--rok-blue-accent)]" />
+            <span className="text-[14px]">
+              {bi('正在转写语音内容…', 'Transcribing voice memo…', lang)}
+            </span>
+          </div>
+        )}
+
+        {state === 'ready' && (
+          <div data-testid="voice-memo-transcript-ready" className="space-y-4">
+            <div className="max-h-[52vh] overflow-y-auto rounded-[14px] bg-[var(--rok-bg-surface-2)]/65 p-3.5 text-[15px] leading-[1.6] text-[var(--rok-text-primary)] select-text">
+              <MarkdownContent
+                content={
+                  transcript.trim()
+                    ? transcript
+                    : bi('（未识别到语音文字）', '(No speech detected)', lang)
+                }
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="voice-memo-transcript-copy"
+                disabled={!transcript.trim()}
+                onClick={() => void handleCopy()}
+                className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition disabled:opacity-40"
+              >
+                {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>
+                  {copied ? bi('已复制', 'Copied', lang) : bi('复制文本', 'Copy', lang)}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {state === 'failed' && (
+          <div
+            data-testid="voice-memo-transcript-failed"
+            className="py-8 flex flex-col items-center text-center gap-3"
+          >
+            <div className="w-10 h-10 rounded-full bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-[15px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('转写失败', 'Transcription failed', lang)}
+              </p>
+              <p className="text-[13px] text-[var(--rok-text-secondary)]">
+                {error || bi('请检查网络或 Host 语音服务后重试。', 'Check connection or Host transcription service and try again.', lang)}
+              </p>
+            </div>
+            {onRetry && (
+              <button
+                type="button"
+                data-testid="voice-memo-transcript-retry"
+                onClick={onRetry}
+                className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{bi('重试', 'Retry', lang)}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {state === 'gone' && (
+          <div
+            data-testid="voice-memo-transcript-gone"
+            className="py-8 flex flex-col items-center text-center gap-3"
+          >
+            <div className="w-10 h-10 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] flex items-center justify-center">
+              <AlertCircle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-[15px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('音频不可用', 'Audio unavailable', lang)}
+              </p>
+              <p className="text-[13px] text-[var(--rok-text-secondary)]">
+                {bi('原音频文件已被清理或不存在，无法获取转写内容。', 'The original audio file is no longer available to transcribe.', lang)}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+};
+
 interface WaveformBarsProps {
   progress: number;
   bars?: number[];
   label: string;
   playing?: boolean;
   onSeekRatio?: (ratio: number) => void;
+  onTap?: () => void;
   heightClass?: string;
 }
 
@@ -39,10 +183,13 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
   label,
   playing = false,
   onSeekRatio,
+  onTap,
   heightClass = 'h-5',
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const pointerStartRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   const ratioFromClientX = useCallback((clientX: number): number => {
     const el = trackRef.current;
@@ -53,19 +200,33 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!onSeekRatio) return;
-    draggingRef.current = true;
+    pointerStartRef.current = { x: e.clientX, y: e.clientY, dragged: false };
+    suppressNextClickRef.current = false;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    onSeekRatio(ratioFromClientX(e.clientX));
+    if (!onTap && onSeekRatio) {
+      draggingRef.current = true;
+      onSeekRatio(ratioFromClientX(e.clientX));
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || !onSeekRatio) return;
-    onSeekRatio(ratioFromClientX(e.clientX));
+    const start = pointerStartRef.current;
+    if (!start || !onSeekRatio) return;
+    if (!start.dragged && Math.abs(e.clientX - start.x) >= 6) {
+      start.dragged = true;
+      draggingRef.current = true;
+    }
+    if (draggingRef.current) {
+      onSeekRatio(ratioFromClientX(e.clientX));
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
+    const start = pointerStartRef.current;
+    pointerStartRef.current = null;
+    if (draggingRef.current || start?.dragged) {
+      suppressNextClickRef.current = true;
+    }
     draggingRef.current = false;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
@@ -76,7 +237,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
     <div
       ref={trackRef}
       role="slider"
-      tabIndex={onSeekRatio ? 0 : undefined}
+      tabIndex={onSeekRatio || onTap ? 0 : undefined}
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -86,7 +247,23 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onClick={(e) => {
+        if (!onTap) return;
+        e.stopPropagation();
+        if (suppressNextClickRef.current) {
+          suppressNextClickRef.current = false;
+          return;
+        }
+        onTap();
+      }}
       onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (onTap) {
+            e.preventDefault();
+            onTap();
+            return;
+          }
+        }
         if (!onSeekRatio) return;
         if (e.key === 'ArrowRight') {
           e.preventDefault();
@@ -97,7 +274,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
         }
       }}
       className={`flex items-center gap-[2.5px] ${heightClass} select-none touch-none ${
-        onSeekRatio ? 'cursor-pointer' : ''
+        onSeekRatio || onTap ? 'cursor-pointer' : ''
       }`}
     >
       {bars.map((amp, i) => {
@@ -112,6 +289,14 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
             data-active={active ? 'true' : 'false'}
             onClick={(e) => {
               e.stopPropagation();
+              if (onTap) {
+                if (suppressNextClickRef.current) {
+                  suppressNextClickRef.current = false;
+                  return;
+                }
+                onTap();
+                return;
+              }
               onSeekRatio?.(barRatio);
             }}
             style={{ height: `${Math.round(4 + amp * 16)}px` }}
@@ -121,7 +306,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
                 : playing
                   ? 'bg-[var(--rok-text-muted)]/45'
                   : 'bg-[var(--rok-text-muted)]/35'
-            } ${onSeekRatio ? 'cursor-pointer' : ''}`}
+            } ${onSeekRatio || onTap ? 'cursor-pointer' : ''}`}
           />
         );
       })}
@@ -133,23 +318,49 @@ export interface AudioWaveformBubbleProps {
   src: string;
   name: string;
   isUser?: boolean;
+  durationMs?: number;
+  peaks?: number[];
+  voiceMemo?: boolean;
+  transcript?: string;
+  lang?: 'zh' | 'en';
+  onOpenTranscript?: () => void;
   onDownload?: () => void;
 }
 
 export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   src,
   name,
+  durationMs,
+  peaks,
+  voiceMemo = false,
+  transcript,
+  lang = 'zh',
+  onOpenTranscript,
   onDownload,
 }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
+  const [duration, setDuration] = useState(() =>
+    durationMs && Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 0,
+  );
   const [currentTime, setCurrentTime] = useState(0);
   const [speed, setSpeed] = useState<WaveformSpeed>(1);
+  const [inlineModalOpen, setInlineModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (durationMs && Number.isFinite(durationMs) && durationMs > 0) {
+      setDuration((prev) => (prev > 0 ? prev : durationMs / 1000));
+    }
+  }, [durationMs]);
+
+  const resolvedBars = React.useMemo(() => {
+    if (!peaks || peaks.length === 0) return WAVEFORM_BARS;
+    return peaks.map((p) => (Number.isFinite(p) ? Math.min(1, Math.max(0.08, p)) : 0.2));
+  }, [peaks]);
 
   const togglePlay = () => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el || !src) return;
     if (el.paused) {
       el.playbackRate = speed;
       void el.play().catch(() => undefined);
@@ -166,7 +377,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
 
   const seekByRatio = (ratio: number) => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el || !src) return;
     const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
     if (!total) return;
     const target = Math.min(total, Math.max(0, ratio * total));
@@ -174,75 +385,108 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
     setCurrentTime(target);
   };
 
+  const handleWaveformTap =
+    onOpenTranscript ?? (transcript !== undefined || voiceMemo ? () => setInlineModalOpen(true) : undefined);
+
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   return (
-    <div
-      data-testid="audio-waveform-bubble"
-      className="flex items-center gap-2.5 px-2.5 py-2 rounded-[26px] w-fit min-w-[244px] max-w-[356px] border bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] shadow-xs"
-    >
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false);
-          setCurrentTime(0);
-        }}
-      />
-
-      <button
-        type="button"
-        data-testid="audio-waveform-play-btn"
-        onClick={togglePlay}
-        aria-label={playing ? 'Pause' : 'Play'}
-        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95 bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90"
+    <>
+      <div
+        data-testid="audio-waveform-bubble"
+        data-voice-memo={voiceMemo ? 'true' : undefined}
+        className="flex items-center gap-2.5 px-2.5 py-2 rounded-[26px] w-fit min-w-[244px] max-w-[356px] border bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] shadow-xs"
       >
-        {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-      </button>
+        {src && (
+          <audio
+            ref={audioRef}
+            src={src}
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setDuration(d);
+            }}
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => {
+              setPlaying(false);
+              setCurrentTime(0);
+            }}
+          />
+        )}
 
-      <div className="flex-1 min-w-0">
-        <WaveformScrubBars
-          progress={progress}
-          label={name}
-          playing={playing}
-          onSeekRatio={seekByRatio}
-        />
-        <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)] font-mono tabular-nums mt-0.5">
-          <span data-testid="audio-waveform-timer" className="tabular-nums">
-            {formatMediaClock(currentTime)}
-            {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
-          </span>
-          <span className="truncate max-w-[115px] ml-2 font-sans">{name}</span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        data-testid="audio-waveform-speed-btn"
-        onClick={handleCycleSpeed}
-        className="h-6 px-2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
-      >
-        {formatWaveformSpeed(speed)}
-      </button>
-
-      {onDownload && (
         <button
           type="button"
-          onClick={onDownload}
-          aria-label="Download audio"
-          className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] shrink-0 cursor-pointer transition"
+          data-testid="audio-waveform-play-btn"
+          onClick={togglePlay}
+          disabled={!src}
+          aria-label={playing ? 'Pause' : 'Play'}
+          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95 bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90 disabled:opacity-40 disabled:cursor-default"
         >
-          <Download className="w-3.5 h-3.5" />
+          {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
         </button>
+
+        <div
+          className={`flex-1 min-w-0 ${handleWaveformTap ? 'cursor-pointer' : ''}`}
+          title={handleWaveformTap ? bi('点击查看语音转文字', 'Tap for transcript', lang) : undefined}
+        >
+          <WaveformScrubBars
+            progress={progress}
+            bars={resolvedBars}
+            label={name}
+            playing={playing}
+            onSeekRatio={src ? seekByRatio : undefined}
+            onTap={handleWaveformTap}
+          />
+          <div
+            onClick={(e) => {
+              if (!handleWaveformTap) return;
+              e.stopPropagation();
+              handleWaveformTap();
+            }}
+            className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)] font-mono tabular-nums mt-0.5"
+          >
+            <span data-testid="audio-waveform-timer" className="tabular-nums">
+              {formatMediaClock(currentTime)}
+              {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
+            </span>
+            <span className="truncate max-w-[115px] ml-2 font-sans">
+              {voiceMemo ? bi('语音备忘录', 'Voice memo', lang) : name}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="audio-waveform-speed-btn"
+          onClick={handleCycleSpeed}
+          className="h-6 px-2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
+        >
+          {formatWaveformSpeed(speed)}
+        </button>
+
+        {onDownload && (
+          <button
+            type="button"
+            onClick={onDownload}
+            aria-label="Download audio"
+            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] shrink-0 cursor-pointer transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {!onOpenTranscript && (transcript !== undefined || voiceMemo) && (
+        <VoiceMemoTranscriptModal
+          open={inlineModalOpen}
+          onClose={() => setInlineModalOpen(false)}
+          state={transcript !== undefined ? 'ready' : 'gone'}
+          transcript={transcript}
+          lang={lang}
+        />
       )}
-    </div>
+    </>
   );
 };

@@ -50,7 +50,11 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
-import { AudioWaveformBubble } from './AudioWaveformBubble';
+import {
+  AudioWaveformBubble,
+  VoiceMemoTranscriptModal,
+  type VoiceMemoTranscriptState,
+} from './AudioWaveformBubble';
 import {
   InteractiveFormCard,
   resolveWidgetOptionLabel,
@@ -227,10 +231,77 @@ interface EntryCardProps {
   groupedWithNext?: boolean;
   isHighlighted?: boolean;
   highlightQuery?: string;
+  enterAnimation?: 'new' | 'after-collapse';
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
 }
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+const StreamingHeightBubble: React.FC<{
+  streaming: boolean;
+  className: string;
+  style?: React.CSSProperties;
+  'data-bot-color'?: string;
+  children: React.ReactNode;
+}> = ({ streaming, className, style, 'data-bot-color': dataBotColor, children }) => {
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+  const [activeTransition, setActiveTransition] = useState(streaming);
+
+  useEffect(() => {
+    if (streaming) {
+      setActiveTransition(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setActiveTransition(false);
+      setMeasuredHeight(null);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [streaming]);
+
+  useEffect(() => {
+    if (!activeTransition) return;
+    const el = innerRef.current;
+    if (!el) return;
+    const update = () => {
+      const h = el.scrollHeight;
+      if (h > 0) setMeasuredHeight(h);
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [activeTransition, children]);
+
+  const combinedStyle: React.CSSProperties = {
+    ...style,
+    ...(activeTransition && measuredHeight !== null && measuredHeight > 0
+      ? { height: `${measuredHeight}px`, overflow: 'hidden' }
+      : {}),
+  };
+
+  return (
+    <div
+      data-bot-color={dataBotColor}
+      style={combinedStyle}
+      className={`${className} ${activeTransition ? 'rok-streaming-height' : ''}`}
+    >
+      <div ref={innerRef}>{children}</div>
+    </div>
+  );
+};
 
 const AttachmentImage: React.FC<{
   agentId: string;
@@ -573,6 +644,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   groupedWithNext = false,
   isHighlighted = false,
   highlightQuery = '',
+  enterAnimation,
   onOpenToolDrawer,
   onJumpToEntry,
   onOpenDetailTab,
@@ -607,6 +679,23 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const [editBusy, setEditBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [exchangeTarget, setExchangeTarget] = useState<AgentExchangeTarget | null>(null);
+  const [transcriptCache, setTranscriptCache] = useState<Record<string, string>>({});
+  const [transcriptModal, setTranscriptModal] = useState<{
+    open: boolean;
+    state: VoiceMemoTranscriptState;
+    transcript: string;
+    error?: string;
+    att?: {
+      kind: string;
+      path?: string;
+      url?: string;
+      name: string;
+      mimeType?: string;
+      transcript?: string;
+      durationMs?: number;
+      peaks?: number[];
+    };
+  }>({ open: false, state: 'loading', transcript: '' });
   const [swipeX, setSwipeX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
   const swipeStartRef = useRef<{ x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
@@ -915,16 +1004,36 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   // Extract text content and attachments
   let textContent = '';
   let isStreaming = false;
+  const isVoiceMemo = Boolean(
+    (entry as { voice_memo?: boolean; voiceMemo?: boolean }).voice_memo ??
+      (entry as { voiceMemo?: boolean }).voiceMemo,
+  );
   const attachments: Array<{
     kind: string;
     path?: string;
     url?: string;
     name: string;
     mimeType?: string;
+    transcript?: string;
+    durationMs?: number;
+    peaks?: number[];
   }> = [];
 
+  const readPeaks = (raw: unknown): number[] | undefined =>
+    Array.isArray(raw) ? raw.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)) : undefined;
+
   if (entry.kind === 'user-attachment') {
-    const ua = entry as { file_path: string; file_name: string; mimeType?: string; mime_type?: string; type?: string; url?: string };
+    const ua = entry as {
+      file_path: string;
+      file_name: string;
+      mimeType?: string;
+      mime_type?: string;
+      type?: string;
+      url?: string;
+      transcript?: string;
+      durationMs?: number;
+      peaks?: number[];
+    };
     const mime = ua.mimeType ?? ua.mime_type ?? '';
     const kind = inferAttachmentKind(ua.file_name, mime);
     attachments.push({
@@ -933,6 +1042,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       url: buildAttachmentStreamUrl(agentId, { path: ua.file_path, url: ua.url }),
       name: ua.file_name,
       mimeType: mime,
+      transcript: typeof ua.transcript === 'string' ? ua.transcript : undefined,
+      durationMs: typeof ua.durationMs === 'number' && Number.isFinite(ua.durationMs) ? ua.durationMs : undefined,
+      peaks: readPeaks(ua.peaks),
     });
   } else if (entry.kind === 'send-message') {
     const sm = entry as {
@@ -962,6 +1074,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
           name,
           mimeType: mime,
+          transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
+          durationMs:
+            typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
+              ? att.durationMs
+              : undefined,
+          peaks: readPeaks(att.peaks),
         });
       }
     }
@@ -990,6 +1108,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
           name,
           mimeType: mime,
+          transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
+          durationMs:
+            typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
+              ? att.durationMs
+              : undefined,
+          peaks: readPeaks(att.peaks),
         });
       }
     }
@@ -1119,6 +1243,95 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       }
     } catch {
       pushToast(bi('下载失败', 'Download failed', lang), 'danger');
+    }
+  };
+
+  const loadVoiceMemoTranscript = async (att: (typeof attachments)[number]) => {
+    const cacheKey = att.path || att.url || att.name;
+    const preloaded = att.transcript ?? transcriptCache[cacheKey];
+    if (typeof preloaded === 'string' && preloaded.length > 0) {
+      setTranscriptModal({ open: true, state: 'ready', transcript: preloaded, att });
+      return;
+    }
+
+    setTranscriptModal({ open: true, state: 'loading', transcript: '', att });
+    const streamUrl = buildAttachmentStreamUrl(agentId, att);
+    if (!streamUrl && !att.path) {
+      setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+      return;
+    }
+
+    try {
+      let bytes: Uint8Array | null = null;
+      let resolvedMime = att.mimeType || 'audio/webm';
+
+      if (streamUrl) {
+        try {
+          const resp = await fetch(streamUrl, { credentials: 'include' });
+          if (resp.status === 404 || resp.status === 410) {
+            setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+            return;
+          }
+          if (resp.ok) {
+            bytes = new Uint8Array(await resp.arrayBuffer());
+            resolvedMime = resp.headers.get('content-type') || resolvedMime;
+          } else if (!att.path) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+        } catch (err) {
+          if (!att.path) throw err;
+        }
+      }
+
+      if (!bytes && att.path) {
+        const CHUNK_READ = 4 * 1024 * 1024;
+        const parts: Uint8Array[] = [];
+        let offset = 0;
+        let totalSize = Infinity;
+        while (offset < totalSize) {
+          const chunk = await api.readAttachmentChunk(agentId, att.path, offset, CHUNK_READ);
+          if (chunk.mime) resolvedMime = chunk.mime;
+          totalSize = chunk.totalSize;
+          const bin = atob(chunk.bytesBase64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+          parts.push(arr);
+          if (arr.length === 0) break;
+          offset += arr.length;
+        }
+        const totalBytes = parts.reduce((acc, p) => acc + p.length, 0);
+        bytes = new Uint8Array(totalBytes);
+        let cursor = 0;
+        for (const p of parts) {
+          bytes.set(p, cursor);
+          cursor += p.length;
+        }
+      }
+
+      if (!bytes || bytes.length === 0) {
+        setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+        return;
+      }
+
+      const b64 = uint8ArrayToBase64(bytes);
+      const res = await api.transcribeAudio(b64, resolvedMime);
+      const text = res.text ?? '';
+      setTranscriptCache((prev) => ({ ...prev, [cacheKey]: text }));
+      setTranscriptModal({ open: true, state: 'ready', transcript: text, att });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : '';
+      if (status === 404 || status === 410 || /\b(404|410|ENOENT|not found|gone)\b/i.test(msg)) {
+        setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+      } else {
+        setTranscriptModal({
+          open: true,
+          state: 'failed',
+          transcript: '',
+          error: msg || undefined,
+          att,
+        });
+      }
     }
   };
 
@@ -1407,14 +1620,22 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     <>
       {otherAtts.map((att, idx) => {
         const streamUrl = buildAttachmentStreamUrl(agentId, att);
-        if (att.kind === 'audio' && streamUrl) {
+        if (att.kind === 'audio' || (isVoiceMemo && att.kind !== 'video')) {
+          const cacheKey = att.path || att.url || att.name;
+          const cachedTranscript = att.transcript ?? transcriptCache[cacheKey];
           return (
             <AudioWaveformBubble
               key={idx}
               src={streamUrl}
               name={att.name}
               isUser={isUser}
-              onDownload={() => void handleDownloadFile(att)}
+              durationMs={att.durationMs}
+              peaks={att.peaks}
+              voiceMemo={isVoiceMemo}
+              transcript={cachedTranscript}
+              lang={lang}
+              onOpenTranscript={() => void loadVoiceMemoTranscript(att)}
+              onDownload={streamUrl || att.path ? () => void handleDownloadFile(att) : undefined}
             />
           );
         }
@@ -1481,6 +1702,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     <div
       data-testid={`transcript-entry-${entry.id}`}
       data-highlighted={isHighlighted ? 'true' : undefined}
+      data-enter={enterAnimation}
       onClick={() => {
         if (multiSelectMode && deletable && entry.id) {
           toggleSelectEntry(entry.id);
@@ -1857,7 +2079,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 </div>
               ) : (
                 textContent && (
-                  <div
+                  <StreamingHeightBubble
+                    streaming={isStreaming}
                     data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
                     style={
                       effectiveBotColorInChat && botColorHex
@@ -1880,7 +2103,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                         {bi('已编辑', 'edited', lang)}
                       </div>
                     )}
-                  </div>
+                  </StreamingHeightBubble>
                 )
               )}
 
@@ -1952,6 +2175,21 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           moreLabel={bi('更多表情', 'More reactions', lang)}
         />
       )}
+
+      {/* Voice Memo Transcript Modal */}
+      <VoiceMemoTranscriptModal
+        open={transcriptModal.open}
+        onClose={() => setTranscriptModal((prev) => ({ ...prev, open: false }))}
+        state={transcriptModal.state}
+        transcript={transcriptModal.transcript}
+        error={transcriptModal.error}
+        onRetry={
+          transcriptModal.att
+            ? () => void loadVoiceMemoTranscript(transcriptModal.att!)
+            : undefined
+        }
+        lang={lang}
+      />
 
       {/* Single-message Delete confirmation */}
       {confirmDeleteOpen && entry.id && (

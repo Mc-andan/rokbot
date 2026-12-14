@@ -449,12 +449,6 @@ export const MarkdownContent: React.FC<{
           {normalized}
         </ReactMarkdown>
       )}
-      {streaming && (
-        <span
-          aria-hidden="true"
-          className="inline-block w-2 h-4 ml-1 align-middle bg-[var(--rok-blue-accent)] animate-pulse rounded-xs"
-        />
-      )}
     </div>
   );
 };

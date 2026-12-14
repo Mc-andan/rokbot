@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, FormTranscriptEntry, TolerantTranscriptEntry } from '@rokbot/protocol';
@@ -426,5 +426,62 @@ describe('Wave 1 Cleanroom Parity', () => {
     await userEvent.click(screen.getByTestId('routine-item-wh-1'));
     await waitFor(() => expect(screen.getByTestId('routine-webhook-card')).toBeInTheDocument());
     expect(screen.getByText(/当 Webhook 被触发时/)).toBeInTheDocument();
+  });
+
+  it('8. BotActivityRow omits celebrating banner, uses 140ms scale exit & mark arrival pop, and MarkdownContent omits blinking cursor', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <BotActivityRow
+        agentId="bot-1"
+        agentName="Bot"
+        entries={[{ id: 'tc-1', kind: 'tool-call', name: 'web_search', status: 'running', timestampMs: 1000 }]}
+        isRunning
+        lang="en"
+      />,
+    );
+    expect(screen.getByTestId('chat-activity-avatar-poke')).toHaveClass('rok-activity-mark-pop');
+    expect(screen.getByTestId('chat-activity-label')).toHaveClass('rok-shimmer-text');
+
+    // Stopping run must NOT show Done/已完成 banner; instead starts 140ms exit fade+scale
+    rerender(
+      <BotActivityRow
+        agentId="bot-1"
+        agentName="Bot"
+        entries={[]}
+        isRunning={false}
+        lang="en"
+      />,
+    );
+    expect(screen.queryByText('Done')).not.toBeInTheDocument();
+    expect(screen.queryByText('已完成')).not.toBeInTheDocument();
+    const row = screen.getByTestId('chat-progress-indicator');
+    expect(row.style.transform).toContain('scale(0.92)');
+
+    act(() => {
+      vi.advanceTimersByTime(145);
+    });
+    expect(screen.queryByTestId('chat-progress-indicator')).not.toBeInTheDocument();
+
+    // MarkdownContent streaming has no blinking blue block cursor
+    const { container } = render(<MarkdownContent content="Streaming reply" streaming />);
+    expect(container.querySelector('.animate-pulse')).toBeNull();
+
+    // TranscriptEntryCard supports data-enter="new" and data-enter="after-collapse"
+    rerender(
+      <TranscriptEntryCard
+        agentId="bot-1"
+        item={{
+          kind: 'entry',
+          entry: { id: 'e-enter', kind: 'message', role: 'assistant', content: 'Hi', timestampMs: 1000 },
+        }}
+        allEntries={[]}
+        allImages={[]}
+        showAuthorHeader={false}
+        enterAnimation="after-collapse"
+        onOpenToolDrawer={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('transcript-entry-e-enter')).toHaveAttribute('data-enter', 'after-collapse');
+    vi.useRealTimers();
   });
 });

@@ -18,6 +18,8 @@
   --rok-user-bubble-text: #FFFFFF;
   --rok-quaternary-fill: rgba(116, 116, 128, 0.08);
   --rok-stroke-soft: rgba(0, 0, 0, 0.08);
+  --rok-size-circle-button: 44px;
+  --rok-glass-stroke: rgba(20, 20, 20, 0.09);
 }
 
 [data-theme="dark"] {
@@ -28,6 +30,7 @@
   --rok-user-bubble-text: #FFFFFF;
   --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
   --rok-stroke-soft: rgba(255, 255, 255, 0.10);
+  --rok-glass-stroke: rgba(252, 252, 252, 0.15);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +42,7 @@
     --rok-user-bubble-text: #FFFFFF;
     --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
     --rok-stroke-soft: rgba(255, 255, 255, 0.10);
+    --rok-glass-stroke: rgba(252, 252, 252, 0.15);
   }
 }
 
@@ -76,20 +80,20 @@ body,
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(28, 28, 28, 0.08);
-  box-shadow: 0 2px 10px rgba(28, 28, 28, 0.09);
+  box-shadow: 0 4px 20px rgba(28, 28, 28, 0.05);
 }
 
 [data-theme="dark"] .rok-header-pill {
   background-color: rgba(30, 30, 36, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 4px 22px rgba(0, 0, 0, 0.07);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .rok-header-pill {
     background-color: rgba(30, 30, 36, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 4px 22px rgba(0, 0, 0, 0.07);
   }
 }
 
@@ -198,15 +202,6 @@ body,
   }
 }
 
-@keyframes rok-orbit-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes rok-beacon-pulse {
   0%, 100% {
     opacity: 0.65;
@@ -215,6 +210,49 @@ body,
   50% {
     opacity: 1;
     transform: scale(1.16);
+  }
+}
+
+@keyframes rok-living-sway {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  35% {
+    transform: translateY(-1.6px) rotate(-2deg);
+  }
+  70% {
+    transform: translateY(0.8px) rotate(2deg);
+  }
+}
+
+@keyframes rok-living-dot-pulse {
+  0%, 80%, 100% {
+    opacity: 0.38;
+    transform: translateY(0) scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2.4px) scale(1.12);
+  }
+}
+
+@keyframes rok-living-radar-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes rok-living-gather-pulse {
+  0%, 100% {
+    transform: scale(1.15);
+    opacity: 0.5;
+  }
+  50% {
+    transform: scale(0.75);
+    opacity: 1;
   }
 }
 
@@ -227,25 +265,52 @@ body,
 .rok-living-breathe-idle {
   transform-box: view-box;
   transform-origin: 50% 50%;
-  animation: rok-orb-breathe-idle 4.2s ease-in-out infinite;
+}
+
+.rok-living-sway {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-living-sway 1.6s ease-in-out infinite;
 }
 
 .rok-living-blink {
   transform-box: fill-box;
   transform-origin: center;
-  animation: rok-eye-blink 4.4s ease-in-out infinite;
+  transition: transform 130ms ease-in-out;
 }
 
-.rok-living-orbit {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: rok-orbit-spin 6.4s linear infinite;
+.rok-living-dot-1 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rok-living-dot-pulse 1.2s ease-in-out infinite;
+}
+.rok-living-dot-2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rok-living-dot-pulse 1.2s ease-in-out 0.18s infinite;
+}
+.rok-living-dot-3 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rok-living-dot-pulse 1.2s ease-in-out 0.36s infinite;
 }
 
-.rok-living-orbit-fast {
+.rok-living-radar {
   transform-box: view-box;
   transform-origin: 50% 50%;
-  animation: rok-orbit-spin 2.2s linear infinite;
+  animation: rok-living-radar-sweep 1.8s linear infinite;
+}
+
+.rok-living-state-orbit {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-living-radar-sweep 2.4s linear infinite;
+}
+
+.rok-living-gather {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-living-gather-pulse 1.4s ease-in-out infinite;
 }
 
 .rok-living-beacon {
@@ -261,9 +326,14 @@ body,
   .rok-settings-pane-in,
   .rok-living-breathe,
   .rok-living-breathe-idle,
+  .rok-living-sway,
   .rok-living-blink,
-  .rok-living-orbit,
-  .rok-living-orbit-fast,
+  .rok-living-dot-1,
+  .rok-living-dot-2,
+  .rok-living-dot-3,
+  .rok-living-radar,
+  .rok-living-state-orbit,
+  .rok-living-gather,
   .rok-living-beacon {
     animation: none !important;
   }
@@ -447,14 +517,24 @@ body,
   height: var(--rok-size-circle-button);
   border-radius: 9999px;
   background-color: var(--rok-bg-card);
-  border: 1px solid var(--rok-border);
-  box-shadow: 0 1px 3px var(--rok-shadow-ambient);
+  border: 1px solid var(--rok-glass-stroke);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   position: relative;
   transition: background-color var(--rok-dur-fast) ease, transform var(--rok-dur-fast) ease;
+}
+
+[data-theme="dark"] .rok-circle-btn {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rok-circle-btn {
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  }
 }
 
 .rok-circle-btn::after {
@@ -513,8 +593,18 @@ body,
   background: color-mix(in srgb, var(--rok-bg-card) 82%, transparent);
   -webkit-backdrop-filter: blur(18px) saturate(1.5);
   backdrop-filter: blur(18px) saturate(1.5);
-  border: 1px solid var(--rok-border);
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--rok-glass-stroke);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="dark"] .rok-pop-glass {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rok-pop-glass {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
+  }
 }
 
 .rok-reaction-btn {
@@ -625,30 +715,47 @@ body,
   color: var(--rok-blue-accent);
 }
 
-/* Living Bot Activity Shimmer Sweep & Poke Bounce */
+/* Living Bot Activity Shimmer Sweep, Mark Arrival, Poke & Message Entrances */
 @keyframes rok-activity-shimmer-sweep {
   0% {
-    background-position: 120% 0;
+    background-position: 200% 0;
   }
   100% {
-    background-position: -120% 0;
+    background-position: -200% 0;
   }
 }
 
+.rok-shimmer-text,
 .rok-activity-shimmer {
+  --rok-shimmer-dim: color-mix(in srgb, var(--rok-text-primary) 40%, transparent);
   background: linear-gradient(
     90deg,
-    var(--rok-text-muted) 0%,
-    var(--rok-text-muted) 35%,
-    var(--rok-text-primary) 50%,
-    var(--rok-text-muted) 65%,
-    var(--rok-text-muted) 100%
+    var(--rok-shimmer-dim) 0%,
+    var(--rok-shimmer-dim) 25%,
+    var(--rok-text-primary) 60%,
+    var(--rok-shimmer-dim) 75%,
+    var(--rok-shimmer-dim) 100%
   );
-  background-size: 220% 100%;
+  background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: rok-activity-shimmer-sweep 1.8s linear infinite;
+  animation: rok-activity-shimmer-sweep 2.2s steps(60, end) infinite;
+}
+
+@keyframes rok-activity-mark-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.rok-activity-mark-pop {
+  animation: rok-activity-mark-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 @keyframes rok-poke-bounce {
@@ -669,11 +776,91 @@ body,
   }
 }
 
+@keyframes rok-poke-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  45% {
+    transform: rotate(190deg) scale(1.1);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes rok-poke-nod {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+  30% {
+    transform: translateY(3px) rotate(-6deg);
+  }
+  65% {
+    transform: translateY(-3px) rotate(5deg);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
 .rok-poke-bounce {
   animation: rok-poke-bounce 420ms cubic-bezier(0.22, 1.28, 0.36, 1);
 }
 
+.rok-poke-spin {
+  animation: rok-poke-spin 460ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+.rok-poke-nod {
+  animation: rok-poke-nod 380ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+@keyframes rok-enter-new-transform {
+  from {
+    transform: translateY(12px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes rok-enter-new-opacity {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rok-enter-after-collapse {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+[data-enter="new"] {
+  animation:
+    rok-enter-new-transform 240ms cubic-bezier(0.23, 1, 0.32, 1) both,
+    rok-enter-new-opacity 120ms ease-out both;
+}
+
+[data-enter="after-collapse"] {
+  transform-origin: 0% 100%;
+  animation: rok-enter-after-collapse 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.rok-streaming-height {
+  transition: height 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .rok-shimmer-text,
   .rok-activity-shimmer {
     animation: none !important;
     background: none;
@@ -681,7 +868,15 @@ body,
     -webkit-background-clip: initial;
     background-clip: initial;
   }
-  .rok-poke-bounce {
+  .rok-activity-mark-pop,
+  .rok-poke-bounce,
+  .rok-poke-spin,
+  .rok-poke-nod,
+  [data-enter="new"],
+  [data-enter="after-collapse"] {
     animation: none !important;
+  }
+  .rok-streaming-height {
+    transition: none !important;
   }
 }

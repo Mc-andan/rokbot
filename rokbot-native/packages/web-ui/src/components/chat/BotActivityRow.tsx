@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { TolerantTranscriptEntry, ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
-import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { RokBotLivingAvatar, type BotLivingState } from '@/components/common/LivingAvatar';
 
 export type BotActivityState =
   | 'spawning'
@@ -9,7 +9,6 @@ export type BotActivityState =
   | 'working'
   | 'typing'
   | 'needs-you'
-  | 'celebrating'
   | 'turn-failed';
 
 const TOOL_ACTIVITY_LABELS: ReadonlyArray<{
@@ -232,9 +231,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const [debouncedToolName, setDebouncedToolName] = useState<string | null>(null);
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Celebrating flash & 140ms exit fade
-  const [celebratingUntilMs, setCelebratingUntilMs] = useState<number>(0);
-  const prevRunningRef = useRef(isRunning);
+  // 140ms exit fade + scale
   const [mounted, setMounted] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -243,17 +240,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     if (isRunning || isComposingMessage) {
       setRunStartedAtMs((prev) => prev ?? Date.now());
     } else {
-      if (prevRunningRef.current && !hasFailedSend && !needsUser) {
-        const tail = entries[entries.length - 1];
-        const failed = tail?.kind === 'turn-ended' && (tail as { status?: string }).status === 'error';
-        if (!failed) {
-          setCelebratingUntilMs(Date.now() + 900);
-        }
-      }
       setRunStartedAtMs(null);
     }
-    prevRunningRef.current = isRunning;
-  }, [isRunning, isComposingMessage, hasFailedSend, needsUser, entries]);
+  }, [isRunning, isComposingMessage]);
 
   const evalResult = useMemo(
     () =>
@@ -291,13 +280,13 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
 
   // Tick elapsed timer & phrase rotation while active
   useEffect(() => {
-    if (!evalResult.active && celebratingUntilMs <= Date.now()) return;
+    if (!evalResult.active) return;
     const t = setInterval(() => {
       const n = Date.now();
       setNowMs(n);
     }, 500);
     return () => clearInterval(t);
-  }, [evalResult.active, celebratingUntilMs]);
+  }, [evalResult.active]);
 
   useEffect(() => {
     if (!evalResult.active) return;
@@ -305,7 +294,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     return () => clearInterval(t);
   }, [evalResult.active]);
 
-  const isCelebrating = !evalResult.active && celebratingUntilMs > nowMs;
   const effectiveTool = evalResult.activeToolName ?? debouncedToolName;
   const effectiveGraceMs = immediate || effectiveTool ? 0 : evalResult.graceMs;
   const elapsedMs = runStartedAtMs ? Math.max(0, nowMs - runStartedAtMs) : 0;
@@ -318,9 +306,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const shouldBeVisible =
     !hasFailedSend &&
     !hasStreamingEntry &&
-    (isCelebrating ||
-      (evalResult.active &&
-        (effectiveGraceMs === 0 || elapsedMs >= effectiveGraceMs)));
+    evalResult.active &&
+    (effectiveGraceMs === 0 || elapsedMs >= effectiveGraceMs);
 
   // Schedule wakeup when grace period expires
   useEffect(() => {
@@ -356,10 +343,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
 
   if (!mounted) return null;
 
-  const displayState: BotActivityState = isCelebrating ? 'celebrating' : evalResult.state;
+  const displayState: BotActivityState = evalResult.state;
 
   const label = (() => {
-    if (displayState === 'celebrating') return bi('已完成', 'Done', lang);
     if (displayState === 'turn-failed') return bi('这一轮遇到了一点问题', 'Turn ran into an issue', lang);
     if (displayState === 'needs-you') return bi('等待你的确认…', 'Needs your input…', lang);
     if (displayState === 'typing') return bi('正在输入回复…', 'Typing reply…', lang);
@@ -370,6 +356,18 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     }
     const p = GENERIC_WORKING_PHRASES[phraseIdx % GENERIC_WORKING_PHRASES.length]!;
     return bi(p.zh, p.en, lang);
+  })();
+
+  const avatarLivingState: BotLivingState = (() => {
+    if (displayState === 'turn-failed') return 'failed';
+    if (displayState === 'needs-you') return 'blocked';
+    if (displayState === 'typing') return 'streaming';
+    if (displayState === 'spawning') return 'spawning';
+    if (displayState === 'thinking') return 'thinking';
+    if (effectiveTool && /web_?search|search_?web|tavily|perplexity|bing|google_search|list_?dir|find_|glob|grep|ripgrep|memory_?search/i.test(effectiveTool)) {
+      return 'searching';
+    }
+    return 'working';
   })();
 
   const elapsedSec = Math.floor(elapsedMs / 1000);
@@ -386,7 +384,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       style={{
         transition: 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1)',
         opacity: fadingOut ? 0 : 1,
-        transform: fadingOut ? 'translateY(3px)' : 'translateY(0)',
+        transform: fadingOut ? 'scale(0.92)' : 'scale(1)',
+        transformOrigin: 'left center',
       }}
       className="px-3 sm:px-5 py-1.5 flex items-center gap-2.5 select-none"
     >
@@ -395,10 +394,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         data-testid="chat-activity-avatar-poke"
         onClick={() => setPokeTick((n) => n + 1)}
         title={bi('点一下互动', 'Tap to poke', lang)}
-        className={`relative shrink-0 rounded-full cursor-pointer focus:outline-none ${
-          pokeTick > 0 ? 'rok-poke-bounce' : ''
-        }`}
-        key={pokeTick}
+        className="rok-activity-mark-pop relative shrink-0 rounded-full cursor-pointer focus:outline-none"
       >
         <RokBotLivingAvatar
           id={agentId}
@@ -409,7 +405,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
           avatarUrl={avatarUrl}
           avatarDataUrl={avatarDataUrl}
           size={28}
-          thinking={displayState === 'thinking' || displayState === 'working' || displayState === 'spawning'}
+          livingState={avatarLivingState}
+          pokeTrigger={pokeTick}
           showPendingDot={displayState === 'needs-you'}
         />
       </button>
@@ -420,9 +417,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
           className={`truncate font-medium ${
             displayState === 'turn-failed'
               ? 'text-[var(--rok-danger)]'
-              : displayState === 'celebrating'
-                ? 'text-[var(--rok-success)]'
-                : 'rok-activity-shimmer'
+              : 'rok-shimmer-text rok-activity-shimmer'
           }`}
         >
           {label}

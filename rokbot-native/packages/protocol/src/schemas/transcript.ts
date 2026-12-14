@@ -49,7 +49,18 @@ const BaseTranscriptFields = {
   editedAtMs: z.number().nonnegative().optional(),
   /** Original entry id when an assistant turn was regenerated. */
   regeneratedFromEntryId: z.string().optional(),
+  /** True when this entry represents a voice memo message. */
+  voice_memo: z.boolean().optional(),
 };
+
+export const TranscriptAttachmentSchema = z
+  .object({
+    transcript: z.string().optional(),
+    durationMs: z.number().nonnegative().optional(),
+    peaks: z.array(z.number()).optional(),
+  })
+  .passthrough();
+export type TranscriptAttachment = z.infer<typeof TranscriptAttachmentSchema>;
 
 export const AgentPeerRefSchema = z.object({
   id: z.string().min(1).optional(),
@@ -69,7 +80,7 @@ export const MessageTranscriptEntrySchema = z.object({
   fromAgent: AgentPeerRefSchema.optional(),
   toAgent: AgentPeerRefSchema.optional(),
   message: z.record(z.string(), z.unknown()).optional(),
-  attachments: z.array(z.record(z.string(), z.unknown())).optional(),
+  attachments: z.array(TranscriptAttachmentSchema).optional(),
   selectedImages: z.array(z.record(z.string(), z.unknown())).optional(),
   images: z.array(z.record(z.string(), z.unknown())).optional(),
   media: z.array(z.record(z.string(), z.unknown())).optional(),
@@ -129,6 +140,9 @@ export const UserAttachmentTranscriptEntrySchema = z.object({
   mime_type: z.string().optional(),
   type: z.string().optional(),
   sizeBytes: z.number().nonnegative().optional(),
+  transcript: z.string().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  peaks: z.array(z.number()).optional(),
 }).passthrough();
 export type UserAttachmentTranscriptEntry = z.infer<typeof UserAttachmentTranscriptEntrySchema>;
 

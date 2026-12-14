@@ -161,17 +161,99 @@ export function generateNonce(): string {
   return `rb-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// 16ms batched streaming delta queue (requirement: 16ms batched streaming)
+// Adaptive streaming delta pacer (50ms..500ms, maxDutyCycle = 0.5, relaxWeight = 0.25)
+export interface StreamFlushPacerOptions {
+  minIntervalMs?: number;
+  maxIntervalMs?: number;
+  maxDutyCycle?: number;
+  relaxWeight?: number;
+  now?: () => number;
+}
+
+export class StreamFlushPacer {
+  readonly minIntervalMs: number;
+  readonly maxIntervalMs: number;
+  readonly maxDutyCycle: number;
+  readonly relaxWeight: number;
+  private readonly now: () => number;
+  private intervalMs: number;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(opts: StreamFlushPacerOptions = {}) {
+    this.minIntervalMs = opts.minIntervalMs ?? 50;
+    this.maxIntervalMs = opts.maxIntervalMs ?? 500;
+    this.maxDutyCycle = opts.maxDutyCycle ?? 0.5;
+    this.relaxWeight = opts.relaxWeight ?? 0.25;
+    this.now =
+      opts.now ??
+      (() =>
+        typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now());
+    this.intervalMs = this.minIntervalMs;
+  }
+
+  get currentIntervalMs(): number {
+    return this.intervalMs;
+  }
+
+  schedule(flushFn: () => void): void {
+    if (this.timer !== null) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const start = this.now();
+      try {
+        flushFn();
+      } finally {
+        const elapsed = Math.max(0, this.now() - start);
+        this.recordFlushDuration(elapsed);
+      }
+    }, Math.round(this.intervalMs));
+  }
+
+  recordFlushDuration(flushDurationMs: number): number {
+    const duty = Math.max(0.01, this.maxDutyCycle);
+    const target = Math.min(
+      this.maxIntervalMs,
+      Math.max(this.minIntervalMs, flushDurationMs / duty),
+    );
+    if (target > this.intervalMs) {
+      this.intervalMs = target;
+    } else {
+      this.intervalMs = Math.min(
+        this.maxIntervalMs,
+        Math.max(
+          this.minIntervalMs,
+          this.intervalMs + (target - this.intervalMs) * this.relaxWeight,
+        ),
+      );
+    }
+    return this.intervalMs;
+  }
+
+  reset(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.intervalMs = this.minIntervalMs;
+  }
+}
+
 type BufferedDelta =
   | { kind: 'transcript'; agentId: string; type: 'appended' | 'updated'; entry: TolerantTranscriptEntry }
   | { kind: 'reasoning'; agentId: string; entryId: string; delta: string };
 
 let deltaBuffer: BufferedDelta[] = [];
-let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const streamFlushPacer = new StreamFlushPacer({
+  minIntervalMs: 50,
+  maxIntervalMs: 500,
+  maxDutyCycle: 0.5,
+  relaxWeight: 0.25,
+});
 let draftTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
 function flushDeltaBuffer(): void {
-  flushTimer = null;
   if (deltaBuffer.length === 0) return;
   const batch = deltaBuffer;
   deltaBuffer = [];
@@ -510,16 +592,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   queueStreamingEntry: (agentId, type, entry) => {
     deltaBuffer.push({ kind: 'transcript', agentId, type, entry });
-    if (!flushTimer) {
-      flushTimer = setTimeout(flushDeltaBuffer, 16);
-    }
+    streamFlushPacer.schedule(flushDeltaBuffer);
   },
 
   queueReasoningDelta: (agentId, entryId, delta) => {
     deltaBuffer.push({ kind: 'reasoning', agentId, entryId, delta });
-    if (!flushTimer) {
-      flushTimer = setTimeout(flushDeltaBuffer, 16);
-    }
+    streamFlushPacer.schedule(flushDeltaBuffer);
   },
 
   getDraft: (agentId) => get().draftByAgent[agentId] ?? EMPTY_DRAFT,

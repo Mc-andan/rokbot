@@ -132,10 +132,6 @@ struct HomeView: View {
                                 }
                             }
 
-                            PluginSlotRenderer(slot: PluginSlotLocation.homeBanner, session: session)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 12)
-
                             Spacer().frame(height: 88)
                         }
                         .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)

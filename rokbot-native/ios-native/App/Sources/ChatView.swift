@@ -103,7 +103,7 @@ private struct ChatContentView: View {
     }
 
     private var isAgentActiveRunning: Bool {
-        vm.isRunning || (agent?.isRunning ?? false)
+        vm.isRunning || (agent?.isRunning ?? false) || (agent?.isComposingMessage ?? false)
     }
 
     private var shouldShowTaskCapsule: Bool {
@@ -184,10 +184,6 @@ private struct ChatContentView: View {
         return entry.content ?? ""
     }
 
-    private var hasChatBanner: Bool {
-        !(session.pluginRuntime?.slots[PluginSlotLocation.chatBanner]?.isEmpty ?? true)
-    }
-
     // MARK: Body
 
     var body: some View {
@@ -204,7 +200,7 @@ private struct ChatContentView: View {
                         ScrollView {
                             LazyVStack(spacing: 10) {
                                 if !vm.isMultiSelectMode {
-                                    Color.clear.frame(height: hasChatBanner ? 116 : 60)
+                                    Color.clear.frame(height: 60)
                                 }
                                 if vm.nextBeforeSeq != nil {
                                 HStack {
@@ -404,29 +400,23 @@ private struct ChatContentView: View {
                 if !vm.isMultiSelectMode {
                     VStack(spacing: 0) {
                         ZStack(alignment: .top) {
-                            LinearGradient(
-                                colors: [p.bgPaper, p.bgPaper.opacity(0.92), p.bgPaper.opacity(0)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: hasChatBanner ? 92 : 76)
+                            GeometryReader { geo in
+                                LinearGradient(
+                                    colors: [
+                                        p.bgPaper.opacity(0.96),
+                                        p.bgPaper.opacity(0.78),
+                                        p.bgPaper.opacity(0.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(width: geo.size.width, height: geo.safeAreaInsets.top + 68)
+                                .offset(y: -geo.safeAreaInsets.top)
+                            }
+                            .frame(height: 68)
                             .allowsHitTesting(false)
 
-                            VStack(spacing: 0) {
-                                chatHeader(palette: p)
-
-                                if hasChatBanner {
-                                    PluginSlotRenderer(
-                                        slot: PluginSlotLocation.chatBanner,
-                                        agentId: agentId,
-                                        session: session,
-                                        compact: true,
-                                        onInsertText: { insertPluginText($0) }
-                                    )
-                                    .padding(.top, 4)
-                                    .padding(.bottom, 4)
-                                }
-                            }
+                            chatHeader(palette: p)
                         }
 
                         if showFindBar {
@@ -492,6 +482,20 @@ private struct ChatContentView: View {
                 mentionPopup(prefix: trigger.prefix, query: trigger.query, palette: p)
             } else if !vm.isMultiSelectMode, let slashQuery = activeSlashQuery {
                 slashCommandPopup(query: slashQuery, palette: p)
+            }
+
+            // Clean borderless active/thinking Bot status above composer
+            if !vm.isMultiSelectMode && isAgentActiveRunning {
+                ActiveThinkingStatusRow(
+                    agent: agent,
+                    agentId: agentId,
+                    members: agent.map { session.home.memberAvatars(for: $0) } ?? [],
+                    globalStyle: session.globalAvatarStyle,
+                    http: session.http,
+                    text: L10n.t("正在推进", "Chipping away"),
+                    palette: p
+                )
+                .transition(.opacity)
             }
 
             // Focus-gated Suggestions Strip (Quick Phrases + AI Suggestions OR typing Local-Match chips)
@@ -1047,6 +1051,14 @@ private struct ChatContentView: View {
 
             Spacer(minLength: 2)
 
+            PluginSlotRenderer(
+                slot: PluginSlotLocation.chatHeaderActions,
+                agentId: agentId,
+                session: session,
+                compact: true,
+                onInsertText: { insertPluginText($0) }
+            )
+
             if agent?.isGroup != true {
                 Button {
                     RokBotHaptics.lightClick()
@@ -1070,66 +1082,6 @@ private struct ChatContentView: View {
                 .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
                 .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
             }
-
-            PluginSlotRenderer(
-                slot: PluginSlotLocation.chatHeaderActions,
-                agentId: agentId,
-                session: session,
-                compact: true,
-                onInsertText: { insertPluginText($0) }
-            )
-
-            Menu {
-                Button {
-                    showFindBar = true
-                } label: {
-                    Label(L10n.t("查找聊天记录", "Find in chat"), systemImage: "magnifyingglass")
-                }
-                if agent?.isGroup != true {
-                    Button {
-                        Task { await openComputerVNC() }
-                    } label: {
-                        Label(L10n.t("电脑", "Computer"), systemImage: "desktopcomputer")
-                    }
-                }
-                Button {
-                    showContextSheet = true
-                } label: {
-                    Label(L10n.t("上下文", "Context"), systemImage: "square.stack.3d.up")
-                }
-                Button {
-                    vm.enterMultiSelect()
-                } label: {
-                    Label(L10n.t("多选删除", "Select messages"), systemImage: "checkmark.circle")
-                }
-                Button {
-                    if let agent {
-                        Task { try? await session.home.toggleNotifications(agent) }
-                    }
-                } label: {
-                    Label(
-                        (agent?.notifyOnUpdatesEnabled ?? false) ? L10n.t("关闭通知", "Mute notifications") : L10n.t("开启通知", "Notifications"),
-                        systemImage: (agent?.notifyOnUpdatesEnabled ?? false) ? "bell.slash" : "bell"
-                    )
-                }
-                Divider()
-                Button(role: .destructive) {
-                    showStartFreshConfirm = true
-                } label: {
-                    Label(L10n.t("新对话", "Start fresh"), systemImage: "arrow.counterclockwise")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(p.textPrimary)
-                    .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                    .background(.ultraThinMaterial)
-                    .background(p.bgGlass.opacity(0.65))
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
-                    .shadow(color: p.shadowAmbient, radius: 6, y: 2)
-            }
-            .accessibilityLabel(L10n.t("更多", "More"))
         }
         .padding(.horizontal, RokBotPad.headerHorizontal)
         .padding(.vertical, RokBotPad.headerVertical)
@@ -1694,39 +1646,30 @@ private struct ChatContentView: View {
     private func suggestionPillView(chip: ComposerSuggestionChip, palette p: RokBotPalette) -> some View {
         let isPhrase = chip.kind == .phrase
         let isLocal = chip.kind == .localMatch
-        let bgColor: Color = {
-            if isPhrase {
-                return scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF")
-            }
-            if isLocal {
-                return p.bgSurface2
-            }
-            return p.bgCard
-        }()
-        let borderColor: Color = isPhrase ? p.blueAccent.opacity(0.35) : p.border
-        let iconText: String? = switch chip.kind {
-        case .phrase: "⚡"
-        case .ai: "✨"
-        case .frequent: "↺"
+        let iconName: String? = switch chip.kind {
+        case .phrase: "bolt"
+        case .ai: "sparkles"
+        case .frequent: "clock.arrow.circlepath"
         case .localMatch: nil
         }
 
-        return HStack(spacing: 4) {
-            if let iconText {
-                Text(iconText)
-                    .font(.system(size: 11))
+        return HStack(spacing: 5) {
+            if let iconName {
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(p.textSecondary)
             }
             Text(chip.text)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isPhrase ? (scheme == .dark ? Color(rokHex: "#93C5FD") : Color(rokHex: "#1D4ED8")) : p.textPrimary)
+                .foregroundStyle(p.textPrimary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 11)
         .frame(height: 29)
         .frame(maxWidth: 210)
-        .background(bgColor)
+        .background(p.bgCard)
         .clipShape(Capsule())
-        .overlay(Capsule().stroke(borderColor, lineWidth: 1))
+        .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
         .contentShape(Capsule())
         .onTapGesture {
             RokBotHaptics.tick()
@@ -2400,6 +2343,80 @@ private struct FailedSendsBanner: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.danger.opacity(0.3), lineWidth: 1))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+    }
+}
+
+// MARK: - Clean Borderless Active / Thinking Bot Status Row
+
+private struct ActiveThinkingStatusRow: View {
+    let agent: AgentSummary?
+    let agentId: String
+    let members: [AgentSummary]
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient
+    let text: String
+    let palette: RokBotPalette
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let agent, (agent.avatarDataUrl?.isEmpty == false || agent.avatarUrl?.isEmpty == false || agent.isGroup) {
+                AgentAvatarView(
+                    agent: agent,
+                    members: members,
+                    size: 22,
+                    showRunningDot: false,
+                    globalStyle: globalStyle,
+                    http: http
+                )
+            } else {
+                RokBotLivingAvatar(
+                    style: agent?.explicitAvatarStyle ?? globalStyle,
+                    seed: agent?.id ?? agentId,
+                    name: agent?.name ?? agentId,
+                    shape: agent?.avatarShape ?? "blob",
+                    accentHex: agent?.avatarColor,
+                    size: 22,
+                    isActive: true
+                )
+            }
+
+            if reduceMotion {
+                Text(text)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    let phase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
+                    let center = CGFloat(phase * 1.6 - 0.3)
+                    let s0 = min(1.0, max(0.0, center - 0.25))
+                    let s1 = min(1.0, max(0.0, center))
+                    let s2 = min(1.0, max(0.0, center + 0.25))
+
+                    Text(text)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: palette.textSecondary.opacity(0.62), location: s0),
+                                    .init(color: palette.textPrimary.opacity(0.92), location: s1),
+                                    .init(color: palette.textSecondary.opacity(0.62), location: s2)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
     }
 }
 
@@ -4692,9 +4709,11 @@ private struct LightboxZoomablePage: View {
     var body: some View {
         ZStack {
             if let image {
+                let isZoomed = scale > 1.02
                 let imageView = Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: isZoomed ? 0 : 16, style: .continuous))
                     .scaleEffect(scale)
                     .offset(offset)
                     .gesture(

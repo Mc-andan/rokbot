@@ -559,11 +559,9 @@ public final class AppSessionViewModel {
     // MARK: - Onboarding & Plugin Runtime
 
     private func evaluateOnboardingStatus(for profile: HostProfile) async {
-        let key = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: profile.user?.username ?? "")
-        let done = await store.hasCompletedOnboarding(accountKey: key)
-        if !done {
-            showOnboarding = true
-        }
+        // Do not auto-present blocking OnboardingOverlay on launch/login; keep replayable on demand from Settings -> About.
+        _ = profile
+        showOnboarding = false
     }
 
     public func completeOnboarding() {

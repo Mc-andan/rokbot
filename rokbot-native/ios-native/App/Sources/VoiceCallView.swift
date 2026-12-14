@@ -1403,6 +1403,7 @@ struct VoiceCallReceiptCard: View {
                             .lineLimit(1)
                         Text(formatVoiceCallDuration(receipt.durationMs))
                             .font(.system(size: 12))
+                            .monospacedDigit()
                             .foregroundStyle(p.textSecondary)
                             .lineLimit(1)
                     }
@@ -1443,7 +1444,16 @@ struct VoiceCallReceiptCard: View {
             )
             .shadow(color: p.isDark ? .clear : p.shadowAmbient, radius: 3, y: 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(VoiceCallReceiptPressStyle())
+    }
+}
+
+private struct VoiceCallReceiptPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .animation(RokBotMotion.tactile, value: configuration.isPressed)
     }
 }
 

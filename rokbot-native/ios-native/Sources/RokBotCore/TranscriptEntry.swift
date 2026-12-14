@@ -20,7 +20,8 @@ public struct ApprovalActionOption: Sendable, Hashable, Codable, Identifiable {
     }
 }
 
-public struct NormalisedApproval: Sendable, Hashable, Codable {
+public struct NormalisedApproval: Sendable, Hashable, Codable, Identifiable {
+    public var id: String { requestId.isEmpty ? "\(approvalType):\(title)" : requestId }
     public var approvalType: String
     public var status: ApprovalStatus
     public var requestId: String
@@ -347,6 +348,32 @@ extension TranscriptEntry {
                 if ia != ib { return ia < ib }
                 return a.emoji < b.emoji
             }
+    }
+
+    public var isQueued: Bool {
+        raw["queued"]?.bool ?? (raw["status"]?.string == "queued")
+    }
+
+    /// Estimates spoken audio duration in milliseconds from transcript text for borderless voice memos.
+    public static func estimateSpokenDurationMs(_ text: String) -> Double {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        var cjkCount = 0
+        var latinPart = ""
+        latinPart.reserveCapacity(trimmed.count)
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v) {
+                cjkCount += 1
+            } else {
+                latinPart.unicodeScalars.append(scalar)
+            }
+        }
+        let words = latinPart.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }).count
+        let cjkSeconds = Double(cjkCount) / 4.2
+        let wordSeconds = Double(words) / 2.5
+        let totalSeconds = max(1.2, cjkSeconds + wordSeconds)
+        return (totalSeconds * 1000.0).rounded()
     }
 
     /// Returns a copy with `reactor`'s reaction toggled (optimistic local mutation).

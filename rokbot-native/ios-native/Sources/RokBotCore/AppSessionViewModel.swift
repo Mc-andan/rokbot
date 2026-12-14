@@ -830,6 +830,29 @@ public final class AppSessionViewModel {
         }
     }
 
+    public static func parseMarkdownDeepLink(_ url: URL) -> RokBotDeepLink? {
+        if url.scheme?.lowercased() == "grokbot",
+           var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            comps.scheme = "rokbot"
+            if let normalized = comps.url {
+                return RokBotDeepLink.parse(normalized)
+            }
+        }
+        return RokBotDeepLink.parse(url)
+    }
+
+    public func handleMarkdownDeepLink(_ url: URL) {
+        if url.scheme?.lowercased() == "grokbot",
+           var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            comps.scheme = "rokbot"
+            if let normalized = comps.url {
+                handleDeepLink(normalized)
+                return
+            }
+        }
+        handleDeepLink(url)
+    }
+
     public func handleDeepLink(_ url: URL) {
         guard let target = RokBotDeepLink.parse(url) else { return }
         switch target {

@@ -179,6 +179,7 @@ struct MessageOverlayActions {
     var canBranchThread: Bool
     var canCopy: Bool
     var canSelectText: Bool
+    var canOpenFullScreen: Bool
     var canReadAloud: Bool
     var canEdit: Bool
     var canRegenerate: Bool
@@ -194,6 +195,7 @@ struct MessageOverlayActions {
     let onBranchThread: () -> Void
     let onCopy: () -> Void
     let onSelectText: () -> Void
+    let onOpenFullScreen: () -> Void
     let onReadAloud: () -> Void
     let onEdit: () -> Void
     let onRegenerate: () -> Void
@@ -203,11 +205,20 @@ struct MessageOverlayActions {
     let onDelete: () -> Void
 }
 
+private struct OverlayTargetFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 /// Dimmed glass scrim + lifted bubble + 6-emoji reaction bar with searchable picker + grouped 3-part action card.
 struct MessageActionOverlay: View {
     let entry: TranscriptEntry
     let myReactorId: String
     let actions: MessageOverlayActions
+    var holdDragLocation: CGPoint? = nil
+    var holdEndedNonce: Int = 0
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -215,6 +226,10 @@ struct MessageActionOverlay: View {
     @State private var appeared = false
     @State private var showMore = false
     @State private var recents: [String] = EmojiRecentsStore.load()
+    @State private var targetFrames: [String: CGRect] = [:]
+    @State private var hoveredEmoji: String? = nil
+    @State private var hoveredActionId: String? = nil
+    @State private var internalDragLocation: CGPoint? = nil
 
     private var isUser: Bool { entry.role == "user" || entry.kind == "user-attachment" }
     private var text: String { entry.content ?? "" }
@@ -242,12 +257,15 @@ struct MessageActionOverlay: View {
             all.append(.init(id: "branch", icon: "arrow.triangle.branch", title: L10n.t("从此处分支对话", "Branch thread"), group: 0, run: actions.onBranchThread))
         }
 
-        // Group 1: Copy / Select text / Read aloud
+        // Group 1: Copy / Select text / Open full screen / Read aloud
         if actions.canCopy {
             all.append(.init(id: "copy", icon: "doc.on.doc", title: L10n.t("复制", "Copy"), group: 1, run: actions.onCopy))
         }
         if actions.canSelectText {
             all.append(.init(id: "select_text", icon: "textformat", title: L10n.t("选择文本", "Select text"), group: 1, run: actions.onSelectText))
+        }
+        if actions.canOpenFullScreen {
+            all.append(.init(id: "fullscreen", icon: "arrow.up.left.and.arrow.down.right", title: L10n.t("全屏阅读", "Open full screen"), group: 1, run: actions.onOpenFullScreen))
         }
         if actions.canReadAloud {
             all.append(.init(id: "tts", icon: "speaker.wave.2", title: L10n.t("朗读", "Read aloud"), group: 1, run: actions.onReadAloud))
@@ -313,6 +331,31 @@ struct MessageActionOverlay: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .onPreferenceChange(OverlayTargetFramesKey.self) { frames in
+            targetFrames = frames
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .onChanged { val in
+                    internalDragLocation = val.location
+                    updateHoverTarget(at: val.location)
+                }
+                .onEnded { _ in
+                    internalDragLocation = nil
+                    commitHoveredTargetIfAny()
+                }
+        )
+        .onChange(of: holdDragLocation) { _, point in
+            if let point {
+                updateHoverTarget(at: point)
+            } else if internalDragLocation == nil {
+                hoveredEmoji = nil
+                hoveredActionId = nil
+            }
+        }
+        .onChange(of: holdEndedNonce) { _, _ in
+            commitHoveredTargetIfAny()
+        }
         .onAppear {
             withAnimation(RokBotMotion.sheet) { appeared = true }
         }
@@ -341,6 +384,59 @@ struct MessageActionOverlay: View {
         dismiss()
     }
 
+    private func updateHoverTarget(at globalPoint: CGPoint) {
+        var matchedEmoji: String? = nil
+        for emoji in quickLiftReactions {
+            if let rect = targetFrames["emoji:\(emoji)"], rect.insetBy(dx: -4, dy: -10).contains(globalPoint) {
+                matchedEmoji = emoji
+                break
+            }
+        }
+        var matchedAction: String? = nil
+        if matchedEmoji == nil {
+            for section in groupedRows {
+                for row in section {
+                    if let rect = targetFrames["action:\(row.id)"], rect.contains(globalPoint) {
+                        matchedAction = row.id
+                        break
+                    }
+                }
+                if matchedAction != nil { break }
+            }
+        }
+        if matchedEmoji != hoveredEmoji || matchedAction != hoveredActionId {
+            if matchedEmoji != nil || matchedAction != nil {
+                RokBotHaptics.tick()
+            }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                hoveredEmoji = matchedEmoji
+                hoveredActionId = matchedAction
+            }
+        }
+    }
+
+    private func commitHoveredTargetIfAny() {
+        if let emoji = hoveredEmoji {
+            hoveredEmoji = nil
+            hoveredActionId = nil
+            react(emoji)
+            return
+        }
+        if let actionId = hoveredActionId {
+            let flat = groupedRows.flatMap { $0 }
+            if let row = flat.first(where: { $0.id == actionId }) {
+                hoveredEmoji = nil
+                hoveredActionId = nil
+                RokBotHaptics.menuSelect()
+                row.run()
+                dismiss()
+                return
+            }
+        }
+        hoveredEmoji = nil
+        hoveredActionId = nil
+    }
+
     // MARK: Reaction bar (6 quick reactions + `+` searchable picker)
 
     private func reactionBar(palette p: RokBotPalette) -> some View {
@@ -351,6 +447,8 @@ struct MessageActionOverlay: View {
         return HStack(spacing: 4) {
             ForEach(Array(quickLiftReactions.enumerated()), id: \.element) { idx, emoji in
                 let active = mine.contains(emoji)
+                let isHovered = hoveredEmoji == emoji
+                let anyEmojiHovered = hoveredEmoji != nil
                 Button { react(emoji) } label: {
                     Text(emoji)
                         .font(.system(size: 24))
@@ -359,11 +457,19 @@ struct MessageActionOverlay: View {
                         .overlay(Circle().stroke(active ? activeStroke : Color.clear, lineWidth: 1.5))
                 }
                 .buttonStyle(EmojiPopStyle())
-                .scaleEffect(appeared ? 1 : 0.25)
-                .opacity(appeared ? 1 : 0)
+                .scaleEffect(appeared ? (isHovered ? 1.5 : 1.0) : 0.25)
+                .opacity(appeared ? (anyEmojiHovered && !isHovered ? 0.7 : 1.0) : 0)
                 .animation(
                     .spring(response: 0.34, dampingFraction: 0.62).delay(0.03 + Double(idx) * 0.024),
                     value: appeared
+                )
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: OverlayTargetFramesKey.self,
+                            value: ["emoji:\(emoji)": geo.frame(in: .global)]
+                        )
+                    }
                 )
                 .accessibilityLabel(emoji)
                 .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
@@ -451,7 +557,7 @@ struct MessageActionOverlay: View {
         .shadow(color: Color.black.opacity(scheme == .dark ? 0.12 : 0.08), radius: 18, y: 8)
         .padding(.leading, isUser ? 40 : 0)
         .padding(.trailing, isUser ? 0 : 40)
-        .scaleEffect(appeared ? 1.02 : 0.94)
+        .scaleEffect(appeared ? 1.10 : 0.94)
         .opacity(appeared ? 1 : 0)
         .animation(.spring(response: 0.36, dampingFraction: 0.78), value: appeared)
     }
@@ -470,6 +576,7 @@ struct MessageActionOverlay: View {
                         .padding(.vertical, 4)
                 }
                 ForEach(section) { row in
+                    let isHovered = hoveredActionId == row.id
                     Button {
                         RokBotHaptics.menuSelect()
                         row.run()
@@ -486,9 +593,18 @@ struct MessageActionOverlay: View {
                         .foregroundStyle(row.destructive ? p.danger : p.textPrimary)
                         .padding(.horizontal, 16)
                         .frame(height: 44)
+                        .background(isHovered ? p.pressOverlay : Color.clear)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(ActionRowPressStyle(pressColor: p.pressOverlay))
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: OverlayTargetFramesKey.self,
+                                value: ["action:\(row.id)": geo.frame(in: .global)]
+                            )
+                        }
+                    )
                 }
             }
         }

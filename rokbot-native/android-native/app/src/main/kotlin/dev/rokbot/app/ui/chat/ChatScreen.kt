@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -560,6 +561,24 @@ private fun ImePinToBottomEffect(
     }
 }
 
+internal fun computeCenteredJumpScrollOffset(
+    viewportHeightPx: Int,
+    itemHeightPx: Int
+): Int {
+    if (viewportHeightPx <= 0) return 0
+    return -((viewportHeightPx - itemHeightPx.coerceAtLeast(0)) / 2).coerceAtLeast(0)
+}
+
+internal fun shouldConsumeNavJump(
+    jumpEntryId: String?,
+    jumpToken: String?,
+    consumedToken: String?
+): Boolean {
+    if (jumpEntryId.isNullOrBlank()) return false
+    val effectiveToken = jumpToken?.takeIf { it.isNotBlank() } ?: jumpEntryId
+    return effectiveToken != consumedToken
+}
+
 @Composable
 fun ChatScreen(
     agentId: String,
@@ -567,12 +586,16 @@ fun ChatScreen(
     gatewayUrl: String?,
     onBack: () -> Unit,
     onOpenBotDetail: (String) -> Unit,
-    onOpenBotChat: (String) -> Unit = onOpenBotDetail
+    onOpenBotChat: (String) -> Unit = onOpenBotDetail,
+    initialJumpEntryId: String? = null,
+    initialJumpToken: String? = null,
+    onConsumeJump: (String) -> Unit = {}
 ) {
     val homeState by repository.homeState.collectAsState()
     val chatState by repository.chatState.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
+    val isBackSwipePreview = LocalIsBackSwipePreview.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -745,7 +768,7 @@ fun ChatScreen(
     var isRowPointerActive by remember { mutableStateOf(false) }
     val peekThresholdPx = with(density) { 68.dp.toPx() }
     val maxPeekPx = with(density) { 88.dp.toPx() }
-    val edgeExclusionPx = with(density) { 20.dp.toPx() }
+    val edgeExclusionPx = with(density) { PaneEdgeSwipe.toPx() }
     val listState = rememberLazyListState()
     var scrollMode by remember(agentId) { mutableStateOf(ChatScrollMode.PINNED_BOTTOM) }
     val unviewedArrivalIds = remember(agentId) { mutableStateListOf<String>() }
@@ -753,7 +776,8 @@ fun ChatScreen(
     var seededKnownEntries by remember(agentId) { mutableStateOf(false) }
 
     // Open chat & restore draft (preserving mimeType!)
-    LaunchedEffect(agentId) {
+    LaunchedEffect(agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
         AppContextHolder.setViewingAgentId(agentId)
         val draft = repository.loadDraft(agentId)
         if (draft != null) {
@@ -788,7 +812,8 @@ fun ChatScreen(
     }
 
     // Zero-loss draft flush on Lifecycle.Event.ON_STOP (app backgrounded / switched)
-    DisposableEffect(lifecycleOwner, agentId) {
+    DisposableEffect(lifecycleOwner, agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 flushDraftNowAsync()
@@ -801,7 +826,8 @@ fun ChatScreen(
     }
 
     // Zero-loss draft flush on screen dispose via repository's long-lived application scope!
-    DisposableEffect(agentId) {
+    DisposableEffect(agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@DisposableEffect onDispose {}
         onDispose {
             uploadJobs.values.forEach { it.cancel() }
             uploadJobs.clear()
@@ -813,7 +839,8 @@ fun ChatScreen(
     }
 
     // Close if agent deleted remotely
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
         repository.deletedAgentEvents.collect { deletedId ->
             if (deletedId == agentId) onBack()
         }
@@ -821,8 +848,8 @@ fun ChatScreen(
 
     // Smart Replies: 1200ms post-turn idle settle gate + quote-aware context + busy retry
     val lastEntryId = chatState.entries.lastOrNull()?.id.orEmpty()
-    LaunchedEffect(agentId, lastEntryId, quoteState?.entryId, isRunning) {
-        if (isRunning) return@LaunchedEffect
+    LaunchedEffect(agentId, lastEntryId, quoteState?.entryId, isRunning, isBackSwipePreview) {
+        if (isBackSwipePreview || isRunning) return@LaunchedEffect
         delay(1200L)
         val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
         repository.loadSuggestions(agentId, quotes = quotes)
@@ -1087,6 +1114,7 @@ fun ChatScreen(
     }
 
     val rowsState = rememberUpdatedState(displayRowsReversed)
+    var consumedJumpToken by rememberSaveable(agentId) { mutableStateOf<String?>(null) }
     suspend fun jumpToEntry(entryId: String, pulseHighlight: Boolean = true) {
         var attempts = 0
         while (true) {
@@ -1097,7 +1125,21 @@ fun ChatScreen(
                     )
             }
             if (idx >= 0) {
-                listState.animateScrollToItem(idx)
+                val layoutInfo = listState.layoutInfo
+                val viewportH = layoutInfo.viewportSize.height
+                val existingItemSize = layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }?.size
+                    ?: layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }?.map { it.size }?.average()?.toInt()
+                    ?: 0
+                val centerOffset = computeCenteredJumpScrollOffset(viewportH, existingItemSize)
+                listState.animateScrollToItem(idx, centerOffset)
+                // Re-center once exact measured height of item idx is known if off by >24px
+                val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+                if (measuredItem != null && viewportH > 0) {
+                    val exactOffset = computeCenteredJumpScrollOffset(viewportH, measuredItem.size)
+                    if (kotlin.math.abs(exactOffset - centerOffset) > 24) {
+                        listState.animateScrollToItem(idx, exactOffset)
+                    }
+                }
                 RokBotHaptics.tick(hostView)
                 if (pulseHighlight) {
                     highlightEntryId = entryId
@@ -1116,26 +1158,31 @@ fun ChatScreen(
         }
     }
 
-    // Consume pending search-jump from Home Search via SharedPreferences("rokbot_nav_state")
-    LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, openChatFinished) {
+    // Consume pending search-jump from nav route / savedState (jumpEntryId + jumpToken)
+    LaunchedEffect(
+        agentId,
+        chatState.agentId,
+        chatState.isLoadingInitial,
+        openChatFinished,
+        initialJumpEntryId,
+        initialJumpToken,
+        isBackSwipePreview
+    ) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        val jumpEntry = initialJumpEntryId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val effectiveToken = initialJumpToken?.takeIf { it.isNotBlank() } ?: jumpEntry
+        if (!shouldConsumeNavJump(jumpEntry, effectiveToken, consumedJumpToken)) return@LaunchedEffect
         if (chatState.agentId == agentId && !chatState.isLoadingInitial) {
-            val prefs = context.getSharedPreferences("rokbot_nav_state", Context.MODE_PRIVATE)
-            val jumpAgent = prefs.getString("pending_jump_agent_id", null)
-            val jumpEntry = prefs.getString("pending_jump_entry_id", null)
-            if (jumpAgent == agentId && !jumpEntry.isNullOrBlank()) {
-                val alreadyInLoadedRows = rowsState.value.any { row ->
-                    row is ChatRowModel.EntryRow && (
-                        row.item.entryId == jumpEntry ||
-                            (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == jumpEntry })
-                        )
-                }
-                if (alreadyInLoadedRows || openChatFinished) {
-                    prefs.edit()
-                        .remove("pending_jump_agent_id")
-                        .remove("pending_jump_entry_id")
-                        .apply()
-                    jumpToEntry(jumpEntry)
-                }
+            val alreadyInLoadedRows = rowsState.value.any { row ->
+                row is ChatRowModel.EntryRow && (
+                    row.item.entryId == jumpEntry ||
+                        (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == jumpEntry })
+                    )
+            }
+            if (alreadyInLoadedRows || openChatFinished) {
+                consumedJumpToken = effectiveToken
+                onConsumeJump(effectiveToken)
+                jumpToEntry(jumpEntry)
             }
         }
     }
@@ -1754,30 +1801,30 @@ fun ChatScreen(
 
     // Priority Back-stack handling
     val actionMenuItem = longPressTarget
-    BackHandler(enabled = actionMenuItem != null) { longPressTarget = null }
-    BackHandler(enabled = actionMenuItem == null && showFindBar) {
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem != null) { longPressTarget = null }
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && showFindBar) {
         showFindBar = false
         findQuery = ""
         findRemoteHits = emptyList()
         keyboardController?.hide()
     }
-    BackHandler(enabled = actionMenuItem == null && !showFindBar && isMultiSelect) {
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && isMultiSelect) {
         isMultiSelect = false
         selectedIds.clear()
     }
-    BackHandler(enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && editingState != null) {
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && editingState != null) {
         editingState = null
         textValue = TextFieldValue("")
     }
-    BackHandler(enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && editingState == null && quoteState != null) {
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && editingState == null && quoteState != null) {
         quoteState = null
         triggerDraftSave()
     }
-    BackHandler(enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && showTaskProgressPopover) {
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && showTaskProgressPopover) {
         showTaskProgressPopover = false
     }
     BackHandler(
-        enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
+        enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
             (pendingDeleteIds.isNotEmpty() || showStartFreshConfirm)
     ) {
         if (!deleteInFlight) {
@@ -1788,7 +1835,7 @@ fun ChatScreen(
         showStartFreshConfirm = false
     }
     BackHandler(
-        enabled = actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
+        enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
             pendingDeleteIds.isEmpty() && !showStartFreshConfirm && showVoiceCall
     ) {
         showVoiceCall = false

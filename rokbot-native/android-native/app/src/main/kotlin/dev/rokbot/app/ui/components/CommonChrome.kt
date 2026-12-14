@@ -2,6 +2,7 @@ package dev.rokbot.app.ui.components
 
 import android.util.Base64
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -21,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -33,9 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +58,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,6 +76,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.AgentSummary
@@ -81,6 +90,7 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
 import dev.rokbot.nativeapp.RokBotAvatarManager
+import kotlinx.coroutines.launch
 
 val LocalAvatarStyle = staticCompositionLocalOf { BotAvatarStyle.defaultStyle }
 
@@ -634,6 +644,7 @@ fun InsetNavRow(
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
@@ -644,7 +655,10 @@ fun InsetNavRow(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 enabled = enabled,
-                onClick = onClick
+                onClick = {
+                    haptics.lightClick()
+                    onClick()
+                }
             )
             .padding(
                 start = RokBotPad.rowLeft,
@@ -769,6 +783,23 @@ fun InsetToggleRow(
     }
 }
 
+internal fun computeRokBotSwitchDragFraction(
+    currentFraction: Float,
+    dragDeltaPx: Float,
+    travelPx: Float
+): Float {
+    if (travelPx <= 0f) return currentFraction.coerceIn(0f, 1f)
+    return (currentFraction + dragDeltaPx / travelPx).coerceIn(0f, 1f)
+}
+
+internal fun didSwitchCrossDetent(
+    previousFraction: Float,
+    nextFraction: Float
+): Boolean = (previousFraction < 0.5f && nextFraction >= 0.5f) ||
+    (previousFraction >= 0.5f && nextFraction < 0.5f)
+
+internal fun resolveSwitchDropState(fraction: Float): Boolean = fraction >= 0.5f
+
 @Composable
 fun RokBotSwitch(
     checked: Boolean,
@@ -777,32 +808,57 @@ fun RokBotSwitch(
     enabled: Boolean = true
 ) {
     val colors = RokBotPalette
+    val botTint = LocalBotTint.current
     val haptics = rememberRokBotHaptics()
     val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val switchInteraction = remember { MutableInteractionSource() }
     val isPressed by switchInteraction.collectIsPressedAsState()
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) colors.switchTrackOn else colors.switchTrackOff,
-        animationSpec = tween(RokBotMotion.durBaseMs),
-        label = "switch_track"
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = if (checked) colors.switchThumbOn else colors.switchThumbOff,
-        animationSpec = tween(RokBotMotion.durBaseMs),
-        label = "switch_thumb"
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 25.dp else 3.dp,
-        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 500f),
-        label = "switch_offset"
-    )
-    val thumbScale by animateFloatAsState(
-        targetValue = if (enabled && !reducedMotion && isPressed) 1.10f else 1f,
-        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
-        label = "switch_thumb_scale"
-    )
+    val currentChecked by rememberUpdatedState(checked)
+    val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
 
-    val borderMod = if (!colors.isDark && !checked) {
+    val releaseSpring = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        )
+    }
+
+    val fractionAnim = remember { Animatable(if (checked) 1f else 0f) }
+    var activeDragFraction by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(checked, reducedMotion) {
+        if (activeDragFraction == null) {
+            val target = if (checked) 1f else 0f
+            if (reducedMotion) {
+                fractionAnim.snapTo(target)
+            } else {
+                fractionAnim.animateTo(target, releaseSpring)
+            }
+        }
+    }
+
+    val isDragging = activeDragFraction != null
+    val displayFraction = (activeDragFraction ?: fractionAnim.value).coerceIn(0f, 1f)
+    val onTrackColor = if (botTint.enabled) botTint.strong else colors.switchTrackOn
+    val onThumbColor = if (botTint.enabled) botTint.onSolid else colors.switchThumbOn
+    val trackColor = lerp(colors.switchTrackOff, onTrackColor, displayFraction)
+    val thumbColor = lerp(colors.switchThumbOff, onThumbColor, displayFraction)
+
+    val thumbWidth by animateDpAsState(
+        targetValue = if (enabled && !reducedMotion && (isPressed || isDragging)) 26.dp else 22.dp,
+        animationSpec = if (reducedMotion) snap() else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "switch_thumb_width"
+    )
+    val maxThumbOffset = (50.dp - 3.dp - thumbWidth).coerceAtLeast(3.dp)
+    val thumbOffset = lerp(3.dp, maxThumbOffset, displayFraction)
+    val dragTravelPx = with(density) { (50.dp - 6.dp - 26.dp).toPx().coerceAtLeast(1f) }
+
+    val borderMod = if (!colors.isDark && displayFraction < 0.5f) {
         Modifier.border(1.dp, colors.border, CircleShape)
     } else {
         Modifier
@@ -816,6 +872,48 @@ fun RokBotSwitch(
             .clip(CircleShape)
             .background(trackColor)
             .then(borderMod)
+            .pointerInput(enabled, dragTravelPx, reducedMotion) {
+                if (!enabled) return@pointerInput
+                var f = if (currentChecked) 1f else 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        f = activeDragFraction ?: fractionAnim.value.coerceIn(0f, 1f)
+                        activeDragFraction = f
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val prev = f
+                        f = computeRokBotSwitchDragFraction(prev, dragAmount, dragTravelPx)
+                        activeDragFraction = f
+                        if (didSwitchCrossDetent(prev, f)) {
+                            haptics.detent()
+                        }
+                    },
+                    onDragEnd = {
+                        val nextChecked = resolveSwitchDropState(f)
+                        val dropFraction = f
+                        scope.launch {
+                            fractionAnim.snapTo(dropFraction)
+                            activeDragFraction = null
+                            if (nextChecked != currentChecked) {
+                                currentOnCheckedChange(nextChecked)
+                            } else {
+                                val rest = if (nextChecked) 1f else 0f
+                                if (reducedMotion) fractionAnim.snapTo(rest) else fractionAnim.animateTo(rest, releaseSpring)
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        val dropFraction = f
+                        scope.launch {
+                            fractionAnim.snapTo(dropFraction)
+                            activeDragFraction = null
+                            val rest = if (currentChecked) 1f else 0f
+                            if (reducedMotion) fractionAnim.snapTo(rest) else fractionAnim.animateTo(rest, releaseSpring)
+                        }
+                    }
+                )
+            }
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -832,11 +930,7 @@ fun RokBotSwitch(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(22.dp)
-                .graphicsLayer {
-                    scaleX = thumbScale
-                    scaleY = thumbScale
-                }
+                .size(width = thumbWidth, height = 22.dp)
                 .shadow(elevation = 1.5.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(thumbColor)

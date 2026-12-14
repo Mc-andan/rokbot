@@ -73,6 +73,7 @@ import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.dampedSpring
+import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -1687,6 +1688,7 @@ private fun DisplayMathCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(sand.quaternaryFill)
+            .holdBackSwipeWhileDragging()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center

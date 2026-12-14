@@ -79,6 +79,7 @@ import dev.rokbot.app.data.model.VoiceOption
 import dev.rokbot.app.data.model.VoiceOptionsResponse
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
+import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.dampedFloatSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
@@ -187,6 +188,13 @@ fun VoiceCallOverlay(
     val isZh = LocalIsChinese.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val backSwipeLock = LocalBackSwipeLock.current
+    DisposableEffect(backSwipeLock) {
+        if (backSwipeLock != null) backSwipeLock.overlayLockCount += 1
+        onDispose {
+            if (backSwipeLock != null) backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+        }
+    }
     val accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent
     val onAccentColor = if (botTint.enabled) botTint.onSolid else colors.accentText
 

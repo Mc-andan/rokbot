@@ -5,12 +5,16 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
@@ -20,6 +24,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -120,9 +128,41 @@ private val HomeSwipeSpring = spring<Float>(
     dampingRatio = 34f / (2f * sqrt(300f)),
     stiffness = 300f
 )
-private val HOME_UNREAD_RED = Color(0xFFFF3B30)
 private val HOME_SWIPE_READ_BLUE = Color(0xFF0A84FF)
 private val HOME_SWIPE_HIDE_RED = Color(0xFFE5484D)
+
+internal enum class LeadingSwipeOutcome {
+    FULL_COMMIT,
+    SNAP_OPEN,
+    CLOSE
+}
+
+internal fun resolveLeadingSwipeOutcome(
+    dragPx: Float,
+    velocityXPxPerSec: Float,
+    leadingArmed: Boolean,
+    snapThresholdPx: Float,
+    fullSwipeThresholdPx: Float,
+    disarmHysteresisPx: Float
+): LeadingSwipeOutcome {
+    if (dragPx <= 0f) return LeadingSwipeOutcome.CLOSE
+    val fullCommit = leadingArmed && dragPx >= (fullSwipeThresholdPx - disarmHysteresisPx)
+    if (fullCommit) return LeadingSwipeOutcome.FULL_COMMIT
+    val snapOpen = dragPx >= snapThresholdPx || (dragPx >= snapThresholdPx * 0.45f && velocityXPxPerSec >= 550f)
+    return if (snapOpen) LeadingSwipeOutcome.SNAP_OPEN else LeadingSwipeOutcome.CLOSE
+}
+
+/**
+ * Piecewise `[0, 0.4, 1] -> [0.4, 0.86, 1.0]` icon scale interpolation for swipe lane arming.
+ */
+internal fun interpolateSwipeIconScale(armProgress: Float): Float {
+    val p = armProgress.coerceIn(0f, 1f)
+    return if (p <= 0.4f) {
+        0.4f + (p / 0.4f) * (0.86f - 0.4f)
+    } else {
+        0.86f + ((p - 0.4f) / 0.6f) * (1.0f - 0.86f)
+    }
+}
 
 /** Pure section reordering helper for Move up (-1) / Move down (+1). */
 internal fun reorderSections(
@@ -250,7 +290,8 @@ fun HomeScreen(
         Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
     }
 
-    var showNewSheet by remember { mutableStateOf(false) }
+    var plusButtonBounds by remember { mutableStateOf(Rect.Zero) }
+    var plusMenuAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     var showCreateBotDialog by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showCreateSectionSheet by remember { mutableStateOf(false) }
@@ -279,13 +320,15 @@ fun HomeScreen(
         }
     }
 
-    // Full-screen in-place Search state (rememberSaveable so Back from Chat returns cleanly to Search)
+    // Full-screen in-place Search state (rememberSaveable + hoisted scroll/snapshot so Back from Chat preserves query & scroll)
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFilterId by rememberSaveable { mutableStateOf(HomeSearchFilter.ALL.id) }
     val searchFilter = remember(searchFilterId) {
         HomeSearchFilter.entries.find { it.id == searchFilterId } ?: HomeSearchFilter.ALL
     }
+    val searchListState = rememberLazyListState()
+    val searchCacheSnapshot = remember { HomeSearchCacheSnapshot() }
 
     // Observe AppUpdater availability for subtle dot badge on top-left Account avatar
     var hasAppUpdate by remember {
@@ -483,7 +526,12 @@ fun HomeScreen(
                             rbHaptics.tick()
                             showNotificationsSheet = true
                         },
-                        onPlusClick = { showNewSheet = true }
+                        onPlusBoundsChanged = { plusButtonBounds = it },
+                        onPlusClick = {
+                            rbHaptics.lightClick()
+                            contextMenuRequest = null
+                            plusMenuAnchorBounds = plusButtonBounds
+                        }
                     )
 
                     // Connection / Model / Disk-pressure banners
@@ -515,8 +563,21 @@ fun HomeScreen(
                         )
                     }
 
+                    val ptrState = rememberPullToRefreshState()
+                    var ptrDetentFired by remember { mutableStateOf(false) }
+                    LaunchedEffect(ptrState.distanceFraction, isPullRefreshing) {
+                        val crossed = ptrState.distanceFraction >= 1f
+                        if (crossed && !ptrDetentFired && !isPullRefreshing) {
+                            ptrDetentFired = true
+                            rbHaptics.tick()
+                        } else if (!crossed && ptrDetentFired) {
+                            ptrDetentFired = false
+                        }
+                    }
+
                     PullToRefreshBox(
-                        isRefreshing = state.isLoading || isPullRefreshing,
+                        state = ptrState,
+                        isRefreshing = isPullRefreshing,
                         onRefresh = {
                             rbHaptics.selection()
                             isPullRefreshing = true
@@ -1007,10 +1068,13 @@ fun HomeScreen(
                 onQueryChange = { searchQuery = it },
                 filter = searchFilter,
                 onFilterChange = { searchFilterId = it.id },
+                listState = searchListState,
+                cacheSnapshot = searchCacheSnapshot,
                 onClose = {
                     isSearchActive = false
                     searchQuery = ""
                     searchFilterId = HomeSearchFilter.ALL.id
+                    searchCacheSnapshot.clear()
                 },
                 onOpenAgent = { agentId ->
                     onOpenChat(agentId)
@@ -1020,114 +1084,145 @@ fun HomeScreen(
                 },
                 onOpenRoutine = { agentId ->
                     onOpenBotDetail(agentId)
+                },
+                onLongPressAgent = { agent, bounds ->
+                    if (state.hapticsEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    plusMenuAnchorBounds = null
+                    contextMenuRequest = HomeContextMenuRequest(
+                        agent = agent,
+                        anchorBoundsInWindow = bounds,
+                        fromPinnedTile = false
+                    )
                 }
             )
         }
 
-        // Layer 3: Anchored Long-Press Context Menu Popover (transparent dismiss layer, zero dark scrim)
-        contextMenuRequest?.let { req ->
-            val target = req.agent
-            val isPinned = target.id in state.hostSettings.pinnedAgentIds
-            val isUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0
-            AndroidSandMenuOverlay(
-                request = req,
-                isPinned = isPinned,
-                isUnread = isUnread,
-                sections = state.hostSettings.sidebarSections,
-                onDismiss = { contextMenuRequest = null },
-                onToggleUnread = {
-                    contextMenuRequest = null
-                    scope.launch {
-                        runCatching { repository.setAgentUnread(target.id, !isUnread) }
-                            .onFailure { snackbarMessage = failMsg(isZh, it) }
-                    }
-                },
-                onTogglePin = {
-                    contextMenuRequest = null
-                    scope.launch {
-                        runCatching { repository.togglePinAgent(target.id) }
-                            .onSuccess {
-                                snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned")
-                            }
-                            .onFailure { snackbarMessage = failMsg(isZh, it) }
-                    }
-                },
-                onMoveToSection = { targetSecId, targetSecName ->
-                    contextMenuRequest = null
-                    scope.launch {
-                        runCatching { repository.moveAgentToSection(target.id, targetSecId) }
-                            .onSuccess {
-                                rbHaptics.confirm()
-                                val msg = if (targetSecName != null) {
-                                    zhEn(isZh, "已将 ${target.name} 移入「$targetSecName」", "Moved ${target.name} to \"$targetSecName\"")
-                                } else {
-                                    zhEn(isZh, "已将 ${target.name} 移回其他 Bot", "Moved ${target.name} out of group")
-                                }
-                                activeToast?.cancel()
-                                activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
-                            }
-                            .onFailure { snackbarMessage = failMsg(isZh, it) }
-                    }
-                },
-                onCreateNewSection = {
-                    contextMenuRequest = null
-                    createSectionPreselectedAgentId = target.id
-                    showCreateSectionSheet = true
-                },
-                onRename = {
-                    contextMenuRequest = null
-                    renamingAgent = target
-                },
-                onHide = {
-                    contextMenuRequest = null
-                    scope.launch {
-                        runCatching { repository.hideAgent(target.id) }
-                            .onSuccess { snackbarMessage = zhEn(isZh, "已隐藏 ${target.name}", "${target.name} hidden") }
-                            .onFailure { snackbarMessage = failMsg(isZh, it) }
-                    }
-                },
-                onCopyId = {
-                    contextMenuRequest = null
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Bot ID", target.id))
-                    rbHaptics.tick()
-                    activeToast?.cancel()
-                    activeToast = Toast.makeText(
-                        context,
-                        zhEn(isZh, "已复制 Bot ID：${target.id}", "Copied Bot ID: ${target.id}"),
-                        Toast.LENGTH_SHORT
-                    ).also { it.show() }
-                },
-                onDelete = {
-                    contextMenuRequest = null
-                    deleteConfirmAgent = target
+        // Layer 3: Anchored Long-Press Context Menu Popover & Top-Bar '+' Popover (retains last request across 160ms shrinkOut)
+        AndroidSandMenuOverlay(
+            request = contextMenuRequest,
+            isPinnedFor = { target -> target.id in state.hostSettings.pinnedAgentIds },
+            isUnreadFor = { target ->
+                TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0
+            },
+            sections = state.hostSettings.sidebarSections,
+            onDismiss = { contextMenuRequest = null },
+            onToggleUnread = { target ->
+                val wasUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0
+                contextMenuRequest = null
+                scope.launch {
+                    runCatching { repository.setAgentUnread(target.id, !wasUnread) }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
                 }
-            )
-        }
-    }
-
-    if (showNewSheet) {
-        NewChatChooserModal(
-            unreadNotificationCount = state.unreadNotificationCount,
-            onDismiss = { showNewSheet = false },
-            onNewBot = {
-                showNewSheet = false
-                showCreateBotDialog = true
             },
-            onNewGroup = {
-                showNewSheet = false
-                showCreateGroupSheet = true
+            onTogglePin = { target ->
+                val wasPinned = target.id in state.hostSettings.pinnedAgentIds
+                contextMenuRequest = null
+                scope.launch {
+                    runCatching { repository.togglePinAgent(target.id) }
+                        .onSuccess {
+                            snackbarMessage = if (wasPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned")
+                        }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
             },
-            onNewSection = {
-                showNewSheet = false
-                createSectionPreselectedAgentId = null
+            onMoveToSection = { target, targetSecId, targetSecName ->
+                contextMenuRequest = null
+                scope.launch {
+                    runCatching { repository.moveAgentToSection(target.id, targetSecId) }
+                        .onSuccess {
+                            rbHaptics.confirm()
+                            val msg = if (targetSecName != null) {
+                                zhEn(isZh, "已将 ${target.name} 移入「$targetSecName」", "Moved ${target.name} to \"$targetSecName\"")
+                            } else {
+                                zhEn(isZh, "已将 ${target.name} 移回其他 Bot", "Moved ${target.name} out of group")
+                            }
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
+            },
+            onCreateNewSection = { target ->
+                contextMenuRequest = null
+                createSectionPreselectedAgentId = target.id
                 showCreateSectionSheet = true
             },
-            onOpenNotifications = {
-                showNewSheet = false
+            onRename = { target ->
+                contextMenuRequest = null
+                renamingAgent = target
+            },
+            onHide = { target ->
+                contextMenuRequest = null
+                scope.launch {
+                    runCatching { repository.hideAgent(target.id) }
+                        .onSuccess { snackbarMessage = zhEn(isZh, "已隐藏 ${target.name}", "${target.name} hidden") }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
+            },
+            onCopyId = { target ->
+                contextMenuRequest = null
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Bot ID", target.id))
                 rbHaptics.tick()
-                showNotificationsSheet = true
+                activeToast?.cancel()
+                activeToast = Toast.makeText(
+                    context,
+                    zhEn(isZh, "已复制 Bot ID：${target.id}", "Copied Bot ID: ${target.id}"),
+                    Toast.LENGTH_SHORT
+                ).also { it.show() }
+            },
+            onDelete = { target ->
+                contextMenuRequest = null
+                deleteConfirmAgent = target
             }
+        )
+
+        val plusMenuItems = remember(state.unreadNotificationCount, isZh) {
+            listOf(
+                SandMenuActionItem(
+                    label = zhEn(isZh, "新建 Bot", "New Bot"),
+                    icon = Icons.Rounded.SmartToy,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        showCreateBotDialog = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "新建群组", "New Group"),
+                    icon = Icons.Rounded.Groups,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        showCreateGroupSheet = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "新建分组", "New Section"),
+                    icon = Icons.Rounded.ViewAgenda,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        createSectionPreselectedAgentId = null
+                        showCreateSectionSheet = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "通知中心", "Notification Center"),
+                    icon = Icons.Rounded.NotificationsNone,
+                    badgeText = if (state.unreadNotificationCount > 0) state.unreadNotificationCount.toString() else null,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        rbHaptics.tick()
+                        showNotificationsSheet = true
+                    }
+                )
+            )
+        }
+        AndroidSandMenuOverlay(
+            anchorBoundsInWindow = plusMenuAnchorBounds,
+            items = plusMenuItems,
+            fitsContent = true,
+            onDismiss = { plusMenuAnchorBounds = null }
         )
     }
 
@@ -1538,6 +1633,7 @@ private fun HomeTopBar(
     onFailuresClick: () -> Unit,
     onBellClick: () -> Unit,
     onBellLongClick: () -> Unit,
+    onPlusBoundsChanged: (Rect) -> Unit,
     onPlusClick: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -1629,7 +1725,8 @@ private fun HomeTopBar(
         CircleIconButton(
             icon = Icons.Rounded.Add,
             contentDescription = tr("新建", "New"),
-            onClick = onPlusClick
+            onClick = onPlusClick,
+            modifier = Modifier.onGloballyPositioned { onPlusBoundsChanged(it.boundsInWindow()) }
         )
     }
 }
@@ -2125,19 +2222,49 @@ private fun PinnedStrip(
     onLongPressAgent: (AgentSummary, Rect) -> Unit
 ) {
     val colors = RokBotPalette
+    val density = LocalDensity.current
     val reducedMotion = LocalReducedMotion.current
-    Column(
+    val tileHeightDp = 136.dp
+    val rowGapDp = 8.dp
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
-        pinnedAgents.chunked(3).forEach { rowAgents ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
-            ) {
-                rowAgents.forEach { agent ->
+        val totalRows = ((pinnedAgents.size + 2) / 3).coerceAtLeast(1)
+        val totalHeightDp = tileHeightDp * totalRows + rowGapDp * (totalRows - 1).coerceAtLeast(0)
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val slotWidthDp = maxWidth / 3f
+        val slotWidthPx = containerWidthPx / 3f
+        val rowHeightPx = with(density) { tileHeightDp.toPx() }
+        val rowGapPx = with(density) { rowGapDp.toPx() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(totalHeightDp)
+        ) {
+            pinnedAgents.forEachIndexed { idx, agent ->
+                key(agent.id) {
+                    val rowIdx = idx / 3
+                    val colIdx = idx % 3
+                    val itemsInRow = minOf(3, pinnedAgents.size - rowIdx * 3)
+                    val rowStartX = (containerWidthPx - itemsInRow * slotWidthPx) / 2f
+                    val targetOffset = IntOffset(
+                        x = (rowStartX + colIdx * slotWidthPx).roundToInt(),
+                        y = (rowIdx * (rowHeightPx + rowGapPx)).roundToInt()
+                    )
+                    val animatedOffset by animateIntOffsetAsState(
+                        targetValue = targetOffset,
+                        animationSpec = if (reducedMotion) {
+                            snap()
+                        } else {
+                            spring(dampingRatio = 1.0f, stiffness = 1000f)
+                        },
+                        label = "pinned_slot_glide_${agent.id}"
+                    )
+
                     val groupKey = TranscriptNormalizer.classifyGroup(agent)
                     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
                     val isTyping = agent.isRunning || agent.isComposingMessage
@@ -2147,8 +2274,9 @@ private fun PinnedStrip(
 
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(136.dp)
+                            .offset { animatedOffset }
+                            .width(slotWidthDp)
+                            .height(tileHeightDp)
                             .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
                             .rokBotPressScale(pressedScale = 0.96f, interactionSource = tileInteraction)
                             .clip(RoundedCornerShape(18.dp))
@@ -2174,7 +2302,15 @@ private fun PinnedStrip(
                                 dimmed = isOffline
                             )
 
-                            if (mainBot) {
+                            if (isTyping) {
+                                // Typing pill (right: -4.dp, bottom: 2.dp, 5.dp dots, mutually exclusive with main star)
+                                PinnedTypingPill(
+                                    reducedMotion = reducedMotion,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .offset(x = 4.dp, y = (-2).dp)
+                                )
+                            } else if (mainBot) {
                                 // 22.dp #FF9800 notched main star (right: 3.dp, bottom: 3.dp)
                                 Box(
                                     modifier = Modifier
@@ -2195,16 +2331,6 @@ private fun PinnedStrip(
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
-                            }
-
-                            if (isTyping) {
-                                // Typing pill (right: -4.dp, bottom: 2.dp, 5.dp dots)
-                                PinnedTypingPill(
-                                    reducedMotion = reducedMotion,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .offset(x = 4.dp, y = (-2).dp)
-                                )
                             }
                         }
 
@@ -2233,14 +2359,11 @@ private fun PinnedStrip(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(HOME_UNREAD_RED)
+                                        .background(colors.blueAccent)
                                 )
                             }
                         }
                     }
-                }
-                repeat(3 - rowAgents.size) {
-                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -2253,21 +2376,6 @@ private fun PinnedTypingPill(
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
-    val phase = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "pinned_typing_dots")
-        val p by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "dot_phase"
-        )
-        p
-    }
     Surface(
         shape = CircleShape,
         color = colors.glassSurface,
@@ -2281,23 +2389,98 @@ private fun PinnedTypingPill(
             alpha = 0.08f
         )
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.5.dp),
+            contentAlignment = Alignment.Center
         ) {
-            for (i in 0 until 3) {
-                val dist = kotlin.math.abs(phase - i).coerceAtMost(1f)
-                val dotAlpha = if (reducedMotion) 0.85f else (0.4f + 0.6f * (1f - dist))
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .alpha(dotAlpha)
-                        .clip(CircleShape)
-                        .background(colors.textPrimary)
-                )
-            }
+            TypingDots(
+                mode = "typing",
+                color = colors.textPrimary,
+                reducedMotion = reducedMotion
+            )
         }
+    }
+}
+
+@Composable
+private fun TypingDots(
+    mode: String,
+    color: Color,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val isTypingMode = mode == "typing"
+    val staggerMs = if (isTypingMode) 150 else 220
+    val pulseMs = if (isTypingMode) 300 else 520
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (i in 0 until 3) {
+            val dotAlpha: Float
+            val dotScale: Float
+            if (reducedMotion) {
+                dotAlpha = 0.80f
+                dotScale = 1f
+            } else {
+                val transition = rememberInfiniteTransition(label = "typing_dots_$mode")
+                val progress by transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse,
+                        initialStartOffset = StartOffset(i * staggerMs)
+                    ),
+                    label = "dot_${mode}_$i"
+                )
+                dotAlpha = 0.34f + 0.66f * progress
+                dotScale = 0.80f + 0.22f * progress
+            }
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                        alpha = dotAlpha
+                    }
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityLabel(
+    text: String,
+    color: Color,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    AnimatedContent(
+        targetState = text,
+        transitionSpec = {
+            if (reducedMotion) {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            } else {
+                (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200))) togetherWith
+                    (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(150)))
+            }
+        },
+        modifier = modifier,
+        label = "activity_label"
+    ) { label ->
+        Text(
+            text = label,
+            color = color,
+            fontSize = RokBotType.listPreviewSize,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2337,21 +2520,35 @@ private fun HomeAgentRow(
     var anchorBounds by remember { mutableStateOf(Rect.Zero) }
 
     val laneWidthDp = 78.dp
+    val leadingSnapThresholdPx = with(density) { 44.dp.toPx() }
+    val leadingOpenPx = with(density) { laneWidthDp.toPx() } // +78.dp resting detent
     val maxTrailingSwipePx = with(density) { (laneWidthDp * 2).toPx() } // 156.dp
     val trailingOpenThresholdPx = with(density) { laneWidthDp.toPx() } // 78.dp
     val disarmHysteresisPx = with(density) { 24.dp.toPx() }
     val activationOffsetPx = with(density) { 12.dp.toPx() }
     val verticalFailOffsetPx = with(density) { 12.dp.toPx() }
     val rowHeightDp = 80.dp
+    val reducedMotion = LocalReducedMotion.current
 
     val currentOnSwipeOpenChange by rememberUpdatedState(onSwipeOpenChange)
     val currentOnToggleRead by rememberUpdatedState(onToggleRead)
     val currentOnHide by rememberUpdatedState(onHide)
-    val currentOnDelete by rememberUpdatedState(onDelete)
     val rowInteraction = remember { MutableInteractionSource() }
 
     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
-    val mainBot = remember(agent.id, agent.origin) { isMainBot(agent) }
+    val fullSwipeThresholdPx = if (rowWidthPx > 0f) rowWidthPx * 0.60f else with(density) { 220.dp.toPx() }
+    val leadingLaneArmed = dragPx >= leadingSnapThresholdPx
+    val trailingLaneArmed = dragPx <= -trailingOpenThresholdPx
+    val leadingArmProgress by animateFloatAsState(
+        targetValue = if (leadingLaneArmed) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "leading_arm_progress_${agent.id}"
+    )
+    val trailingArmProgress by animateFloatAsState(
+        targetValue = if (trailingLaneArmed) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "trailing_arm_progress_${agent.id}"
+    )
 
     fun animateDragTo(target: Float, initialVelocity: Float = 0f) {
         val start = dragPx
@@ -2397,53 +2594,60 @@ private fun HomeAgentRow(
             .onSizeChanged { rowWidthPx = it.width.toFloat() }
             .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
     ) {
-        // Leading (Swipe RIGHT): Read / Unread (#0A84FF, fullSwipe at 60% width + 24.dp disarm hysteresis)
+        // Leading (Swipe RIGHT): Read / Unread (#0A84FF, resting detent at +78.dp, fullSwipe at 60% width + 24.dp disarm hysteresis)
         if (dragPx > 1f) {
-            val fullSwipeThresholdPx = if (rowWidthPx > 0f) rowWidthPx * 0.60f else with(density) { 220.dp.toPx() }
-            val progress = (dragPx / fullSwipeThresholdPx).coerceIn(0f, 1f)
-            val armed = dragPx >= fullSwipeThresholdPx
+            val revealProgress = (dragPx / leadingOpenPx).coerceIn(0f, 1f)
+            val iconScale = interpolateSwipeIconScale(leadingArmProgress)
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .width(with(density) { dragPx.coerceAtLeast(0f).toDp() })
                     .fillMaxHeight()
-                    .background(HOME_SWIPE_READ_BLUE),
+                    .background(HOME_SWIPE_READ_BLUE)
+                    .clickable(enabled = !isDismissing) {
+                        rbHaptics.confirm()
+                        currentOnSwipeOpenChange(false)
+                        animateDragTo(0f)
+                        currentOnToggleRead()
+                    },
                 contentAlignment = Alignment.CenterStart
             ) {
-                Row(
+                Column(
                     modifier = Modifier
-                        .padding(horizontal = 20.dp)
+                        .width(laneWidthDp)
+                        .fillMaxHeight()
                         .graphicsLayer {
-                            val s = if (armed) 1.06f else (0.78f + 0.22f * progress)
-                            scaleX = s
-                            scaleY = s
-                            alpha = (0.4f + 0.6f * progress).coerceIn(0f, 1f)
+                            scaleX = iconScale
+                            scaleY = iconScale
+                            alpha = (0.4f + 0.6f * revealProgress).coerceIn(0f, 1f)
                         },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
                         imageVector = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = if (isUnread) tr("已读", "Read") else tr("未读", "Unread"),
                         color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1
                     )
                 }
             }
         }
 
-        // Trailing (Swipe LEFT): Pin (gray) + Hide / Delete (red #E5484D) at 78.dp full-height lanes (156.dp)
+        // Trailing (Swipe LEFT): Pin (gray) + Hide (red #E5484D) at 78.dp full-height lanes (156.dp)
         if (dragPx < -1f) {
             val revealedPx = (-dragPx).coerceAtLeast(0f)
             val revealedDp = with(density) { revealedPx.toDp() }
             val laneProgress = (revealedPx / maxTrailingSwipePx).coerceIn(0f, 1f)
+            val trailingIconScale = interpolateSwipeIconScale(trailingArmProgress)
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -2466,7 +2670,11 @@ private fun HomeAgentRow(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.graphicsLayer { alpha = (0.35f + 0.65f * laneProgress).coerceIn(0f, 1f) }
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = trailingIconScale
+                            scaleY = trailingIconScale
+                            alpha = (0.35f + 0.65f * laneProgress).coerceIn(0f, 1f)
+                        }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
@@ -2484,25 +2692,25 @@ private fun HomeAgentRow(
                         )
                     }
                 }
-                // Hide / Delete lane (78.dp red #E5484D)
+                // Hide lane (78.dp red #E5484D)
                 Box(
                     modifier = Modifier
                         .width(laneWidthDp)
                         .fillMaxHeight()
                         .background(HOME_SWIPE_HIDE_RED)
                         .clickable(enabled = !isDismissing) {
-                            if (mainBot) {
-                                triggerSlideOffAndCollapse { currentOnHide() }
-                            } else {
-                                triggerSlideOffAndCollapse { currentOnHide() }
-                            }
+                            triggerSlideOffAndCollapse { currentOnHide() }
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.graphicsLayer { alpha = (0.35f + 0.65f * laneProgress).coerceIn(0f, 1f) }
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = trailingIconScale
+                            scaleY = trailingIconScale
+                            alpha = (0.35f + 0.65f * laneProgress).coerceIn(0f, 1f)
+                        }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.VisibilityOff,
@@ -2531,7 +2739,6 @@ private fun HomeAgentRow(
                 .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
                 .background(colors.bgPaper)
                 .pointerInput(agent.id, rowWidthPx, activationOffsetPx, verticalFailOffsetPx) {
-                    val fullSwipeThresholdPx = if (rowWidthPx > 0f) rowWidthPx * 0.60f else with(density) { 220.dp.toPx() }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (isDismissing) return@awaitEachGesture
@@ -2540,8 +2747,9 @@ private fun HomeAgentRow(
                         var totalDy = 0f
                         var dragging = false
                         var rawDrag = dragPx
-                        var leadingArmed = dragPx >= fullSwipeThresholdPx
-                        var trailingDetentFired = dragPx <= -trailingOpenThresholdPx
+                        var leadingSnapArmed = dragPx >= leadingSnapThresholdPx
+                        var leadingFullArmed = dragPx >= fullSwipeThresholdPx
+                        var trailingArmed = dragPx <= -trailingOpenThresholdPx
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -2580,18 +2788,33 @@ private fun HomeAgentRow(
                                 } else {
                                     -RokBotMotion.rubberBand(-rawDrag, maxTrailingSwipePx)
                                 }
-                                if (!leadingArmed && visual >= fullSwipeThresholdPx) {
-                                    leadingArmed = true
-                                    rbHaptics.selection()
-                                } else if (leadingArmed && visual < fullSwipeThresholdPx - disarmHysteresisPx) {
-                                    leadingArmed = false
+
+                                val wasLeadingSnapArmed = leadingSnapArmed
+                                val nowLeadingSnapArmed = visual >= leadingSnapThresholdPx
+                                if (!wasLeadingSnapArmed && nowLeadingSnapArmed) {
+                                    leadingSnapArmed = true
+                                    rbHaptics.lightClick()
+                                } else if (wasLeadingSnapArmed && visual < leadingSnapThresholdPx * 0.85f) {
+                                    leadingSnapArmed = false
+                                }
+
+                                val wasLeadingFullArmed = leadingFullArmed
+                                val nowLeadingFullArmed = visual >= fullSwipeThresholdPx
+                                if (!wasLeadingFullArmed && nowLeadingFullArmed) {
+                                    leadingFullArmed = true
+                                    rbHaptics.lightClick()
+                                } else if (wasLeadingFullArmed && visual < fullSwipeThresholdPx - disarmHysteresisPx) {
+                                    leadingFullArmed = false
                                     rbHaptics.tick()
                                 }
-                                if (!trailingDetentFired && visual <= -trailingOpenThresholdPx) {
-                                    trailingDetentFired = true
-                                    rbHaptics.selection()
-                                } else if (trailingDetentFired && visual > -trailingOpenThresholdPx * 0.85f) {
-                                    trailingDetentFired = false
+
+                                val wasTrailingArmed = trailingArmed
+                                val nowTrailingArmed = visual <= -trailingOpenThresholdPx
+                                if (!wasTrailingArmed && nowTrailingArmed) {
+                                    trailingArmed = true
+                                    rbHaptics.lightClick()
+                                } else if (wasTrailingArmed && visual > -trailingOpenThresholdPx * 0.85f) {
+                                    trailingArmed = false
                                 }
                                 dragPx = visual
                             }
@@ -2602,13 +2825,31 @@ private fun HomeAgentRow(
                             velocityTracker.resetTracking()
                             val cur = dragPx
                             if (cur > 0f) {
-                                val triggeredRead = leadingArmed && cur >= (fullSwipeThresholdPx - disarmHysteresisPx)
-                                if (triggeredRead) {
-                                    rbHaptics.confirm()
-                                    currentOnToggleRead()
+                                when (
+                                    resolveLeadingSwipeOutcome(
+                                        dragPx = cur,
+                                        velocityXPxPerSec = vx,
+                                        leadingArmed = leadingFullArmed,
+                                        snapThresholdPx = leadingSnapThresholdPx,
+                                        fullSwipeThresholdPx = fullSwipeThresholdPx,
+                                        disarmHysteresisPx = disarmHysteresisPx
+                                    )
+                                ) {
+                                    LeadingSwipeOutcome.FULL_COMMIT -> {
+                                        rbHaptics.confirm()
+                                        currentOnToggleRead()
+                                        currentOnSwipeOpenChange(false)
+                                        animateDragTo(0f, initialVelocity = vx)
+                                    }
+                                    LeadingSwipeOutcome.SNAP_OPEN -> {
+                                        currentOnSwipeOpenChange(true)
+                                        animateDragTo(leadingOpenPx, initialVelocity = vx)
+                                    }
+                                    LeadingSwipeOutcome.CLOSE -> {
+                                        currentOnSwipeOpenChange(false)
+                                        animateDragTo(0f, initialVelocity = vx)
+                                    }
                                 }
-                                currentOnSwipeOpenChange(false)
-                                animateDragTo(0f, initialVelocity = vx)
                             } else {
                                 val shouldOpen = cur <= -trailingOpenThresholdPx || (cur <= -trailingOpenThresholdPx * 0.45f && vx < -550f)
                                 val target = if (shouldOpen) -maxTrailingSwipePx else 0f
@@ -2695,6 +2936,26 @@ private fun HomeAgentRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                    } else if (groupKey == HomeGroupKey.RUNNING || agent.isRunning || agent.isComposingMessage) {
+                        val preview = buildAgentPreview(agent, HomeGroupKey.RUNNING, allAgents, isZh)
+                        val typingMode = if (agent.isComposingMessage) "typing" else "working"
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TypingDots(
+                                mode = typingMode,
+                                color = colors.textSecondary,
+                                reducedMotion = reducedMotion
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            ActivityLabel(
+                                text = preview,
+                                color = colors.textSecondary,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     } else {
                         val preview = buildAgentPreview(agent, groupKey, allAgents, isZh)
                         Text(
@@ -2721,7 +2982,7 @@ private fun HomeAgentRow(
                             modifier = Modifier
                                 .size(10.dp)
                                 .clip(CircleShape)
-                                .background(HOME_UNREAD_RED)
+                                .background(colors.blueAccent)
                         )
                     }
                 }
@@ -2749,6 +3010,7 @@ private fun buildAgentPreview(
         if (!prog.isNullOrBlank()) return TranscriptNormalizer.stripMarkdownForPreview(prog)
         val streamingPreview = agent.lastMessagePreview?.let { TranscriptNormalizer.stripMarkdownForPreview(it) }
         if (!streamingPreview.isNullOrBlank()) return "$streamingPreview…"
+        if (agent.isComposingMessage) return if (isZh) "正在输入…" else "Typing…"
         return if (isZh) "正在处理…" else "Working…"
     }
 
@@ -3058,90 +3320,6 @@ private fun HomeFloatingBottomBar(
                     fontSize = 15.sp
                 )
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NewChatChooserModal(
-    unreadNotificationCount: Int = 0,
-    onDismiss: () -> Unit,
-    onNewBot: () -> Unit,
-    onNewGroup: () -> Unit,
-    onNewSection: () -> Unit,
-    onOpenNotifications: () -> Unit
-) {
-    val colors = RokBotPalette
-    val reducedMotion = LocalReducedMotion.current
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
-    val sheetScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.94f,
-        animationSpec = if (reducedMotion) snap() else RokBotMotion.SheetSpring,
-        label = "new_chat_sheet_scale"
-    )
-    val sheetAlpha by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = if (reducedMotion) snap() else tween(160),
-        label = "new_chat_sheet_alpha"
-    )
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .graphicsLayer {
-                    scaleX = sheetScale
-                    scaleY = sheetScale
-                    alpha = sheetAlpha
-                }
-        ) {
-            Text(
-                text = tr("新建与快捷入口", "Create & Shortcuts"),
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-            )
-            InsetGroup {
-                InsetNavRow(
-                    title = tr("新建 Bot", "New Bot"),
-                    subtitle = tr("创建一个新的专属 AI 助手", "Create a dedicated AI assistant"),
-                    leadingIcon = Icons.Rounded.SmartToy,
-                    onClick = onNewBot
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("新建群组", "New Group"),
-                    subtitle = tr("拉多个 Bot 在同一群聊中协作", "Bring multiple Bots into one chat"),
-                    leadingIcon = Icons.Rounded.Groups,
-                    onClick = onNewGroup
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("新建分组", "New Section"),
-                    subtitle = tr("创建自定义 Bot 分组，整理会话列表", "Organize Bots into custom groups"),
-                    leadingIcon = Icons.Rounded.ViewAgenda,
-                    onClick = onNewSection
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("通知中心", "Notification Center"),
-                    subtitle = if (unreadNotificationCount > 0) {
-                        tr("$unreadNotificationCount 条未读通知", "$unreadNotificationCount unread notifications")
-                    } else {
-                        tr("查看任务提醒、审批与历史通知", "View task alerts, approvals & history")
-                    },
-                    trailingText = if (unreadNotificationCount > 0) unreadNotificationCount.toString() else null,
-                    leadingIcon = Icons.Rounded.NotificationsNone,
-                    onClick = onOpenNotifications
-                )
-            }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }

@@ -201,10 +201,9 @@ struct CircleIconButton: View {
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(tint ?? p.textPrimary)
                 .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                .background(p.bgCard)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0.06 : 0.04), radius: 6, y: 2)
                 .contentShape(Rectangle().size(width: RokBotSize.minTouchTarget, height: RokBotSize.minTouchTarget))
         }
         .buttonStyle(RokBotTactileButtonStyle())
@@ -226,10 +225,6 @@ struct RokBotCardGroup<Content: View>: View {
         }
         .background(p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
-                .stroke(p.border, lineWidth: RokBotSize.border)
-        )
     }
 }
 
@@ -280,6 +275,8 @@ struct AgentAvatarView: View {
     var styleOverride: BotAvatarStyle? = nil
     var globalStyle: BotAvatarStyle = .orb
     var http: RokBotHTTPClient? = nil
+    var livingState: BotLivingState? = nil
+    var pokeCount: Int = 0
 
     @State private var loadedImage: UIImage?
     @Environment(\.colorScheme) private var scheme
@@ -340,7 +337,9 @@ struct AgentAvatarView: View {
                         shape: agent.avatarShape ?? "blob",
                         accentHex: agent.avatarColor,
                         size: size,
-                        isActive: showRunningDot || agent.isRunning || agent.isComposingMessage
+                        isActive: showRunningDot || agent.isRunning || agent.isComposingMessage,
+                        livingState: livingState,
+                        pokeCount: pokeCount
                     )
                 }
             }
@@ -727,12 +726,8 @@ struct AdjustPhotoSheet: View {
                     .foregroundStyle(p.textPrimary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
-                    .background(p.bgCard)
-                    .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous)
-                            .stroke(p.border, lineWidth: 1)
-                    )
+                    .background(p.bgSurface2)
+                    .clipShape(Capsule())
             }
             .buttonStyle(.plain)
 
@@ -745,13 +740,13 @@ struct AdjustPhotoSheet: View {
                     } else {
                         Text(L10n.t("完成", "Use Photo"))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(p.accentText)
+                            .foregroundStyle(sourceImage != nil ? p.accentText : p.textMuted)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
-                .background(sourceImage != nil ? p.accent : p.border)
-                .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.pill, style: .continuous))
+                .background(sourceImage != nil ? p.accent : p.bgSurface2)
+                .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(sourceImage == nil || isExporting)
@@ -1008,7 +1003,227 @@ func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPlayer {
     return AVPlayer(playerItem: AVPlayerItem(asset: asset))
 }
 
-// MARK: - Scrubbable AudioWaveformBubble (AVPlayer + Multi-Bar Waveform + 1×/1.5×/2× Speed Pill)
+// MARK: - Scrubbable AudioWaveformBubble (AVPlayer + Multi-Bar Waveform + 1×/1.5×/2× Speed Pill + Tap-to-Transcript)
+
+enum VoiceMemoTranscriptState: Equatable {
+    case loading
+    case ready(String)
+    case failed(String)
+    case gone
+}
+
+struct VoiceMemoTranscriptSheet: View {
+    let att: AttachmentRef
+    let agentId: String
+    let http: RokBotHTTPClient
+    var initialTranscript: String? = nil
+    var onTranscriptResolved: ((String) -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var state: VoiceMemoTranscriptState = .loading
+    @State private var copied = false
+    @State private var loadAttempt = 0
+
+    private var resolvedMimeType: String {
+        if let mime = att.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines), !mime.isEmpty {
+            return mime
+        }
+        let ext = URL(fileURLWithPath: att.name).pathExtension.lowercased()
+        switch ext {
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "ogg": return "audio/ogg"
+        case "aac": return "audio/aac"
+        default: return "audio/wav"
+        }
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            Group {
+                switch state {
+                case .loading:
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text(L10n.t("正在转写语音…", "Transcribing voice memo…"))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                case .ready(let text):
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            Text(text)
+                                .font(.system(size: 16))
+                                .lineSpacing(5)
+                                .foregroundStyle(p.textPrimary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(18)
+                        }
+                        Divider()
+                            .overlay(p.borderSubtle)
+                        HStack {
+                            Spacer()
+                            Button {
+                                RokBotHaptics.confirm()
+                                UIPasteboard.general.string = text
+                                withAnimation(RokBotMotion.tactile) {
+                                    copied = true
+                                }
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                    await MainActor.run {
+                                        withAnimation(RokBotMotion.tactile) {
+                                            copied = false
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"),
+                                    systemImage: copied ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.accentText)
+                                .padding(.horizontal, 18)
+                                .frame(height: 40)
+                                .background(p.accent)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                            Spacer()
+                        }
+                        .padding(.vertical, 12)
+                        .background(p.bgPaper)
+                    }
+
+                case .failed(let message):
+                    VStack(spacing: 14) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(p.danger)
+                        Text(L10n.t("转写失败", "Transcription failed"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text(message)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Button {
+                            RokBotHaptics.lightClick()
+                            loadAttempt += 1
+                        } label: {
+                            Label(L10n.t("重试", "Retry"), systemImage: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.accentText)
+                                .padding(.horizontal, 20)
+                                .frame(height: 40)
+                                .background(p.accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                case .gone:
+                    VStack(spacing: 12) {
+                        Image(systemName: "waveform.slash")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(p.textMuted)
+                        Text(L10n.t("语音文件已不可用", "Voice memo unavailable"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text(L10n.t("该语音文件已过期或已被清理，无法读取文字记录。", "This voice memo has expired or was removed and cannot be transcribed."))
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("语音转文字", "Voice Transcript"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+            .task(id: loadAttempt) {
+                await loadTranscript()
+            }
+        }
+    }
+
+    private func loadTranscript() async {
+        if let preset = initialTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !preset.isEmpty {
+            state = .ready(preset)
+            return
+        }
+        state = .loading
+
+        do {
+            let audioData: Data
+            if let dataUrl = att.dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !dataUrl.isEmpty,
+               let comma = dataUrl.firstIndex(of: ","),
+               let decoded = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])) {
+                audioData = decoded
+            } else {
+                guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
+                    state = .gone
+                    return
+                }
+                var req = URLRequest(url: spec.url)
+                spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let httpResp = response as? HTTPURLResponse {
+                    if httpResp.statusCode == 404 || httpResp.statusCode == 410 {
+                        state = .gone
+                        return
+                    }
+                    if !(200..<300).contains(httpResp.statusCode) {
+                        state = .failed(RokBotError.defaultMessage(for: httpResp.statusCode))
+                        return
+                    }
+                }
+                guard !data.isEmpty else {
+                    state = .gone
+                    return
+                }
+                audioData = data
+            }
+
+            let transcript = try await http.transcribeAudio(
+                wavBase64: audioData.base64EncodedString(),
+                mimeType: resolvedMimeType
+            )
+            let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty {
+                state = .failed(L10n.t("未识别到语音内容", "No speech recognized"))
+            } else {
+                onTranscriptResolved?(clean)
+                state = .ready(clean)
+            }
+        } catch let err as RokBotError {
+            if err.statusCode == 404 || err.statusCode == 410 {
+                state = .gone
+            } else {
+                state = .failed(err.localizedDescription)
+            }
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+}
 
 struct AudioWaveformBubble: View {
     let att: AttachmentRef
@@ -1016,6 +1231,8 @@ struct AudioWaveformBubble: View {
     let isUser: Bool
     let http: RokBotHTTPClient
     let palette: RokBotPalette
+    var fallbackTranscript: String? = nil
+    var onLongPress: (() -> Void)? = nil
 
     @Environment(\.botTint) private var botTint
 
@@ -1028,12 +1245,34 @@ struct AudioWaveformBubble: View {
     @State private var timeObserver: Any?
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
+    @State private var showTranscriptSheet = false
+    @State private var cachedTranscript: String? = nil
 
     private var accentColor: Color {
         botTint.enabled ? botTint.strong : palette.blueAccent
     }
 
+    private var resolvedPresetTranscript: String? {
+        if let cached = cachedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
+            return cached
+        }
+        if let t = att.transcript?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        if let f = fallbackTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty {
+            return f
+        }
+        return nil
+    }
+
     private func waveformAmplitude(index: Int, total: Int) -> CGFloat {
+        if let peaks = att.peaks, !peaks.isEmpty {
+            let pos = total > 1
+                ? Double(index) / Double(total - 1) * Double(peaks.count - 1)
+                : 0.0
+            let sample = peaks[min(peaks.count - 1, max(0, Int(pos.rounded())))]
+            return CGFloat(min(1.0, max(0.12, sample)))
+        }
         let seed = att.name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         let phase = Double(index) * 0.58 + Double(abs(seed % 97)) * 0.13
         let harmonic = (sin(phase) * 0.5 + 0.5) * 0.55 + (cos(phase * 1.7 + 0.8) * 0.5 + 0.5) * 0.45
@@ -1094,9 +1333,15 @@ struct AudioWaveformBubble: View {
                     }
                     .frame(width: geo.size.width, height: 24, alignment: .leading)
                     .contentShape(Rectangle())
+                    .onTapGesture {
+                        RokBotHaptics.lightClick()
+                        showTranscriptSheet = true
+                    }
                     .gesture(
-                        DragGesture(minimumDistance: 0)
+                        DragGesture(minimumDistance: 6)
                             .onChanged { value in
+                                guard player != nil else { return }
+                                guard abs(value.translation.width) >= 6 else { return }
                                 let width = max(1, geo.size.width)
                                 let frac = min(1.0, max(0.0, Double(value.location.x / width)))
                                 if !isScrubbing {
@@ -1106,6 +1351,7 @@ struct AudioWaveformBubble: View {
                                 scrubFraction = frac
                             }
                             .onEnded { value in
+                                guard isScrubbing else { return }
                                 let width = max(1, geo.size.width)
                                 let frac = min(1.0, max(0.0, Double(value.location.x / width)))
                                 isScrubbing = false
@@ -1114,6 +1360,7 @@ struct AudioWaveformBubble: View {
                     )
                 }
                 .frame(height: 24)
+                .accessibilityHint(L10n.t("点按查看语音转文字", "Tap to view voice transcript"))
 
                 HStack(spacing: 6) {
                     Text(duration > 0 ? "\(formatClock(displayTime)) / \(formatClock(duration))" : att.name)
@@ -1155,10 +1402,32 @@ struct AudioWaveformBubble: View {
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(palette.border, lineWidth: 1)
+                .stroke(palette.glassStroke, lineWidth: 0.75)
         )
-        .shadow(color: palette.isDark ? .clear : palette.shadowAmbient, radius: 4, y: 1)
+        .shadow(color: palette.isDark ? .clear : palette.shadowAmbient, radius: 6, y: 2)
+        .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 12) {
+            if let onLongPress {
+                RokBotHaptics.longPressTrigger()
+                onLongPress()
+            }
+        }
+        .sheet(isPresented: $showTranscriptSheet) {
+            VoiceMemoTranscriptSheet(
+                att: att,
+                agentId: agentId,
+                http: http,
+                initialTranscript: resolvedPresetTranscript,
+                onTranscriptResolved: { text in
+                    cachedTranscript = text
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationCornerRadius(RokBotRadius.sheet)
+        }
         .task(id: att.path ?? att.id) {
+            if duration <= 0, let ms = att.durationMs, ms > 0 {
+                duration = ms / 1000.0
+            }
             await preloadDurationIfNeeded()
         }
         .onDisappear { cleanupPlayer() }

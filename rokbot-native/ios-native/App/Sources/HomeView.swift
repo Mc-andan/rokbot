@@ -198,10 +198,9 @@ struct HomeView: View {
                                     .background(p.bgCard.clipShape(Circle()))
                                     .offset(x: 5, y: -4)
                             }
-                            .frame(width: 48, height: 48)
-                            .background(p.bgCard)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
@@ -240,10 +239,9 @@ struct HomeView: View {
                                 Spacer()
                             }
                             .padding(.horizontal, 16)
-                            .frame(height: 48)
-                            .background(p.bgCard)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                            .frame(height: RokBotSize.circleButton)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
@@ -515,10 +513,9 @@ struct HomeView: View {
                 size: RokBotSize.circleButton - 4
             )
             .padding(2)
-            .background(p.bgCard)
-            .clipShape(Circle())
-            .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-            .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
+            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             .scaleEffect(avatarPressed ? 0.95 : 1.0)
             .animation(RokBotMotion.tactile, value: avatarPressed)
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
@@ -550,7 +547,6 @@ struct HomeView: View {
             NotificationBellButton(
                 isGrouped: home.isGroupedArrangement,
                 hasUnreadNotifications: session.hasUnreadNotification,
-                unreadCount: session.unreadNotificationCount,
                 onTap: {
                     let next = home.toggleListArrangement()
                     session.showToast(
@@ -1986,10 +1982,9 @@ private struct HomeSearchOverlay: View {
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 12)
-                .frame(height: 48)
-                .background(p.bgCard)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                .frame(height: RokBotSize.circleButton)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
 
                 Button {
@@ -2000,10 +1995,9 @@ private struct HomeSearchOverlay: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
-                        .frame(width: 48, height: 48)
-                        .background(p.bgCard)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                        .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
                         .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
@@ -2544,7 +2538,6 @@ private struct NewActionSheet: View {
 private struct NotificationBellButton: View {
     let isGrouped: Bool
     let hasUnreadNotifications: Bool
-    let unreadCount: Int
     let onTap: () -> Void
     let onLongPress: () -> Void
 
@@ -2559,22 +2552,11 @@ private struct NotificationBellButton: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                .background(p.bgCard)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(isGrouped ? p.warning.opacity(0.35) : p.border, lineWidth: RokBotSize.border))
-                .shadow(color: p.shadowAmbient, radius: 4, y: 2)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(isGrouped ? p.warning.opacity(0.35) : p.glassStroke, lineWidth: 0.75))
+                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
 
-            if unreadCount > 0 {
-                Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, unreadCount > 9 ? 5 : 0)
-                    .frame(minWidth: 18, minHeight: 18)
-                    .background(p.warning)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(p.bgPaper, lineWidth: 1.5))
-                    .offset(x: 4, y: -4)
-            } else if hasUnreadNotifications {
+            if hasUnreadNotifications {
                 Circle()
                     .fill(p.warning)
                     .frame(width: 8, height: 8)

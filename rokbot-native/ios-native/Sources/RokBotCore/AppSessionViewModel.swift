@@ -212,7 +212,13 @@ public final class AppSessionViewModel {
     public var globalAvatarStyle: BotAvatarStyle = .orb
     public var botColorInChat: Bool = false
     public var hapticsEnabled: Bool = true
-    public var activeChatAgentId: String?
+    public var activeChatAgentId: String? {
+        didSet {
+            if let agentId = activeChatAgentId, !agentId.isEmpty {
+                markNotificationsReadForAgent(agentId)
+            }
+        }
+    }
     public var pendingJumpEntryId: String?
     public var isSettingsPresented: Bool = false
     public var settingsDeepLinkAnchor: String?
@@ -239,6 +245,7 @@ public final class AppSessionViewModel {
     private var outboxTask: Task<Void, Never>?
     private var activeTranscriptListener: (@MainActor (HostSSEEvent) -> Void)?
     private var activeExtrasListener: (@MainActor (HostSSEEvent) -> Void)?
+    private var notificationWatermark = NotificationReadWatermark()
 
     public init(http: RokBotHTTPClient? = nil, secrets: (any SecretStore)? = nil, store: PersistenceStore? = nil) {
         let resolvedHTTP = http ?? RokBotHTTPClient()
@@ -414,6 +421,7 @@ public final class AppSessionViewModel {
         await http.configure(baseURL: canonicalOrigin, token: resp.token)
         await syncCurrentAccountToStore(token: resp.token)
         await evaluateOnboardingStatus(for: profile)
+        notificationWatermark = await store.loadNotificationWatermark(hostId: profile.hostId)
         await home.configure(hostId: profile.hostId)
         await startStreams(profile: profile, baseURL: canonicalOrigin, token: resp.token)
         await refreshAll()
@@ -442,6 +450,7 @@ public final class AppSessionViewModel {
         notifications = []
         unreadNotificationIds = []
         hasUnreadNotification = false
+        notificationWatermark = NotificationReadWatermark()
         needsModel = false
         diskPressureWarning = nil
         pluginRuntime = nil
@@ -552,6 +561,7 @@ public final class AppSessionViewModel {
         notifications = []
         unreadNotificationIds = []
         hasUnreadNotification = false
+        notificationWatermark = NotificationReadWatermark()
         needsModel = false
         diskPressureWarning = nil
     }
@@ -643,6 +653,7 @@ public final class AppSessionViewModel {
             }
             if let notifs {
                 self.notifications = notifs
+                pruneUnreadAgainstWatermark()
             }
             self.isSnapshotStale = false
             self.globalAvatarStyle = settings.defaultBotAvatarStyle
@@ -699,6 +710,7 @@ public final class AppSessionViewModel {
         if let list = try? await http.getNotifications() {
             self.notifications = list
         }
+        markAllNotificationsRead()
     }
 
     /// Global notifications switch as last reported by the Host.
@@ -711,11 +723,68 @@ public final class AppSessionViewModel {
     public func markNotificationRead(_ id: String) {
         unreadNotificationIds.remove(id)
         hasUnreadNotification = !unreadNotificationIds.isEmpty
+        let ts = notifications.first(where: { $0.id == id })?.createdAtMs
+        recordNotificationReadWatermark(ids: [id], maxTimestampMs: unreadNotificationIds.isEmpty ? max(ts ?? 0, Date().timeIntervalSince1970 * 1000) : ts)
     }
 
     public func markAllNotificationsRead() {
         unreadNotificationIds.removeAll()
         hasUnreadNotification = false
+        let maxNotifTs = notifications.compactMap(\.createdAtMs).max() ?? 0
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        recordNotificationReadWatermark(ids: notifications.map(\.id), maxTimestampMs: max(maxNotifTs, nowMs))
+    }
+
+    public func markNotificationsReadForAgent(_ agentId: String) {
+        let matching = notifications.filter { $0.agentId == agentId }
+        let matchingIds = matching.map(\.id)
+        if !matchingIds.isEmpty {
+            unreadNotificationIds.subtract(matchingIds)
+            hasUnreadNotification = !unreadNotificationIds.isEmpty
+            let maxTs = matching.compactMap(\.createdAtMs).max()
+            recordNotificationReadWatermark(ids: matchingIds, maxTimestampMs: maxTs)
+        }
+    }
+
+    private func isNotificationWatermarked(_ notif: HostNotification) -> Bool {
+        if notificationWatermark.readIds.contains(notif.id) {
+            return true
+        }
+        if notificationWatermark.watermarkMs > 0, let ts = notif.createdAtMs, ts <= notificationWatermark.watermarkMs {
+            return true
+        }
+        return false
+    }
+
+    private func pruneUnreadAgainstWatermark() {
+        unreadNotificationIds = unreadNotificationIds.filter { id in
+            if let notif = notifications.first(where: { $0.id == id }) {
+                return !isNotificationWatermarked(notif)
+            }
+            return !notificationWatermark.readIds.contains(id)
+        }
+        hasUnreadNotification = !unreadNotificationIds.isEmpty
+    }
+
+    private func recordNotificationReadWatermark(ids: [String], maxTimestampMs: Double?) {
+        var next = notificationWatermark
+        if let ts = maxTimestampMs, ts > next.watermarkMs {
+            next.watermarkMs = ts
+        }
+        if !ids.isEmpty {
+            var seen = Set(next.readIds)
+            for id in ids where !id.isEmpty && seen.insert(id).inserted {
+                next.readIds.append(id)
+            }
+            if next.readIds.count > 200 {
+                next.readIds = Array(next.readIds.suffix(200))
+            }
+        }
+        notificationWatermark = next
+        if let hostId = hostProfile?.hostId, !hostId.isEmpty {
+            let snapshot = next
+            Task { try? await store.saveNotificationWatermark(snapshot, hostId: hostId) }
+        }
     }
 
     /// Master notifications switch (`HostSettings.notifications.isEnabled`), applied optimistically.
@@ -1015,6 +1084,7 @@ public final class AppSessionViewModel {
     // MARK: - Private SSE & Cache
 
     private func loadCachedHome(hostId: String) async {
+        notificationWatermark = await store.loadNotificationWatermark(hostId: hostId)
         await home.configure(hostId: hostId)
         if let snap = await store.loadHomeSnapshot(hostId: hostId) {
             self.isSnapshotStale = snap.isStale()
@@ -1151,7 +1221,9 @@ public final class AppSessionViewModel {
             if !notifications.contains(where: { $0.id == notif.id }) {
                 notifications.insert(notif, at: 0)
             }
-            if activeChatAgentId != notif.agentId {
+            if activeChatAgentId == notif.agentId {
+                recordNotificationReadWatermark(ids: [notif.id], maxTimestampMs: notif.createdAtMs)
+            } else if !isNotificationWatermarked(notif) {
                 unreadNotificationIds.insert(notif.id)
                 hasUnreadNotification = true
             }

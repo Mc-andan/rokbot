@@ -1066,6 +1066,20 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
     public var body: String
     public var createdAt: String?
 
+    public var createdAtMs: Double? {
+        guard let raw = createdAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let numeric = Double(raw) {
+            return numeric > 1_000_000_000_000 ? numeric : numeric * 1000
+        }
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: raw) { return d.timeIntervalSince1970 * 1000 }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: raw) { return d.timeIntervalSince1970 * 1000 }
+        return nil
+    }
+
     public init?(json: JSONValue) {
         guard let id = json["id"]?.string else { return nil }
         self.id = id

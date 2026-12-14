@@ -170,4 +170,135 @@ struct Wave1ParityTests {
         let mainIdBot = AgentSummary(id: "main", name: "Main")
         #expect(mainIdBot.isMain == true)
     }
+
+    @Test("V10 tokens match card=16, circleButton=44, shimmerPeriod=2.2, glassStroke & soft shadowAmbient")
+    func v10VisualTokens() {
+        #expect(RokBotRadius.card == 16)
+        #expect(RokBotSize.circleButton == 44)
+        #expect(RokBotMotion.shimmerPeriod == 2.2)
+        #expect(RokBotPalette.light.glassStroke == Color(rokHex: "#14141416"))
+        #expect(RokBotPalette.dark.glassStroke == Color(rokHex: "#FCFCFC26"))
+        #expect(RokBotPalette.light.shadowAmbient == Color.black.opacity(0.04))
+        #expect(RokBotPalette.dark.shadowAmbient == Color.black.opacity(0.06))
+    }
+
+    @Test("TranscriptNormaliser preserves voiceMemo and attachment transcript/durationMs/peaks")
+    func voiceMemoTranscriptModels() {
+        let msg = TranscriptNormaliser.normalise(.object([
+            "kind": "message",
+            "id": "vm-1",
+            "role": "user",
+            "voiceMemo": true,
+            "timestampMs": 1000,
+            "attachments": .array([
+                .object([
+                    "kind": "audio",
+                    "path": "/tmp/memo.m4a",
+                    "name": "memo.m4a",
+                    "mimeType": "audio/mp4",
+                    "transcript": "Deploy at 5pm",
+                    "durationMs": 4200,
+                    "peaks": .array([.number(0.2), .number(0.8), .number(0.5)]),
+                ]),
+            ]),
+        ]))
+        #expect(msg?.voiceMemo == true)
+        #expect(msg?.attachments.first?.transcript == "Deploy at 5pm")
+        #expect(msg?.attachments.first?.durationMs == 4200)
+        #expect(msg?.attachments.first?.peaks == [0.2, 0.8, 0.5])
+
+        let userAtt = TranscriptNormaliser.normalise(.object([
+            "kind": "user-attachment",
+            "id": "vm-2",
+            "voice_memo": true,
+            "file_path": "/tmp/note.wav",
+            "file_name": "note.wav",
+            "mime_type": "audio/wav",
+            "transcript": "Hello world",
+            "duration_ms": 1500,
+            "peaks": .array([.number(0.3), .number(0.9)]),
+        ]))
+        #expect(userAtt?.voiceMemo == true)
+        #expect(userAtt?.attachments.first?.transcript == "Hello world")
+        #expect(userAtt?.attachments.first?.durationMs == 1500)
+        #expect(userAtt?.attachments.first?.peaks == [0.3, 0.9])
+    }
+
+    @Test("StreamFlushPacer adapts between 50ms..500ms using maxDutyCycle=0.5 and relaxWeight=0.25")
+    func streamFlushPacerAdaptation() {
+        var pacer = StreamFlushPacer(minIntervalMs: 50, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25)
+        #expect(pacer.currentIntervalMs == 50)
+
+        // 150ms flush -> target 300ms (150 / 0.5)
+        let raised = pacer.recordFlush(durationMs: 150)
+        #expect(raised == 300)
+
+        // 400ms flush -> clamped at 500ms
+        let clamped = pacer.recordFlush(durationMs: 400)
+        #expect(clamped == 500)
+
+        // Fast 10ms flush -> target 50ms, relaxes by 0.25: 500 + 0.25*(50 - 500) = 387.5
+        let relaxed = pacer.recordFlush(durationMs: 10)
+        #expect(relaxed == 387.5)
+    }
+
+    @Test("HomeViewModel unifies section: prefix and custom section collapse state")
+    @MainActor
+    func customSectionCollapseSingleSource() async throws {
+        let transport = MockTransport { req in
+            if req.url?.path == "/api/setHostSettings", let body = req.httpBody {
+                return (200, [:], body)
+            }
+            return (200, [:], Data("{}".utf8))
+        }
+        let client = RokBotHTTPClient(baseURL: URL(string: "http://127.0.0.1:18990"), token: String(repeating: "c", count: 32), transport: transport)
+        let store = try PersistenceStore(databaseURL: nil)
+        let suiteName = "rokbot.test.v10sec.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vm = HomeViewModel(http: client, store: store, userDefaults: defaults)
+        await vm.configure(hostId: "host-1")
+        await vm.applyFreshData(
+            agents: [],
+            settings: HostSettings(raw: [
+                "sidebarSections": .array([.object(["id": "sec-1", "name": "Work", "agentIds": .array([])])]),
+                "collapsedSectionIds": .array([.string("section:sec-1")]),
+            ])
+        )
+        #expect(vm.isSectionCollapsed("sec-1") == true)
+        #expect(vm.isSectionCollapsed("section:sec-1") == true)
+        #expect(vm.collapsedSectionIds == ["sec-1"])
+
+        vm.toggleCollapsedSectionId("section:sec-1")
+        #expect(vm.isSectionCollapsed("sec-1") == false)
+        #expect(vm.isSectionCollapsed("section:sec-1") == false)
+        #expect(vm.collapsedSectionIds.isEmpty)
+
+        vm.toggleCollapsedSectionId("sec-1")
+        #expect(vm.isSectionCollapsed("section:sec-1") == true)
+        #expect(vm.isSectionCollapsed("sec-1") == true)
+    }
+
+    @Test("NotificationReadWatermark persists across store and openNotifications auto-clears")
+    @MainActor
+    func notificationWatermarkPersistence() async throws {
+        let store = try PersistenceStore(databaseURL: nil)
+        let wm = NotificationReadWatermark(watermarkMs: 123_456, readIds: ["n1", "n2"])
+        try await store.saveNotificationWatermark(wm, hostId: "h1")
+        let loaded = await store.loadNotificationWatermark(hostId: "h1")
+        #expect(loaded == wm)
+
+        let transport = MockTransport { req in
+            if req.url?.path == "/notifications" {
+                return (200, [:], Data(#"[{"id":"n1","type":"reply","agentId":"a1","title":"Done","body":"OK","createdAt":"2026-12-14T10:00:00Z"}]"#.utf8))
+            }
+            return (200, [:], Data("{}".utf8))
+        }
+        let client = RokBotHTTPClient(baseURL: URL(string: "http://127.0.0.1:18990"), token: String(repeating: "d", count: 32), transport: transport)
+        let session = AppSessionViewModel(http: client, secrets: InMemorySecretStore(), store: store)
+        await session.openNotifications()
+        #expect(session.unreadNotificationIds.isEmpty)
+        #expect(session.hasUnreadNotification == false)
+    }
 }

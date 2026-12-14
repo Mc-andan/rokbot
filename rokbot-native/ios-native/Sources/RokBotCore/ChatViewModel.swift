@@ -44,6 +44,46 @@ public struct FormDraftState: Sendable, Equatable {
     }
 }
 
+// MARK: - Adaptive Stream Flush Pacer (50ms..500ms, maxDutyCycle = 0.5, relaxWeight = 0.25)
+
+public struct StreamFlushPacer: Sendable, Equatable {
+    public let minIntervalMs: Double
+    public let maxIntervalMs: Double
+    public let maxDutyCycle: Double
+    public let relaxWeight: Double
+    public private(set) var currentIntervalMs: Double
+
+    public init(
+        minIntervalMs: Double = 50,
+        maxIntervalMs: Double = 500,
+        maxDutyCycle: Double = 0.5,
+        relaxWeight: Double = 0.25
+    ) {
+        self.minIntervalMs = max(1, minIntervalMs)
+        self.maxIntervalMs = max(self.minIntervalMs, maxIntervalMs)
+        self.maxDutyCycle = max(0.05, min(1.0, maxDutyCycle))
+        self.relaxWeight = max(0.01, min(1.0, relaxWeight))
+        self.currentIntervalMs = self.minIntervalMs
+    }
+
+    @discardableResult
+    public mutating func recordFlush(durationMs: Double) -> Double {
+        let boundedDuration = max(0, durationMs)
+        let target = min(maxIntervalMs, max(minIntervalMs, boundedDuration / maxDutyCycle))
+        if target >= currentIntervalMs {
+            currentIntervalMs = target
+        } else {
+            let next = currentIntervalMs + relaxWeight * (target - currentIntervalMs)
+            currentIntervalMs = min(maxIntervalMs, max(minIntervalMs, next))
+        }
+        return currentIntervalMs
+    }
+
+    public mutating func reset() {
+        currentIntervalMs = minIntervalMs
+    }
+}
+
 // MARK: - Chat ViewModel (UX_SPEC §4)
 
 @MainActor
@@ -109,6 +149,12 @@ public final class ChatViewModel {
     private var draftSaveTask: Task<Void, Never>?
     private var completionTask: Task<Void, Never>?
     private var suggestionDebounceTask: Task<Void, Never>?
+    private var streamFlushPacer = StreamFlushPacer(minIntervalMs: 50, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25)
+    private var pendingReasoningDeltas: [String: String] = [:]
+    private var pendingReasoningOrder: [String] = []
+    private var pendingStreamingEntries: [String: TranscriptEntry] = [:]
+    private var streamFlushTask: Task<Void, Never>?
+    private var lastStreamFlushNs: UInt64 = 0
     private var uploadTasks: [String: Task<Void, Never>] = [:]
     private var outboxEntries: [OutboxItem] = [] {
         didSet { failedOutboxItems = outboxEntries }
@@ -246,6 +292,12 @@ public final class ChatViewModel {
         session.clearChatListeners()
         completionTask?.cancel()
         suggestionDebounceTask?.cancel()
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        pendingReasoningDeltas.removeAll()
+        pendingReasoningOrder.removeAll()
+        pendingStreamingEntries.removeAll()
+        streamFlushPacer.reset()
         audioHelper.stopPlayback()
         Task { await session.home.refreshDraftIndicator(for: agentId) }
     }
@@ -434,6 +486,12 @@ public final class ChatViewModel {
 
     public func startFreshConversation() async {
         try? await http.startFreshConversation(id: agentId)
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        pendingReasoningDeltas.removeAll()
+        pendingReasoningOrder.removeAll()
+        pendingStreamingEntries.removeAll()
+        streamFlushPacer.reset()
         entries.removeAll()
         if !hostId.isEmpty {
             await store.deleteTail(hostId: hostId, agentId: agentId)
@@ -981,15 +1039,23 @@ public final class ChatViewModel {
             if type == "snapshot" {
                 let target = event.payload["activeAgentId"]?.text ?? event.payload["agentId"]?.text
                 guard target == agentId else { return }
+                clearPendingStreamBuffers()
                 let list = (event.payload["entries"]?.array ?? []).compactMap { TranscriptNormaliser.normalise($0) }
                 applyTranscriptList(list, replace: true)
             } else if type == "appended" || type == "updated" {
                 guard event.payload["agentId"]?.text == agentId else { return }
                 if let raw = event.payload["entry"], let entry = TranscriptNormaliser.normalise(raw) {
-                    upsertTranscriptEntry(entry)
+                    if entry.isStreaming && entry.role != "user" {
+                        pendingStreamingEntries[entry.id] = entry
+                        scheduleAdaptiveStreamFlush()
+                    } else {
+                        flushPendingStreamBuffersNow()
+                        upsertTranscriptEntry(entry)
+                    }
                 }
             } else if type == "removed" {
                 guard event.payload["agentId"]?.text == agentId else { return }
+                flushPendingStreamBuffersNow()
                 let ids = Set(event.payload["entryIds"]?.array?.compactMap(\.string) ?? [])
                 entries.removeAll { ids.contains($0.id) }
             }
@@ -999,14 +1065,11 @@ public final class ChatViewModel {
                   let entryId = event.payload["entryId"]?.text,
                   let delta = event.payload["delta"]?.string else { return }
             isThinkingActive = true
-            if let idx = entries.firstIndex(where: { $0.id == entryId }) {
-                entries[idx].content = (entries[idx].content ?? "") + delta
-                entries[idx].isStreaming = true
-            } else {
-                var e = TranscriptEntry(id: entryId, kind: "reasoning", content: delta, isStreaming: true)
-                e.timestampMs = Date().timeIntervalSince1970 * 1000
-                entries.append(e)
+            if pendingReasoningDeltas[entryId] == nil {
+                pendingReasoningOrder.append(entryId)
             }
+            pendingReasoningDeltas[entryId, default: ""] += delta
+            scheduleAdaptiveStreamFlush()
 
         case "task-progress":
             guard event.payload["agentId"]?.text == agentId else { return }
@@ -1018,6 +1081,68 @@ public final class ChatViewModel {
         default:
             break
         }
+    }
+
+    private func clearPendingStreamBuffers() {
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        pendingReasoningDeltas.removeAll()
+        pendingReasoningOrder.removeAll()
+        pendingStreamingEntries.removeAll()
+        streamFlushPacer.reset()
+    }
+
+    private func scheduleAdaptiveStreamFlush() {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs = lastStreamFlushNs == 0 ? streamFlushPacer.currentIntervalMs : Double(nowNs - lastStreamFlushNs) / 1_000_000.0
+        if streamFlushTask == nil && elapsedMs >= streamFlushPacer.currentIntervalMs {
+            flushPendingStreamBuffersNow()
+            return
+        }
+        guard streamFlushTask == nil else { return }
+        let remainingMs = max(1.0, streamFlushPacer.currentIntervalMs - elapsedMs)
+        streamFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(remainingMs * 1_000_000.0))
+            guard !Task.isCancelled else { return }
+            self?.flushPendingStreamBuffersNow()
+        }
+    }
+
+    private func flushPendingStreamBuffersNow() {
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        guard !pendingReasoningDeltas.isEmpty || !pendingStreamingEntries.isEmpty else { return }
+
+        let startNs = DispatchTime.now().uptimeNanoseconds
+
+        if !pendingReasoningDeltas.isEmpty {
+            for entryId in pendingReasoningOrder {
+                guard let delta = pendingReasoningDeltas[entryId], !delta.isEmpty else { continue }
+                if let idx = entries.firstIndex(where: { $0.id == entryId }) {
+                    entries[idx].content = (entries[idx].content ?? "") + delta
+                    entries[idx].isStreaming = true
+                } else {
+                    var e = TranscriptEntry(id: entryId, kind: "reasoning", content: delta, isStreaming: true)
+                    e.timestampMs = Date().timeIntervalSince1970 * 1000
+                    entries.append(e)
+                }
+            }
+            pendingReasoningDeltas.removeAll()
+            pendingReasoningOrder.removeAll()
+        }
+
+        if !pendingStreamingEntries.isEmpty {
+            let batched = pendingStreamingEntries.values
+            pendingStreamingEntries.removeAll()
+            for entry in batched {
+                upsertTranscriptEntry(entry)
+            }
+        }
+
+        let endNs = DispatchTime.now().uptimeNanoseconds
+        lastStreamFlushNs = endNs
+        let durationMs = Double(endNs &- startNs) / 1_000_000.0
+        streamFlushPacer.recordFlush(durationMs: durationMs)
     }
 
     private func applyTranscriptList(_ newList: [TranscriptEntry], replace: Bool) {

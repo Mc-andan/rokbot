@@ -458,6 +458,31 @@ struct BotAvatarClipShape: Shape {
     }
 }
 
+// MARK: - Living Bot Avatar States & Poke Styles
+
+enum BotLivingState: Equatable, Hashable, Sendable {
+    case idle
+    case spawning
+    case thinking
+    case searching
+    case waiting
+    case streaming
+    case finished
+}
+
+private enum BotPokeStyle: Int, CaseIterable {
+    case spin = 0
+    case bounce = 1
+    case nod = 2
+}
+
+private struct EyeCalibration {
+    let cxOffset: CGFloat
+    let cy: CGFloat
+    let spread: CGFloat
+    let scale: CGFloat
+}
+
 // MARK: - 5 Living Bot Avatar Styles (`orb` #1 Official Default)
 
 struct RokBotLivingAvatar: View {
@@ -468,9 +493,18 @@ struct RokBotLivingAvatar: View {
     var accentHex: String? = nil
     var size: CGFloat = RokBotSize.listAvatar
     var isActive: Bool = false
+    var livingState: BotLivingState? = nil
+    var pokeCount: Int = 0
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var pokeStartedAt: Date? = nil
+    @State private var activePokeStyle: BotPokeStyle = .spin
+
+    private var resolvedState: BotLivingState {
+        livingState ?? (isActive ? .thinking : .idle)
+    }
 
     private var resolvedBaseColor: Color {
         if let parsed = AvatarHelpers.parseColor(accentHex) {
@@ -488,118 +522,319 @@ struct RokBotLivingAvatar: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let shapeKind = BotAvatarShapeKind.from(shape)
+        let state = resolvedState
         let shouldAnimate = !reduceMotion && size >= 18
+        let interval = (state != .idle || pokeStartedAt != nil) ? (1.0 / 30.0) : (1.0 / 20.0)
 
-        TimelineView(.animation(minimumInterval: isActive ? (1.0 / 30.0) : (1.0 / 20.0), paused: !shouldAnimate)) { timeline in
-            let t = shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0.0
+        TimelineView(.animation(minimumInterval: interval, paused: !shouldAnimate)) { timeline in
+            let now = timeline.date
+            let rawTime = shouldAnimate ? now.timeIntervalSinceReferenceDate : 0.0
+            let pokeProgress: Double? = {
+                guard shouldAnimate, let started = pokeStartedAt else { return nil }
+                let elapsed = now.timeIntervalSince(started)
+                if elapsed >= 0 && elapsed < 0.56 {
+                    return elapsed / 0.56
+                }
+                return nil
+            }()
             Canvas { ctx, canvasSize in
-                drawAvatar(ctx: &ctx, size: canvasSize, shapeKind: shapeKind, time: t + seedPhase, palette: p)
+                drawAvatar(
+                    ctx: &ctx,
+                    size: canvasSize,
+                    shapeKind: shapeKind,
+                    state: state,
+                    rawTime: rawTime,
+                    time: rawTime + seedPhase,
+                    pokeProgress: pokeProgress,
+                    pokeStyle: activePokeStyle,
+                    palette: p
+                )
             }
         }
         .frame(width: size, height: size)
         .accessibilityLabel(name)
+        .onChange(of: pokeCount) { _, next in
+            guard next > 0 else { return }
+            activePokeStyle = BotPokeStyle(rawValue: (next - 1) % BotPokeStyle.allCases.count) ?? .spin
+            pokeStartedAt = Date()
+        }
     }
 
-    private func drawAvatar(ctx: inout GraphicsContext, size: CGSize, shapeKind: BotAvatarShapeKind, time: Double, palette p: RokBotPalette) {
+    private func eyeCalibration(for kind: BotAvatarShapeKind) -> EyeCalibration {
+        switch kind {
+        case .blob:     return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.5, scale: 1.00)
+        case .cloud:    return EyeCalibration(cxOffset: 0.0,  cy: 52.0, spread: 10.5, scale: 0.96)
+        case .square:   return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 9.5,  scale: 0.92)
+        case .sparkle:  return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 8.5,  scale: 0.86)
+        case .clover:   return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 9.5,  scale: 0.92)
+        case .heart:    return EyeCalibration(cxOffset: -3.5, cy: 46.0, spread: 9.8,  scale: 0.92)
+        case .flower:   return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 9.5,  scale: 0.90)
+        case .teardrop: return EyeCalibration(cxOffset: 2.0,  cy: 56.0, spread: 10.0, scale: 0.94)
+        case .tablet:   return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.5, scale: 0.94)
+        case .wedge:    return EyeCalibration(cxOffset: 3.0,  cy: 57.0, spread: 9.5,  scale: 0.88)
+        case .house:    return EyeCalibration(cxOffset: 2.0,  cy: 54.0, spread: 10.0, scale: 0.92)
+        case .star:     return EyeCalibration(cxOffset: 0.0,  cy: 51.0, spread: 8.8,  scale: 0.84)
+        case .hex:      return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.2, scale: 0.96)
+        case .tile:     return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.5, scale: 1.00)
+        }
+    }
+
+    private func irregularBlinkAmount(rawTime: Double) -> CGFloat {
+        let intervals: [Double] = [3.1, 4.7, 2.6, 5.4, 3.8, 6.2]
+        var hash: UInt64 = 14695981039346656037
+        for b in seed.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1099511628211
+        }
+        var order = Array(0..<intervals.count)
+        var rng = hash
+        for i in stride(from: order.count - 1, through: 1, by: -1) {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            let j = Int(rng % UInt64(i + 1))
+            order.swapAt(i, j)
+        }
+        let cycleTotal = intervals.reduce(0, +)
+        let phaseOffset = Double(hash % 10_000) / 10_000.0 * cycleTotal
+        let tMod = (rawTime + phaseOffset).truncatingRemainder(dividingBy: cycleTotal)
+        var acc = 0.0
+        for idx in order {
+            let span = intervals[idx]
+            let blinkStart = acc + span - 0.260
+            if tMod >= blinkStart && tMod <= acc + span {
+                let progress = (tMod - blinkStart) / 0.260
+                return CGFloat(sin(progress * .pi))
+            }
+            acc += span
+        }
+        return 0.0
+    }
+
+    private func drawAvatar(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        shapeKind: BotAvatarShapeKind,
+        state: BotLivingState,
+        rawTime: Double,
+        time: Double,
+        pokeProgress: Double?,
+        pokeStyle: BotPokeStyle,
+        palette p: RokBotPalette
+    ) {
         let s = min(size.width, size.height)
         let sc = s / 100.0
         let base = resolvedBaseColor
-        let topColor = mixColor(base, with: .white, amount: 0.24)
-        let botColor = mixColor(base, with: Color(rokHex: "#0A0F1C"), amount: 0.34)
+        let topColor = mixColor(base, with: .white, amount: 0.22)
+        let botColor = mixColor(base, with: Color(rokHex: "#0A0F1C"), amount: 0.28)
         let highlight = mixColor(base, with: .white, amount: 0.56)
 
-        // Periodic natural blink (~every 4.2s)
-        let blinkCycle = time.truncatingRemainder(dividingBy: 4.2)
-        let blink: CGFloat = (blinkCycle > 4.02) ? CGFloat(sin((blinkCycle - 4.02) / 0.18 * .pi)) : 0.0
-        let eyeScaleY = max(0.10, 1.0 - blink)
+        let blink = irregularBlinkAmount(rawTime: rawTime)
+        let eyeScaleY = max(0.08, 1.0 - blink)
+        let cal = eyeCalibration(for: shapeKind)
 
-        func drawShapeBody(in drawCtx: inout GraphicsContext, rect: CGRect) {
+        // Poke transform (cycles spin / bounce / nod)
+        var pokeRotDeg: Double = 0
+        var pokeOffsetY: CGFloat = 0
+        var pokeScale: CGFloat = 1.0
+        if let pp = pokeProgress {
+            let ease = 1.0 - pow(1.0 - pp, 3.0)
+            switch pokeStyle {
+            case .spin:
+                pokeRotDeg = 360.0 * ease
+            case .bounce:
+                pokeOffsetY = CGFloat(-abs(sin(pp * .pi * 2.0)) * 7.5 * sc)
+                pokeScale = CGFloat(1.0 + sin(pp * .pi * 2.0) * 0.07)
+            case .nod:
+                pokeOffsetY = CGFloat(sin(pp * .pi * 3.0) * 3.5 * sc)
+                pokeRotDeg = sin(pp * .pi * 3.0) * 8.0
+            }
+        }
+
+        func drawShapeBody(in drawCtx: inout GraphicsContext, rect: CGRect, twoStopDiagonal: Bool) {
             let bodyPath = shapeKind.path(in: rect)
-            drawCtx.fill(
-                bodyPath,
-                with: .linearGradient(
-                    Gradient(colors: [topColor, base, botColor]),
-                    startPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.08),
-                    endPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.92)
+            if twoStopDiagonal {
+                drawCtx.fill(
+                    bodyPath,
+                    with: .linearGradient(
+                        Gradient(colors: [topColor, botColor]),
+                        startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                        endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                    )
                 )
-            )
+            } else {
+                drawCtx.fill(
+                    bodyPath,
+                    with: .linearGradient(
+                        Gradient(colors: [topColor, base, botColor]),
+                        startPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.08),
+                        endPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.92)
+                    )
+                )
+            }
             var rimCtx = drawCtx
             rimCtx.clip(to: bodyPath)
             rimCtx.stroke(bodyPath, with: .color(p.isDark ? Color.white.opacity(0.22) : Color(rokHex: "#0F172A").opacity(0.18)), lineWidth: max(1.0, 2.2 * sc))
         }
 
+        func drawFaceExpression(in drawCtx: inout GraphicsContext, faceCx: CGFloat, faceCy: CGFloat, spread: CGFloat, eyeScale: CGFloat) {
+            let eyeW = max(1.8, 8.6 * eyeScale * sc)
+            let eyeH = eyeW * 2.19
+            let gx: CGFloat = state == .streaming ? CGFloat(sin(time * 3.2) * 1.6 * sc) : 0
+            let gy: CGFloat = state == .streaming ? CGFloat(-1.0 * sc) : 0
+
+            switch state {
+            case .idle, .streaming:
+                drawUprightPill(ctx: &drawCtx, cx: faceCx - spread + gx, cy: faceCy + gy, w: eyeW, h: eyeH, scaleY: eyeScaleY, color: .white)
+                drawUprightPill(ctx: &drawCtx, cx: faceCx + spread + gx, cy: faceCy + gy, w: eyeW, h: eyeH, scaleY: eyeScaleY, color: .white)
+
+            case .thinking:
+                let dotR = max(1.8, 4.2 * eyeScale * sc)
+                let dotSpread = spread * 0.92
+                for idx in -1...1 {
+                    let phase = (time * 3.6 - Double(idx + 1) * 0.65)
+                    let pulse = 0.5 + 0.5 * sin(phase)
+                    let r = dotR * CGFloat(0.76 + 0.34 * pulse)
+                    let dx = faceCx + CGFloat(idx) * dotSpread
+                    let dy = faceCy - CGFloat(pulse * 2.4 * sc)
+                    drawCtx.fill(
+                        Path(ellipseIn: CGRect(x: dx - r, y: dy - r, width: r * 2, height: r * 2)),
+                        with: .color(Color.white.opacity(0.55 + 0.45 * pulse))
+                    )
+                }
+
+            case .searching:
+                let ringMax = max(12.0 * sc, spread * 1.65)
+                let pulse1 = (time * 0.95).truncatingRemainder(dividingBy: 1.0)
+                let pulse2 = (time * 0.95 + 0.5).truncatingRemainder(dividingBy: 1.0)
+                for pulse in [pulse1, pulse2] {
+                    let r = max(3.0 * sc, ringMax * CGFloat(pulse))
+                    drawCtx.stroke(
+                        Path(ellipseIn: CGRect(x: faceCx - r, y: faceCy - r, width: r * 2, height: r * 2)),
+                        with: .color(Color.white.opacity((1.0 - pulse) * 0.85)),
+                        lineWidth: max(1.2, 2.2 * sc)
+                    )
+                }
+                let sweepDeg = (time * 160.0).truncatingRemainder(dividingBy: 360.0)
+                var arc = Path()
+                arc.addArc(
+                    center: CGPoint(x: faceCx, y: faceCy),
+                    radius: ringMax * 0.62,
+                    startAngle: .degrees(sweepDeg),
+                    endAngle: .degrees(sweepDeg + 80.0),
+                    clockwise: false
+                )
+                drawCtx.stroke(arc, with: .color(.white), style: StrokeStyle(lineWidth: max(1.4, 2.6 * sc), lineCap: .round))
+                let centerDotR = max(1.6, 3.0 * sc)
+                drawCtx.fill(
+                    Path(ellipseIn: CGRect(x: faceCx - centerDotR, y: faceCy - centerDotR, width: centerDotR * 2, height: centerDotR * 2)),
+                    with: .color(.white)
+                )
+
+            case .waiting:
+                let orbitR = max(10.0 * sc, spread * 1.25)
+                drawCtx.stroke(
+                    Path(ellipseIn: CGRect(x: faceCx - orbitR, y: faceCy - orbitR, width: orbitR * 2, height: orbitR * 2)),
+                    with: .color(Color.white.opacity(0.32)),
+                    lineWidth: max(1.2, 2.0 * sc)
+                )
+                let angle = time * 2.6
+                let ox = faceCx + cos(angle) * orbitR
+                let oy = faceCy + sin(angle) * orbitR
+                let orbR = max(1.8, 3.6 * sc)
+                drawCtx.fill(
+                    Path(ellipseIn: CGRect(x: ox - orbR, y: oy - orbR, width: orbR * 2, height: orbR * 2)),
+                    with: .color(.white)
+                )
+
+            case .spawning:
+                let maxR = max(13.0 * sc, spread * 1.75)
+                let count = 5
+                for i in 0..<count {
+                    let prog = (time * 1.15 + Double(i) / Double(count)).truncatingRemainder(dividingBy: 1.0)
+                    let inv = 1.0 - prog
+                    let angle = Double(i) * (2.0 * .pi / Double(count)) + time * 0.9
+                    let r = maxR * CGFloat(inv)
+                    let px = faceCx + cos(angle) * r
+                    let py = faceCy + sin(angle) * r
+                    let mr = max(1.4, 3.0 * sc * CGFloat(0.5 + 0.5 * prog))
+                    drawCtx.fill(
+                        Path(ellipseIn: CGRect(x: px - mr, y: py - mr, width: mr * 2, height: mr * 2)),
+                        with: .color(Color.white.opacity(sin(prog * .pi)))
+                    )
+                }
+
+            case .finished:
+                let arcR = max(3.0, 5.2 * eyeScale * sc)
+                let strokeW = max(1.8, 3.4 * eyeScale * sc)
+                for side in [-1.0, 1.0] {
+                    let ex = faceCx + CGFloat(side) * spread
+                    let ey = faceCy + arcR * 0.35
+                    var happy = Path()
+                    happy.addArc(
+                        center: CGPoint(x: ex, y: ey),
+                        radius: arcR,
+                        startAngle: .degrees(205),
+                        endAngle: .degrees(335),
+                        clockwise: false
+                    )
+                    drawCtx.stroke(
+                        happy,
+                        with: .color(.white),
+                        style: StrokeStyle(lineWidth: strokeW, lineCap: .round)
+                    )
+                }
+            }
+        }
+
         switch style {
         case .orb:
-            // #1 Official Default: Vibrant organic silhouette + breathing wave + luminous radial sphere sheen + -24° tilted pill eyes + satellite mote
-            let speed = isActive ? 3.2 : 1.9
-            let wave = isActive ? 0.055 : 0.036
-            let sx = 1.0 + wave * sin(time * speed)
-            let sy = 1.0 + wave * cos(time * speed * 1.15)
-            let tiltDeg = sin(time * speed * 0.7) * 2.0
+            // #1 Official Default: Clean 2-stop 135° fluid gradient + zero rubbery idle distortion + upright 0° symmetric 1:2.19 pill eyes
+            let stateScale: CGFloat = state == .spawning ? CGFloat(0.94 + 0.06 * abs(sin(time * 3.0))) : 1.0
+            let stateTiltDeg: Double = state == .streaming ? sin(time * 2.8) * 3.0 : 0.0
+            let stateBobY: CGFloat = switch state {
+            case .idle: 0
+            case .streaming: CGFloat(sin(time * 5.2) * 2.2 * sc)
+            case .thinking, .searching, .waiting: CGFloat(sin(time * 2.6) * 1.4 * sc)
+            case .spawning: 0
+            case .finished: CGFloat(-abs(sin(time * 3.0)) * 1.8 * sc)
+            }
 
             var bodyCtx = ctx
-            bodyCtx.translateBy(x: s / 2, y: s / 2)
-            bodyCtx.rotate(by: .degrees(tiltDeg))
-            bodyCtx.scaleBy(x: sx, y: sy)
+            bodyCtx.translateBy(x: s / 2, y: s / 2 + stateBobY + pokeOffsetY)
+            bodyCtx.rotate(by: .degrees(stateTiltDeg + pokeRotDeg))
+            bodyCtx.scaleBy(x: stateScale * pokeScale, y: stateScale * pokeScale)
             bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
             let bodyRect = CGRect(x: 0, y: 0, width: s, height: s)
-            drawShapeBody(in: &bodyCtx, rect: bodyRect)
+            drawShapeBody(in: &bodyCtx, rect: bodyRect, twoStopDiagonal: true)
 
-            // Luminous translucent sphere highlight clipped inside silhouette
-            let bodyPath = shapeKind.path(in: bodyRect)
-            var glossCtx = bodyCtx
-            glossCtx.clip(to: bodyPath)
-            let glowR = s * 0.42
-            glossCtx.fill(
-                Path(ellipseIn: CGRect(x: s * 0.36 - glowR, y: s * 0.32 - glowR, width: glowR * 2, height: glowR * 2)),
-                with: .radialGradient(
-                    Gradient(colors: [Color.white.opacity(0.32), highlight.opacity(0.14), Color.clear]),
-                    center: CGPoint(x: s * 0.36, y: s * 0.32),
-                    startRadius: 0,
-                    endRadius: glowR
-                )
-            )
-
-            // Iconic -24° tilted white pill eyes
-            let gx: CGFloat = isActive ? CGFloat(sin(time * 4.0) * 3.0 * sc) : 0
-            let gy: CGFloat = isActive ? CGFloat(-2.2 * sc) : 0
-            drawTiltedPill(ctx: &bodyCtx, cx: 40.5 * sc + gx, cy: 52.0 * sc + gy, w: 9.2 * sc, h: 22.0 * sc, degrees: -24, scaleY: eyeScaleY, color: .white)
-            drawTiltedPill(ctx: &bodyCtx, cx: 59.5 * sc + gx, cy: 48.0 * sc + gy, w: 9.2 * sc, h: 18.0 * sc, degrees: -24, scaleY: eyeScaleY, color: .white)
-
-            // Subtle orbital ring + glowing satellite mote
-            let satA = time * (isActive ? 2.8 : 1.1) - 0.8
-            let satDist = 44.0 * sc
-            let satX = 50.0 * sc + cos(satA) * satDist
-            let satY = 50.0 * sc + sin(satA) * satDist * 0.88
-            let satR = max(1.8, 4.6 * sc)
-            bodyCtx.fill(
-                Path(ellipseIn: CGRect(x: satX - satR * 1.4, y: satY - satR * 1.4, width: satR * 2.8, height: satR * 2.8)),
-                with: .color(highlight.opacity(0.32))
-            )
-            bodyCtx.fill(
-                Path(ellipseIn: CGRect(x: satX - satR, y: satY - satR, width: satR * 2, height: satR * 2)),
-                with: .color(highlight)
-            )
+            let faceCx = (50.0 + cal.cxOffset) * sc
+            let faceCy = cal.cy * sc
+            drawFaceExpression(in: &bodyCtx, faceCx: faceCx, faceCy: faceCy, spread: cal.spread * sc, eyeScale: cal.scale)
 
         case .chassis:
-            // #2 Mecha Chassis: organic silhouette + pulsing crown beacon + -26° tilted white pill eyes
-            let breath = 1.0 + sin(time * 2.8) * 0.024
-            let bob = (isActive ? sin(time * 3.4) * 0.016 : sin(time * 2.2) * 0.010) * s
-            let tiltDeg = isActive ? sin(time * 2.4) * 3.2 : 0.0
+            // #2 Mecha Chassis: organic silhouette + pulsing crown beacon + upright 0° symmetric 1:2.19 pill eyes
+            let stateBobY: CGFloat = switch state {
+            case .idle: 0
+            case .streaming: CGFloat(sin(time * 5.0) * 2.2 * sc)
+            case .thinking, .searching, .waiting: CGFloat(sin(time * 2.8) * 1.5 * sc)
+            case .spawning: 0
+            case .finished: CGFloat(-abs(sin(time * 3.0)) * 1.8 * sc)
+            }
+            let stateTiltDeg = state == .streaming ? sin(time * 2.4) * 3.0 : 0.0
 
             var bodyCtx = ctx
-            bodyCtx.translateBy(x: s / 2, y: s / 2 + bob)
-            bodyCtx.rotate(by: .degrees(tiltDeg))
-            bodyCtx.scaleBy(x: breath, y: breath)
+            bodyCtx.translateBy(x: s / 2, y: s / 2 + stateBobY + pokeOffsetY)
+            bodyCtx.rotate(by: .degrees(stateTiltDeg + pokeRotDeg))
+            bodyCtx.scaleBy(x: pokeScale, y: pokeScale)
             bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
-            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s))
+            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
 
             let bx = 74.0 * sc
             let by = 22.0 * sc
-            let beaconScale = isActive ? (0.85 + abs(sin(time * 7.0)) * 0.45) : (1.0 + sin(time * 3.0) * 0.12)
-            if isActive {
+            let activeBeacon = state != .idle && state != .finished
+            let beaconScale = activeBeacon ? (0.85 + abs(sin(time * 7.0)) * 0.45) : 1.0
+            if activeBeacon {
                 let halo = (time * 1.4).truncatingRemainder(dividingBy: 1.0)
                 let hr = (4.2 + halo * 7.2) * sc
                 bodyCtx.stroke(
@@ -611,22 +846,25 @@ struct RokBotLivingAvatar: View {
             let br = 4.2 * sc * beaconScale
             bodyCtx.fill(Path(ellipseIn: CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2)), with: .color(highlight))
 
-            let gx: CGFloat = isActive ? CGFloat(sin(time * 4.0) * 2.8 * sc) : 0
-            let gy: CGFloat = isActive ? CGFloat(-2.0 * sc) : 0
-            drawTiltedPill(ctx: &bodyCtx, cx: 40.0 * sc + gx, cy: 54.0 * sc + gy, w: 10.2 * sc, h: 23.5 * sc, degrees: -26, scaleY: eyeScaleY, color: .white)
-            drawTiltedPill(ctx: &bodyCtx, cx: 60.0 * sc + gx, cy: 49.0 * sc + gy, w: 10.2 * sc, h: 19.0 * sc, degrees: -26, scaleY: eyeScaleY, color: .white)
+            let faceCx = (50.0 + cal.cxOffset) * sc
+            let faceCy = (cal.cy + 2.0) * sc
+            drawFaceExpression(in: &bodyCtx, faceCx: faceCx, faceCy: faceCy, spread: cal.spread * sc, eyeScale: cal.scale)
 
         case .antenna:
-            // #3 Twin Antenna: swaying antennae + scaled organic body + dark glass visor with white eyes
-            let bob = (isActive ? sin(time * 7.0) * 0.022 : sin(time * 2.4) * 0.010) * s
-            let sway = sin(time * (isActive ? 7.5 : 2.6)) * 0.14
+            // #3 Twin Antenna: swaying antennae + scaled organic body + dark glass visor
+            let activeMotion = state != .idle && state != .finished
+            let bob = activeMotion ? sin(time * 6.4) * 0.02 * s : 0
+            let sway = activeMotion ? sin(time * 7.0) * 0.14 : sin(time * 1.8) * 0.04
             var bodyCtx = ctx
-            bodyCtx.translateBy(x: 0, y: bob)
+            bodyCtx.translateBy(x: s / 2, y: s / 2 + bob + pokeOffsetY)
+            bodyCtx.rotate(by: .degrees(pokeRotDeg))
+            bodyCtx.scaleBy(x: pokeScale, y: pokeScale)
+            bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
             for side in [-1.0, 1.0] {
                 let rootX = (50.0 + side * 14.0) * sc
                 let rootY = 27.0 * sc
-                let tipX = (50.0 + side * 20.0 + sin(time * 3.0 + side) * 2.2 + sway * 7.0) * sc
+                let tipX = (50.0 + side * 20.0 + sin(time * 2.4 + side) * 1.6 + sway * 7.0) * sc
                 let tipY = (8.0 + abs(sway) * 2.0) * sc
                 var stem = Path()
                 stem.move(to: CGPoint(x: rootX, y: rootY))
@@ -641,33 +879,25 @@ struct RokBotLivingAvatar: View {
 
             let innerSize = s * 0.84
             let innerRect = CGRect(x: (s - innerSize) / 2.0, y: 57.0 * sc - innerSize / 2.0, width: innerSize, height: innerSize)
-            drawShapeBody(in: &bodyCtx, rect: innerRect)
+            drawShapeBody(in: &bodyCtx, rect: innerRect, twoStopDiagonal: false)
 
             let vw = 44.0 * sc, vh = 24.0 * sc
             let vx = 50.0 * sc - vw / 2.0, vy = 56.0 * sc - vh / 2.0
             bodyCtx.fill(Path(roundedRect: CGRect(x: vx, y: vy, width: vw, height: vh), cornerRadius: vh * 0.45), with: .color(Color(rokHex: "#0F172A")))
 
-            let gx: CGFloat = isActive ? CGFloat(sin(time * 4.5) * vw * 0.07) : 0
-            let gy: CGFloat = isActive ? -vh * 0.06 : 0
-            let eh = vh * 0.48 * eyeScaleY
-            let ew = vw * 0.18
-            for side in [-1.0, 1.0] {
-                let ex = vx + vw / 2.0 + side * vw * 0.21 + gx
-                let ey = vy + vh / 2.0 + gy
-                bodyCtx.fill(Path(ellipseIn: CGRect(x: ex - ew / 2, y: ey - eh / 2, width: ew, height: eh)), with: .color(.white))
-                if eh > 4 * sc {
-                    let dotR = ew * 0.16
-                    bodyCtx.fill(Path(ellipseIn: CGRect(x: ex - ew * 0.12 - dotR, y: ey - eh * 0.16 - dotR, width: dotR * 2, height: dotR * 2)), with: .color(highlight))
-                }
-            }
+            drawFaceExpression(in: &bodyCtx, faceCx: vx + vw / 2.0, faceCy: vy + vh / 2.0, spread: vw * 0.21, eyeScale: 0.62)
 
         case .visor:
-            // #4 Cyber Visor: organic silhouette + chamfered dark visor + scanning beam / glowing pill eyes
-            let bob = (isActive ? sin(time * 7.2) * 0.02 : sin(time * 2.0) * 0.01) * s
+            // #4 Cyber Visor: organic silhouette + chamfered dark visor + scanning beam / state expression
+            let activeMotion = state != .idle && state != .finished
+            let bob = activeMotion ? sin(time * 6.8) * 0.018 * s : 0
             var bodyCtx = ctx
-            bodyCtx.translateBy(x: 0, y: bob)
+            bodyCtx.translateBy(x: s / 2, y: s / 2 + bob + pokeOffsetY)
+            bodyCtx.rotate(by: .degrees(pokeRotDeg))
+            bodyCtx.scaleBy(x: pokeScale, y: pokeScale)
+            bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
-            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s))
+            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
 
             let vw = 50.0 * sc, vh = 22.0 * sc
             let vx = 50.0 * sc - vw / 2.0, vy = 52.0 * sc - vh / 2.0
@@ -675,7 +905,7 @@ struct RokBotLivingAvatar: View {
             bodyCtx.fill(Path(roundedRect: vRect, cornerRadius: 6.5 * sc), with: .color(Color(rokHex: "#090D16")))
             bodyCtx.stroke(Path(roundedRect: vRect, cornerRadius: 6.5 * sc), with: .color(Color.white.opacity(0.22)), lineWidth: max(1, 1.5 * sc))
 
-            if isActive {
+            if state == .searching || state == .thinking {
                 let pos = (sin(time * 2.4) + 1.0) / 2.0
                 let beamX = vx + vw * 0.18 + pos * vw * 0.64
                 let beamW = vw * 0.24
@@ -689,22 +919,20 @@ struct RokBotLivingAvatar: View {
                     )
                 )
             } else {
-                let eh = vh * 0.46 * eyeScaleY
-                let ew = vw * 0.14
-                for side in [-1.0, 1.0] {
-                    let ex = vx + vw / 2.0 + side * vw * 0.21
-                    let ey = vy + vh / 2.0
-                    bodyCtx.fill(Path(roundedRect: CGRect(x: ex - ew / 2, y: ey - eh / 2, width: ew, height: eh), cornerRadius: 2.6 * sc), with: .color(highlight))
-                }
+                drawFaceExpression(in: &bodyCtx, faceCx: vx + vw / 2.0, faceCy: vy + vh / 2.0, spread: vw * 0.21, eyeScale: 0.56)
             }
 
         case .pixel:
             // #5 Pixel Sprite: organic silhouette + dark LED display (9x7 dot matrix + rhythm bars)
-            let bob = isActive ? round(sin(time * 7.0) * s * 0.018) : 0
+            let activeMotion = state != .idle && state != .finished
+            let bob = activeMotion ? round(sin(time * 6.5) * s * 0.016) : 0
             var bodyCtx = ctx
-            bodyCtx.translateBy(x: 0, y: bob)
+            bodyCtx.translateBy(x: s / 2, y: s / 2 + bob + pokeOffsetY)
+            bodyCtx.rotate(by: .degrees(pokeRotDeg))
+            bodyCtx.scaleBy(x: pokeScale, y: pokeScale)
+            bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
-            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s))
+            drawShapeBody(in: &bodyCtx, rect: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
 
             let cell = max(2.0, round(4.55 * sc))
             let dot = max(1.0, round(cell * 0.72))
@@ -714,13 +942,19 @@ struct RokBotLivingAvatar: View {
             let gy = round(55.0 * sc - gh / 2.0)
             bodyCtx.fill(Path(roundedRect: CGRect(x: gx, y: gy, width: gw, height: gh), cornerRadius: max(1.5, 6.0 * sc)), with: .color(Color(rokHex: "#0B101B")))
 
-            if isActive {
+            if state == .thinking || state == .searching || state == .waiting || state == .spawning {
                 let activeIdx = Int(floor(time * 4.0)) % 3
                 for i in 0..<3 {
                     let col = 2 + i * 2
                     let px = gx + CGFloat(col) * cell + inset
                     let py = gy + 3.0 * cell + inset
                     bodyCtx.fill(Path(CGRect(x: px, y: py, width: dot, height: dot)), with: .color(i == activeIdx ? highlight : Color.white.opacity(0.28)))
+                }
+            } else if state == .finished {
+                for baseC in [2, 5] {
+                    let px = gx + CGFloat(baseC) * cell + inset
+                    let py = gy + 2.0 * cell + inset
+                    bodyCtx.fill(Path(CGRect(x: px, y: py, width: dot, height: dot)), with: .color(Color(rokHex: "#F8FAFC")))
                 }
             } else {
                 let closed = blink > 0.55
@@ -742,15 +976,14 @@ struct RokBotLivingAvatar: View {
             let barY = gy - max(barH + 1.0, round(6.2 * sc))
             for i in 0..<3 {
                 let x = barX + CGFloat(i) * barStep
-                bodyCtx.fill(Path(CGRect(x: x, y: barY, width: barW, height: barH)), with: .color(isActive && i == barPhase ? .white : highlight))
+                bodyCtx.fill(Path(CGRect(x: x, y: barY, width: barW, height: barH)), with: .color(activeMotion && i == barPhase ? .white : highlight))
             }
         }
     }
 
-    private func drawTiltedPill(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, w: CGFloat, h: CGFloat, degrees: Double, scaleY: CGFloat, color: Color) {
+    private func drawUprightPill(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, w: CGFloat, h: CGFloat, scaleY: CGFloat, color: Color) {
         var copy = ctx
         copy.translateBy(x: cx, y: cy)
-        copy.rotate(by: .degrees(degrees))
         copy.scaleBy(x: 1.0, y: scaleY)
         copy.fill(Path(roundedRect: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), cornerRadius: w / 2), with: .color(color))
     }

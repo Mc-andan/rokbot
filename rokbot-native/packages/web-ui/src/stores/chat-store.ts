@@ -48,7 +48,6 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
     if (rec.channel && OFFCHAT_CHANNEL_PREFIXES.some((p) => rec.channel!.startsWith(p))) {
       return false;
     }
-    if (rec.fromAgent && !rec.toAgent) return false;
   }
 
   if (entry.kind === 'send-message') {
@@ -254,6 +253,7 @@ interface ChatState {
   loadingOlderByAgent: Record<string, boolean>;
   unreadDividerEntryIdByAgent: Record<string, string | null>;
   optimisticByAgent: Record<string, OptimisticMessage[]>;
+  userSentSeqByAgent: Record<string, number>;
   draftByAgent: Record<string, AgentDraft>;
 
   multiSelectMode: boolean;
@@ -367,6 +367,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   loadingOlderByAgent: {},
   unreadDividerEntryIdByAgent: {},
   optimisticByAgent: {},
+  userSentSeqByAgent: {},
   draftByAgent: {},
   multiSelectMode: false,
   selectedEntryIds: [],
@@ -626,7 +627,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ...s.optimisticByAgent,
         [agentId]: [...(s.optimisticByAgent[agentId] ?? []), optMsg],
       },
+      userSentSeqByAgent: {
+        ...s.userSentSeqByAgent,
+        [agentId]: (s.userSentSeqByAgent[agentId] ?? 0) + 1,
+      },
     }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId, clientNonce } }));
+    }
     useSessionStore.getState().cache?.writeDraft(agentId, null);
     useRosterStore.getState().refreshDraftPreviews();
 
@@ -906,7 +914,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ...s.optimisticByAgent,
         [agentId]: [...(s.optimisticByAgent[agentId] ?? []), optMsg],
       },
+      userSentSeqByAgent: {
+        ...s.userSentSeqByAgent,
+        [agentId]: (s.userSentSeqByAgent[agentId] ?? 0) + 1,
+      },
     }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId, clientNonce } }));
+    }
     try {
       await api.sendPrompt({ agentId, clientNonce, prompt: text });
     } catch (err) {

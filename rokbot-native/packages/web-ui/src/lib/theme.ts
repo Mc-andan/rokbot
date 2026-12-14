@@ -2,9 +2,36 @@ import { getDesktopBridge } from '@/transport/desktop-bridge';
 
 export type AppearanceMode = 'light' | 'dark' | 'auto';
 export type LocaleMode = 'zh' | 'en' | 'auto';
+export type UserBubbleAccent = 'monochrome' | 'blue';
 
 const APPEARANCE_KEY = 'rb:global:appearance';
 const LOCALE_KEY = 'rb:global:locale';
+const USER_BUBBLE_ACCENT_KEY = 'rb:global:userBubbleAccent';
+
+export function readStoredUserBubbleAccent(): UserBubbleAccent {
+  try {
+    const v = localStorage.getItem(USER_BUBBLE_ACCENT_KEY);
+    if (v === 'blue' || v === 'monochrome') return v;
+  } catch {
+    // ignore
+  }
+  return 'monochrome';
+}
+
+export function applyUserBubbleAccent(mode: UserBubbleAccent): void {
+  try {
+    localStorage.setItem(USER_BUBBLE_ACCENT_KEY, mode);
+  } catch {
+    // ignore
+  }
+  if (typeof document !== 'undefined') {
+    if (mode === 'blue') {
+      document.documentElement.setAttribute('data-user-bubble', 'blue');
+    } else {
+      document.documentElement.removeAttribute('data-user-bubble');
+    }
+  }
+}
 
 export function readStoredAppearance(): AppearanceMode {
   try {

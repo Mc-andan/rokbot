@@ -276,6 +276,20 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   }
 
   const isRunning = agent.isRunning || agent.isComposingMessage;
+  const ap = agent.activeProgress as Record<string, unknown> | null | undefined;
+  const rawActiveBg = (agent as unknown as { activeBackgroundTasks?: unknown }).activeBackgroundTasks;
+  const activeBackgroundTasks =
+    (typeof rawActiveBg === 'number' ? rawActiveBg : 0) ||
+    (ap && typeof ap.activeBackgroundTasks === 'number' ? ap.activeBackgroundTasks : 0) ||
+    (ap
+      ? Math.max(
+          0,
+          Number(ap.open ?? 0) + Number(ap.runningWorkers ?? 0) + Number(ap.blocked ?? 0),
+          Number(ap.total ?? 0) > Number(ap.done ?? 0)
+            ? Number(ap.total ?? 0) - Number(ap.done ?? 0)
+            : 0,
+        )
+      : 0);
   const hasActiveVoiceCall = voiceCallAgentId === agent.id;
   const members = agent.isGroup
     ? agents.filter((a) => (agent.memberIds ?? []).includes(a.id))
@@ -427,8 +441,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 max-w-0 opacity-0 group-hover/pill:max-w-[14px] group-hover/pill:opacity-100 transition-all duration-150 overflow-hidden" />
             </button>
 
-            {/* Floating Task Progress Capsule (orig-rokbot-desktop-chat-media.png) */}
-            {(isRunning || agent.activeProgress) && (
+            {/* Floating Task Progress Capsule: strictly gated to real background/scheduled tasks (activeBackgroundTasks > 0) */}
+            {activeBackgroundTasks > 0 && (
               <div className="relative hidden sm:block">
                 <button
                   type="button"
@@ -720,7 +734,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         agentId={agent.id}
         agentName={agent.name}
         avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-        isRunning={isRunning}
+        avatarShape={(agent as { avatarShape?: string }).avatarShape}
+        avatarColor={(agent as { avatarColor?: string }).avatarColor}
+        avatarUrl={agent.avatarUrl}
+        avatarDataUrl={agent.avatarDataUrl}
+        isRunning={Boolean(agent.isRunning)}
+        isComposingMessage={Boolean(agent.isComposingMessage)}
+        needsUser={Boolean(agent.pendingAction || agent.awaitingUserResponse)}
         isGroup={agent.isGroup}
         highlightQuery={findOpen ? findQuery.trim() : ''}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}

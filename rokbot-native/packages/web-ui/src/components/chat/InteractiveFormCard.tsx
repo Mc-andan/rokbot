@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, CheckCircle2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, RotateCcw, SkipForward } from 'lucide-react';
 import type { FormTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
@@ -31,6 +31,66 @@ function optionLetterBadge(index: number): string {
   return String(index + 1);
 }
 
+interface WidgetDraftState {
+  stepIndex: number;
+  picks: Record<number, string[]>;
+  typed: Record<number, string>;
+}
+
+function widgetDraftStorageKey(agentId: string, entryId: string): string {
+  return `rokbot:widget-draft:${agentId}:${entryId}`;
+}
+
+function readWidgetDraft(agentId: string, entryId: string): WidgetDraftState | null {
+  try {
+    const raw = localStorage.getItem(widgetDraftStorageKey(agentId, entryId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<WidgetDraftState>;
+    return {
+      stepIndex: typeof parsed.stepIndex === 'number' && parsed.stepIndex >= 0 ? parsed.stepIndex : 0,
+      picks: parsed.picks && typeof parsed.picks === 'object' ? parsed.picks : {},
+      typed: parsed.typed && typeof parsed.typed === 'object' ? parsed.typed : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeWidgetDraft(agentId: string, entryId: string, draft: WidgetDraftState): void {
+  try {
+    localStorage.setItem(widgetDraftStorageKey(agentId, entryId), JSON.stringify(draft));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearWidgetDraft(agentId: string, entryId: string): void {
+  try {
+    localStorage.removeItem(widgetDraftStorageKey(agentId, entryId));
+  } catch {
+    // ignore
+  }
+}
+
+function findMatchedBadgeLetters(answerText: string, options: readonly unknown[]): Array<{ badge: string | null; text: string }> {
+  const lines = answerText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  return lines.map((line) => {
+    const idx = options.findIndex((opt) => {
+      const val = resolveWidgetOptionValue(opt).trim();
+      const lbl = resolveWidgetOptionLabel(opt).trim();
+      return (val && val === line) || (lbl && lbl === line);
+    });
+    return {
+      badge: idx >= 0 ? optionLetterBadge(idx) : null,
+      text: line,
+    };
+  });
+}
+
 export interface InteractiveFormCardProps {
   agentId: string;
   entry: FormTranscriptEntry;
@@ -44,6 +104,11 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
   const dismissUserForm = useChatStore((s) => s.dismissUserForm);
   const pushToast = useUiStore((s) => s.pushToast);
 
+  const initialDraft = useMemo(
+    () => (entry.resolved ? null : readWidgetDraft(agentId, entry.id)),
+    [agentId, entry.id, entry.resolved],
+  );
+
   const [values, setValues] = useState<Record<string, unknown>>(() => {
     const init: Record<string, unknown> = {};
     for (const f of entry.fields ?? []) {
@@ -51,43 +116,432 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
     }
     return init;
   });
-  const [stepIdx, setStepIdx] = useState(0);
-  const [stepSelections, setStepSelections] = useState<Record<number, string[]>>({});
-  const [stepCustomInputs, setStepCustomInputs] = useState<Record<number, string>>({});
+  const [stepIdx, setStepIdx] = useState(() => initialDraft?.stepIndex ?? 0);
+  const [stepSelections, setStepSelections] = useState<Record<number, string[]>>(
+    () => initialDraft?.picks ?? {},
+  );
+  const [stepCustomInputs, setStepCustomInputs] = useState<Record<number, string>>(
+    () => initialDraft?.typed ?? {},
+  );
+  const [skippedSteps, setSkippedSteps] = useState<Record<number, boolean>>({});
+  const [settledStepIdx, setSettledStepIdx] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const cardRef = useRef<HTMLDivElement>(null);
+  const customInputRef = useRef<HTMLInputElement>(null);
+  const lastFailedActionRef = useRef<(() => Promise<void>) | null>(null);
+
+  // Persist in-progress draft {stepIndex, picks, typed}; clear when resolved
+  useEffect(() => {
+    if (entry.resolved) {
+      clearWidgetDraft(agentId, entry.id);
+      return;
+    }
+    writeWidgetDraft(agentId, entry.id, {
+      stepIndex: stepIdx,
+      picks: stepSelections,
+      typed: stepCustomInputs,
+    });
+  }, [agentId, entry.id, entry.resolved, stepIdx, stepSelections, stepCustomInputs]);
+
+  const rawOptions = Array.isArray(entry.options) ? entry.options : [];
+  const rawSteps = Array.isArray(entry.steps) && entry.steps.length > 0 ? entry.steps : null;
+  const steps = rawSteps && rawSteps.length >= 2 ? rawSteps : null;
+  const singleStepFromSteps = rawSteps && rawSteps.length === 1 && rawOptions.length === 0 ? rawSteps[0]! : null;
+  const options = singleStepFromSteps
+    ? (Array.isArray(singleStepFromSteps.options) ? singleStepFromSteps.options : [])
+    : rawOptions;
+
+  const fieldsCount = entry.fields?.length ?? 0;
+  const isWidgetCard =
+    fieldsCount === 0 &&
+    (entry.formType === 'widget' || options.length > 0 || Boolean(steps) || Boolean(singleStepFromSteps));
+  const activeStepIndex = steps ? Math.min(stepIdx, steps.length - 1) : 0;
+  const currentStep = steps
+    ? steps[activeStepIndex]!
+    : {
+        prompt: singleStepFromSteps?.prompt ?? entry.prompt ?? '',
+        helpText: (singleStepFromSteps as { helpText?: string } | null)?.helpText,
+        options,
+        multiSelect: singleStepFromSteps?.multiSelect ?? entry.multiSelect,
+        allowCustom: singleStepFromSteps?.allowCustom ?? entry.allowCustom,
+      };
+  const stepOptions = Array.isArray(currentStep.options) ? currentStep.options : [];
+  const isMultiSelect = (currentStep.multiSelect ?? entry.multiSelect) === true;
+  const allowsCustom =
+    (currentStep.allowCustom ?? entry.allowCustom) === true ||
+    (isWidgetCard && stepOptions.length === 0);
+  const currentSelected = stepSelections[activeStepIndex] ?? [];
+  const currentCustom = stepCustomInputs[activeStepIndex] ?? '';
+  const helpText =
+    (currentStep as { helpText?: string }).helpText ||
+    (entry as { helpText?: string }).helpText ||
+    entry.description;
+
+  const showSendError = useCallback(
+    (err: unknown, retryFn?: () => Promise<void>) => {
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : bi('发送失败', 'Failed to send', lang);
+      setSubmitError(msg);
+      if (retryFn) lastFailedActionRef.current = retryFn;
+      pushToast(msg, 'danger');
+    },
+    [lang, pushToast],
+  );
+
+  const sendWidgetValue = useCallback(
+    async (val: string) => {
+      const trimmed = val.trim();
+      if (!trimmed) return;
+      const run = async () => {
+        setSubmitError(null);
+        setBusy(true);
+        try {
+          await respondToWidget(agentId, entry.id, trimmed);
+          clearWidgetDraft(agentId, entry.id);
+        } catch (err) {
+          showSendError(err, run);
+        } finally {
+          setBusy(false);
+        }
+      };
+      await run();
+    },
+    [agentId, entry.id, respondToWidget, showSendError],
+  );
+
+  const commitStepAnswer = useCallback(
+    async (answerLines: string[]) => {
+      const cleaned = answerLines.map((l) => l.trim()).filter((l) => l.length > 0);
+      if (cleaned.length === 0) return;
+      const nextSelections = { ...stepSelections, [activeStepIndex]: cleaned };
+      setStepSelections(nextSelections);
+      setSkippedSteps((prev) => ({ ...prev, [activeStepIndex]: false }));
+      if (!steps) {
+        await sendWidgetValue(cleaned.join('\n'));
+        return;
+      }
+      if (activeStepIndex < steps.length - 1) {
+        setStepIdx(activeStepIndex + 1);
+        return;
+      }
+      const merged = steps
+        .map((s, idx) => {
+          const promptLine = s.prompt.replace(/\s+/g, ' ').trim();
+          const ans = skippedSteps[idx]
+            ? bi('已跳过', 'Skipped', lang)
+            : (nextSelections[idx] ?? []).join('\n');
+          return `${promptLine}\n${ans}`;
+        })
+        .join('\n\n');
+      await sendWidgetValue(merged);
+    },
+    [activeStepIndex, lang, sendWidgetValue, skippedSteps, stepSelections, steps],
+  );
+
+  const handleWidgetOption = useCallback(
+    async (opt: unknown) => {
+      const val = resolveWidgetOptionValue(opt).trim();
+      if (!val) return;
+      if (isMultiSelect) {
+        setStepSelections((prev) => {
+          const existing = prev[activeStepIndex] ?? [];
+          const next = existing.includes(val)
+            ? existing.filter((x) => x !== val)
+            : [...existing, val];
+          return { ...prev, [activeStepIndex]: next };
+        });
+        return;
+      }
+      await commitStepAnswer([val]);
+    },
+    [activeStepIndex, commitStepAnswer, isMultiSelect],
+  );
+
+  const submitCurrentStep = useCallback(async () => {
+    const parts: string[] = isMultiSelect ? [...currentSelected] : [];
+    const customTrimmed = currentCustom.trim();
+    if (customTrimmed) parts.push(customTrimmed);
+    await commitStepAnswer(parts);
+  }, [commitStepAnswer, currentCustom, currentSelected, isMultiSelect]);
+
+  const handleDismiss = useCallback(async () => {
+    const run = async () => {
+      setSubmitError(null);
+      setBusy(true);
+      try {
+        if (entry.formType === 'widget') {
+          await dismissWidget(agentId, entry.id);
+        } else {
+          await dismissUserForm(agentId, entry.id);
+        }
+        clearWidgetDraft(agentId, entry.id);
+      } catch (err) {
+        showSendError(err, run);
+      } finally {
+        setBusy(false);
+      }
+    };
+    await run();
+  }, [agentId, dismissUserForm, dismissWidget, entry.formType, entry.id, showSendError]);
+
+  const handleSkipStep = useCallback(async () => {
+    if (!steps) {
+      await handleDismiss();
+      return;
+    }
+    const nextSkipped = { ...skippedSteps, [activeStepIndex]: true };
+    const nextSelections = { ...stepSelections, [activeStepIndex]: [] };
+    setSkippedSteps(nextSkipped);
+    setStepSelections(nextSelections);
+    if (activeStepIndex < steps.length - 1) {
+      setStepIdx(activeStepIndex + 1);
+      return;
+    }
+    const hasAnyAnswer = steps.some(
+      (_, idx) => !nextSkipped[idx] && (nextSelections[idx]?.length ?? 0) > 0,
+    );
+    if (!hasAnyAnswer) {
+      await handleDismiss();
+      return;
+    }
+    const merged = steps
+      .map((s, idx) => {
+        const promptLine = s.prompt.replace(/\s+/g, ' ').trim();
+        const ans = nextSkipped[idx]
+          ? bi('已跳过', 'Skipped', lang)
+          : (nextSelections[idx] ?? []).join('\n');
+        return `${promptLine}\n${ans}`;
+      })
+      .join('\n\n');
+    await sendWidgetValue(merged);
+  }, [activeStepIndex, handleDismiss, lang, sendWidgetValue, skippedSteps, stepSelections, steps]);
+
+  // Desktop single-key A-Z shortcuts + next letter to focus custom input + Enter submit when not in an input
+  useEffect(() => {
+    if (entry.resolved || !isWidgetCard || busy) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement ||
+        (active instanceof HTMLElement && active.isContentEditable)
+      ) {
+        return;
+      }
+
+      // Only the focused card or the last active widget card handles global shortcuts
+      const allActive = document.querySelectorAll('[data-widget-active="true"]');
+      const lastActive = allActive.length > 0 ? allActive[allActive.length - 1] : null;
+      const isFocusedWithin = cardRef.current && active && cardRef.current.contains(active);
+      if (!isFocusedWithin && lastActive && lastActive !== cardRef.current) {
+        return;
+      }
+
+      if (/^[a-zA-Z]$/.test(e.key)) {
+        const idx = e.key.toUpperCase().charCodeAt(0) - 65;
+        if (idx >= 0 && idx < stepOptions.length) {
+          e.preventDefault();
+          void handleWidgetOption(stepOptions[idx]);
+          return;
+        }
+        if (allowsCustom && idx === stepOptions.length) {
+          e.preventDefault();
+          customInputRef.current?.focus();
+          return;
+        }
+      }
+
+      if (e.key === 'Enter' && !(active instanceof HTMLButtonElement)) {
+        const hasPending =
+          (isMultiSelect && currentSelected.length > 0) || currentCustom.trim().length > 0;
+        if (hasPending) {
+          e.preventDefault();
+          void submitCurrentStep();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    allowsCustom,
+    busy,
+    currentCustom,
+    currentSelected.length,
+    entry.resolved,
+    handleWidgetOption,
+    isMultiSelect,
+    isWidgetCard,
+    stepOptions,
+    submitCurrentStep,
+  ]);
 
   if (entry.resolved) {
     const isDismissed = entry.status === 'dismissed';
+    const rawValue = typeof entry.value === 'string' ? entry.value.trim() : '';
+
+    // Parse multi-step settled receipt so user can browse Back/Next with preserved [A]/[B] badges
+    if (!isDismissed && steps && steps.length >= 2 && rawValue) {
+      const blocks = rawValue.split('\n\n');
+      const parsedSteps = steps.map((s, idx) => {
+        const block = blocks[idx] ?? '';
+        const promptNorm = s.prompt.replace(/\s+/g, ' ').trim();
+        let ansText = block;
+        if (block.startsWith(promptNorm)) {
+          ansText = block.slice(promptNorm.length).trim();
+        } else {
+          const lines = block.split('\n');
+          ansText = lines.length > 1 ? lines.slice(1).join('\n').trim() : block.trim();
+        }
+        const matched = findMatchedBadgeLetters(ansText, Array.isArray(s.options) ? s.options : []);
+        return { prompt: s.prompt, ansText, matched };
+      });
+      const safeIdx = Math.min(settledStepIdx, parsedSteps.length - 1);
+      const curSettled = parsedSteps[safeIdx]!;
+
+      return (
+        <div
+          data-testid={`form-card-${entry.id}`}
+          data-resolved="true"
+          data-status="submitted"
+          className="my-2 max-w-md px-3.5 py-2.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-200 ease-[var(--rok-ease-spring)]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[var(--rok-success)]" />
+              <span className="font-semibold text-[var(--rok-text-primary)] truncate">
+                {entry.title || entry.prompt || bi('已回答', 'Answered', lang)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="settled-step-back"
+                disabled={safeIdx === 0}
+                onClick={() => setSettledStepIdx((i) => Math.max(0, i - 1))}
+                aria-label={bi('上一步', 'Back', lang)}
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] font-mono tabular-nums text-[var(--rok-text-muted)]">
+                {safeIdx + 1} / {parsedSteps.length}
+              </span>
+              <button
+                type="button"
+                data-testid="settled-step-next"
+                disabled={safeIdx >= parsedSteps.length - 1}
+                onClick={() => setSettledStepIdx((i) => Math.min(parsedSteps.length - 1, i + 1))}
+                aria-label={bi('下一步', 'Next', lang)}
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="pl-6 space-y-1">
+            <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+              {curSettled.prompt}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {curSettled.matched.length > 0 ? (
+                curSettled.matched.map((m, i) => (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[8px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12.5px] font-medium"
+                  >
+                    {m.badge && (
+                      <span
+                        data-testid={`settled-choice-badge-${safeIdx}-${m.badge}`}
+                        className="px-1 py-0 rounded bg-[var(--rok-bg-card)] border border-[var(--rok-border)] font-mono text-[10.5px] font-bold"
+                      >
+                        {m.badge}
+                      </span>
+                    )}
+                    <span>{m.text}</span>
+                  </span>
+                ))
+              ) : (
+                <span className="text-[12px] text-[var(--rok-text-muted)]">
+                  {curSettled.ansText || '—'}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const singleMatched =
+      !isDismissed && rawValue ? findMatchedBadgeLetters(rawValue, options) : [];
     const summaryText = isDismissed
-      ? bi('已跳过', 'Dismissed', lang)
-      : typeof entry.value === 'string' && entry.value.trim()
-        ? entry.value.trim()
+      ? bi('已跳过', 'Skipped', lang)
+      : rawValue
+        ? rawValue
         : entry.resolution && Object.keys(entry.resolution).length > 0
           ? Object.values(entry.resolution)
               .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
               .join(', ')
           : null;
+
     return (
       <div
         data-testid={`form-card-${entry.id}`}
         data-resolved="true"
-        className="my-2 max-w-md px-3.5 py-2.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs flex items-center justify-between gap-2.5 text-[13px] text-[var(--rok-text-secondary)]"
+        data-status={isDismissed ? 'dismissed' : 'submitted'}
+        className={`my-2 max-w-md px-3.5 py-2.5 rounded-[16px] border flex items-center justify-between gap-2.5 text-[13px] transition-all duration-200 ease-[var(--rok-ease-spring)] ${
+          isDismissed
+            ? 'bg-[var(--rok-bg-surface-2)]/55 border-[var(--rok-border-subtle)] text-[var(--rok-text-muted)]'
+            : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] shadow-xs text-[var(--rok-text-secondary)]'
+        }`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <CheckCircle2
             className={`w-4 h-4 shrink-0 ${
-              isDismissed ? 'text-[var(--rok-text-muted)]' : 'text-[var(--rok-success)]'
+              isDismissed ? 'text-[var(--rok-text-muted)] opacity-60' : 'text-[var(--rok-success)]'
             }`}
           />
-          <div className="min-w-0">
-            <div className="font-semibold text-[var(--rok-text-primary)] truncate">
+          <div className="min-w-0 space-y-0.5">
+            <div
+              className={`font-semibold truncate ${
+                isDismissed ? 'text-[var(--rok-text-secondary)]' : 'text-[var(--rok-text-primary)]'
+              }`}
+            >
               {entry.title || entry.prompt || bi('已回答', 'Answered', lang)}
             </div>
-            {summaryText && (
-              <div className="text-[12px] text-[var(--rok-text-muted)] truncate">
-                {summaryText}
+            {!isDismissed && singleMatched.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {singleMatched.map((m, i) => (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1 text-[12px] text-[var(--rok-text-secondary)]"
+                  >
+                    {m.badge && (
+                      <span
+                        data-testid={`settled-choice-badge-${m.badge}`}
+                        className="px-1.5 py-0 rounded bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] font-mono text-[10.5px] font-bold text-[var(--rok-text-primary)]"
+                      >
+                        {m.badge}
+                      </span>
+                    )}
+                    <span className="truncate">{m.text}</span>
+                  </span>
+                ))}
               </div>
+            ) : (
+              summaryText && (
+                <div className="text-[12px] text-[var(--rok-text-muted)] truncate">
+                  {summaryText}
+                </div>
+              )
             )}
           </div>
         </div>
@@ -104,103 +558,9 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
     );
   }
 
-  const options = Array.isArray(entry.options) ? entry.options : [];
-  const fieldsCount = entry.fields?.length ?? 0;
-  const steps = Array.isArray(entry.steps) && entry.steps.length >= 2 ? entry.steps : null;
-  const isWidgetCard = fieldsCount === 0 && (entry.formType === 'widget' || options.length > 0 || Boolean(steps));
-  const activeStepIndex = steps ? Math.min(stepIdx, steps.length - 1) : 0;
-  const currentStep = steps
-    ? steps[activeStepIndex]!
-    : {
-        prompt: entry.prompt ?? '',
-        options,
-        multiSelect: entry.multiSelect,
-        allowCustom: entry.allowCustom,
-      };
-  const stepOptions = Array.isArray(currentStep.options) ? currentStep.options : [];
-  const isMultiSelect = currentStep.multiSelect === true;
-  const allowsCustom = currentStep.allowCustom === true || (isWidgetCard && stepOptions.length === 0);
-  const currentSelected = stepSelections[activeStepIndex] ?? [];
-  const currentCustom = stepCustomInputs[activeStepIndex] ?? '';
-
-  const showSendError = (err: unknown) => {
-    const msg = err instanceof Error && err.message.trim() ? err.message : bi('发送失败', 'Failed to send', lang);
-    pushToast(msg, 'danger');
-  };
-
-  const sendWidgetValue = async (val: string) => {
-    const trimmed = val.trim();
-    if (!trimmed) return;
-    setBusy(true);
-    try {
-      await respondToWidget(agentId, entry.id, trimmed);
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const commitStepAnswer = async (answerLines: string[]) => {
-    const cleaned = answerLines.map((l) => l.trim()).filter((l) => l.length > 0);
-    if (cleaned.length === 0) return;
-    const nextSelections = { ...stepSelections, [activeStepIndex]: cleaned };
-    setStepSelections(nextSelections);
-    if (!steps) {
-      await sendWidgetValue(cleaned.join('\n'));
-      return;
-    }
-    if (activeStepIndex < steps.length - 1) {
-      setStepIdx(activeStepIndex + 1);
-      return;
-    }
-    const merged = steps
-      .map((s, idx) => {
-        const promptLine = s.prompt.replace(/\s+/g, ' ').trim();
-        const ans = (nextSelections[idx] ?? []).join('\n');
-        return `${promptLine}\n${ans}`;
-      })
-      .join('\n\n');
-    await sendWidgetValue(merged);
-  };
-
-  const handleWidgetOption = async (opt: unknown) => {
-    const val = resolveWidgetOptionValue(opt).trim();
-    if (!val) return;
-    if (isMultiSelect) {
-      setStepSelections((prev) => {
-        const existing = prev[activeStepIndex] ?? [];
-        const next = existing.includes(val)
-          ? existing.filter((x) => x !== val)
-          : [...existing, val];
-        return { ...prev, [activeStepIndex]: next };
-      });
-      return;
-    }
-    await commitStepAnswer([val]);
-  };
-
   const handleStepSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parts: string[] = isMultiSelect ? [...currentSelected] : [];
-    const customTrimmed = currentCustom.trim();
-    if (customTrimmed) parts.push(customTrimmed);
-    await commitStepAnswer(parts);
-  };
-
-  const handleDismiss = async () => {
-    setBusy(true);
-    try {
-      if (entry.formType === 'widget') {
-        await dismissWidget(agentId, entry.id);
-      } else {
-        await dismissUserForm(agentId, entry.id);
-      }
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
+    await submitCurrentStep();
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {
@@ -215,31 +575,45 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
         (typeof v === 'string' && v.trim().length === 0) ||
         (Array.isArray(v) && v.length === 0);
       if (missing) {
-        setValidationError(bi(`请填写必填项：${field.label}`, `Please complete required field: ${field.label}`, lang));
+        setValidationError(
+          bi(`请填写必填项：${field.label}`, `Please complete required field: ${field.label}`, lang),
+        );
         return;
       }
     }
-    setBusy(true);
-    try {
-      await submitUserForm(agentId, entry.id, values);
-    } catch (err) {
-      showSendError(err);
-    } finally {
-      setBusy(false);
-    }
+    const run = async () => {
+      setSubmitError(null);
+      setBusy(true);
+      try {
+        await submitUserForm(agentId, entry.id, values);
+        clearWidgetDraft(agentId, entry.id);
+      } catch (err) {
+        showSendError(err, run);
+      } finally {
+        setBusy(false);
+      }
+    };
+    await run();
   };
+
+  const customLetter = optionLetterBadge(stepOptions.length);
 
   return (
     <div
+      ref={cardRef}
       data-testid={`form-card-${entry.id}`}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3"
+      data-widget-active={isWidgetCard ? 'true' : undefined}
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3 transition-all duration-200 ease-[var(--rok-ease-spring)]"
     >
       {entry.title && <div className="text-[16px] font-bold text-[var(--rok-text-primary)]">{entry.title}</div>}
-      {entry.prompt && (!steps || entry.prompt !== currentStep.prompt) && (
+      {currentStep.prompt && !steps && (
+        <div className="text-[14.5px] font-medium text-[var(--rok-text-primary)]">{currentStep.prompt}</div>
+      )}
+      {entry.prompt && steps && entry.prompt !== currentStep.prompt && (
         <div className="text-[14.5px] font-medium text-[var(--rok-text-primary)]">{entry.prompt}</div>
       )}
-      {entry.description && (
-        <p className="text-[13px] text-[var(--rok-text-secondary)] m-0">{entry.description}</p>
+      {helpText && (
+        <p className="text-[13px] text-[var(--rok-text-secondary)] m-0">{helpText}</p>
       )}
 
       {isWidgetCard && (
@@ -310,21 +684,33 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
           {(allowsCustom || isMultiSelect) && (
             <form onSubmit={handleStepSubmit} className="space-y-2 pt-0.5">
               {allowsCustom && (
-                <input
-                  type="text"
-                  data-testid={`form-custom-input-${entry.id}`}
-                  disabled={busy}
-                  value={currentCustom}
-                  onChange={(e) =>
-                    setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }))
-                  }
-                  placeholder={
-                    stepOptions.length > 0
-                      ? bi('其他回答（可选）…', 'Other (optional)…', lang)
-                      : bi('输入回答…', 'Type your reply…', lang)
-                  }
-                  className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)] transition"
-                />
+                <div className="flex items-center gap-2">
+                  {stepOptions.length > 0 && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="choice-custom-badge"
+                      className="w-6 h-6 rounded-[8px] font-mono text-[12px] font-bold flex items-center justify-center shrink-0 bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] text-[var(--rok-text-secondary)]"
+                    >
+                      {customLetter}
+                    </span>
+                  )}
+                  <input
+                    ref={customInputRef}
+                    type="text"
+                    data-testid={`form-custom-input-${entry.id}`}
+                    disabled={busy}
+                    value={currentCustom}
+                    onChange={(e) =>
+                      setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }))
+                    }
+                    placeholder={
+                      stepOptions.length > 0
+                        ? bi('其他回答（可选）…', 'Something else…', lang)
+                        : bi('输入回答…', 'Type your reply…', lang)
+                    }
+                    className="flex-1 min-w-0 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)] transition"
+                  />
+                </div>
               )}
               <div className="flex items-center justify-end gap-2">
                 {steps && activeStepIndex > 0 && (
@@ -353,6 +739,31 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
             </form>
           )}
 
+          {submitError && (
+            <div
+              data-testid={`form-error-${entry.id}`}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12px]"
+            >
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{submitError}</span>
+              </span>
+              <button
+                type="button"
+                data-testid={`form-retry-${entry.id}`}
+                disabled={busy}
+                onClick={() => {
+                  const fn = lastFailedActionRef.current;
+                  if (fn) void fn();
+                }}
+                className="shrink-0 inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{bi('重试', 'Try again', lang)}</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center justify-between pt-0.5">
             <div>
               {steps && activeStepIndex > 0 && !allowsCustom && !isMultiSelect && (
@@ -366,14 +777,26 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                 </button>
               )}
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleDismiss()}
-              className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-            >
-              {bi('忽略此问题', 'Dismiss', lang)}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                data-testid={`form-step-skip-${entry.id}`}
+                disabled={busy}
+                onClick={() => void handleSkipStep()}
+                className="inline-flex items-center gap-1 text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+              >
+                <SkipForward className="w-3 h-3" />
+                <span>{bi('跳过', 'Skip', lang)}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDismiss()}
+                className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+              >
+                {bi('忽略此问题', 'Dismiss', lang)}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -511,6 +934,31 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
               className="text-[12px] text-[var(--rok-danger)] font-medium"
             >
               {validationError}
+            </div>
+          )}
+
+          {submitError && (
+            <div
+              data-testid={`form-error-${entry.id}`}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12px]"
+            >
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{submitError}</span>
+              </span>
+              <button
+                type="button"
+                data-testid={`form-retry-${entry.id}`}
+                disabled={busy}
+                onClick={() => {
+                  const fn = lastFailedActionRef.current;
+                  if (fn) void fn();
+                }}
+                className="shrink-0 inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{bi('重试', 'Try again', lang)}</span>
+              </button>
             </div>
           )}
 

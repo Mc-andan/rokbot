@@ -86,6 +86,16 @@ public struct AgentDraft: Sendable, Codable, Equatable {
     }
 }
 
+public struct NotificationReadWatermark: Sendable, Codable, Equatable {
+    public var watermarkMs: Double
+    public var readIds: [String]
+
+    public init(watermarkMs: Double = 0, readIds: [String] = []) {
+        self.watermarkMs = watermarkMs
+        self.readIds = readIds
+    }
+}
+
 public struct OutboxItem: Sendable, Codable, Equatable, Identifiable {
     public var id: String
     public var agentId: String
@@ -325,6 +335,16 @@ public actor PersistenceStore {
 
     public func loadSectionCollapse(hostId: String) -> SectionCollapseState {
         getCodable(SectionCollapseState.self, forKey: Self.key(hostId, "sections")) ?? SectionCollapseState()
+    }
+
+    // MARK: Notification Read Watermark
+
+    public func saveNotificationWatermark(_ watermark: NotificationReadWatermark, hostId: String) throws {
+        try setCodable(watermark, forKey: Self.key(hostId, "notifWatermark"))
+    }
+
+    public func loadNotificationWatermark(hostId: String) -> NotificationReadWatermark {
+        getCodable(NotificationReadWatermark.self, forKey: Self.key(hostId, "notifWatermark")) ?? NotificationReadWatermark()
     }
 
     // MARK: Global / Host Metadata (§9.5)

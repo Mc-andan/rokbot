@@ -36,6 +36,7 @@ public struct RokBotPalette: Sendable {
     public let pendingAccent: Color
     public let tableHeaderBg: Color
     public let shadowAmbient: Color
+    public let glassStroke: Color
     public let switchTrackOn: Color
     public let switchThumbOn: Color
     public let switchTrackOff: Color
@@ -72,7 +73,8 @@ public struct RokBotPalette: Sendable {
         codeCommand: Color(rokHex: "#0F766E"),
         pendingAccent: Color(rokHex: "#006CEB"),
         tableHeaderBg: Color(rokHex: "#F7F7F7"),
-        shadowAmbient: Color(rokHex: "#00000014"),
+        shadowAmbient: Color.black.opacity(0.04),
+        glassStroke: Color(rokHex: "#14141416"),
         switchTrackOn: Color(rokHex: "#141414"),
         switchThumbOn: Color(rokHex: "#FFFFFF"),
         switchTrackOff: Color(rokHex: "#E5E5EA"),
@@ -110,7 +112,8 @@ public struct RokBotPalette: Sendable {
         codeCommand: Color(rokHex: "#5EEAD4"),
         pendingAccent: Color(rokHex: "#60A5FA"),
         tableHeaderBg: Color(rokHex: "#1E1E1E"),
-        shadowAmbient: Color(rokHex: "#00000055"),
+        shadowAmbient: Color.black.opacity(0.06),
+        glassStroke: Color(rokHex: "#FCFCFC26"),
         switchTrackOn: Color(rokHex: "#F5F5F7"),
         switchThumbOn: Color(rokHex: "#141414"),
         switchTrackOff: Color(rokHex: "#2C2C32"),
@@ -209,7 +212,7 @@ public enum RokBotAvatarStyles {
 }
 
 public enum RokBotRadius {
-    public static let card: CGFloat = 18
+    public static let card: CGFloat = 16
     public static let input: CGFloat = 14
     public static let pill: CGFloat = 22
     public static let bubble: CGFloat = 20
@@ -217,7 +220,7 @@ public enum RokBotRadius {
 }
 
 public enum RokBotSize {
-    public static let circleButton: CGFloat = 40
+    public static let circleButton: CGFloat = 44
     public static let rowMin: CGFloat = 52
     public static let listAvatar: CGFloat = 56
     public static let detailAvatar: CGFloat = 96
@@ -270,7 +273,7 @@ public enum RokBotMotion {
     public static let suggestionBarFade: Double = 0.170
     public static let chipFadeIn: Double = 0.200
     public static let chipStagger: Double = 0.045
-    public static let shimmerPeriod: Double = 1.250
+    public static let shimmerPeriod: Double = 2.2
     public static let busySpin: Double = 0.700
 }
 

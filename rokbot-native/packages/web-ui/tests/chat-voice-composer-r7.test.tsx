@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { ChatPane } from '@/components/chat/ChatPane';
-import { AudioWaveformBubble } from '@/components/chat/AudioWaveformBubble';
+import { AudioWaveformBubble, VoiceMemoTranscriptModal } from '@/components/chat/AudioWaveformBubble';
 import { InteractiveFormCard } from '@/components/chat/InteractiveFormCard';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
@@ -872,5 +872,121 @@ describe('Round 15 Web & Desktop Composer Cleanup, Header Phone, Phone-Call Moda
         replicas: 3,
       }),
     );
+  });
+
+  it('opens VoiceMemoTranscriptModal on waveform tap (not drag) and covers all 4 modal states', async () => {
+    const onOpenTranscript = vi.fn();
+    const { rerender } = render(
+      <AudioWaveformBubble
+        src="https://example.com/memo.m4a"
+        name="memo.m4a"
+        durationMs={4200}
+        peaks={[0.2, 0.7, 0.9, 0.4]}
+        voiceMemo
+        onOpenTranscript={onOpenTranscript}
+        lang="en"
+      />,
+    );
+
+    expect(screen.getByTestId('audio-waveform-timer')).toHaveTextContent('0:00 / 0:04');
+    const track = screen.getByTestId('waveform-scrub-track');
+
+    // Horizontal scrubbing drag (>= 6px) must NOT trigger transcript modal
+    fireEvent(track, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    fireEvent(track, new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 10 }));
+    fireEvent(track, new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 10 }));
+    fireEvent.click(track);
+    expect(onOpenTranscript).not.toHaveBeenCalled();
+
+    // Clean click without drag opens transcript modal
+    fireEvent.click(track);
+    expect(onOpenTranscript).toHaveBeenCalledTimes(1);
+
+    // VoiceMemoTranscriptModal 4 states: loading / ready + Copy / failed + Retry / gone
+    const onRetry = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+
+    rerender(
+      <VoiceMemoTranscriptModal
+        open
+        onClose={vi.fn()}
+        state="loading"
+        lang="en"
+      />,
+    );
+    expect(screen.getByTestId('voice-memo-transcript-loading')).toBeInTheDocument();
+
+    rerender(
+      <VoiceMemoTranscriptModal
+        open
+        onClose={vi.fn()}
+        state="ready"
+        transcript="**Hello** voice memo"
+        lang="en"
+      />,
+    );
+    expect(screen.getByTestId('voice-memo-transcript-ready')).toHaveTextContent('Hello voice memo');
+    await userEvent.click(screen.getByTestId('voice-memo-transcript-copy'));
+    expect(writeText).toHaveBeenCalledWith('**Hello** voice memo');
+
+    rerender(
+      <VoiceMemoTranscriptModal
+        open
+        onClose={vi.fn()}
+        state="failed"
+        error="Network timeout"
+        onRetry={onRetry}
+        lang="en"
+      />,
+    );
+    expect(screen.getByTestId('voice-memo-transcript-failed')).toHaveTextContent('Network timeout');
+    await userEvent.click(screen.getByTestId('voice-memo-transcript-retry'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <VoiceMemoTranscriptModal
+        open
+        onClose={vi.fn()}
+        state="gone"
+        lang="en"
+      />,
+    );
+    expect(screen.getByTestId('voice-memo-transcript-gone')).toBeInTheDocument();
+
+    // TranscriptEntryCard with voice_memo + preloaded attachment transcript opens ready modal
+    rerender(
+      <TranscriptEntryCard
+        agentId="bot-1"
+        item={{
+          kind: 'entry',
+          entry: {
+            id: 'vm-entry-1',
+            kind: 'message',
+            role: 'user',
+            content: '',
+            timestampMs: 1000,
+            voice_memo: true,
+            attachments: [
+              {
+                kind: 'audio',
+                fileName: 'memo.webm',
+                url: 'https://example.com/memo.webm',
+                durationMs: 3000,
+                peaks: [0.3, 0.8, 0.5],
+                transcript: 'Ship the release',
+              },
+            ],
+          },
+        }}
+        allEntries={[]}
+        allImages={[]}
+        showAuthorHeader={false}
+        onOpenToolDrawer={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('waveform-scrub-track'));
+    await waitFor(() => expect(screen.getByTestId('voice-memo-transcript-ready')).toBeInTheDocument());
+    expect(screen.getByTestId('voice-memo-transcript-ready')).toHaveTextContent('Ship the release');
   });
 });

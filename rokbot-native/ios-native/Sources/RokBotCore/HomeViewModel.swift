@@ -45,9 +45,15 @@ public final class HomeViewModel {
         self.listArrangement = HomeListArrangement.normalized(saved).rawValue
     }
 
+    public static func canonicalSectionKey(_ sectionId: String) -> String {
+        sectionId.hasPrefix("section:") ? String(sectionId.dropFirst("section:".count)) : sectionId
+    }
+
     public func configure(hostId: String) async {
         self.hostId = hostId
         collapseState = await store.loadSectionCollapse(hostId: hostId)
+        collapsedSectionIds = Set(collapseState.custom.compactMap { $0.value ? Self.canonicalSectionKey($0.key) : nil })
+        syncCustomCollapseState()
         draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
     }
 
@@ -117,7 +123,8 @@ public final class HomeViewModel {
     public func applyFreshData(agents: [AgentSummary], settings: HostSettings) async {
         self.agents = agents
         self.settings = settings
-        self.collapsedSectionIds = Set(settings.collapsedSectionIds)
+        self.collapsedSectionIds = Set(settings.collapsedSectionIds.map(Self.canonicalSectionKey))
+        syncCustomCollapseState()
         if !hostId.isEmpty {
             draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
         }
@@ -146,7 +153,8 @@ public final class HomeViewModel {
 
     public func updateSettings(_ newSettings: HostSettings) {
         settings = newSettings
-        collapsedSectionIds = Set(newSettings.collapsedSectionIds)
+        collapsedSectionIds = Set(newSettings.collapsedSectionIds.map(Self.canonicalSectionKey))
+        syncCustomCollapseState()
         rebuildGroups()
     }
 
@@ -168,19 +176,28 @@ public final class HomeViewModel {
     }
 
     public func isSectionCollapsed(_ sectionId: String) -> Bool {
-        collapsedSectionIds.contains(sectionId) || collapseState.isCustomCollapsed(sectionId)
+        collapsedSectionIds.contains(Self.canonicalSectionKey(sectionId))
+    }
+
+    private func syncCustomCollapseState() {
+        var next: [String: Bool] = [:]
+        for id in collapsedSectionIds {
+            next[id] = true
+        }
+        collapseState.custom = next
     }
 
     /// Optimistically toggles a section ID in `collapsedSectionIds` and persists via `setHostSettings`.
     public func toggleCollapsedSectionId(_ sectionId: String) {
+        let key = Self.canonicalSectionKey(sectionId)
         let previous = collapsedSectionIds
-        let willCollapse = !collapsedSectionIds.contains(sectionId)
+        let willCollapse = !collapsedSectionIds.contains(key)
         if willCollapse {
-            collapsedSectionIds.insert(sectionId)
+            collapsedSectionIds.insert(key)
         } else {
-            collapsedSectionIds.remove(sectionId)
+            collapsedSectionIds.remove(key)
         }
-        collapseState.setCustomCollapsed(sectionId, value: willCollapse)
+        syncCustomCollapseState()
         let sortedIds = Array(collapsedSectionIds).sorted()
         var rawObj = settings.raw.object ?? [:]
         rawObj["collapsedSectionIds"] = .array(sortedIds.map(JSONValue.string))
@@ -197,11 +214,24 @@ public final class HomeViewModel {
                     "collapsedSectionIds": .array(sortedIds.map(JSONValue.string)),
                 ])
                 self.settings = updated
-                self.collapsedSectionIds = Set(updated.collapsedSectionIds)
+                self.collapsedSectionIds = Set(updated.collapsedSectionIds.map(Self.canonicalSectionKey))
+                self.syncCustomCollapseState()
+                if !self.hostId.isEmpty {
+                    let snapshot = self.collapseState
+                    try? await self.store.saveSectionCollapse(snapshot, hostId: self.hostId)
+                }
             } catch {
                 // Roll back optimistic state on failure if no newer mutation overwrote it.
                 if self.collapsedSectionIds == Set(sortedIds) {
                     self.collapsedSectionIds = previous
+                    self.syncCustomCollapseState()
+                    var rollbackObj = self.settings.raw.object ?? [:]
+                    rollbackObj["collapsedSectionIds"] = .array(Array(previous).sorted().map(JSONValue.string))
+                    self.settings = HostSettings(raw: .object(rollbackObj))
+                    if !self.hostId.isEmpty {
+                        let snapshot = self.collapseState
+                        try? await self.store.saveSectionCollapse(snapshot, hostId: self.hostId)
+                    }
                 }
             }
         }

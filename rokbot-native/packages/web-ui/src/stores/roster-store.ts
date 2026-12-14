@@ -395,6 +395,7 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     set({ selectedAgentId: id });
     notifyDesktopViewingAgent(id);
     if (id) {
+      useSessionStore.getState().clearAgentNotifications(id);
       useUiStore.getState().setMobileView('chat');
     } else {
       useUiStore.getState().setMobileView('list');

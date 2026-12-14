@@ -48,7 +48,6 @@ private enum ActivityLivingState: Equatable {
     case working
     case typing
     case needsYou
-    case celebrating
     case turnFailed
 }
 
@@ -101,6 +100,10 @@ private struct ChatContentView: View {
     @State private var activityStartedAt: Date = Date()
     @State private var activityGraceTask: Task<Void, Never>? = nil
     @State private var activityToolDebounceTask: Task<Void, Never>? = nil
+    @State private var headerFinishedHold: Bool = false
+    @State private var headerFinishedTask: Task<Void, Never>? = nil
+    @State private var settledEntryIds: Set<String> = []
+    @State private var hasSeededEntries: Bool = false
 
     // Inline docked ChatFindBar state
     @State private var showFindBar = false
@@ -138,6 +141,24 @@ private struct ChatContentView: View {
 
     private var isAgentActiveRunning: Bool {
         vm.isRunning || (agent?.isRunning ?? false) || (agent?.isComposingMessage ?? false)
+    }
+
+    private var headerBotLivingState: BotLivingState {
+        if isAgentActiveRunning {
+            if vm.isStreamingAssistantText { return .streaming }
+            if let tool = vm.activeToolName?.lowercased(), !tool.isEmpty {
+                if tool.contains("search") || tool.contains("grep") || tool.contains("fetch") || tool.contains("web") {
+                    return .searching
+                }
+                return .thinking
+            }
+            if agent?.pendingAction != nil || agent?.awaitingUserResponse == true {
+                return .waiting
+            }
+            return .thinking
+        }
+        if headerFinishedHold { return .finished }
+        return .idle
     }
 
     private var shouldShowTaskCapsule: Bool {
@@ -314,8 +335,10 @@ private struct ChatContentView: View {
                                         findQuery: showFindBar ? findQuery : "",
                                         isActiveFindEntry: activeMatch?.entryId == entry.id,
                                         activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
+                                        animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
                                         vm: vm,
                                         http: session.http,
+                                        onEntranceAnimated: { settledEntryIds.insert(entry.id) },
                                         onToggleSelect: { vm.toggleSelect(entry) },
                                         onQuote: {
                                             vm.quoteEntry(entry)
@@ -379,7 +402,14 @@ private struct ChatContentView: View {
                                         palette: p
                                     )
                                     .padding(.top, 10)
-                                    .transition(.opacity.animation(.easeOut(duration: 0.14)))
+                                    .transition(
+                                        .asymmetric(
+                                            insertion: .scale(scale: 0.72, anchor: .leading)
+                                                .combined(with: .opacity)
+                                                .animation(.spring(response: 0.34, dampingFraction: 0.72)),
+                                            removal: .opacity.animation(.easeOut(duration: 0.14))
+                                        )
+                                    )
                                     .id("in-transcript-activity")
                                 }
 
@@ -679,8 +709,31 @@ private struct ChatContentView: View {
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture()
-        .onChange(of: isAgentActiveRunning) { _, _ in
+        .onChange(of: isAgentActiveRunning) { wasRunning, nowRunning in
             recomputeActivityPacing()
+            headerFinishedTask?.cancel()
+            if nowRunning {
+                headerFinishedHold = false
+            } else if wasRunning && !vm.tailUserMessageFailed {
+                headerFinishedHold = true
+                headerFinishedTask = Task {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    headerFinishedHold = false
+                }
+            }
+        }
+        .onChange(of: vm.visibleEntries.count) { _, _ in
+            if !hasSeededEntries && !vm.isLoadingInitial {
+                settledEntryIds = Set(vm.visibleEntries.map(\.id))
+                hasSeededEntries = true
+            }
+        }
+        .onChange(of: vm.isLoadingInitial) { _, loading in
+            if !loading && !hasSeededEntries {
+                settledEntryIds = Set(vm.visibleEntries.map(\.id))
+                hasSeededEntries = true
+            }
         }
         .onChange(of: vm.activeToolName) { _, _ in
             recomputeActivityPacing()
@@ -726,6 +779,7 @@ private struct ChatContentView: View {
             }
             .onDisappear {
                 localGhostTask?.cancel()
+                headerFinishedTask?.cancel()
                 endVoiceCall()
                 vm.onDisappear()
             }
@@ -1205,10 +1259,8 @@ private struct ChatContentView: View {
                 }
                 .padding(.horizontal, otherUnreadCount > 0 ? 10 : 0)
                 .frame(minWidth: RokBotSize.circleButton, minHeight: RokBotSize.circleButton)
-                .background(.ultraThinMaterial)
-                .background(p.bgGlass.opacity(0.65))
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
             .buttonStyle(RokBotTactileButtonStyle())
@@ -1225,7 +1277,8 @@ private struct ChatContentView: View {
                             size: 28,
                             showRunningDot: isAgentActiveRunning,
                             globalStyle: session.globalAvatarStyle,
-                            http: session.http
+                            http: session.http,
+                            livingState: headerBotLivingState
                         )
                     }
                     VStack(alignment: .leading, spacing: 0) {
@@ -1245,10 +1298,8 @@ private struct ChatContentView: View {
                 .padding(.leading, 6)
                 .padding(.trailing, 14)
                 .frame(height: RokBotSize.circleButton)
-                .background(.ultraThinMaterial)
-                .background(p.bgGlass.opacity(0.65))
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             }
             .buttonStyle(RokBotTactileButtonStyle())
@@ -1281,10 +1332,8 @@ private struct ChatContentView: View {
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(showVoiceCall ? p.danger : p.textPrimary)
                         .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                        .background(.ultraThinMaterial)
-                        .background(p.bgGlass.opacity(0.65))
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
                         .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
@@ -1332,10 +1381,8 @@ private struct ChatContentView: View {
             .padding(.horizontal, 10)
             .frame(height: RokBotSize.circleButton)
             .frame(maxWidth: 148)
-            .background(.ultraThinMaterial)
-            .background(p.bgGlass.opacity(0.65))
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
         }
         .buttonStyle(RokBotTactileButtonStyle())
@@ -2177,11 +2224,12 @@ private struct ChatContentView: View {
                 trailingComposerButton(palette: p)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(minHeight: 52)
+            .padding(.vertical, 6)
+            .frame(minHeight: 50)
             .background(p.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+            .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(p.glassStroke, lineWidth: 0.75))
+            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
         }
@@ -2383,7 +2431,9 @@ private struct ChatContentView: View {
         if let tool = vm.activeToolName, !tool.isEmpty {
             activityDisplayTool = tool
             activityLivingState = .working
-            showInTranscriptActivity = true
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                showInTranscriptActivity = true
+            }
             return
         }
 
@@ -2400,7 +2450,9 @@ private struct ChatContentView: View {
 
         if vm.isStreamingAssistantText {
             activityLivingState = .typing
-            showInTranscriptActivity = false
+            withAnimation(.easeOut(duration: 0.14)) {
+                showInTranscriptActivity = false
+            }
             return
         }
 
@@ -2410,7 +2462,9 @@ private struct ChatContentView: View {
             activityGraceTask = Task {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard !Task.isCancelled, isAgentActiveRunning, !vm.isStreamingAssistantText else { return }
-                showInTranscriptActivity = true
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                    showInTranscriptActivity = true
+                }
             }
             return
         }
@@ -2421,7 +2475,9 @@ private struct ChatContentView: View {
         activityGraceTask = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, isAgentActiveRunning, !vm.isStreamingAssistantText else { return }
-            showInTranscriptActivity = true
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                showInTranscriptActivity = true
+            }
         }
     }
 
@@ -2659,6 +2715,7 @@ private struct ActiveThinkingStatusRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pokeScale: CGFloat = 1.0
     @State private var pokeBounceNonce: Int = 0
+    @State private var markArrived: Bool = false
 
     private static let genericWorkingLabelsZh = [
         "正在一点点推进…",
@@ -2774,8 +2831,6 @@ private struct ActiveThinkingStatusRow: View {
             return L10n.t("正在输入…", "Typing…")
         case .needsYou:
             return L10n.t("等待你的确认…", "Waiting for you…")
-        case .celebrating:
-            return L10n.t("已完成", "Done")
         case .turnFailed:
             return L10n.t("运行遇到问题", "Run failed")
         case .working:
@@ -2787,19 +2842,34 @@ private struct ActiveThinkingStatusRow: View {
     private var stateBadgeDotColor: Color? {
         switch livingState {
         case .needsYou: return palette.warning
-        case .celebrating: return palette.success
         case .turnFailed: return palette.danger
         default: return nil
         }
     }
 
+    private var mappedBotLivingState: BotLivingState {
+        switch livingState {
+        case .spawning: return .spawning
+        case .thinking: return .thinking
+        case .typing: return .streaming
+        case .needsYou: return .waiting
+        case .turnFailed: return .idle
+        case .working:
+            if let raw = toolName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               raw.contains("search") || raw.contains("grep") || raw.contains("fetch") || raw.contains("web") {
+                return .searching
+            }
+            return .thinking
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button {
                 RokBotHaptics.tick()
                 pokeBounceNonce += 1
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.45)) {
-                    pokeScale = 1.24
+                    pokeScale = 1.18
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.62)) {
@@ -2815,17 +2885,21 @@ private struct ActiveThinkingStatusRow: View {
                             size: 28,
                             showRunningDot: false,
                             globalStyle: globalStyle,
-                            http: http
+                            http: http,
+                            livingState: mappedBotLivingState,
+                            pokeCount: pokeBounceNonce
                         )
                     } else {
                         RokBotLivingAvatar(
                             style: agent?.explicitAvatarStyle ?? globalStyle,
-                            seed: "\(agent?.id ?? agentId)-\(pokeBounceNonce)",
+                            seed: agent?.id ?? agentId,
                             name: agent?.name ?? agentId,
                             shape: agent?.avatarShape ?? "blob",
                             accentHex: agent?.avatarColor,
                             size: 28,
-                            isActive: livingState != .turnFailed && livingState != .celebrating
+                            isActive: livingState != .turnFailed,
+                            livingState: mappedBotLivingState,
+                            pokeCount: pokeBounceNonce
                         )
                     }
                     if let dotColor = stateBadgeDotColor {
@@ -2835,21 +2909,28 @@ private struct ActiveThinkingStatusRow: View {
                             .overlay(Circle().stroke(palette.bgPaper, lineWidth: 1.5))
                     }
                 }
-                .scaleEffect(pokeScale)
+                .scaleEffect(markArrived ? pokeScale : 0.68)
+                .opacity(markArrived ? 1.0 : 0.0)
             }
             .buttonStyle(.plain)
+            .onAppear {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                    markArrived = true
+                }
+            }
 
-            TimelineView(.periodic(from: startedAt, by: 1.0 / (reduceMotion ? 1.0 : 24.0))) { timeline in
+            TimelineView(.periodic(from: startedAt, by: reduceMotion ? 1.0 : (RokBotMotion.shimmerPeriod / 60.0))) { timeline in
                 let elapsed = max(0, Int(timeline.date.timeIntervalSince(startedAt)))
                 let label = semanticLabel(elapsedSeconds: elapsed)
                 let t = timeline.date.timeIntervalSinceReferenceDate
-                let phase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
-                let center = CGFloat(phase * 1.6 - 0.3)
-                let s0 = min(1.0, max(0.0, center - 0.25))
-                let s1 = min(1.0, max(0.0, center))
-                let s2 = min(1.0, max(0.0, center + 0.25))
+                let rawPhase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
+                let steppedPhase = floor(rawPhase * 60.0) / 60.0
+                let origin = CGFloat(steppedPhase * 2.0 - 1.0)
+                let s0 = min(1.0, max(0.0, origin + 0.25))
+                let s1 = min(1.0, max(0.0, origin + 0.60))
+                let s2 = min(1.0, max(0.0, origin + 0.75))
 
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     if reduceMotion {
                         Text(label)
                             .font(.system(size: 14, weight: .medium))
@@ -3202,9 +3283,11 @@ private struct TranscriptRowView: View {
     let findQuery: String
     let isActiveFindEntry: Bool
     let activeFindOccurrence: Int
+    let animateEntrance: Bool
     let vm: ChatViewModel
     let http: RokBotHTTPClient
 
+    let onEntranceAnimated: () -> Void
     let onToggleSelect: () -> Void
     let onQuote: () -> Void
     let onTapReplyQuote: (String) -> Void
@@ -3233,6 +3316,8 @@ private struct TranscriptRowView: View {
     @State private var swipeAxisLock: SwipeAxis? = nil
     @State private var hapticFired = false
     @State private var pressed = false
+    @State private var entranceAppeared: Bool = true
+    @State private var didCheckEntrance = false
 
     private enum SwipeAxis {
         case horizontal
@@ -3407,6 +3492,21 @@ private struct TranscriptRowView: View {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.62)) { pressed = isPressing }
             })
         }
+        .offset(y: (!didCheckEntrance && animateEntrance) ? 12 : (entranceAppeared ? 0 : 12))
+        .opacity((!didCheckEntrance && animateEntrance) ? 0 : (entranceAppeared ? 1 : 0))
+        .onAppear {
+            guard !didCheckEntrance else { return }
+            didCheckEntrance = true
+            if animateEntrance {
+                entranceAppeared = false
+                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)) {
+                    entranceAppeared = true
+                }
+                onEntranceAnimated()
+            } else {
+                entranceAppeared = true
+            }
+        }
     }
 
     @ViewBuilder
@@ -3513,7 +3613,16 @@ private struct TranscriptRowView: View {
             case "user-attachment":
                 HStack {
                     Spacer(minLength: 44)
-                    AttachmentBubbleList(attachments: entry.attachments, agentId: vm.agentId, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+                    AttachmentBubbleList(
+                        attachments: entry.attachments,
+                        agentId: vm.agentId,
+                        isUser: true,
+                        http: http,
+                        palette: p,
+                        fallbackTranscript: entry.voiceMemo ? entry.content : nil,
+                        onLongPress: isMessageLike ? onLongPress : nil,
+                        onOpenImage: onOpenImage
+                    )
                 }
             default:
                 messageBubble(palette: p)
@@ -3655,7 +3764,16 @@ private struct TranscriptRowView: View {
                     }
 
                     if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(attachments: nonImageAtts, agentId: vm.agentId, isUser: true, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(
+                            attachments: nonImageAtts,
+                            agentId: vm.agentId,
+                            isUser: true,
+                            http: http,
+                            palette: p,
+                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
+                            onLongPress: isMessageLike ? onLongPress : nil,
+                            onOpenImage: onOpenImage
+                        )
                     }
 
                     if !text.isEmpty {
@@ -3738,13 +3856,22 @@ private struct TranscriptRowView: View {
                         replyToQuotePill(replyId: rid, isUser: false, palette: p)
                     }
                     if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(attachments: nonImageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(
+                            attachments: nonImageAtts,
+                            agentId: vm.agentId,
+                            isUser: false,
+                            http: http,
+                            palette: p,
+                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
+                            onLongPress: isMessageLike ? onLongPress : nil,
+                            onOpenImage: onOpenImage
+                        )
                     }
                     let tables = extractedTables(from: text)
                     let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
                     if showProseBubble {
                         MarkdownRenderer(
-                            text: entry.isStreaming ? "\(text) ▍" : text,
+                            text: text,
                             textColor: p.assistantBubbleText,
                             accentColor: authorTint?.strong ?? p.blueAccent,
                             surfaceColor: p.bgSurface2,
@@ -3760,6 +3887,7 @@ private struct TranscriptRowView: View {
                         .padding(.vertical, 8)
                         .background(p.assistantBubble)
                         .clipShape(assistantBubbleShape)
+                        .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
                     }
                     // Standalone TableCards extracted outside text bubble
                     ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
@@ -3790,13 +3918,22 @@ private struct TranscriptRowView: View {
                         replyToQuotePill(replyId: rid, isUser: false, palette: p)
                     }
                     if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(attachments: nonImageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
+                        AttachmentBubbleList(
+                            attachments: nonImageAtts,
+                            agentId: vm.agentId,
+                            isUser: false,
+                            http: http,
+                            palette: p,
+                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
+                            onLongPress: isMessageLike ? onLongPress : nil,
+                            onOpenImage: onOpenImage
+                        )
                     }
                     let tables = extractedTables(from: text)
                     let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
                     if showProseBubble {
                         MarkdownRenderer(
-                            text: entry.isStreaming ? "\(text) ▍" : text,
+                            text: text,
                             textColor: p.assistantBubbleText,
                             accentColor: mdAccent,
                             surfaceColor: p.bgSurface2,
@@ -3812,6 +3949,7 @@ private struct TranscriptRowView: View {
                         .padding(.vertical, 8)
                         .background(p.assistantBubble)
                         .clipShape(assistantBubbleShape)
+                        .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
                     }
                     ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
                         StandaloneMarkdownTableCard(
@@ -5980,6 +6118,8 @@ private struct AttachmentBubbleList: View {
     let http: RokBotHTTPClient
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
+    var fallbackTranscript: String? = nil
+    var onLongPress: (() -> Void)? = nil
     let onOpenImage: (AttachmentRef, UIImage) -> Void
 
     var body: some View {
@@ -5993,7 +6133,15 @@ private struct AttachmentBubbleList: View {
                 } else if kind == "video" {
                     VideoAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 } else if kind == "audio" {
-                    AudioWaveformBubble(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
+                    AudioWaveformBubble(
+                        att: att,
+                        agentId: agentId,
+                        isUser: isUser,
+                        http: http,
+                        palette: p,
+                        fallbackTranscript: fallbackTranscript,
+                        onLongPress: onLongPress
+                    )
                 } else {
                     ClickableFileAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
                 }

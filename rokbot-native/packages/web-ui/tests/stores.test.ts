@@ -5,9 +5,11 @@ import {
   classifyAgentGroup,
   groupAgentsForSidebar,
   readStoredListArrangement,
+  useRosterStore,
 } from '@/stores/roster-store';
-import { useChatStore } from '@/stores/chat-store';
+import { StreamFlushPacer, useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
+import { readNotificationWatermark, useSessionStore } from '@/stores/session-store';
 import { api, TransportError } from '@/transport';
 
 function makeAgent(id: string, patch: Partial<AgentSummary> = {}): AgentSummary {
@@ -134,10 +136,11 @@ describe('stores (roster, chat, outbox)', () => {
     chat.queueReasoningDelta('bot-1', 'r1', 'Step 1 ');
     chat.queueReasoningDelta('bot-1', 'r1', 'Step 2');
 
-    // Not flushed before 16ms
+    // Not flushed before 50ms min interval
+    vi.advanceTimersByTime(40);
     expect(useChatStore.getState().entriesByAgent['bot-1']).toBeUndefined();
 
-    vi.advanceTimersByTime(20);
+    vi.advanceTimersByTime(15);
 
     const state = useChatStore.getState();
     expect(state.optimisticByAgent['bot-1']).toHaveLength(0);
@@ -182,5 +185,65 @@ describe('stores (roster, chat, outbox)', () => {
 
     statusSpy.mockRestore();
     sendSpy.mockRestore();
+  });
+
+  it('StreamFlushPacer adapts interval within 50ms..500ms obeying maxDutyCycle=0.5 and relaxWeight=0.25', () => {
+    const pacer = new StreamFlushPacer({ minIntervalMs: 50, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25 });
+    expect(pacer.currentIntervalMs).toBe(50);
+
+    // Slow flush of 120ms -> target = 120 / 0.5 = 240ms
+    expect(pacer.recordFlushDuration(120)).toBe(240);
+
+    // Fast flush of 5ms -> target = 50ms, relaxes by 0.25: 240 + (50 - 240) * 0.25 = 192.5
+    expect(pacer.recordFlushDuration(5)).toBe(192.5);
+
+    // Very slow flush clamps at 500ms
+    expect(pacer.recordFlushDuration(400)).toBe(500);
+
+    pacer.reset();
+    expect(pacer.currentIntervalMs).toBe(50);
+  });
+
+  it('persists notification read watermark in localStorage, deduplicates by ID, and auto-clears on chat open', () => {
+    localStorage.clear();
+    useSessionStore.setState({
+      hostId: 'h-test',
+      notifications: [],
+      unreadNotificationIds: [],
+      unreadNotificationCount: 0,
+    });
+
+    const n1 = { id: 'notif-1', type: 'reply', agentId: 'bot-1', title: 'T1', body: 'B1', createdAt: new Date(1000).toISOString() };
+    const n2 = { id: 'notif-2', type: 'reply', agentId: 'bot-2', title: 'T2', body: 'B2', createdAt: new Date(2000).toISOString() };
+    const session = useSessionStore.getState();
+    session.pushNotification(n1);
+    session.pushNotification(n1); // duplicate ID ignored
+    session.pushNotification(n2);
+
+    expect(useSessionStore.getState().notifications).toHaveLength(2);
+    expect(useSessionStore.getState().unreadNotificationCount).toBe(2);
+
+    // Opening bot-1 chat clears bot-1's unread notification
+    useRosterStore.getState().selectAgent('bot-1');
+    expect(useSessionStore.getState().unreadNotificationIds).toEqual(['notif-2']);
+    expect(useSessionStore.getState().unreadNotificationCount).toBe(1);
+
+    // Clearing all persists watermark in localStorage
+    useSessionStore.getState().clearUnreadNotifications();
+    expect(useSessionStore.getState().unreadNotificationCount).toBe(0);
+    const wm = readNotificationWatermark('h-test');
+    expect(wm.lastNotificationId).toBe('notif-2');
+    expect(wm.lastNotificationReadAt).toBeGreaterThan(0);
+
+    // Pushing an older notification covered by watermark does not re-increment unread count
+    useSessionStore.getState().pushNotification({
+      id: 'notif-old',
+      type: 'reply',
+      agentId: 'bot-1',
+      title: 'Old',
+      body: 'Old',
+      createdAt: new Date(500).toISOString(),
+    });
+    expect(useSessionStore.getState().unreadNotificationCount).toBe(0);
   });
 });

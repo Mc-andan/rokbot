@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   DEFAULT_BOT_AVATAR_STYLE,
   type BotAvatarStyleId,
@@ -9,7 +9,30 @@ import {
   getAvatarShapePath,
   resolveAvatarColorHex,
   resolveAvatarShape,
+  type OrganicAvatarShapeId,
 } from '@/lib/avatar-shapes';
+
+export type BotLivingState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'working'
+  | 'streaming'
+  | 'searching'
+  | 'waiting'
+  | 'spawning'
+  | 'blocked'
+  | 'drowsy'
+  | 'finished'
+  | 'failed';
+
+export type PokeEffect = 'spin' | 'bounce' | 'nod';
+export const POKE_CYCLE: readonly PokeEffect[] = ['spin', 'bounce', 'nod'];
+
+export function nextPokeEffect(pokeCount: number): PokeEffect {
+  const idx = Math.max(0, pokeCount - 1) % POKE_CYCLE.length;
+  return POKE_CYCLE[idx]!;
+}
 
 export interface LivingAvatarProps {
   id: string;
@@ -26,11 +49,114 @@ export interface LivingAvatarProps {
   showRunningDot?: boolean;
   showPendingDot?: boolean;
   thinking?: boolean;
+  livingState?: BotLivingState;
+  pokeTrigger?: number;
+  onPoke?: () => void;
   dimmed?: boolean;
   className?: string;
 }
 
 const VALID_STYLES = new Set<BotAvatarStyleId>(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
+
+const SHAPE_EYE_CALIBRATION: Record<
+  OrganicAvatarShapeId,
+  { cx: number; cy: number; gap: number; scale: number }
+> = {
+  blob: { cx: 50, cy: 50, gap: 19, scale: 1 },
+  cloud: { cx: 50, cy: 52, gap: 18.5, scale: 0.95 },
+  square: { cx: 50, cy: 50, gap: 18.5, scale: 0.95 },
+  sparkle: { cx: 50, cy: 50, gap: 16.5, scale: 0.85 },
+  clover: { cx: 50, cy: 50, gap: 18, scale: 0.92 },
+  heart: { cx: 50, cy: 46, gap: 18, scale: 0.9 },
+  flower: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
+  teardrop: { cx: 50, cy: 56, gap: 17.5, scale: 0.9 },
+  tablet: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
+  wedge: { cx: 54, cy: 58, gap: 16.5, scale: 0.86 },
+  house: { cx: 52, cy: 54, gap: 17.5, scale: 0.9 },
+  star: { cx: 50, cy: 50, gap: 16, scale: 0.82 },
+  hex: { cx: 50, cy: 50, gap: 18, scale: 0.94 },
+  tile: { cx: 50, cy: 50, gap: 18.5, scale: 0.95 },
+};
+
+const EYE_WIDTH = 8.4;
+const EYE_HEIGHT = Number((EYE_WIDTH * 2.19).toFixed(2)); // 18.40 -> exact 1:2.19 ratio
+const EYE_RX = EYE_WIDTH / 2;
+
+function hashSeed(seed: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0 || 1;
+}
+
+function nextSeededUnit(stateRef: React.MutableRefObject<number>): number {
+  let x = stateRef.current || 1;
+  x ^= x << 13;
+  x ^= x >>> 17;
+  x ^= x << 5;
+  stateRef.current = x >>> 0 || 1;
+  return stateRef.current / 0xffffffff;
+}
+
+const NO_BLINK_STATES = new Set<BotLivingState>([
+  'thinking',
+  'searching',
+  'waiting',
+  'spawning',
+  'drowsy',
+  'finished',
+  'failed',
+]);
+
+function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean {
+  const [blinking, setBlinking] = useState(false);
+  const prngRef = useRef(hashSeed(seedId));
+
+  useEffect(() => {
+    prngRef.current = hashSeed(seedId);
+  }, [seedId]);
+
+  useEffect(() => {
+    if (NO_BLINK_STATES.has(state)) {
+      setBlinking(false);
+      return;
+    }
+
+    let cancelled = false;
+    let waitTimer: ReturnType<typeof setTimeout> | null = null;
+    let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const schedule = () => {
+      if (cancelled) return;
+      const r = nextSeededUnit(prngRef);
+      const isDoubleBlink = r > 0.82;
+      const delayMs = isDoubleBlink
+        ? 340 + Math.round(nextSeededUnit(prngRef) * 180)
+        : 2200 + Math.round(r * 3400);
+
+      waitTimer = setTimeout(() => {
+        if (cancelled) return;
+        setBlinking(true);
+        closeTimer = setTimeout(() => {
+          if (cancelled) return;
+          setBlinking(false);
+          schedule();
+        }, 260);
+      }, delayMs);
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (waitTimer) clearTimeout(waitTimer);
+      if (closeTimer) clearTimeout(closeTimer);
+    };
+  }, [seedId, state]);
+
+  return blinking;
+}
 
 export function resolveAvatarStyle(raw?: string | null): BotAvatarStyleId {
   if (raw) {
@@ -67,14 +193,34 @@ function mixHex(baseHex: string, targetHex: string, amount: number): string {
 const LivingStyleSvg: React.FC<{
   styleId: BotAvatarStyleId;
   baseColor: string;
+  shapeId: OrganicAvatarShapeId;
   shapePath: string;
   size: number;
-  thinking?: boolean;
-}> = ({ styleId, baseColor, shapePath, size, thinking = false }) => {
+  livingState: BotLivingState;
+  blinking: boolean;
+}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking }) => {
   const uid = useId().replace(/:/g, '');
   const topColor = mixHex(baseColor, '#FFFFFF', 0.24);
   const botColor = mixHex(baseColor, '#0A0F1C', 0.34);
+  const orbStart = mixHex(baseColor, '#FFFFFF', 0.16);
+  const orbEnd = mixHex(baseColor, '#0A0F1C', 0.24);
   const highlight = mixHex(baseColor, '#FFFFFF', 0.56);
+
+  const cal = SHAPE_EYE_CALIBRATION[shapeId] ?? SHAPE_EYE_CALIBRATION.blob;
+  const halfGap = cal.gap / 2;
+  const eyeW = EYE_WIDTH;
+  const eyeH = EYE_HEIGHT;
+  const eyeRx = EYE_RX;
+  const eyeScaleY = blinking ? 0.1 : livingState === 'blocked' ? 1.08 : 1;
+  const eyeScale = livingState === 'listening' ? cal.scale * 1.06 : cal.scale;
+
+  const isThinkingAnim = livingState === 'thinking' || livingState === 'working' || livingState === 'spawning' || livingState === 'searching' || livingState === 'waiting';
+  const motionClass =
+    livingState === 'streaming'
+      ? 'rok-living-sway'
+      : isThinkingAnim
+        ? 'rok-living-breathe'
+        : 'rok-living-breathe-idle';
 
   const sharedDefs = (
     <defs>
@@ -85,6 +231,10 @@ const LivingStyleSvg: React.FC<{
         <stop offset="0%" stopColor={topColor} />
         <stop offset="52%" stopColor={baseColor} />
         <stop offset="100%" stopColor={botColor} />
+      </linearGradient>
+      <linearGradient id={`${uid}-orb-fluid`} x1="15" y1="15" x2="85" y2="85" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor={orbStart} />
+        <stop offset="100%" stopColor={orbEnd} />
       </linearGradient>
       <radialGradient id={`${uid}-gloss`} cx="36%" cy="30%" r="48%">
         <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.36" />
@@ -117,11 +267,109 @@ const LivingStyleSvg: React.FC<{
     </>
   );
 
+  const renderCalibratedFace = () => {
+    if (livingState === 'thinking') {
+      return (
+        <g data-testid="living-face-thinking" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <circle className="rok-living-dot-1" cx="-11" cy="0" r="3.4" fill="#FFFFFF" />
+          <circle className="rok-living-dot-2" cx="0" cy="0" r="3.4" fill="#FFFFFF" />
+          <circle className="rok-living-dot-3" cx="11" cy="0" r="3.4" fill="#FFFFFF" />
+        </g>
+      );
+    }
+    if (livingState === 'searching') {
+      return (
+        <g data-testid="living-face-searching" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <circle cx="0" cy="0" r="13" stroke="rgba(255,255,255,0.35)" strokeWidth="2.2" fill="none" />
+          <circle cx="0" cy="0" r="3" fill="#FFFFFF" />
+          <g className="rok-living-radar" style={{ transformOrigin: '0px 0px', transformBox: 'view-box' }}>
+            <path d="M 0 -13 A 13 13 0 0 1 11.2 -6.5" stroke="#FFFFFF" strokeWidth="2.8" strokeLinecap="round" fill="none" />
+          </g>
+        </g>
+      );
+    }
+    if (livingState === 'waiting') {
+      return (
+        <g data-testid="living-face-waiting" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <circle cx="0" cy="0" r="12" stroke="rgba(255,255,255,0.28)" strokeWidth="2" fill="none" />
+          <g className="rok-living-state-orbit" style={{ transformOrigin: '0px 0px', transformBox: 'view-box' }}>
+            <circle cx="0" cy="-12" r="3.2" fill="#FFFFFF" />
+            <circle cx="0" cy="12" r="2.2" fill="rgba(255,255,255,0.65)" />
+          </g>
+        </g>
+      );
+    }
+    if (livingState === 'spawning') {
+      return (
+        <g data-testid="living-face-spawning" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <g className="rok-living-gather" style={{ transformOrigin: '0px 0px', transformBox: 'view-box' }}>
+            <circle cx="-10" cy="-6" r="2.8" fill="#FFFFFF" />
+            <circle cx="10" cy="-6" r="2.8" fill="#FFFFFF" />
+            <circle cx="-10" cy="7" r="2.8" fill="#FFFFFF" />
+            <circle cx="10" cy="7" r="2.8" fill="#FFFFFF" />
+          </g>
+        </g>
+      );
+    }
+    if (livingState === 'finished') {
+      return (
+        <g data-testid="living-face-finished" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <path d={`M ${-halfGap - 4.5} 2 Q ${-halfGap} -5.5 ${-halfGap + 4.5} 2`} stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+          <path d={`M ${halfGap - 4.5} 2 Q ${halfGap} -5.5 ${halfGap + 4.5} 2`} stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+        </g>
+      );
+    }
+    if (livingState === 'failed') {
+      return (
+        <g data-testid="living-face-failed" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <path d={`M ${-halfGap - 4} -4 L ${-halfGap + 4} 4 M ${-halfGap + 4} -4 L ${-halfGap - 4} 4`} stroke="#FFFFFF" strokeWidth="2.8" strokeLinecap="round" />
+          <path d={`M ${halfGap - 4} -4 L ${halfGap + 4} 4 M ${halfGap + 4} -4 L ${halfGap - 4} 4`} stroke="#FFFFFF" strokeWidth="2.8" strokeLinecap="round" />
+        </g>
+      );
+    }
+    if (livingState === 'drowsy') {
+      return (
+        <g data-testid="living-face-drowsy" transform={`translate(${cal.cx} ${cal.cy}) scale(${cal.scale})`}>
+          <rect x={-halfGap - eyeW / 2} y={-2} width={eyeW} height={4} rx={2} fill="#FFFFFF" opacity="0.88" />
+          <rect x={halfGap - eyeW / 2} y={-2} width={eyeW} height={4} rx={2} fill="#FFFFFF" opacity="0.88" />
+        </g>
+      );
+    }
+
+    // Upright (0°) symmetric vertical pill eyes (1:2.19) calibrated per shape
+    return (
+      <g transform={`translate(${cal.cx} ${cal.cy}) scale(${eyeScale})`}>
+        <rect
+          className="rok-living-blink"
+          data-eye="left"
+          x={-halfGap - eyeW / 2}
+          y={-eyeH / 2}
+          width={eyeW}
+          height={eyeH}
+          rx={eyeRx}
+          fill="#FFFFFF"
+          style={{ transform: `scaleY(${eyeScaleY})` }}
+        />
+        <rect
+          className="rok-living-blink"
+          data-eye="right"
+          x={halfGap - eyeW / 2}
+          y={-eyeH / 2}
+          width={eyeW}
+          height={eyeH}
+          rx={eyeRx}
+          fill="#FFFFFF"
+          style={{ transform: `scaleY(${eyeScaleY})` }}
+        />
+      </g>
+    );
+  };
+
   if (styleId === 'chassis') {
     return (
       <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
         {sharedDefs}
-        <g className={thinking ? 'rok-living-breathe' : undefined}>
+        <g className={motionClass}>
           {silhouetteBody}
           <circle
             cx="74"
@@ -130,12 +378,7 @@ const LivingStyleSvg: React.FC<{
             fill={highlight}
             className="rok-living-beacon"
           />
-          <g transform="translate(40 54) rotate(-26)">
-            <rect className="rok-living-blink" x="-5.1" y="-11.75" width="10.2" height="23.5" rx="5.1" fill="#FFFFFF" />
-          </g>
-          <g transform="translate(60 49) rotate(-26)">
-            <rect className="rok-living-blink" x="-5.1" y="-9.5" width="10.2" height="19" rx="5.1" fill="#FFFFFF" />
-          </g>
+          {renderCalibratedFace()}
         </g>
       </svg>
     );
@@ -145,7 +388,7 @@ const LivingStyleSvg: React.FC<{
     return (
       <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
         {sharedDefs}
-        <g className={thinking ? 'rok-living-breathe' : undefined}>
+        <g className={motionClass}>
           {/* Twin spring antennae */}
           <path d="M36 27 Q34 17 30 9" stroke={baseColor} strokeWidth="4" strokeLinecap="round" />
           <path d="M64 27 Q66 17 70 9" stroke={baseColor} strokeWidth="4" strokeLinecap="round" />
@@ -157,7 +400,7 @@ const LivingStyleSvg: React.FC<{
           </g>
           {/* Dark glass pill visor + expressive eyes */}
           <rect x="28" y="44" width="44" height="24" rx="11" fill="#0F172A" />
-          <g className="rok-living-blink">
+          <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
             <ellipse cx="40.8" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
             <ellipse cx="59.2" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
             <circle cx="39.8" cy="54.2" r="1.3" fill={highlight} />
@@ -172,7 +415,7 @@ const LivingStyleSvg: React.FC<{
     return (
       <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
         {sharedDefs}
-        <g className={thinking ? 'rok-living-breathe' : undefined}>
+        <g className={motionClass}>
           {silhouetteBody}
           {/* Chamfered dark cyber visor */}
           <rect
@@ -185,7 +428,7 @@ const LivingStyleSvg: React.FC<{
             stroke="rgba(255,255,255,0.22)"
             strokeWidth="1.5"
           />
-          {thinking ? (
+          {isThinkingAnim ? (
             <rect
               x="31"
               y="48"
@@ -196,7 +439,7 @@ const LivingStyleSvg: React.FC<{
               className="rok-living-beacon"
             />
           ) : (
-            <g className="rok-living-blink">
+            <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
               <rect x="36" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
               <rect x="57" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
             </g>
@@ -210,7 +453,7 @@ const LivingStyleSvg: React.FC<{
     return (
       <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
         {sharedDefs}
-        <g className={thinking ? 'rok-living-breathe' : undefined}>
+        <g className={motionClass}>
           {silhouetteBody}
           {/* Rhythm equalizer bars above LED screen */}
           <rect x="38.5" y="32.5" width="5.6" height="2.8" rx="1" fill={highlight} />
@@ -227,7 +470,7 @@ const LivingStyleSvg: React.FC<{
           {/* Dark LED display */}
           <rect x="29.5" y="39" width="41" height="32" rx="6" fill="#0B101B" />
           {/* Dot-matrix pixel eyes */}
-          <g className="rok-living-blink">
+          <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
             <rect x="39" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
             <rect x="39" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
             <rect x="53.4" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
@@ -238,26 +481,13 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Official Default: 'orb' (流体光球 · 默认)
+  // Canonical #1 Official Default: 'orb' (2-stop 135° fluid gradient, upright symmetric pill eyes)
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
       {sharedDefs}
-      <g className={thinking ? 'rok-living-breathe' : 'rok-living-breathe-idle'}>
-        {silhouetteBody}
-
-        {/* Iconic -24° tilted white pill eyes (left taller than right, gentle blink) */}
-        <g transform="translate(40.5 52) rotate(-24)">
-          <rect className="rok-living-blink" x="-4.6" y="-11" width="9.2" height="22" rx="4.6" fill="#FFFFFF" />
-        </g>
-        <g transform="translate(59.5 48) rotate(-24)">
-          <rect className="rok-living-blink" x="-4.6" y="-9" width="9.2" height="18" rx="4.6" fill="#FFFFFF" />
-        </g>
-
-        {/* Subtle orbiting glowing satellite dot */}
-        <g className={thinking ? 'rok-living-orbit-fast' : 'rok-living-orbit'}>
-          <circle cx="84" cy="24" r="6.2" fill={highlight} fillOpacity="0.34" />
-          <circle cx="84" cy="24" r="3.8" fill={highlight} />
-        </g>
+      <g className={motionClass}>
+        <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
+        {renderCalibratedFace()}
       </g>
     </svg>
   );
@@ -277,14 +507,60 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   showRunningDot = false,
   showPendingDot = false,
   thinking = false,
+  livingState,
+  pokeTrigger = 0,
+  onPoke,
   dimmed = false,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [localPokeCount, setLocalPokeCount] = useState(0);
+  const [activePoke, setActivePoke] = useState<PokeEffect | null>(null);
+  const prevPokeTriggerRef = useRef(pokeTrigger);
 
   useEffect(() => {
     setImgFailed(false);
   }, [avatarUrl, avatarDataUrl]);
+
+  const effectiveLivingState: BotLivingState =
+    livingState ??
+    (thinking
+      ? 'thinking'
+      : showRunningDot
+        ? 'working'
+        : showPendingDot
+          ? 'blocked'
+          : 'idle');
+
+  const blinking = useSeededIrregularBlink(id || name, effectiveLivingState);
+
+  useEffect(() => {
+    if (pokeTrigger !== prevPokeTriggerRef.current && pokeTrigger > 0) {
+      prevPokeTriggerRef.current = pokeTrigger;
+      const effect = nextPokeEffect(pokeTrigger);
+      setActivePoke(effect);
+      const t = setTimeout(() => setActivePoke(null), 460);
+      return () => clearTimeout(t);
+    }
+    prevPokeTriggerRef.current = pokeTrigger;
+  }, [pokeTrigger]);
+
+  useEffect(() => {
+    if (localPokeCount <= 0) return;
+    const effect = nextPokeEffect(localPokeCount);
+    setActivePoke(effect);
+    const t = setTimeout(() => setActivePoke(null), 460);
+    return () => clearTimeout(t);
+  }, [localPokeCount]);
+
+  const handleInternalPoke = onPoke
+    ? () => {
+        setLocalPokeCount((c) => c + 1);
+        onPoke();
+      }
+    : undefined;
+
+  const pokeClass = activePoke ? `rok-poke-${activePoke}` : '';
 
   const resolvedSrc = !imgFailed
     ? avatarDataUrl || (avatarUrl ? api.transport.assetUrl(avatarUrl) : '')
@@ -293,6 +569,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   const styleId = resolveAvatarStyle(avatarStyle);
   const baseColor = resolveBaseHex(avatarColor, id);
   const shape = resolveAvatarShape(avatarShape);
+  const shapeId: OrganicAvatarShapeId = shape?.id ?? 'blob';
   const shapePath = getAvatarShapePath(avatarShape);
   const photoClipId = `rok-photo-${useId().replace(/:/g, '')}`;
 
@@ -301,8 +578,11 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
     return (
       <div
         data-testid={isGroup ? `group-avatar-custom-${id}` : `living-avatar-${styleId}`}
-        data-avatar-shape={shape?.id ?? 'blob'}
-        className={`relative shrink-0 select-none inline-flex items-center justify-center ${
+        data-avatar-shape={shapeId}
+        data-living-state={effectiveLivingState}
+        data-poke-effect={activePoke ?? undefined}
+        onClick={handleInternalPoke}
+        className={`relative shrink-0 select-none inline-flex items-center justify-center ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
         style={{ width: size, height: size }}
@@ -358,7 +638,10 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
     return (
       <div
         data-testid={`group-avatar-${id}`}
-        className={`relative shrink-0 rounded-full overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] p-[2px] grid grid-cols-2 gap-[1px] place-items-center ${
+        data-living-state={effectiveLivingState}
+        data-poke-effect={activePoke ?? undefined}
+        onClick={handleInternalPoke}
+        className={`relative shrink-0 rounded-full overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] p-[2px] grid grid-cols-2 gap-[1px] place-items-center ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
         style={{ width: size, height: size }}
@@ -369,6 +652,8 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
             const mSrc = m.avatarDataUrl || (m.avatarUrl ? api.transport.assetUrl(m.avatarUrl) : '');
             const mStyle = resolveAvatarStyle((m as { avatarStyle?: string }).avatarStyle);
             const mColor = resolveBaseHex((m as { avatarColor?: string }).avatarColor, m.id);
+            const mShape = resolveAvatarShape((m as { avatarShape?: string }).avatarShape);
+            const mShapeId: OrganicAvatarShapeId = mShape?.id ?? 'blob';
             const mShapePath = getAvatarShapePath((m as { avatarShape?: string }).avatarShape);
             return mSrc ? (
               <img
@@ -387,8 +672,11 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
                 <LivingStyleSvg
                   styleId={mStyle}
                   baseColor={mColor}
+                  shapeId={mShapeId}
                   shapePath={mShapePath}
                   size={tileSize}
+                  livingState="idle"
+                  blinking={false}
                 />
               </div>
             );
@@ -397,9 +685,11 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
           <LivingStyleSvg
             styleId={styleId}
             baseColor={baseColor}
+            shapeId={shapeId}
             shapePath={shapePath}
             size={size - 4}
-            thinking={thinking}
+            livingState={effectiveLivingState}
+            blinking={blinking}
           />
         )}
         {showRunningDot && (
@@ -416,8 +706,11 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   return (
     <div
       data-testid={`living-avatar-${styleId}`}
-      data-avatar-shape={shape?.id ?? 'blob'}
-      className={`relative shrink-0 select-none inline-flex items-center justify-center ${
+      data-avatar-shape={shapeId}
+      data-living-state={effectiveLivingState}
+      data-poke-effect={activePoke ?? undefined}
+      onClick={handleInternalPoke}
+      className={`relative shrink-0 select-none inline-flex items-center justify-center ${pokeClass} ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
       style={{ width: size, height: size }}
@@ -426,9 +719,11 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
       <LivingStyleSvg
         styleId={styleId}
         baseColor={baseColor}
+        shapeId={shapeId}
         shapePath={shapePath}
         size={size}
-        thinking={thinking || showRunningDot}
+        livingState={effectiveLivingState}
+        blinking={blinking}
       />
       {showRunningDot && (
         <span

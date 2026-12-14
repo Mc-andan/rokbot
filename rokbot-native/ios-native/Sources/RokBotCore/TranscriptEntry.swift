@@ -140,6 +140,35 @@ public struct AttachmentRef: Sendable, Hashable, Codable, Identifiable {
     public var height: Int?
     public var sizeBytes: Int?
     public var dataUrl: String?
+    public var transcript: String?
+    public var durationMs: Double?
+    public var peaks: [Double]?
+
+    public init(
+        kind: String,
+        path: String? = nil,
+        name: String,
+        mimeType: String? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        sizeBytes: Int? = nil,
+        dataUrl: String? = nil,
+        transcript: String? = nil,
+        durationMs: Double? = nil,
+        peaks: [Double]? = nil
+    ) {
+        self.kind = kind
+        self.path = path
+        self.name = name
+        self.mimeType = mimeType
+        self.width = width
+        self.height = height
+        self.sizeBytes = sizeBytes
+        self.dataUrl = dataUrl
+        self.transcript = transcript
+        self.durationMs = durationMs
+        self.peaks = peaks
+    }
 }
 
 public enum LocalSendStatus: String, Sendable, Hashable, Codable {
@@ -199,6 +228,7 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
     public var compactionSummary: String?
     public var call: VoiceCallRecord?
     public var voiceCallReceipt: VoiceCallReceipt?
+    public var voiceMemo: Bool = false
     public var editedAtMs: Double?
     public var regeneratedFromEntryId: String?
     public var replyCount: Int?
@@ -215,6 +245,7 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
                 attachments: [AttachmentRef] = [],
                 call: VoiceCallRecord? = nil,
                 voiceCallReceipt: VoiceCallReceipt? = nil,
+                voiceMemo: Bool = false,
                 localSendStatus: LocalSendStatus? = nil, localSendError: String? = nil,
                 raw: JSONValue = .object([:])) {
         self.id = id
@@ -256,6 +287,7 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
         self.compactionSummary = nil
         self.call = call
         self.voiceCallReceipt = voiceCallReceipt
+        self.voiceMemo = voiceMemo
         self.editedAtMs = nil
         self.regeneratedFromEntryId = nil
         self.replyCount = nil
@@ -403,6 +435,11 @@ public enum TranscriptNormaliser {
         entry.editedAtMs = json["editedAtMs"]?.double
         entry.regeneratedFromEntryId = json["regeneratedFromEntryId"]?.text
         entry.replyCount = json["replyCount"]?.int
+        entry.voiceMemo = json["voiceMemo"]?.bool
+            ?? json["voice_memo"]?.bool
+            ?? json["message"]?["voiceMemo"]?.bool
+            ?? json["message"]?["voice_memo"]?.bool
+            ?? false
         if let callJson = json["call"], let record = VoiceCallRecord(json: callJson, fallbackId: id) {
             entry.call = record
         }
@@ -452,7 +489,10 @@ public enum TranscriptNormaliser {
             let attKind = inferAttachmentKind(mime: mime, filename: name)
             entry.attachments = [AttachmentRef(kind: attKind, path: path, name: name, mimeType: mime,
                                                width: json["width"]?.int, height: json["height"]?.int,
-                                               sizeBytes: json["sizeBytes"]?.int)]
+                                               sizeBytes: json["sizeBytes"]?.int,
+                                               transcript: json["transcript"]?.text ?? json["transcription"]?.text,
+                                               durationMs: json["durationMs"]?.double ?? json["duration_ms"]?.double,
+                                               peaks: json["peaks"]?.array?.compactMap(\.double))]
 
         case "reasoning":
             entry.content = json["text"]?.string ?? json["content"]?.string ?? ""
@@ -923,7 +963,10 @@ public enum TranscriptNormaliser {
                         width: item["width"]?.int,
                         height: item["height"]?.int,
                         sizeBytes: item["sizeBytes"]?.int,
-                        dataUrl: item["dataUrl"]?.text
+                        dataUrl: item["dataUrl"]?.text,
+                        transcript: item["transcript"]?.text ?? item["transcription"]?.text,
+                        durationMs: item["durationMs"]?.double ?? item["duration_ms"]?.double,
+                        peaks: item["peaks"]?.array?.compactMap(\.double)
                     ))
                 }
             }

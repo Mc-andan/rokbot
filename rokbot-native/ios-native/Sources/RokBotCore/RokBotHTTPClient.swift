@@ -1279,8 +1279,8 @@ public actor RokBotHTTPClient {
         return try await sendJSON("POST", path: "/local/device/push/test", body: .object(body))
     }
 
-    public func transcribeAudio(wavBase64: String, language: String? = nil) async throws -> String {
-        var body: [String: JSONValue] = ["audioBase64": .string(wavBase64), "mimeType": .string("audio/wav")]
+    public func transcribeAudio(wavBase64: String, mimeType: String = "audio/wav", language: String? = nil) async throws -> String {
+        var body: [String: JSONValue] = ["audioBase64": .string(wavBase64), "mimeType": .string(mimeType)]
         if let language { body["language"] = .string(language) }
         let json = try await sendJSON("POST", path: "/local/audio/transcriptions", body: .object(body), timeout: 125)
         return json["text"]?.string ?? ""

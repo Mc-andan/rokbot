@@ -422,7 +422,10 @@ describe('UI components', () => {
     expect(orbAvatar).toBeInTheDocument();
     expect(orbAvatar).toHaveAttribute('data-avatar-shape', 'blob');
     expect(orbAvatar.querySelector('svg')).toHaveAttribute('viewBox', '0 0 100 100');
-    expect(orbAvatar.innerHTML).toContain('rotate(-24)');
+    expect(orbAvatar.innerHTML).not.toContain('rotate(-24)');
+    expect(orbAvatar.innerHTML).not.toContain('rok-living-orbit');
+    expect(orbAvatar.innerHTML).toContain('width="8.4" height="18.4"');
+    expect(orbAvatar.innerHTML).toContain('-orb-fluid');
     expect(screen.getByTestId('group-avatar-g1')).toBeInTheDocument();
   });
 
@@ -1544,5 +1547,46 @@ describe('UI components', () => {
     await waitFor(() => expect(screen.getByTestId('onboarding-tour-modal')).toBeInTheDocument());
 
     vi.restoreAllMocks();
+  });
+
+  it('supports livingState variants (thinking/searching/waiting/spawning/finished/failed), poke cycle, and omits Bell numeric badge', async () => {
+    const { rerender } = render(
+      <RokBotLivingAvatar id="bot-v10" name="V10" livingState="thinking" size={40} />,
+    );
+    expect(screen.getByTestId('living-avatar-orb')).toHaveAttribute('data-living-state', 'thinking');
+    expect(screen.getByTestId('living-face-thinking')).toBeInTheDocument();
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="searching" size={40} />);
+    expect(screen.getByTestId('living-face-searching')).toBeInTheDocument();
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="waiting" size={40} />);
+    expect(screen.getByTestId('living-face-waiting')).toBeInTheDocument();
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="spawning" size={40} />);
+    expect(screen.getByTestId('living-face-spawning')).toBeInTheDocument();
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="finished" size={40} />);
+    expect(screen.getByTestId('living-face-finished')).toBeInTheDocument();
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="failed" size={40} />);
+    expect(screen.getByTestId('living-face-failed')).toBeInTheDocument();
+
+    // Poke cycles spin -> bounce -> nod
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="idle" pokeTrigger={1} size={40} />);
+    expect(screen.getByTestId('living-avatar-orb')).toHaveAttribute('data-poke-effect', 'spin');
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="idle" pokeTrigger={2} size={40} />);
+    expect(screen.getByTestId('living-avatar-orb')).toHaveAttribute('data-poke-effect', 'bounce');
+
+    rerender(<RokBotLivingAvatar id="bot-v10" name="V10" livingState="idle" pokeTrigger={3} size={40} />);
+    expect(screen.getByTestId('living-avatar-orb')).toHaveAttribute('data-poke-effect', 'nod');
+
+    // Bell button has no numeric counter badge even when unreadNotificationCount > 0
+    useSessionStore.setState({ unreadNotificationCount: 12, unreadNotificationIds: ['n-1'] });
+    useRosterStore.setState({ agents: [makeAgent('a1', 'Bot')], selectedAgentId: null });
+    render(<Sidebar />);
+    const bell = screen.getByTestId('sidebar-notifications-btn');
+    expect(bell).not.toHaveTextContent('12');
+    expect(bell).not.toHaveTextContent('99+');
   });
 });

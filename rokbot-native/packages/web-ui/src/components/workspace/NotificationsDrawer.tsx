@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Bell, BellOff, CheckCheck, Send, Trash2 } from 'lucide-react';
 import { bi, formatListTime } from '@/lib/i18n';
 import { api } from '@/transport';
@@ -30,6 +30,14 @@ export const NotificationsDrawer: React.FC = () => {
   const setEnabled = useSessionStore((s) => s.setNotificationsEnabled);
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+
+  useEffect(() => {
+    if (!open) return;
+    if (unreadCount > 0 || unreadIds.length > 0) {
+      clearUnread();
+      void api.markNotificationsReadAll().catch(() => undefined);
+    }
+  }, [open, unreadCount, unreadIds.length, clearUnread]);
 
   const unread = new Set(unreadIds);
   const fail = (err: unknown, fallback: string) =>

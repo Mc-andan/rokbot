@@ -322,6 +322,31 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     !hasStreamingEntry &&
     (isRunning || isComposingMessage || needsUser || hasTurnError);
 
+  const [keepActivityMounted, setKeepActivityMounted] = useState(includeActivityRow);
+  const activityExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasActivityVisibleRef = useRef(includeActivityRow);
+
+  useEffect(() => {
+    if (activityExitTimerRef.current) {
+      clearTimeout(activityExitTimerRef.current);
+      activityExitTimerRef.current = null;
+    }
+    if (includeActivityRow) {
+      setKeepActivityMounted(true);
+    } else if (hasStreamingEntry || hasFailedSend) {
+      setKeepActivityMounted(false);
+    } else if (keepActivityMounted) {
+      activityExitTimerRef.current = setTimeout(() => {
+        setKeepActivityMounted(false);
+      }, 140);
+    }
+    return () => {
+      if (activityExitTimerRef.current) clearTimeout(activityExitTimerRef.current);
+    };
+  }, [includeActivityRow, hasStreamingEntry, hasFailedSend, keepActivityMounted]);
+
+  const showActivityRow = includeActivityRow || (keepActivityMounted && !hasStreamingEntry && !hasFailedSend);
+
   // Combine transcript rows + optimistic + outbox + activity row into Virtuoso `data`
   const renderItems: VirtuosoRowItem[] = useMemo(() => {
     const list: VirtuosoRowItem[] = [...transcriptRows];
@@ -341,7 +366,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         item,
       });
     }
-    if (includeActivityRow) {
+    if (showActivityRow) {
       list.push({
         kind: 'activity',
         id: '__bot_activity__',
@@ -349,19 +374,25 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       });
     }
     return list;
-  }, [transcriptRows, optimistic, agentOutbox, includeActivityRow]);
+  }, [transcriptRows, optimistic, agentOutbox, showActivityRow]);
 
-  // Reset scroll state when switching chats
+  const [enterAnimationById, setEnterAnimationById] = useState<
+    Record<string, 'new' | 'after-collapse'>
+  >({});
+
+  // Reset scroll state & entrance tracking when switching chats
   useEffect(() => {
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
+    setEnterAnimationById({});
   }, [agentId, updateScrollMode]);
 
-  // Track unviewed tail arrivals when scrolled up (`free`)
-  const prevTailRef = useRef<{ agentId: string; lastId: string | null; count: number }>({
+  // Track unviewed tail arrivals when scrolled up (`free`) and live entrance animations
+  const prevTailRef = useRef<{ agentId: string; lastId: string | null; count: number; settled: boolean }>({
     agentId,
     lastId: null,
     count: 0,
+    settled: false,
   });
 
   useEffect(() => {
@@ -375,37 +406,70 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         agentId,
         lastId: ids[ids.length - 1] ?? null,
         count: ids.length,
+        settled: !loadingInitial,
       };
+      wasActivityVisibleRef.current = showActivityRow;
       return;
+    }
+
+    if (!prev.settled) {
+      prevTailRef.current = {
+        agentId,
+        lastId: ids[ids.length - 1] ?? null,
+        count: ids.length,
+        settled: !loadingInitial,
+      };
+      wasActivityVisibleRef.current = showActivityRow;
+      return;
+    }
+
+    let newlyArrived: string[] = [];
+    if (ids.length > prev.count) {
+      if (prev.lastId) {
+        const prevTailIdx = ids.lastIndexOf(prev.lastId);
+        if (prevTailIdx >= 0 && prevTailIdx < ids.length - 1) {
+          newlyArrived = ids.slice(prevTailIdx + 1);
+        }
+      } else if (prev.count === 0) {
+        newlyArrived = ids;
+      }
+    }
+
+    if (newlyArrived.length > 0) {
+      const enterKind: 'new' | 'after-collapse' =
+        wasActivityVisibleRef.current && !includeActivityRow ? 'after-collapse' : 'new';
+      setEnterAnimationById((cur) => {
+        const next = { ...cur };
+        for (const id of newlyArrived) {
+          if (!next[id]) next[id] = enterKind;
+        }
+        return next;
+      });
     }
 
     if (scrollModeRef.current === 'pinned-bottom') {
       setUnviewedArrivalIds([]);
-    } else if (ids.length > prev.count && prev.lastId) {
-      const prevTailIdx = ids.lastIndexOf(prev.lastId);
-      if (prevTailIdx >= 0 && prevTailIdx < ids.length - 1) {
-        const newlyArrived = ids.slice(prevTailIdx + 1);
-        if (newlyArrived.length > 0) {
-          setUnviewedArrivalIds((cur) => {
-            const seen = new Set(cur);
-            const merged = [...cur];
-            for (const id of newlyArrived) {
-              if (!seen.has(id)) {
-                seen.add(id);
-                merged.push(id);
-              }
-            }
-            return merged;
-          });
+    } else if (newlyArrived.length > 0) {
+      setUnviewedArrivalIds((cur) => {
+        const seen = new Set(cur);
+        const merged = [...cur];
+        for (const id of newlyArrived) {
+          if (!seen.has(id)) {
+            seen.add(id);
+            merged.push(id);
+          }
         }
-      }
+        return merged;
+      });
     }
     prevTailRef.current = {
       agentId,
       lastId: ids[ids.length - 1] ?? null,
       count: ids.length,
+      settled: true,
     };
-  }, [agentId, transcriptRows]);
+    wasActivityVisibleRef.current = showActivityRow;
+  }, [agentId, transcriptRows, loadingInitial, showActivityRow, includeActivityRow]);
 
   const pinScrollToBottomSync = useCallback(() => {
     const el = scrollerElRef.current;
@@ -835,6 +899,11 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                           item.calls.some((c) => c.call.id === highlightedEntryId))))
                   }
                   highlightQuery={highlightQuery}
+                  enterAnimation={
+                    item.kind === 'entry'
+                      ? (entryId ? enterAnimationById[entryId] : undefined)
+                      : enterAnimationById[item.id]
+                  }
                   onOpenToolDrawer={onOpenToolDrawer}
                   onOpenDetailTab={onOpenDetailTab}
                   onJumpToEntry={(targetId) => {

@@ -44,6 +44,71 @@ export interface SavedAccount extends TransportAccount {
 
 export const SAVED_ACCOUNTS_STORAGE_KEY = 'rokbot.savedAccounts';
 
+export interface NotificationReadWatermark {
+  lastNotificationReadAt: number;
+  lastNotificationId: string | null;
+}
+
+function notifWatermarkKey(hostId?: string | null): string {
+  return `rb:${hostId || 'default'}:notifWatermark`;
+}
+
+export function readNotificationWatermark(hostId?: string | null): NotificationReadWatermark {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { lastNotificationReadAt: 0, lastNotificationId: null };
+    }
+    const raw = window.localStorage.getItem(notifWatermarkKey(hostId));
+    if (!raw) return { lastNotificationReadAt: 0, lastNotificationId: null };
+    const parsed = JSON.parse(raw) as Partial<NotificationReadWatermark>;
+    return {
+      lastNotificationReadAt:
+        typeof parsed.lastNotificationReadAt === 'number' && Number.isFinite(parsed.lastNotificationReadAt)
+          ? parsed.lastNotificationReadAt
+          : 0,
+      lastNotificationId: typeof parsed.lastNotificationId === 'string' ? parsed.lastNotificationId : null,
+    };
+  } catch {
+    return { lastNotificationReadAt: 0, lastNotificationId: null };
+  }
+}
+
+function writeNotificationWatermark(hostId: string | null | undefined, watermark: NotificationReadWatermark): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(notifWatermarkKey(hostId), JSON.stringify(watermark));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function dedupeNotifications(items: NotificationItem[]): NotificationItem[] {
+  const seen = new Set<string>();
+  const out: NotificationItem[] = [];
+  for (const item of items) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out.slice(0, 100);
+}
+
+function resolveNotifAgentId(n: { agentId?: string; deepLink?: string }): string | null {
+  if (n.agentId) return n.agentId;
+  const m = n.deepLink ? /agent\/([^/?#]+)/.exec(n.deepLink) : null;
+  return m ? decodeURIComponent(m[1]!) : null;
+}
+
+function isCoveredByWatermark(n: NotificationItem, wm: NotificationReadWatermark): boolean {
+  if (wm.lastNotificationId && n.id === wm.lastNotificationId) return true;
+  const createdMs = Date.parse(n.createdAt);
+  if (wm.lastNotificationReadAt > 0 && Number.isFinite(createdMs) && createdMs <= wm.lastNotificationReadAt) {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeAccountHostUrl(hostUrl: string): string {
   return (hostUrl || '').trim().replace(/\/+$/, '').toLowerCase();
 }
@@ -192,6 +257,7 @@ interface SessionState {
   setHostSettingsLocal: (s: HostSettings) => void;
   pushNotification: (n: NotificationItem) => void;
   clearUnreadNotifications: () => void;
+  clearAgentNotifications: (agentId: string) => void;
   dismissTray: (id: string) => Promise<void>;
 }
 
@@ -521,6 +587,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
               nextProfile,
             )
           : s.savedAccounts;
+        const nextNotifications =
+          notifRes.status === 'fulfilled' ? dedupeNotifications(notifRes.value) : s.notifications;
+        const wm = readNotificationWatermark(s.hostId);
+        const byId = new Map(nextNotifications.map((n) => [n.id, n]));
+        const nextUnreadIds = s.unreadNotificationIds.filter((id) => {
+          const item = byId.get(id);
+          return item ? !isCoveredByWatermark(item, wm) : true;
+        });
         return {
           routeType: api.transport.routeType ?? s.routeType,
           needsModel: statusRes.status === 'fulfilled' ? Boolean(statusRes.value.needsModel) : s.needsModel,
@@ -530,7 +604,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
           hostSettings: settingsRes.status === 'fulfilled' ? settingsRes.value : s.hostSettings,
           profile: nextProfile,
           savedAccounts,
-          notifications: notifRes.status === 'fulfilled' ? notifRes.value : s.notifications,
+          notifications: nextNotifications,
+          unreadNotificationIds: nextUnreadIds,
+          unreadNotificationCount: nextUnreadIds.length,
           trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
         };
       });
@@ -574,23 +650,72 @@ export const useSessionStore = create<SessionState>((set, get) => {
     setHostSettingsLocal: (hostSettings) => set({ hostSettings }),
     pushNotification: (n) =>
       set((s) => {
+        const wm = readNotificationWatermark(s.hostId);
+        const alreadyKnown = s.notifications.some((x) => x.id === n.id);
+        const notifications = dedupeNotifications([n, ...s.notifications]);
+        if (alreadyKnown || isCoveredByWatermark(n, wm)) {
+          return { notifications };
+        }
         const ids = [n.id, ...s.unreadNotificationIds.filter((x) => x !== n.id)];
         return {
-          notifications: [n, ...s.notifications.filter((x) => x.id !== n.id)].slice(0, 100),
+          notifications,
           unreadNotificationIds: ids,
-          unreadNotificationCount: Math.max(ids.length, s.unreadNotificationCount + 1),
+          unreadNotificationCount: ids.length,
         };
       }),
-    clearUnreadNotifications: () => set({ unreadNotificationCount: 0, unreadNotificationIds: [] }),
+    clearUnreadNotifications: () =>
+      set((s) => {
+        const newest = s.notifications[0];
+        const maxCreated = s.notifications.reduce((acc, item) => {
+          const ts = Date.parse(item.createdAt);
+          return Number.isFinite(ts) && ts > acc ? ts : acc;
+        }, 0);
+        const prevWm = readNotificationWatermark(s.hostId);
+        writeNotificationWatermark(s.hostId, {
+          lastNotificationReadAt: Math.max(prevWm.lastNotificationReadAt, maxCreated, Date.now()),
+          lastNotificationId: newest?.id ?? prevWm.lastNotificationId,
+        });
+        return { unreadNotificationCount: 0, unreadNotificationIds: [] };
+      }),
+    clearAgentNotifications: (agentId) =>
+      set((s) => {
+        const matchingIds = new Set(
+          s.notifications
+            .filter((n) => resolveNotifAgentId(n) === agentId)
+            .map((n) => n.id),
+        );
+        if (matchingIds.size === 0 && s.unreadNotificationIds.length === 0 && s.unreadNotificationCount === 0) {
+          return {};
+        }
+        const ids = s.unreadNotificationIds.filter((id) => !matchingIds.has(id));
+        if (ids.length === 0 && (s.unreadNotificationIds.length > 0 || s.unreadNotificationCount > 0)) {
+          const newest = s.notifications[0];
+          const prevWm = readNotificationWatermark(s.hostId);
+          writeNotificationWatermark(s.hostId, {
+            lastNotificationReadAt: Math.max(prevWm.lastNotificationReadAt, Date.now()),
+            lastNotificationId: newest?.id ?? prevWm.lastNotificationId,
+          });
+        }
+        return {
+          unreadNotificationIds: ids,
+          unreadNotificationCount: ids.length,
+        };
+      }),
     markNotificationRead: (id) =>
       set((s) => {
         const ids = s.unreadNotificationIds.filter((x) => x !== id);
-        const removed = ids.length !== s.unreadNotificationIds.length;
+        if (ids.length === 0 && s.unreadNotificationIds.length > 0) {
+          const item = s.notifications.find((n) => n.id === id);
+          const itemTs = item ? Date.parse(item.createdAt) : 0;
+          const prevWm = readNotificationWatermark(s.hostId);
+          writeNotificationWatermark(s.hostId, {
+            lastNotificationReadAt: Math.max(prevWm.lastNotificationReadAt, Number.isFinite(itemTs) ? itemTs : 0, Date.now()),
+            lastNotificationId: item?.id ?? prevWm.lastNotificationId,
+          });
+        }
         return {
           unreadNotificationIds: ids,
-          unreadNotificationCount: removed
-            ? Math.max(0, s.unreadNotificationCount - 1)
-            : s.unreadNotificationCount,
+          unreadNotificationCount: ids.length,
         };
       }),
     clearNotifications: async () => {

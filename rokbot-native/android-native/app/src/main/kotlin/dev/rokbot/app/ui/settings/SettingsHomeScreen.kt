@@ -85,7 +85,6 @@ fun SettingsHomeScreen(
     var showAddAccountLogin by remember { mutableStateOf(false) }
     var showPluginMarketplace by remember { mutableStateOf(false) }
     var showModelSubpage by remember { mutableStateOf(false) }
-    var showWebhooksSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showOnboardingReplay by remember { mutableStateOf(false) }
 
@@ -255,7 +254,7 @@ fun SettingsHomeScreen(
                 )
             }
 
-            // 2. Connect apps, Plugins Marketplace, Webhooks & Coding Workbench
+            // 2. Connect apps, Plugins Marketplace & Coding Workbench
             SectionLabel(tr("应用与插件", "Integrations"))
             InsetGroup(highlighted = highlightedSection == "plugins" || highlightedSection == "connectors") {
                 InsetNavRow(
@@ -270,13 +269,6 @@ fun SettingsHomeScreen(
                     subtitle = tr("UI 扩展、主题、斜杠命令与自定义清单", "UI extensions, themes, slash commands & manifests"),
                     leadingIcon = Icons.Rounded.Extension,
                     onClick = { showPluginMarketplace = true }
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = "Webhooks",
-                    subtitle = tr("双向回调、HMAC 签名测试与投递日志", "Inbound/outbound HMAC webhooks & delivery logs"),
-                    leadingIcon = Icons.Rounded.Webhook,
-                    onClick = { showWebhooksSheet = true }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -340,7 +332,7 @@ fun SettingsHomeScreen(
             InsetGroup(highlighted = highlightedSection == "model") {
                 InsetNavRow(
                     title = tr("模型", "Model"),
-                    subtitle = tr("免费 / 本地模型一键接入与默认路由", "Free & local model quick-connect & routing"),
+                    subtitle = tr("默认模型路由与档案切换", "Default model route & profiles"),
                     leadingIcon = Icons.Rounded.AutoAwesome,
                     trailingIcon = if (isMember) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     onClick = { showModelSubpage = true }
@@ -721,15 +713,6 @@ fun SettingsHomeScreen(
                 showAccountSwitcher = false
                 onSignedOut()
             }
-        )
-    }
-
-    if (showWebhooksSheet) {
-        WebhookManagerSheet(
-            repository = repository,
-            gatewayUrl = activeGatewayUrl,
-            agentId = null,
-            onDismiss = { showWebhooksSheet = false }
         )
     }
 

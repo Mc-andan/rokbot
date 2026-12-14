@@ -6,7 +6,9 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,12 +17,14 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,9 +51,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -77,6 +84,7 @@ import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.pairing.PairingScreen
 import dev.rokbot.app.ui.settings.ModelSettingsSubpage
 import dev.rokbot.app.ui.theme.LocalIsChinese
+import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
 import dev.rokbot.app.ui.theme.tr
@@ -235,8 +243,16 @@ fun HomeScreen(
     var showFailuresSheet by remember { mutableStateOf(false) }
     var contextMenuAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
+    var openedSwipeAgentId by remember { mutableStateOf<String?>(null) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<Toast?>(null) }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && openedSwipeAgentId != null) {
+            openedSwipeAgentId = null
+        }
+    }
 
     // Full-screen in-place Search state (rememberSaveable so Back from Chat returns cleanly to Search)
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -462,8 +478,17 @@ fun HomeScreen(
                     }
 
                     PullToRefreshBox(
-                        isRefreshing = state.isLoading,
-                        onRefresh = { scope.launch { repository.refreshHomeFromHost() } },
+                        isRefreshing = state.isLoading || isPullRefreshing,
+                        onRefresh = {
+                            rbHaptics.selection()
+                            isPullRefreshing = true
+                            scope.launch {
+                                runCatching { repository.refreshHomeFromHost() }
+                                    .onSuccess { rbHaptics.confirm() }
+                                    .onFailure { rbHaptics.reject() }
+                                isPullRefreshing = false
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -545,21 +570,52 @@ fun HomeScreen(
                                                             outboxCount = outboxCount,
                                                             isOffline = state.isOffline,
                                                             timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                            onClick = { onOpenChat(agent.id) },
+                                                            isSwipeOpen = openedSwipeAgentId == agent.id,
+                                                            onSwipeOpenChange = { open ->
+                                                                openedSwipeAgentId = if (open) {
+                                                                    agent.id
+                                                                } else if (openedSwipeAgentId == agent.id) {
+                                                                    null
+                                                                } else {
+                                                                    openedSwipeAgentId
+                                                                }
+                                                            },
+                                                            onClick = {
+                                                                if (openedSwipeAgentId != null) {
+                                                                    openedSwipeAgentId = null
+                                                                } else {
+                                                                    onOpenChat(agent.id)
+                                                                }
+                                                            },
                                                             onLongPress = {
+                                                                openedSwipeAgentId = null
                                                                 if (state.hapticsEnabled) {
                                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                                 }
                                                                 contextMenuAgent = agent
                                                             },
                                                             onToggleRead = {
+                                                                openedSwipeAgentId = null
                                                                 scope.launch {
                                                                     val makeUnread = groupKey != HomeGroupKey.UNREAD
                                                                     runCatching { repository.setAgentUnread(agent.id, makeUnread) }
                                                                         .onFailure { snackbarMessage = failMsg(isZh, it) }
                                                                 }
                                                             },
-                                                            onDelete = { deleteConfirmAgent = agent },
+                                                            onTogglePin = {
+                                                                openedSwipeAgentId = null
+                                                                scope.launch {
+                                                                    runCatching { repository.togglePinAgent(agent.id) }
+                                                                        .onSuccess {
+                                                                            snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned")
+                                                                        }
+                                                                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                }
+                                                            },
+                                                            onDelete = {
+                                                                openedSwipeAgentId = null
+                                                                deleteConfirmAgent = agent
+                                                            },
                                                             modifier = Modifier.animateItem()
                                                         )
                                                     }
@@ -650,21 +706,52 @@ fun HomeScreen(
                                                                 outboxCount = outboxCount,
                                                                 isOffline = state.isOffline,
                                                                 timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                                onClick = { onOpenChat(agent.id) },
+                                                                isSwipeOpen = openedSwipeAgentId == agent.id,
+                                                                onSwipeOpenChange = { open ->
+                                                                    openedSwipeAgentId = if (open) {
+                                                                        agent.id
+                                                                    } else if (openedSwipeAgentId == agent.id) {
+                                                                        null
+                                                                    } else {
+                                                                        openedSwipeAgentId
+                                                                    }
+                                                                },
+                                                                onClick = {
+                                                                    if (openedSwipeAgentId != null) {
+                                                                        openedSwipeAgentId = null
+                                                                    } else {
+                                                                        onOpenChat(agent.id)
+                                                                    }
+                                                                },
                                                                 onLongPress = {
+                                                                    openedSwipeAgentId = null
                                                                     if (state.hapticsEnabled) {
                                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                                     }
                                                                     contextMenuAgent = agent
                                                                 },
                                                                 onToggleRead = {
+                                                                    openedSwipeAgentId = null
                                                                     scope.launch {
                                                                         val makeUnread = groupKey != HomeGroupKey.UNREAD
                                                                         runCatching { repository.setAgentUnread(agent.id, makeUnread) }
                                                                             .onFailure { snackbarMessage = failMsg(isZh, it) }
                                                                     }
                                                                 },
-                                                                onDelete = { deleteConfirmAgent = agent },
+                                                                onTogglePin = {
+                                                                    openedSwipeAgentId = null
+                                                                    scope.launch {
+                                                                        runCatching { repository.togglePinAgent(agent.id) }
+                                                                            .onSuccess {
+                                                                                snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned")
+                                                                            }
+                                                                            .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                                    }
+                                                                },
+                                                                onDelete = {
+                                                                    openedSwipeAgentId = null
+                                                                    deleteConfirmAgent = agent
+                                                                },
                                                                 modifier = Modifier.animateItem()
                                                             )
                                                         }
@@ -690,21 +777,52 @@ fun HomeScreen(
                                                     outboxCount = outboxCount,
                                                     isOffline = state.isOffline,
                                                     timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                    onClick = { onOpenChat(agent.id) },
+                                                    isSwipeOpen = openedSwipeAgentId == agent.id,
+                                                    onSwipeOpenChange = { open ->
+                                                        openedSwipeAgentId = if (open) {
+                                                            agent.id
+                                                        } else if (openedSwipeAgentId == agent.id) {
+                                                            null
+                                                        } else {
+                                                            openedSwipeAgentId
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        if (openedSwipeAgentId != null) {
+                                                            openedSwipeAgentId = null
+                                                        } else {
+                                                            onOpenChat(agent.id)
+                                                        }
+                                                    },
                                                     onLongPress = {
+                                                        openedSwipeAgentId = null
                                                         if (state.hapticsEnabled) {
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         }
                                                         contextMenuAgent = agent
                                                     },
                                                     onToggleRead = {
+                                                        openedSwipeAgentId = null
                                                         scope.launch {
                                                             val makeUnread = groupKey != HomeGroupKey.UNREAD
                                                             runCatching { repository.setAgentUnread(agent.id, makeUnread) }
                                                                 .onFailure { snackbarMessage = failMsg(isZh, it) }
                                                         }
                                                     },
-                                                    onDelete = { deleteConfirmAgent = agent },
+                                                    onTogglePin = {
+                                                        openedSwipeAgentId = null
+                                                        scope.launch {
+                                                            runCatching { repository.togglePinAgent(agent.id) }
+                                                                .onSuccess {
+                                                                    snackbarMessage = if (isPinned) zhEn(isZh, "已取消置顶", "Unpinned") else zhEn(isZh, "已置顶", "Pinned")
+                                                                }
+                                                                .onFailure { snackbarMessage = failMsg(isZh, it) }
+                                                        }
+                                                    },
+                                                    onDelete = {
+                                                        openedSwipeAgentId = null
+                                                        deleteConfirmAgent = agent
+                                                    },
                                                     modifier = Modifier.animateItem()
                                                 )
                                             }
@@ -1320,6 +1438,7 @@ private fun HomeTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // User Avatar with crisp 1dp outer border ring + optional update dot + Account accessibility label
+        val avatarInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .sizeIn(minWidth = RokBotSize.minTouchTarget, minHeight = RokBotSize.minTouchTarget)
@@ -1333,8 +1452,11 @@ private fun HomeTopBar(
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .size(RokBotSize.circleButton)
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = avatarInteraction)
                     .clip(CircleShape)
                     .combinedClickable(
+                        interactionSource = avatarInteraction,
+                        indication = LocalIndication.current,
                         onClick = onAvatarClick,
                         onLongClick = onAvatarLongClick
                     )
@@ -1693,10 +1815,11 @@ private fun SectionGroupHeader(
     val displayTitle = remember(title) { SidebarSection.normalizeTitle(title).ifBlank { title.trim() } }
     val showCount = collapsed || alwaysShowCount
     val hasMenu = onRenameSection != null || onEditSectionBots != null || onMoveUp != null || onMoveDown != null || onDeleteSection != null
+    val reducedMotion = LocalReducedMotion.current
     var showMenu by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
-        animationSpec = tween(RokBotMotion.durBaseMs),
+        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
         label = "chevron_rot"
     )
     val a11yLabel = if (isZh) {
@@ -1886,24 +2009,85 @@ private fun HomeAgentRow(
     outboxCount: Int,
     isOffline: Boolean,
     timeZone: String?,
+    isSwipeOpen: Boolean,
+    onSwipeOpenChange: (Boolean) -> Unit,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onToggleRead: () -> Unit,
+    onTogglePin: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    val maxSwipePx = 220f
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val rbHaptics = rememberRokBotHaptics()
+    val dragOffset = remember(agent.id) { Animatable(0f) }
+    val maxLeftSwipePx = with(density) { 152.dp.toPx() }
+    val leftRevealThresholdPx = with(density) { 76.dp.toPx() }
+    val rightPinThresholdPx = with(density) { 72.dp.toPx() }
+    val currentOnSwipeOpenChange by rememberUpdatedState(onSwipeOpenChange)
+    val currentOnTogglePin by rememberUpdatedState(onTogglePin)
+    val rowInteraction = remember { MutableInteractionSource() }
+
+    LaunchedEffect(isSwipeOpen) {
+        if (!isSwipeOpen && dragOffset.targetValue != 0f) {
+            dragOffset.animateTo(0f, RokBotMotion.SwipeSpring)
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
     ) {
-        // Revealed swipe-left actions
-        if (dragOffsetPx < -8f) {
+        // Revealed swipe-right Pin / Unpin pill
+        if (dragOffset.value > 2f) {
+            val rightProgress = (dragOffset.value / rightPinThresholdPx).coerceIn(0f, 1f)
+            val pinScale = 0.72f + 0.28f * rightProgress
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.blueAccent,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pinScale
+                        scaleY = pinScale
+                        alpha = rightProgress
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Revealed swipe-left actions ([已读/未读] + [删除])
+        if (dragOffset.value < -2f) {
+            val leftProgress = ((-dragOffset.value) / leftRevealThresholdPx).coerceIn(0f, 1f)
+            val pillScale = 0.72f + 0.28f * leftProgress
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -1914,48 +2098,127 @@ private fun HomeAgentRow(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        dragOffsetPx = 0f
+                        scope.launch { dragOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
                         onToggleRead()
                     },
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.blueAccent)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.blueAccent),
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pillScale
+                        scaleY = pillScale
+                        alpha = leftProgress
+                    }
                 ) {
                     Text(
                         text = if (groupKey == HomeGroupKey.UNREAD) tr("已读", "Read") else tr("未读", "Unread"),
                         color = Color.White,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
                 FilledTonalButton(
                     onClick = {
-                        dragOffsetPx = 0f
+                        scope.launch { dragOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
                         onDelete()
                     },
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.danger)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.danger),
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pillScale
+                        scaleY = pillScale
+                        alpha = leftProgress
+                    }
                 ) {
-                    Text(tr("删除", "Delete"), color = Color.White, fontSize = 12.sp)
+                    Text(
+                        tr("删除", "Delete"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
 
         Row(
             modifier = Modifier
-                .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                .offset { IntOffset(dragOffset.value.roundToInt(), 0) }
                 .fillMaxWidth()
+                .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
                 .background(colors.bgPaper)
                 .pointerInput(agent.id) {
+                    val velocityTracker = VelocityTracker()
+                    var rawDrag = 0f
+                    var leftDetentFired = false
+                    var rightDetentFired = false
                     detectHorizontalDragGestures(
-                        onDragEnd = {
-                            dragOffsetPx = if (dragOffsetPx < -100f) -maxSwipePx else 0f
+                        onDragStart = {
+                            rawDrag = dragOffset.value
+                            leftDetentFired = dragOffset.value <= -leftRevealThresholdPx
+                            rightDetentFired = dragOffset.value >= rightPinThresholdPx
+                            currentOnSwipeOpenChange(true)
                         },
-                        onDragCancel = { dragOffsetPx = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-maxSwipePx, 0f)
+                        onDragEnd = {
+                            val vx = velocityTracker.calculateVelocity().x
+                            velocityTracker.resetTracking()
+                            val cur = dragOffset.value
+                            if (cur > 0f) {
+                                val triggeredPin = cur >= rightPinThresholdPx || (cur >= rightPinThresholdPx * 0.55f && vx > 650f)
+                                if (triggeredPin) {
+                                    rbHaptics.confirm()
+                                    currentOnTogglePin()
+                                }
+                                currentOnSwipeOpenChange(false)
+                                scope.launch { dragOffset.animateTo(0f, RokBotMotion.SwipeSpring, initialVelocity = vx) }
+                            } else {
+                                val shouldOpen = cur <= -leftRevealThresholdPx || (cur <= -leftRevealThresholdPx * 0.4f && vx < -550f)
+                                val target = if (shouldOpen) -maxLeftSwipePx else 0f
+                                currentOnSwipeOpenChange(shouldOpen)
+                                scope.launch { dragOffset.animateTo(target, RokBotMotion.SwipeSpring, initialVelocity = vx) }
+                            }
+                            leftDetentFired = false
+                            rightDetentFired = false
+                        },
+                        onDragCancel = {
+                            velocityTracker.resetTracking()
+                            leftDetentFired = false
+                            rightDetentFired = false
+                            currentOnSwipeOpenChange(false)
+                            scope.launch { dragOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            rawDrag += dragAmount
+                            val visual = if (rawDrag < 0f) {
+                                -RokBotMotion.rubberBand(-rawDrag, maxLeftSwipePx)
+                            } else {
+                                RokBotMotion.rubberBand(rawDrag, rightPinThresholdPx)
+                            }
+                            if (!leftDetentFired && visual <= -leftRevealThresholdPx) {
+                                leftDetentFired = true
+                                rbHaptics.selection()
+                            } else if (leftDetentFired && visual > -leftRevealThresholdPx * 0.85f) {
+                                leftDetentFired = false
+                            }
+                            if (!rightDetentFired && visual >= rightPinThresholdPx) {
+                                rightDetentFired = true
+                                rbHaptics.selection()
+                            } else if (rightDetentFired && visual < rightPinThresholdPx * 0.85f) {
+                                rightDetentFired = false
+                            }
+                            scope.launch { dragOffset.snapTo(visual) }
                         }
                     )
                 }
                 .combinedClickable(
+                    interactionSource = rowInteraction,
+                    indication = LocalIndication.current,
                     onClick = {
-                        if (dragOffsetPx != 0f) dragOffsetPx = 0f else onClick()
+                        if (dragOffset.value != 0f) {
+                            currentOnSwipeOpenChange(false)
+                            scope.launch { dragOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
+                        } else {
+                            onClick()
+                        }
                     },
                     onLongClick = onLongPress
                 )
@@ -2286,6 +2549,8 @@ private fun HomeFloatingBottomBar(
     onSearchClick: () -> Unit
 ) {
     val colors = RokBotPalette
+    val connectInteraction = remember { MutableInteractionSource() }
+    val searchInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -2293,12 +2558,14 @@ private fun HomeFloatingBottomBar(
         val connectDesc = tr("连接应用", "Connect apps")
         Surface(
             onClick = onConnectorsClick,
+            interactionSource = connectInteraction,
             shape = CircleShape,
             color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.border),
             shadowElevation = 3.dp,
             modifier = Modifier
                 .size(48.dp)
+                .rokBotPressScale(pressedScale = 0.95f, interactionSource = connectInteraction)
                 .semantics { contentDescription = connectDesc }
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -2351,6 +2618,7 @@ private fun HomeFloatingBottomBar(
         Spacer(Modifier.width(12.dp))
         Surface(
             onClick = onSearchClick,
+            interactionSource = searchInteraction,
             shape = RoundedCornerShape(RokBotRadius.pill),
             color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.border),
@@ -2358,6 +2626,7 @@ private fun HomeFloatingBottomBar(
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
+                .rokBotPressScale(pressedScale = 0.97f, interactionSource = searchInteraction)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -2391,12 +2660,33 @@ private fun NewChatChooserModal(
     onOpenNotifications: () -> Unit
 ) {
     val colors = RokBotPalette
+    val reducedMotion = LocalReducedMotion.current
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val sheetScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = if (reducedMotion) snap() else RokBotMotion.SheetSpring,
+        label = "new_chat_sheet_scale"
+    )
+    val sheetAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "new_chat_sheet_alpha"
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .graphicsLayer {
+                    scaleX = sheetScale
+                    scaleY = sheetScale
+                    alpha = sheetAlpha
+                }
+        ) {
             Text(
                 text = tr("新建与快捷入口", "Create & Shortcuts"),
                 color = colors.textPrimary,
@@ -2660,12 +2950,33 @@ private fun AgentRowActionSheet(
     onDelete: () -> Unit
 ) {
     val colors = RokBotPalette
+    val reducedMotion = LocalReducedMotion.current
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val sheetScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = if (reducedMotion) snap() else RokBotMotion.SheetSpring,
+        label = "new_chat_sheet_scale"
+    )
+    val sheetAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(160),
+        label = "new_chat_sheet_alpha"
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .graphicsLayer {
+                    scaleX = sheetScale
+                    scaleY = sheetScale
+                    alpha = sheetAlpha
+                }
+        ) {
             Text(
                 text = agent.name,
                 color = colors.textPrimary,

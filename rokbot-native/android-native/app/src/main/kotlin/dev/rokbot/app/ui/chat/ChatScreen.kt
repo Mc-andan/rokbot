@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -24,8 +25,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -55,7 +59,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -113,6 +119,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val MAX_STANDARD_UPLOAD_BYTES = 25L * 1024L * 1024L
@@ -306,10 +313,14 @@ fun ChatScreen(
         }
     }
 
-    // Swipe-left whole-transcript timestamp peek
+    // Swipe-left whole-transcript timestamp peek + interactive left-edge swipe-back
     val transcriptPeekOffset = remember { Animatable(0f) }
     val maxPeekPx = with(density) { 72.dp.toPx() }
-    val edgeExclusionPx = with(density) { 24.dp.toPx() }
+    val edgeExclusionPx = with(density) { 28.dp.toPx() }
+    val edgeSwipeOffset = remember { Animatable(0f) }
+    val edgeSwipeVelocityThresholdPx = with(density) { 800.dp.toPx() }
+    var isEdgeBackCompleting by remember { mutableStateOf(false) }
+    val currentOnBack by rememberUpdatedState(onBack)
     val listState = rememberLazyListState()
 
     // Open chat & restore draft (preserving mimeType!)
@@ -1117,12 +1128,104 @@ fun ChatScreen(
             )
         ) {
             val botTint = LocalBotTint.current
+            val edgeSwipeEnabled = !isMultiSelect &&
+                !showFindBar &&
+                fullscreenImageSource == null &&
+                longPressTarget == null &&
+                !showVoiceCall &&
+                !isEdgeBackCompleting
 
-            Scaffold(
-                containerColor = colors.bgPaper,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                modifier = if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier
-            ) { _ ->
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(edgeSwipeEnabled, edgeExclusionPx) {
+                        if (!edgeSwipeEnabled) return@pointerInput
+                        val touchSlop = viewConfiguration.touchSlop
+                        val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                        val thresholdPx = widthPx * 0.30f
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (down.position.x > edgeExclusionPx) return@awaitEachGesture
+                            val velocityTracker = VelocityTracker()
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var draggingBack = false
+                            var detentFired = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val dx = change.position.x - change.previousPosition.x
+                                val dy = change.position.y - change.previousPosition.y
+                                if (!draggingBack) {
+                                    totalDx += dx
+                                    totalDy += dy
+                                    if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                        return@awaitEachGesture
+                                    }
+                                    if (totalDx < -touchSlop && abs(totalDx) > abs(totalDy)) {
+                                        return@awaitEachGesture
+                                    }
+                                    if (totalDx > touchSlop && totalDx > abs(totalDy)) {
+                                        draggingBack = true
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val startX = (totalDx - touchSlop).coerceAtLeast(0f)
+                                        scope.launch { edgeSwipeOffset.snapTo(startX) }
+                                    }
+                                } else {
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val next = (edgeSwipeOffset.value + dx).coerceIn(0f, widthPx)
+                                    if (!detentFired && next >= thresholdPx) {
+                                        detentFired = true
+                                        if (homeState.hapticsEnabled) RokBotHaptics.selection(hostView)
+                                    } else if (detentFired && next < thresholdPx * 0.85f) {
+                                        detentFired = false
+                                    }
+                                    scope.launch { edgeSwipeOffset.snapTo(next) }
+                                }
+                            }
+                            if (draggingBack) {
+                                val vx = velocityTracker.calculateVelocity().x
+                                velocityTracker.resetTracking()
+                                val shouldComplete = edgeSwipeOffset.value >= thresholdPx || vx > edgeSwipeVelocityThresholdPx
+                                if (shouldComplete) {
+                                    isEdgeBackCompleting = true
+                                    scope.launch {
+                                        edgeSwipeOffset.animateTo(
+                                            targetValue = widthPx,
+                                            animationSpec = tween(190, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                                        )
+                                        currentOnBack()
+                                    }
+                                } else {
+                                    scope.launch {
+                                        edgeSwipeOffset.animateTo(0f, RokBotMotion.SheetSpring, initialVelocity = vx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+            ) {
+                val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val edgeProgress = (edgeSwipeOffset.value / containerWidthPx).coerceIn(0f, 1f)
+
+                if (edgeSwipeOffset.value > 0.5f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.22f * (1f - edgeProgress)))
+                    )
+                }
+
+                Scaffold(
+                    containerColor = colors.bgPaper,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    modifier = Modifier
+                        .graphicsLayer { translationX = edgeSwipeOffset.value }
+                        .then(if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier)
+                ) { _ ->
                 Column(
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -1243,10 +1346,10 @@ fun ChatScreen(
                                 if (!isMultiSelect) {
                                     detectHorizontalDragGestures(
                                         onDragEnd = {
-                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
+                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
                                         },
                                         onDragCancel = {
-                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
+                                            scope.launch { transcriptPeekOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
                                         },
                                         onHorizontalDrag = { change, dragAmount ->
                                             val x = change.position.x
@@ -1757,6 +1860,25 @@ fun ChatScreen(
                             imePaddingEnabled = !showFindBar
                         )
                     }
+                }
+                }
+
+                // Subtle left-edge shadow scrim while swiping back
+                if (edgeSwipeOffset.value > 0.5f) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((edgeSwipeOffset.value - with(density) { 14.dp.toPx() }).roundToInt(), 0) }
+                            .width(14.dp)
+                            .fillMaxHeight()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.16f * (1f - edgeProgress))
+                                    )
+                                )
+                            )
+                    )
                 }
             }
 
@@ -2329,6 +2451,7 @@ private fun ChatTopBar(
         prog?.phase.equals("blocked", ignoreCase = true)
     val chevronRot by animateFloatAsState(
         targetValue = if (showTaskPopover) 180f else 0f,
+        animationSpec = RokBotMotion.TactileSpring,
         label = "task_capsule_chevron"
     )
 
@@ -2339,14 +2462,18 @@ private fun ChatTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Left floating frosted Back pill with optional black unread counter badge (matching ref-05 & ref-07!)
+        val backInteraction = remember { MutableInteractionSource() }
         if (otherUnreadCount > 0) {
             Surface(
                 onClick = onBack,
+                interactionSource = backInteraction,
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 color = colors.bgGlass,
                 border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
-                modifier = Modifier.height(40.dp)
+                modifier = Modifier
+                    .height(40.dp)
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = backInteraction)
             ) {
                 Row(
                     modifier = Modifier.padding(start = 10.dp, end = 9.dp),
@@ -2379,11 +2506,14 @@ private fun ChatTopBar(
         } else {
             Surface(
                 onClick = onBack,
+                interactionSource = backInteraction,
                 shape = CircleShape,
                 color = colors.bgGlass,
                 border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier
+                    .size(40.dp)
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = backInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -2403,13 +2533,17 @@ private fun ChatTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val detailInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenDetail,
+                interactionSource = detailInteraction,
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 color = colors.bgGlass,
                 border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .rokBotPressScale(pressedScale = 0.96f, interactionSource = detailInteraction)
             ) {
                 Row(
                     modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
@@ -2487,8 +2621,10 @@ private fun ChatTopBar(
                         (prog.done.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f)
                     else -> null
                 }
+                val taskInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onToggleTaskPopover,
+                    interactionSource = taskInteraction,
                     shape = RoundedCornerShape(RokBotRadius.pill),
                     color = colors.bgCard.copy(alpha = 0.96f),
                     border = BorderStroke(
@@ -2500,7 +2636,9 @@ private fun ChatTopBar(
                         }
                     ),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .rokBotPressScale(pressedScale = 0.96f, interactionSource = taskInteraction)
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 9.dp, end = 7.dp, top = 4.dp, bottom = 4.dp),
@@ -2572,13 +2710,17 @@ private fun ChatTopBar(
         // Right control: frosted 40dp Voice Call handset button in 1:1 chats
         if (!agent.isGroup) {
             Spacer(Modifier.width(6.dp))
+            val callInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onOpenVoiceCall,
+                interactionSource = callInteraction,
                 shape = CircleShape,
                 color = colors.bgGlass,
                 border = BorderStroke(RokBotSize.border, colors.borderSubtle),
                 shadowElevation = 2.dp,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier
+                    .size(40.dp)
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = callInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3249,14 +3391,14 @@ private fun TranscriptEntryRowWrapper(
     val view = LocalView.current
     val density = LocalDensity.current
     val quoteDragOffset = remember { Animatable(0f) }
-    val quoteThresholdPx = with(density) { 64.dp.toPx() }
-    val quoteMaxPx = with(density) { 96.dp.toPx() }
-    var ticked by remember { mutableStateOf(false) }
+    val quoteThresholdPx = with(density) { 48.dp.toPx() }
+    val quoteMaxLimitPx = with(density) { 68.dp.toPx() }
     var pressed by remember { mutableStateOf(false) }
     var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latestCanLongPress by rememberUpdatedState(canLongPress)
     val latestOnLongPress by rememberUpdatedState(onLongPress)
     val latestOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
+    val latestOnSwipeQuote by rememberUpdatedState(onSwipeQuote)
 
     val pressScale by animateFloatAsState(
         targetValue = when {
@@ -3264,7 +3406,7 @@ private fun TranscriptEntryRowWrapper(
             pressed -> 0.975f
             else -> 1f
         },
-        animationSpec = RokBotMotion.dampedFloatSpring,
+        animationSpec = RokBotMotion.TactileSpring,
         label = "press_lift_scale"
     )
     val highlightColor by animateColorAsState(
@@ -3298,8 +3440,10 @@ private fun TranscriptEntryRowWrapper(
             )
         }
 
-        if (quoteDragOffset.value > 6f) {
+        if (quoteDragOffset.value > 4f) {
+            val progress = (quoteDragOffset.value / quoteThresholdPx).coerceIn(0f, 1f)
             val pastThreshold = quoteDragOffset.value >= quoteThresholdPx
+            val replyScale = 0.4f + 0.6f * progress
             Surface(
                 shape = CircleShape,
                 color = if (pastThreshold) colors.blueAccent else colors.bgSurface2,
@@ -3307,7 +3451,11 @@ private fun TranscriptEntryRowWrapper(
                     .align(Alignment.CenterStart)
                     .padding(start = 4.dp)
                     .size(28.dp)
-                    .alpha((quoteDragOffset.value / quoteThresholdPx).coerceIn(0f, 1f))
+                    .graphicsLayer {
+                        scaleX = replyScale
+                        scaleY = replyScale
+                        alpha = progress
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3330,32 +3478,66 @@ private fun TranscriptEntryRowWrapper(
                         Modifier.clickable(enabled = rowSelectable, onClick = onToggleSelect)
                     } else {
                         Modifier
-                            .pointerInput(item.key, item.isDeletable) {
-                                if (item.isDeletable) {
-                                    detectHorizontalDragGestures(
-                                        onDragEnd = {
-                                            if (quoteDragOffset.value >= quoteThresholdPx) {
-                                                onSwipeQuote()
+                            .pointerInput(item.key, item.isDeletable, edgeExclusionPx, hapticsEnabled) {
+                                if (!item.isDeletable) return@pointerInput
+                                val touchSlop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (down.position.x <= edgeExclusionPx || down.position.x >= size.width - edgeExclusionPx) {
+                                        return@awaitEachGesture
+                                    }
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var draggingRight = false
+                                    var rawDrag = 0f
+                                    var detentFired = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val dx = change.position.x - change.previousPosition.x
+                                        val dy = change.position.y - change.previousPosition.y
+                                        if (!draggingRight) {
+                                            totalDx += dx
+                                            totalDy += dy
+                                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                                return@awaitEachGesture
                                             }
-                                            ticked = false
-                                            scope.launch { quoteDragOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
-                                        },
-                                        onDragCancel = {
-                                            ticked = false
-                                            scope.launch { quoteDragOffset.animateTo(0f, RokBotMotion.dampedFloatSpring) }
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            val x = change.position.x
-                                            if (x > edgeExclusionPx && x < size.width - edgeExclusionPx && (dragAmount > 0 || quoteDragOffset.value > 0f)) {
-                                                val next = (quoteDragOffset.value + dragAmount * 0.6f).coerceIn(0f, quoteMaxPx)
-                                                if (!ticked && next >= quoteThresholdPx) {
-                                                    ticked = true
-                                                    if (hapticsEnabled) RokBotHaptics.swipeThreshold(view)
+                                            if (totalDx < -touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                return@awaitEachGesture
+                                            }
+                                            if (totalDx > touchSlop && totalDx > abs(totalDy)) {
+                                                draggingRight = true
+                                                pressed = false
+                                                change.consume()
+                                                rawDrag = (totalDx - touchSlop).coerceAtLeast(0f)
+                                                val visual = RokBotMotion.rubberBand(rawDrag, quoteMaxLimitPx)
+                                                if (!detentFired && visual >= quoteThresholdPx) {
+                                                    detentFired = true
+                                                    if (hapticsEnabled) RokBotHaptics.selection(view)
                                                 }
-                                                scope.launch { quoteDragOffset.snapTo(next) }
+                                                scope.launch { quoteDragOffset.snapTo(visual) }
                                             }
+                                        } else {
+                                            change.consume()
+                                            rawDrag = (rawDrag + dx).coerceAtLeast(0f)
+                                            val visual = RokBotMotion.rubberBand(rawDrag, quoteMaxLimitPx)
+                                            if (!detentFired && visual >= quoteThresholdPx) {
+                                                detentFired = true
+                                                if (hapticsEnabled) RokBotHaptics.selection(view)
+                                            } else if (detentFired && visual < quoteThresholdPx * 0.85f) {
+                                                detentFired = false
+                                            }
+                                            scope.launch { quoteDragOffset.snapTo(visual) }
                                         }
-                                    )
+                                    }
+                                    if (draggingRight) {
+                                        if (quoteDragOffset.value >= quoteThresholdPx) {
+                                            if (hapticsEnabled) RokBotHaptics.confirm(view)
+                                            latestOnSwipeQuote()
+                                        }
+                                        scope.launch { quoteDragOffset.animateTo(0f, RokBotMotion.SwipeSpring) }
+                                    }
                                 }
                             }
                             .pointerInput(item.key) {

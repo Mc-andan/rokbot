@@ -15,7 +15,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,11 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +49,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.R
-import dev.rokbot.app.data.model.FreeModelPreset
 import dev.rokbot.app.data.model.ModelGetResponse
 import dev.rokbot.app.data.model.QuickPhrase
 import dev.rokbot.app.data.model.SuggestionSettings
@@ -1853,24 +1848,20 @@ fun ModelSettingsSubpage(
     val isAdmin = !role.equals("member", ignoreCase = true)
 
     var modelResp by remember { mutableStateOf<ModelGetResponse?>(null) }
-    var presets by remember { mutableStateOf<List<FreeModelPreset>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var activePreset by remember { mutableStateOf<FreeModelPreset?>(null) }
     var busyProfileId by remember { mutableStateOf<String?>(null) }
 
     fun reload() {
         scope.launch {
             isLoading = true
             val cfgRes = runCatching { repository.api.getModelConfig() }
-            val presetsRes = runCatching { repository.api.getModelPresets() }
             cfgRes.onSuccess {
                 modelResp = it
                 loadError = null
             }.onFailure { err ->
                 loadError = err.message ?: (if (isZh) "无法加载模型配置" else "Failed to load model config")
             }
-            presetsRes.onSuccess { presets = it }
             isLoading = false
         }
     }
@@ -1882,7 +1873,7 @@ fun ModelSettingsSubpage(
     val defaultProfile = profiles.firstOrNull { it.id == defaultProfileId }
 
     SubpageScaffold(
-        title = tr("模型与免费接入", "Models & Free Presets"),
+        title = tr("模型", "Model"),
         onBack = onBack,
         trailingAction = {
             TextButton(onClick = { NativeActivityLauncher.launchModels(context) }) {
@@ -1961,102 +1952,6 @@ fun ModelSettingsSubpage(
                 }
             }
 
-            // Free / Local Model Quick-Connect Cards
-            SectionLabel(tr("免费 / 本地模型一键接入", "Free & Local Models Quick-Connect"))
-            if (presets.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    presets.forEach { preset ->
-                        Surface(
-                            onClick = {
-                                if (!isAdmin) {
-                                    Toast.makeText(context, if (isZh) "仅管理员可配置模型" else "Admin role required", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    activePreset = preset
-                                }
-                            },
-                            shape = RoundedCornerShape(RokBotRadius.card),
-                            color = colors.bgCard,
-                            border = BorderStroke(RokBotSize.border, colors.border),
-                            modifier = Modifier.width(248.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = preset.name,
-                                        color = colors.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (preset.badge.isNotBlank()) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(RokBotRadius.pill),
-                                            color = if (!preset.requiresKey) colors.success.copy(alpha = 0.14f) else colors.blueAccent.copy(alpha = 0.14f)
-                                        ) {
-                                            Text(
-                                                text = preset.badge,
-                                                color = if (!preset.requiresKey) colors.success else colors.blueAccent,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = if (isZh) preset.descriptionZh.ifBlank { preset.description } else preset.description,
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = preset.models.take(2).joinToString(" · "),
-                                    color = colors.textMuted,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(RokBotRadius.pill),
-                                    color = colors.accent
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = tr("一键接入", "Quick Connect"),
-                                            color = colors.accentText,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Configured Profiles List
             if (profiles.isNotEmpty()) {
                 SectionLabel(tr("已配置的模型档案 (${profiles.size})", "Configured Profiles (${profiles.size})"))
@@ -2093,163 +1988,18 @@ fun ModelSettingsSubpage(
                 }
             }
 
+            Text(
+                text = tr(
+                    "免费 / 本地模型预设与 Provider 密钥请在 Host 管理后台（/admin/）中管理。",
+                    "Free & local model presets and provider keys are managed in Host Admin (/admin/)."
+                ),
+                color = colors.textMuted,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+
             Spacer(Modifier.height(24.dp))
         }
     }
-
-    activePreset?.let { preset ->
-        FreeModelQuickConnectDialog(
-            preset = preset,
-            onDismiss = { activePreset = null },
-            onConnect = { apiKey, selectedModel, baseUrl, setAsDefault ->
-                scope.launch {
-                    runCatching {
-                        repository.api.quickConnectModelPreset(
-                            presetId = preset.id,
-                            apiKey = apiKey,
-                            model = selectedModel,
-                            baseUrl = baseUrl,
-                            setAsDefault = setAsDefault
-                        )
-                    }.onSuccess { res ->
-                        haptics.confirm()
-                        activePreset = null
-                        Toast.makeText(
-                            context,
-                            if (isZh) "已接入 ${preset.name}" else "Connected ${preset.name}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        repository.refreshHomeFromHost()
-                        reload()
-                    }.onFailure { err ->
-                        haptics.reject()
-                        Toast.makeText(context, err.message ?: (if (isZh) "接入失败" else "Connect failed"), Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun FreeModelQuickConnectDialog(
-    preset: FreeModelPreset,
-    onDismiss: () -> Unit,
-    onConnect: (apiKey: String?, model: String, baseUrl: String, setAsDefault: Boolean) -> Unit
-) {
-    val colors = RokBotPalette
-    val isZh = LocalIsChinese.current
-    var apiKey by remember(preset) { mutableStateOf("") }
-    var showKey by remember { mutableStateOf(false) }
-    var selectedModel by remember(preset) { mutableStateOf(preset.models.firstOrNull().orEmpty()) }
-    var baseUrl by remember(preset) { mutableStateOf(preset.baseUrl) }
-    var setAsDefault by remember { mutableStateOf(true) }
-    var submitting by remember { mutableStateOf(false) }
-
-    val canSubmit = (!preset.requiresKey || apiKey.trim().isNotEmpty()) && selectedModel.trim().isNotEmpty() && !submitting
-
-    AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        containerColor = colors.bgCard,
-        title = { Text(preset.name, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = if (isZh) preset.descriptionZh.ifBlank { preset.description } else preset.description,
-                    color = colors.textSecondary,
-                    fontSize = 12.5.sp
-                )
-                if (preset.models.isNotEmpty()) {
-                    Text(tr("选择模型", "Select Model"), color = colors.textSecondary, fontSize = 12.sp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        preset.models.forEach { m ->
-                            FilterChip(
-                                selected = selectedModel == m,
-                                onClick = { selectedModel = m },
-                                label = { Text(m, fontSize = 11.5.sp) },
-                                shape = RoundedCornerShape(RokBotRadius.pill)
-                            )
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = selectedModel,
-                    onValueChange = { selectedModel = it },
-                    label = { Text(tr("模型 ID", "Model ID")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(RokBotRadius.input),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (preset.requiresKey) {
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it },
-                        label = { Text(tr("API Key", "API Key")) },
-                        placeholder = { Text("sk-...") },
-                        singleLine = true,
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = null
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(RokBotRadius.input),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(RokBotRadius.input),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = tr("设为默认模型", "Set as default model"),
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    RokBotSwitch(
-                        checked = setAsDefault,
-                        onCheckedChange = { setAsDefault = it }
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = canSubmit,
-                onClick = {
-                    submitting = true
-                    onConnect(apiKey.trim().ifBlank { null }, selectedModel.trim(), baseUrl.trim(), setAsDefault)
-                },
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
-            ) {
-                Text(tr("连接并应用", "Connect & Apply"))
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !submitting, onClick = onDismiss) {
-                Text(tr("取消", "Cancel"), color = colors.textSecondary)
-            }
-        }
-    )
 }

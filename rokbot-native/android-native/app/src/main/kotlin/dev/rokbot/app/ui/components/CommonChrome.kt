@@ -7,16 +7,22 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -40,7 +47,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -79,6 +89,7 @@ fun CircleIconButton(
     badgeCount: Int = 0
 ) {
     val colors = RokBotPalette
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .sizeIn(minWidth = RokBotSize.minTouchTarget, minHeight = RokBotSize.minTouchTarget)
@@ -87,11 +98,14 @@ fun CircleIconButton(
     ) {
         Surface(
             onClick = onClick,
+            interactionSource = interactionSource,
             shape = CircleShape,
             color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.border),
             shadowElevation = 2.dp,
-            modifier = Modifier.size(size)
+            modifier = Modifier
+                .size(size)
+                .rokBotPressScale(pressedScale = 0.95f, interactionSource = interactionSource)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -560,11 +574,18 @@ fun InsetNavRow(
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = RokBotSize.rowMin)
-            .clickable(enabled = enabled, onClick = onClick)
+            .rokBotPressScale(enabled = enabled, pressedScale = 0.97f, interactionSource = interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick
+            )
             .padding(
                 start = RokBotPad.rowLeft,
                 top = RokBotPad.rowTop,
@@ -697,6 +718,9 @@ fun RokBotSwitch(
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    val reducedMotion = LocalReducedMotion.current
+    val switchInteraction = remember { MutableInteractionSource() }
+    val isPressed by switchInteraction.collectIsPressedAsState()
     val trackColor by animateColorAsState(
         targetValue = if (checked) colors.switchTrackOn else colors.switchTrackOff,
         animationSpec = tween(RokBotMotion.durBaseMs),
@@ -709,8 +733,13 @@ fun RokBotSwitch(
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 25.dp else 3.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 500f),
         label = "switch_offset"
+    )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (enabled && !reducedMotion && isPressed) 1.10f else 1f,
+        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
+        label = "switch_thumb_scale"
     )
 
     val borderMod = if (!colors.isDark && !checked) {
@@ -721,6 +750,7 @@ fun RokBotSwitch(
 
     Box(
         modifier = modifier
+            .rokBotPressScale(enabled = enabled, pressedScale = 0.96f, interactionSource = switchInteraction)
             .size(width = 50.dp, height = 28.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
@@ -730,6 +760,8 @@ fun RokBotSwitch(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
+                interactionSource = switchInteraction,
+                indication = null,
                 onValueChange = { next ->
                     haptics.switchToggle()
                     onCheckedChange(next)
@@ -741,6 +773,10 @@ fun RokBotSwitch(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(22.dp)
+                .graphicsLayer {
+                    scaleX = thumbScale
+                    scaleY = thumbScale
+                }
                 .shadow(elevation = 1.5.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(thumbColor)
@@ -798,6 +834,82 @@ val RokBotMotion.dampedIntOffsetSpring: SpringSpec<IntOffset>
 
 val RokBotMotion.dampedColorSpring: SpringSpec<Color>
     get() = spring(dampingRatio = 0.82f, stiffness = 460f)
+
+val RokBotMotion.TactileSpring: SpringSpec<Float>
+    get() = spring(dampingRatio = 0.78f, stiffness = 540f)
+
+val RokBotMotion.SheetSpring: SpringSpec<Float>
+    get() = spring(dampingRatio = 0.86f, stiffness = 380f)
+
+val RokBotMotion.SwipeSpring: SpringSpec<Float>
+    get() = spring(dampingRatio = 0.80f, stiffness = 420f)
+
+/**
+ * Smooth asymptotic rubber-band resistance past [limitPx] with zero hard clamping.
+ */
+fun RokBotMotion.rubberBand(offsetPx: Float, limitPx: Float): Float {
+    if (limitPx <= 0f) return 0f
+    val absOffset = kotlin.math.abs(offsetPx)
+    if (absOffset <= limitPx) return offsetPx
+    val excess = absOffset - limitPx
+    val extra = (1f - 1f / (excess * 0.55f / limitPx + 1f)) * (limitPx * 0.65f)
+    return kotlin.math.sign(offsetPx) * (limitPx + extra)
+}
+
+/**
+ * Tactile spring press scale (`0.95f`-`0.97f`) backed by [MutableInteractionSource] +
+ * [collectIsPressedAsState] + [RokBotMotion.TactileSpring] + [graphicsLayer].
+ */
+fun Modifier.rokBotPressScale(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    interactionSource: MutableInteractionSource? = null
+): Modifier = composed {
+    val reducedMotion = LocalReducedMotion.current
+    val resolvedInteraction = interactionSource ?: remember { MutableInteractionSource() }
+    val isPressed by resolvedInteraction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && !reducedMotion && isPressed) pressedScale else 1f,
+        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
+        label = "rokbot_press_scale"
+    )
+    val trackingModifier = if (interactionSource == null && enabled) {
+        Modifier.pointerInput(resolvedInteraction) {
+            val touchSlop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val press = PressInteraction.Press(down.position)
+                resolvedInteraction.tryEmit(press)
+                var ended = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || !change.pressed) {
+                        resolvedInteraction.tryEmit(PressInteraction.Release(press))
+                        ended = true
+                        break
+                    }
+                    if ((change.position - down.position).getDistance() > touchSlop) {
+                        resolvedInteraction.tryEmit(PressInteraction.Cancel(press))
+                        ended = true
+                        break
+                    }
+                }
+                if (!ended) {
+                    resolvedInteraction.tryEmit(PressInteraction.Cancel(press))
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+    this
+        .then(trackingModifier)
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+}
 
 /**
  * Spring-sliding segmented pill tabs driven by [RokBotMotion.dampedDpSpring].

@@ -67,9 +67,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
+import dev.rokbot.app.ui.components.SheetSpring
+import dev.rokbot.app.ui.components.TactileSpring
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.Storage
@@ -224,23 +227,27 @@ fun MessageLongPressOverlay(
     }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) scrimTarget else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 180 else 260),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 150 else 240),
         label = "overlay_scrim"
     )
     val liftScale by animateFloatAsState(
-        targetValue = if (entered && !exiting) 1.02f else 1f,
+        targetValue = when {
+            !entered -> if (reducedMotion) 1f else 0.93f
+            exiting -> if (reducedMotion) 1f else 0.95f
+            else -> 1.02f
+        },
         animationSpec = if (reducedMotion) {
             tween(0)
         } else if (exiting) {
-            spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium)
+            spring(dampingRatio = 0.90f, stiffness = 520f)
         } else {
-            spring(dampingRatio = 0.85f, stiffness = 360f)
+            RokBotMotion.TactileSpring
         },
         label = "overlay_lift"
     )
     val chromeAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) 1f else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 150 else 220),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 130 else 200),
         label = "overlay_chrome"
     )
     val cardScale by animateFloatAsState(
@@ -248,9 +255,9 @@ fun MessageLongPressOverlay(
         animationSpec = if (reducedMotion) {
             tween(0)
         } else if (exiting) {
-            spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium)
+            spring(dampingRatio = 0.90f, stiffness = 520f)
         } else {
-            spring(dampingRatio = 0.85f, stiffness = 380f)
+            RokBotMotion.SheetSpring
         },
         label = "overlay_card"
     )
@@ -259,7 +266,7 @@ fun MessageLongPressOverlay(
         if (exiting) return
         exiting = true
         scope.launch {
-            if (!reducedMotion) delay(160L)
+            if (!reducedMotion) delay(150L)
             after()
             onDismiss()
         }
@@ -542,7 +549,7 @@ private fun StaggeredPop(index: Int, visible: Boolean, reducedMotion: Boolean, c
         } else if (visible) {
             delay(20L * index)
             launch { alpha.animateTo(1f, tween(120)) }
-            scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+            scale.animateTo(1f, spring(dampingRatio = 0.66f, stiffness = 460f))
         } else {
             launch { alpha.animateTo(0f, tween(100)) }
             scale.animateTo(0.6f, tween(100))

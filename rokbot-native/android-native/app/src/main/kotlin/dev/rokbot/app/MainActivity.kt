@@ -16,6 +16,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -51,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<Uri?>(null)
@@ -410,24 +413,31 @@ private fun RokBotNavHost(
     gatewayUrl: String?,
     onSignedOut: () -> Unit
 ) {
-    NavHost(
-        navController = navController,
-        startDestination = "home",
-        enterTransition = {
-            slideInHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { it }
-        },
-        exitTransition = {
-            slideOutHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { -it / 4 } +
-                fadeOut(animationSpec = tween(300), targetAlpha = 0.88f)
-        },
-        popEnterTransition = {
-            slideInHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { -it / 4 } +
-                fadeIn(animationSpec = tween(300), initialAlpha = 0.88f)
-        },
-        popExitTransition = {
-            slideOutHorizontally(animationSpec = tween(300, easing = RokNavEasing)) { it }
-        }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RokBotPalette.bgPaper)
     ) {
+        NavHost(
+            navController = navController,
+            startDestination = "home",
+            enterTransition = {
+                slideInHorizontally(animationSpec = tween(320, easing = RokNavEasing)) { it }
+            },
+            exitTransition = {
+                slideOutHorizontally(animationSpec = tween(320, easing = RokNavEasing)) {
+                    -(it * 0.28f).roundToInt()
+                } + fadeOut(animationSpec = tween(320, easing = RokNavEasing), targetAlpha = 0.86f)
+            },
+            popEnterTransition = {
+                slideInHorizontally(animationSpec = tween(280, easing = RokNavEasing)) {
+                    -(it * 0.28f).roundToInt()
+                } + fadeIn(animationSpec = tween(280, easing = RokNavEasing), initialAlpha = 0.86f)
+            },
+            popExitTransition = {
+                slideOutHorizontally(animationSpec = tween(280, easing = RokNavEasing)) { it }
+            }
+        ) {
         composable("home") {
             val context = LocalContext.current
             HomeScreen(
@@ -609,6 +619,7 @@ private fun RokBotNavHost(
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository, back)
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository, back)
             }
+        }
         }
     }
 }

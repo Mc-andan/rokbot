@@ -21,6 +21,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
@@ -106,6 +107,7 @@ import dev.rokbot.app.ui.components.InsetNavRow
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotPressScale
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -732,6 +734,7 @@ fun ComposerBar(
             .fillMaxWidth()
             .background(colors.bgPaper)
             .windowInsetsPadding(bottomInsets)
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         // Sticky Failed-Sends Banner above composer
@@ -875,112 +878,122 @@ fun ComposerBar(
         AnimatedVisibility(visible = showEmptySuggestionsStrip || showLocalMatchStrip) {
             val activeChips = if (showLocalMatchStrip) localMatchChips else emptyModeChips
             val allShownTexts = remember(activeChips) { activeChips.map { it.text } }
-            SuggestionsBarRow(
-                chips = activeChips,
-                isLoading = showEmptySuggestionsStrip && isSuggestionsLoading && !isRunning && suggestionSettings.aiEnabled,
-                onTap = { chip ->
-                    haptics.tick()
-                    if (chip.kind == SuggestionChipKind.LOCAL_MATCH) {
-                        onTapLocalMatchFill(chip.text)
-                    } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
+            ) {
+                SuggestionsBarRow(
+                    chips = activeChips,
+                    isLoading = showEmptySuggestionsStrip && isSuggestionsLoading && !isRunning && suggestionSettings.aiEnabled,
+                    onTap = { chip ->
+                        haptics.tick()
+                        if (chip.kind == SuggestionChipKind.LOCAL_MATCH) {
+                            onTapLocalMatchFill(chip.text)
+                        } else {
+                            suppressSuggestionsUntilRefocus = true
+                            onTapSuggestionSend(chip.text, chip.kind == SuggestionChipKind.PHRASE, allShownTexts)
+                        }
+                    },
+                    onLongPress = { chip ->
+                        haptics.lightClick()
                         suppressSuggestionsUntilRefocus = true
-                        onTapSuggestionSend(chip.text, chip.kind == SuggestionChipKind.PHRASE, allShownTexts)
+                        onLongPressSuggestionInsert(chip.text)
+                    },
+                    onDismiss = {
+                        suppressSuggestionsUntilRefocus = true
+                        if (!showLocalMatchStrip) onDismissSuggestions()
                     }
-                },
-                onLongPress = { chip ->
-                    haptics.lightClick()
-                    suppressSuggestionsUntilRefocus = true
-                    onLongPressSuggestionInsert(chip.text)
-                },
-                onDismiss = {
-                    suppressSuggestionsUntilRefocus = true
-                    if (!showLocalMatchStrip) onDismissSuggestions()
-                }
-            )
+                )
+            }
         }
 
         // Edit Mode banner
-        if (editingState != null) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.bgSurface2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(visible = editingState != null) {
+            editingState?.let { ed ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(26.dp)
-                            .background(cursorColor, RoundedCornerShape(2.dp))
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = tr("正在编辑消息", "Editing message"),
-                            color = cursorColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(26.dp)
+                                .background(cursorColor, RoundedCornerShape(2.dp))
                         )
-                        Text(
-                            text = editingState.originalText.lineSequence().firstOrNull().orEmpty(),
-                            color = colors.textSecondary,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onCancelEdit, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = tr("取消编辑", "Cancel edit"), tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("正在编辑消息", "Editing message"),
+                                color = cursorColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = ed.originalText.lineSequence().firstOrNull().orEmpty(),
+                                color = colors.textSecondary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onCancelEdit, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = tr("取消编辑", "Cancel edit"), tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
         }
 
         // Quote preview strip
-        if (quote != null && editingState == null) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.bgSurface2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(visible = quote != null && editingState == null) {
+            quote?.let { q ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bgSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(if (!quote.authorName.isNullOrBlank()) 28.dp else 22.dp)
-                            .background(cursorColor, RoundedCornerShape(2.dp))
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        if (!quote.authorName.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(if (!q.authorName.isNullOrBlank()) 28.dp else 22.dp)
+                                .background(cursorColor, RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            if (!q.authorName.isNullOrBlank()) {
+                                Text(
+                                    text = tr("回复 ${q.authorName}", "Replying to ${q.authorName}"),
+                                    color = cursorColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                             Text(
-                                text = tr("回复 ${quote.authorName}", "Replying to ${quote.authorName}"),
-                                color = cursorColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                text = q.excerpt,
+                                color = colors.textSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = quote.excerpt,
-                            color = colors.textSecondary,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onClearQuote, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = tr("取消引用", "Clear quote"), tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onClearQuote, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = tr("取消引用", "Clear quote"), tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -1064,7 +1077,9 @@ fun ComposerBar(
                 color = colors.bgCard,
                 border = BorderStroke(RokBotSize.border, colors.border),
                 shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
             ) {
                 Row(
                     modifier = Modifier
@@ -1075,14 +1090,18 @@ fun ComposerBar(
                     // Leading + attach button (hidden in Edit Mode) with anchored floating popover
                     if (editingState == null) {
                         Box {
+                            val attachInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 onClick = {
                                     haptics.tick()
                                     showAttachSheet = !showAttachSheet
                                 },
+                                interactionSource = attachInteraction,
                                 shape = CircleShape,
                                 color = colors.bgSurface2,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .rokBotPressScale(pressedScale = 0.92f, interactionSource = attachInteraction)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -1270,6 +1289,7 @@ fun ComposerBar(
                     ) { action ->
                         when (action) {
                             ComposerRightAction.EDIT -> {
+                                val editInteraction = remember { MutableInteractionSource() }
                                 Surface(
                                     onClick = {
                                         if (canSend) {
@@ -1277,9 +1297,12 @@ fun ComposerBar(
                                             onConfirmEdit()
                                         }
                                     },
+                                    interactionSource = editInteraction,
                                     shape = CircleShape,
                                     color = if (canSend) primaryAccent else colors.bgSurface2,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .rokBotPressScale(enabled = canSend, pressedScale = 0.92f, interactionSource = editInteraction)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -1292,6 +1315,7 @@ fun ComposerBar(
                                 }
                             }
                             ComposerRightAction.SEND -> {
+                                val sendInteraction = remember { MutableInteractionSource() }
                                 Surface(
                                     onClick = {
                                         if (canSend) {
@@ -1299,9 +1323,12 @@ fun ComposerBar(
                                             onSend()
                                         }
                                     },
+                                    interactionSource = sendInteraction,
                                     shape = CircleShape,
                                     color = if (canSend) primaryAccent else colors.bgSurface2,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .rokBotPressScale(enabled = canSend, pressedScale = 0.92f, interactionSource = sendInteraction)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -1314,14 +1341,18 @@ fun ComposerBar(
                                 }
                             }
                             ComposerRightAction.STOP -> {
+                                val stopInteraction = remember { MutableInteractionSource() }
                                 Surface(
                                     onClick = {
                                         haptics.tick()
                                         onStopRun()
                                     },
+                                    interactionSource = stopInteraction,
                                     shape = CircleShape,
                                     color = primaryAccent,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .rokBotPressScale(pressedScale = 0.92f, interactionSource = stopInteraction)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -1340,6 +1371,7 @@ fun ComposerBar(
                                     color = colors.bgSurface2,
                                     modifier = Modifier
                                         .size(36.dp)
+                                        .rokBotPressScale(pressedScale = 0.92f)
                                         .clip(CircleShape)
                                         .pointerInput(Unit) {
                                             awaitEachGesture {

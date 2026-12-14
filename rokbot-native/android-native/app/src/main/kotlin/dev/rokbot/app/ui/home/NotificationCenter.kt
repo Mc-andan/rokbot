@@ -2,8 +2,10 @@ package dev.rokbot.app.ui.home
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,6 +34,7 @@ import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.RokBotSwitch
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotPressScale
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
@@ -517,6 +520,7 @@ fun NotificationBellButton(
             "Chat order: Bot groups (tap for 4-status grouping, long-press for notifications)"
         )
     }
+    val bellInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .sizeIn(minWidth = RokBotSize.minTouchTarget, minHeight = RokBotSize.minTouchTarget)
@@ -530,8 +534,14 @@ fun NotificationBellButton(
             shadowElevation = 2.dp,
             modifier = Modifier
                 .size(RokBotSize.circleButton)
+                .rokBotPressScale(pressedScale = 0.95f, interactionSource = bellInteraction)
                 .clip(CircleShape)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(
+                    interactionSource = bellInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))

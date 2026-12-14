@@ -7,6 +7,9 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -65,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,7 +84,10 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import dev.rokbot.app.ui.components.SheetSpring
+import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +99,7 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 data class MediaLightboxItem(
     val source: String,
@@ -183,7 +192,9 @@ fun MediaLightboxDialog(
 ) {
     if (images.isEmpty()) return
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
     val keyboardController = LocalSoftwareKeyboardController.current
     val bridge = LocalLightboxActionBridge.current
     val effectiveSend = onSendMessageAboutImage ?: bridge?.onSendMessageAboutImage
@@ -194,7 +205,8 @@ fun MediaLightboxDialog(
     val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { images.size })
     var chromeVisible by remember { mutableStateOf(true) }
     var isCurrentZoomed by remember { mutableStateOf(false) }
-    var dismissDragY by remember { mutableFloatStateOf(0f) }
+    val dismissDragY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showCaptionDialog by remember { mutableStateOf(false) }
@@ -210,7 +222,14 @@ fun MediaLightboxDialog(
             ?: activeItem.caption?.takeIf { it.isNotBlank() }
             ?: activeItem.name.substringBeforeLast('.').ifBlank { activeItem.name }.ifBlank { "image" }
     }
-    val backdropAlpha = (1f - (abs(dismissDragY) / 520f)).coerceIn(0.25f, 1f)
+    val dismissDistThresholdPx = with(density) { 150.dp.toPx() }
+    val dismissVelThresholdPx = with(density) { 950.dp.toPx() }
+    val fullDragRangePx = with(density) { 320.dp.toPx() }
+    val dragProgress = (abs(dismissDragY.value) / fullDragRangePx).coerceIn(0f, 1f)
+    val imageScale = 1f - 0.16f * dragProgress
+    val imageCornerRadius = 16.dp + (8.dp * dragProgress)
+    val backdropAlpha = (1f - 0.88f * dragProgress).coerceIn(0.12f, 1f)
+    val dragChromeAlpha = (1f - dragProgress * 2.5f).coerceIn(0f, 1f)
 
     suspend fun shareActiveImage() {
         val shareChooserTitle = context.getString(android.R.string.ok).let {
@@ -282,23 +301,58 @@ fun MediaLightboxDialog(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !isCurrentZoomed && abs(dismissDragY) < 8f,
+                userScrollEnabled = !isCurrentZoomed && abs(dismissDragY.value) < 8f && !isDismissing,
                 modifier = Modifier
                     .fillMaxSize()
-                    .offset { IntOffset(0, dismissDragY.roundToInt()) }
-                    .pointerInput(isCurrentZoomed) {
-                        if (!isCurrentZoomed) {
+                    .graphicsLayer {
+                        translationY = dismissDragY.value
+                        scaleX = imageScale
+                        scaleY = imageScale
+                    }
+                    .pointerInput(isCurrentZoomed, isDismissing) {
+                        if (!isCurrentZoomed && !isDismissing) {
+                            val velocityTracker = VelocityTracker()
                             detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                },
                                 onDragEnd = {
-                                    if (abs(dismissDragY) > 220f) {
-                                        currentOnDismiss()
+                                    val vy = velocityTracker.calculateVelocity().y
+                                    velocityTracker.resetTracking()
+                                    val curY = dismissDragY.value
+                                    if (abs(curY) > dismissDistThresholdPx || abs(vy) > dismissVelThresholdPx) {
+                                        isDismissing = true
+                                        haptics.lightTap()
+                                        val dir = when {
+                                            abs(curY) > 12f -> sign(curY)
+                                            vy != 0f -> sign(vy)
+                                            else -> 1f
+                                        }
+                                        val targetY = dir * with(density) { 640.dp.toPx() }
+                                        scope.launch {
+                                            dismissDragY.animateTo(
+                                                targetValue = targetY,
+                                                animationSpec = tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                                                initialVelocity = vy
+                                            )
+                                            currentOnDismiss()
+                                        }
                                     } else {
-                                        dismissDragY = 0f
+                                        scope.launch {
+                                            dismissDragY.animateTo(0f, RokBotMotion.SheetSpring, initialVelocity = vy)
+                                        }
                                     }
                                 },
-                                onDragCancel = { dismissDragY = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    dismissDragY = (dismissDragY + dragAmount).coerceIn(-600f, 600f)
+                                onDragCancel = {
+                                    velocityTracker.resetTracking()
+                                    scope.launch {
+                                        dismissDragY.animateTo(0f, RokBotMotion.SheetSpring)
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val next = dismissDragY.value + dragAmount
+                                    scope.launch { dismissDragY.snapTo(next) }
                                 }
                             )
                         }
@@ -307,6 +361,7 @@ fun MediaLightboxDialog(
                 val item = images[page]
                 LightboxPageContent(
                     item = item,
+                    imageCornerRadius = imageCornerRadius,
                     onToggleChrome = { chromeVisible = !chromeVisible },
                     onZoomChanged = { zoomed ->
                         if (page == pagerState.currentPage) isCurrentZoomed = zoomed
@@ -325,7 +380,9 @@ fun MediaLightboxDialog(
                 visible = chromeVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = dragChromeAlpha }
             ) {
                 Row(
                     modifier = Modifier
@@ -473,7 +530,9 @@ fun MediaLightboxDialog(
                 visible = chromeVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer { alpha = dragChromeAlpha }
             ) {
                 Column(
                     modifier = Modifier
@@ -683,6 +742,7 @@ fun MediaLightboxDialog(
 @Composable
 private fun LightboxPageContent(
     item: MediaLightboxItem,
+    imageCornerRadius: Dp,
     onToggleChrome: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
     onPageStep: (Int) -> Unit
@@ -750,7 +810,7 @@ private fun LightboxPageContent(
                     onRelease = { view -> view.release() },
                     modifier = Modifier
                         .size(fitW, fitH)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(imageCornerRadius))
                 )
             }
         }
@@ -763,6 +823,7 @@ private fun LightboxPageContent(
             ComposePinchZoomImage(
                 source = item.source,
                 headers = item.headers,
+                imageCornerRadius = imageCornerRadius,
                 onTap = onToggleChrome,
                 onZoomChanged = onZoomChanged
             )
@@ -774,6 +835,7 @@ private fun LightboxPageContent(
 private fun ComposePinchZoomImage(
     source: String,
     headers: Map<String, String>,
+    imageCornerRadius: Dp,
     onTap: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
 ) {
@@ -876,7 +938,7 @@ private fun ComposePinchZoomImage(
                     translationX = offsetX
                     translationY = offsetY
                 }
-                .clip(if (scale <= 1.01f) RoundedCornerShape(16.dp) else RectangleShape)
+                .clip(if (scale <= 1.01f) RoundedCornerShape(imageCornerRadius) else RectangleShape)
         )
     }
 }

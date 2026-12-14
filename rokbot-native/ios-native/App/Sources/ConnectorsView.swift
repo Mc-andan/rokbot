@@ -1,3 +1,4 @@
+import AuthenticationServices
 import RokBotCore
 import SwiftUI
 
@@ -110,12 +111,16 @@ struct UnifiedMarketplaceView: View {
     @State private var showCustomMCPSheet = false
     @State private var showImportAppSheet = false
     @State private var showCustomStudio = false
+    @State private var uninstallingPlugin: MarketplacePlugin? = nil
+    @State private var isUninstallingPlugin = false
     @State private var webPanel: PluginPresentedWebPanel? = nil
     @State private var busyPluginId: String? = nil
 
     @State private var offlineLoadError: String? = nil
     @State private var botPermissions: BotToolPermissions? = nil
     @State private var customPermissionConnectorIds: Set<String> = []
+    @State private var oauthFallbackNotice: String? = nil
+    @State private var oauthPresenter = OAuthWebSessionPresenter()
 
     init(
         session: AppSessionViewModel,
@@ -540,6 +545,9 @@ struct UnifiedMarketplaceView: View {
                     activeConnectorSheet = .catalog(item)
                 }
             },
+            onInlineConnectorAction: { item in
+                Task { await inlineConnectOrInstallConnector(item) }
+            },
             onInstallPlugin: { plugin in
                 Task { await installPlugin(plugin) }
             },
@@ -634,8 +642,8 @@ struct UnifiedMarketplaceView: View {
     }
 
     private func shelfPreviewSection(_ shelf: MarketplaceShelf, palette p: RokBotPalette, accent: Color) -> some View {
-        let previewRows = Array(shelf.entries.prefix(4))
-        return VStack(alignment: .leading, spacing: 8) {
+        let previewRows = Array(shelf.entries.prefix(6))
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(shelf.title)
                     .font(.system(size: 15, weight: .bold))
@@ -663,13 +671,31 @@ struct UnifiedMarketplaceView: View {
             }
             .padding(.horizontal, 4)
 
-            RokBotCardGroup {
-                ForEach(Array(previewRows.enumerated()), id: \.element.id) { idx, entry in
-                    if idx > 0 { RokBotDivider() }
-                    marketplaceEntryRow(entry, palette: p, accent: accent)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(previewRows) { entry in
+                        marketplaceShelfCard(entry, palette: p, accent: accent)
+                            .frame(width: 284)
+                    }
                 }
+                .scrollTargetLayout()
+                .padding(.horizontal, 2)
             }
+            .scrollTargetBehavior(.viewAligned)
         }
+    }
+
+    @ViewBuilder
+    private func marketplaceShelfCard(_ entry: MarketplaceShelfEntry, palette p: RokBotPalette, accent: Color) -> some View {
+        VStack(spacing: 0) {
+            marketplaceEntryRow(entry, palette: p, accent: accent)
+        }
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
+                .stroke(p.border, lineWidth: RokBotSize.border)
+        )
     }
 
     @ViewBuilder
@@ -677,9 +703,11 @@ struct UnifiedMarketplaceView: View {
         switch entry {
         case .connector(let item):
             let installed = vm.isInstalled(item)
+            let isBusy = vm.busyCatalogIds.contains(item.id) || vm.authorizingConnectorId == item.id
             MarketplaceConnectorRow(
                 item: item,
                 installed: installed,
+                busy: isBusy,
                 palette: p,
                 onTap: {
                     if let installed {
@@ -687,6 +715,9 @@ struct UnifiedMarketplaceView: View {
                     } else {
                         activeConnectorSheet = .catalog(item)
                     }
+                },
+                onInlineAction: {
+                    Task { await inlineConnectOrInstallConnector(item) }
                 }
             )
         case .plugin(let plugin):
@@ -740,6 +771,45 @@ struct UnifiedMarketplaceView: View {
         )
     }
 
+    private func inlineConnectOrInstallConnector(_ item: ConnectorCatalogItem) async {
+        if let installed = vm.isInstalled(item) {
+            activeConnectorSheet = .installed(installed)
+            return
+        }
+        if item.authType == "oauth" {
+            await vm.installFromCatalog(item)
+            let start = await vm.beginOAuthAuthorization(connectorId: item.id)
+            if let urlStr = start?.authorizationUrl,
+               let authURL = URL(string: urlStr),
+               !(start?.requiresManualConfig ?? true) {
+                let callbackURL = await oauthPresenter.authenticate(url: authURL, callbackScheme: RokBotOAuthCallbackParser.callbackScheme)
+                if let callbackURL {
+                    let ok = await vm.completeOAuthCallback(callbackURL, connectorId: item.id)
+                    if ok {
+                        RokBotHaptics.confirm()
+                    } else {
+                        RokBotHaptics.reject()
+                    }
+                }
+            } else {
+                // Graceful fallback to manual config inside ConnectorSheet
+                if let installed = vm.isInstalled(item) {
+                    activeConnectorSheet = .installed(installed)
+                } else {
+                    activeConnectorSheet = .catalog(item)
+                }
+                if let msg = start?.message, !msg.isEmpty {
+                    session.showToast(msg)
+                }
+            }
+        } else if item.authType == "none" {
+            await vm.installFromCatalog(item)
+            RokBotHaptics.confirm()
+        } else {
+            activeConnectorSheet = .catalog(item)
+        }
+    }
+
     private func installPlugin(_ plugin: MarketplacePlugin) async {
         busyPluginId = plugin.id
         defer { busyPluginId = nil }
@@ -786,67 +856,90 @@ struct UnifiedMarketplaceView: View {
 private struct MarketplaceConnectorRow: View {
     let item: ConnectorCatalogItem
     let installed: InstalledConnector?
+    var busy: Bool = false
     let palette: RokBotPalette
     let onTap: () -> Void
+    var onInlineAction: (() -> Void)? = nil
 
     var body: some View {
-        Button {
-            RokBotHaptics.lightClick()
-            onTap()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
-                    .font(.system(size: 17))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: 40, height: 40)
-                    .background(palette.bgSurface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        HStack(spacing: 12) {
+            Button {
+                RokBotHaptics.lightClick()
+                onTap()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
+                        .font(.system(size: 17))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .background(palette.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(item.name)
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        Text(item.category.title)
-                            .font(.system(size: 10, weight: .medium))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(item.name)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Text(item.category.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.bgSurface2)
+                                .clipShape(Capsule())
+                        }
+                        Text(item.description)
+                            .font(.system(size: 12.5))
                             .foregroundStyle(palette.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                RokBotHaptics.lightClick()
+                if let onInlineAction {
+                    onInlineAction()
+                } else {
+                    onTap()
+                }
+            } label: {
+                Group {
+                    if installed != nil {
+                        Text(L10n.t("管理", "Manage"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 30)
                             .background(palette.bgSurface2)
                             .clipShape(Capsule())
-                    }
-                    Text(item.description)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
-                }
-
-                Spacer()
-
-                if installed != nil {
-                    Text(L10n.t("管理", "Manage"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(palette.bgSurface2)
-                        .clipShape(Capsule())
-                } else {
-                    Text(item.authType == "oauth" ? L10n.t("连接", "Connect") : L10n.t("获取", "Get"))
-                        .font(.system(size: 12, weight: .bold))
+                    } else {
+                        HStack(spacing: 4) {
+                            if busy {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                                    .tint(palette.accentText)
+                            }
+                            Text(item.authType == "oauth" ? L10n.t("连接", "Connect") : L10n.t("安装", "Install"))
+                                .font(.system(size: 12, weight: .bold))
+                        }
                         .foregroundStyle(palette.accentText)
                         .padding(.horizontal, 12)
                         .frame(height: 30)
                         .background(palette.accent)
                         .clipShape(Capsule())
+                    }
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 72)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(busy)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 72)
     }
 }
 
@@ -933,6 +1026,7 @@ private struct MarketplaceShelfView: View {
     @Bindable var session: AppSessionViewModel
     let busyPluginId: String?
     let onTapConnector: (ConnectorCatalogItem) -> Void
+    let onInlineConnectorAction: (ConnectorCatalogItem) -> Void
     let onInstallPlugin: (MarketplacePlugin) -> Void
     let onTogglePlugin: (MarketplacePlugin, Bool) -> Void
     let onConfigurePlugin: (MarketplacePlugin) -> Void
@@ -951,8 +1045,10 @@ private struct MarketplaceShelfView: View {
                         MarketplaceConnectorRow(
                             item: item,
                             installed: vm.isInstalled(item),
+                            busy: vm.busyCatalogIds.contains(item.id) || vm.authorizingConnectorId == item.id,
                             palette: p,
-                            onTap: { onTapConnector(item) }
+                            onTap: { onTapConnector(item) },
+                            onInlineAction: { onInlineConnectorAction(item) }
                         )
                     case .plugin(let plugin):
                         MarketplacePluginRow(
@@ -992,6 +1088,8 @@ private struct PluginsYoursView: View {
     @State private var showCustomMCPSheet = false
     @State private var showImportAppSheet = false
     @State private var showCustomStudio = false
+    @State private var uninstallingPlugin: MarketplacePlugin? = nil
+    @State private var isUninstallingPlugin = false
 
     private var needsAuthConnectors: [InstalledConnector] {
         vm.installed.filter { UnifiedMarketplaceView.connectorNeedsAuth($0) && $0.enabled }
@@ -1172,6 +1270,35 @@ private struct PluginsYoursView: View {
                 }
             }
         }
+        .alert(
+            L10n.t("卸载插件？", "Uninstall plugin?"),
+            isPresented: Binding(get: { uninstallingPlugin != nil }, set: { if !$0 { uninstallingPlugin = nil } })
+        ) {
+            Button(L10n.t("卸载", "Uninstall"), role: .destructive) {
+                if let plugin = uninstallingPlugin {
+                    uninstallingPlugin = nil
+                    Task {
+                        isUninstallingPlugin = true
+                        defer { isUninstallingPlugin = false }
+                        do {
+                            try await session.http.uninstallPlugin(machineId: nil, pluginId: plugin.id)
+                            RokBotHaptics.confirm()
+                            session.showToast(L10n.t("已卸载 \(plugin.name.localized)", "Uninstalled \(plugin.name.localized)"))
+                            await session.refreshPluginRuntime()
+                            await onReload()
+                        } catch {
+                            RokBotHaptics.reject()
+                            session.showToast(error.localizedDescription)
+                        }
+                    }
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) { uninstallingPlugin = nil }
+        } message: {
+            if let plugin = uninstallingPlugin {
+                Text(L10n.t("确定从 Host 卸载「\(plugin.name.localized)」吗？", "Are you sure you want to uninstall \"\(plugin.name.localized)\"?"))
+            }
+        }
     }
 
     private func yoursHeader(_ title: String, count: Int, tint: Color? = nil, palette p: RokBotPalette) -> some View {
@@ -1299,6 +1426,21 @@ private struct PluginsYoursView: View {
                 .clipShape(Capsule())
                 .buttonStyle(.plain)
             }
+            if !plugin.builtin {
+                Button {
+                    RokBotHaptics.lightClick()
+                    uninstallingPlugin = plugin
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.danger)
+                        .frame(width: 28, height: 28)
+                        .background(p.danger.opacity(0.1))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isUninstallingPlugin)
+            }
             Toggle("", isOn: Binding(
                 get: { plugin.enabled },
                 set: { val in
@@ -1331,6 +1473,10 @@ private struct ConnectorSheet: View {
     @State private var endpointURL = ""
     @State private var instructions = ""
     @State private var isWorking = false
+    @State private var isAuthorizingOAuth = false
+    @State private var oauthManualFallbackNote: String? = nil
+    @State private var showRemoveConfirm = false
+    @State private var oauthPresenter = OAuthWebSessionPresenter()
 
     private var catalogItem: ConnectorCatalogItem? {
         switch target {
@@ -1511,6 +1657,36 @@ private struct ConnectorSheet: View {
                                     }
 
                                     if let conn = liveInstalled {
+                                        if catalogItem?.authType == "oauth" || conn.kind.lowercased().contains("oauth") {
+                                            Button {
+                                                Task { await runSheetOAuth(connectorId: conn.id) }
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    if isAuthorizingOAuth {
+                                                        ProgressView().scaleEffect(0.75).tint(p.accentText)
+                                                    } else {
+                                                        Image(systemName: "safari")
+                                                    }
+                                                    Text(L10n.t("通过浏览器 OAuth 授权", "Authorize via Browser OAuth"))
+                                                        .font(.system(size: 14, weight: .semibold))
+                                                }
+                                                .foregroundStyle(p.accentText)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 40)
+                                                .background(p.blueAccent)
+                                                .clipShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(isAuthorizingOAuth)
+                                        }
+
+                                        if let note = oauthManualFallbackNote {
+                                            Text(note)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.warning)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+
                                         Button {
                                             Task {
                                                 await vm.connectOAuthAccount(
@@ -1522,12 +1698,12 @@ private struct ConnectorSheet: View {
                                                 token = ""
                                             }
                                         } label: {
-                                            Text(L10n.t("绑定新账号", "Connect Account"))
+                                            Text(L10n.t("手动绑定账号 / Token", "Bind Account / Token"))
                                                 .font(.system(size: 14, weight: .semibold))
-                                                .foregroundStyle(p.accentText)
+                                                .foregroundStyle(p.textPrimary)
                                                 .frame(maxWidth: .infinity)
                                                 .frame(height: 40)
-                                                .background(p.accent)
+                                                .background(p.bgSurface2)
                                                 .clipShape(Capsule())
                                         }
                                         .buttonStyle(.plain)
@@ -1613,10 +1789,8 @@ private struct ConnectorSheet: View {
                         .disabled(isWorking)
 
                         Button(role: .destructive) {
-                            Task {
-                                await vm.removeConnector(id: conn.id)
-                                dismiss()
-                            }
+                            RokBotHaptics.lightClick()
+                            showRemoveConfirm = true
                         } label: {
                             Text(L10n.t("移除连接器", "Remove Connector"))
                                 .font(.system(size: 15, weight: .semibold))
@@ -1636,6 +1810,14 @@ private struct ConnectorSheet: View {
                                     customURL: endpointURL.isEmpty ? nil : endpointURL,
                                     instructions: instructions.isEmpty ? nil : instructions
                                 )
+                                if item.authType == "oauth" && token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    isWorking = false
+                                    await runSheetOAuth(connectorId: item.id)
+                                    if oauthManualFallbackNote == nil {
+                                        dismiss()
+                                    }
+                                    return
+                                }
                                 if item.authType != "none" {
                                     await vm.connectOAuthAccount(
                                         connectorId: item.id,
@@ -1676,9 +1858,84 @@ private struct ConnectorSheet: View {
                 instructions = liveInstalled?.customInstructions ?? ""
                 endpointURL = liveInstalled?.url ?? catalogItem?.endpointUrl ?? ""
             }
+            .alert(L10n.t("移除连接器？", "Uninstall connector?"), isPresented: $showRemoveConfirm) {
+                Button(L10n.t("移除", "Remove"), role: .destructive) {
+                    if let conn = liveInstalled {
+                        Task {
+                            await vm.removeConnector(id: conn.id)
+                            RokBotHaptics.confirm()
+                            dismiss()
+                        }
+                    }
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(L10n.t(
+                    "确定移除「\(displayName)」并断开其本地授权凭证吗？",
+                    "Are you sure you want to remove \"\(displayName)\" and disconnect its credentials?"
+                ))
+            }
         }
         .presentationDetents([.fraction(0.95)])
         .presentationCornerRadius(RokBotRadius.sheet)
+    }
+
+    private func runSheetOAuth(connectorId: String) async {
+        isAuthorizingOAuth = true
+        oauthManualFallbackNote = nil
+        defer { isAuthorizingOAuth = false }
+        let start = await vm.beginOAuthAuthorization(
+            connectorId: connectorId,
+            accountKey: accountLabel.isEmpty ? nil : accountLabel
+        )
+        if let urlStr = start?.authorizationUrl,
+           let authURL = URL(string: urlStr),
+           !(start?.requiresManualConfig ?? true) {
+            if let callbackURL = await oauthPresenter.authenticate(
+                url: authURL,
+                callbackScheme: RokBotOAuthCallbackParser.callbackScheme
+            ) {
+                let ok = await vm.completeOAuthCallback(callbackURL, connectorId: connectorId)
+                if ok {
+                    RokBotHaptics.confirm()
+                } else {
+                    RokBotHaptics.reject()
+                }
+            }
+        } else {
+            let reason = start?.message ?? L10n.t(
+                "Host 未配置该应用的自动 OAuth，请在下方填写 Token / API Key 手动连接。",
+                "Host returned manual configuration mode; enter a Token or API Key below to connect."
+            )
+            oauthManualFallbackNote = reason
+        }
+    }
+}
+
+@MainActor
+private final class OAuthWebSessionPresenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private var activeSession: ASWebAuthenticationSession?
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+    }
+
+    func authenticate(url: URL, callbackScheme: String) async -> URL? {
+        await withCheckedContinuation { continuation in
+            let authSession = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { callbackURL, _ in
+                continuation.resume(returning: callbackURL)
+            }
+            authSession.presentationContextProvider = self
+            authSession.prefersEphemeralWebBrowserSession = false
+            self.activeSession = authSession
+            if !authSession.start() {
+                self.activeSession = nil
+                continuation.resume(returning: nil)
+            }
+        }
     }
 }
 

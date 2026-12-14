@@ -3386,3 +3386,380 @@ public struct WebhookCreateResult: Sendable {
         self.secret = json["secret"]?.text
     }
 }
+
+// MARK: - Phase D Models (Bot Memory, Routine Run History, OAuth, Library Routing, Serialized Toggles)
+
+public struct BotMemoryItem: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var kind: String
+    public var content: String
+    public var updatedAtMs: Double?
+
+    public init(id: String = UUID().uuidString, kind: String = "note", content: String, updatedAtMs: Double? = nil) {
+        self.id = id
+        self.kind = kind
+        self.content = content
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init?(json: JSONValue) {
+        if let str = json.string {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            self.init(id: trimmed, kind: "fact", content: trimmed, updatedAtMs: nil)
+            return
+        }
+        guard let content = json["content"]?.string ?? json["text"]?.string ?? json["fact"]?.string else {
+            return nil
+        }
+        self.init(
+            id: json["id"]?.text ?? UUID().uuidString,
+            kind: json["kind"]?.text ?? json["category"]?.text ?? "note",
+            content: content,
+            updatedAtMs: json["updatedAtMs"]?.double ?? json["updatedAt"]?.double
+        )
+    }
+
+    public var jsonObject: JSONValue {
+        var obj: [String: JSONValue] = [
+            "id": .string(id),
+            "kind": .string(kind),
+            "content": .string(content),
+        ]
+        if let updatedAtMs { obj["updatedAtMs"] = .number(updatedAtMs) }
+        return .object(obj)
+    }
+}
+
+public struct BotMemoryDocument: Sendable, Equatable {
+    public var content: String
+    public var items: [BotMemoryItem]
+    public var updatedAtMs: Double?
+    public var readOnly: Bool
+
+    public init(content: String = "", items: [BotMemoryItem] = [], updatedAtMs: Double? = nil, readOnly: Bool = false) {
+        self.content = content
+        self.items = items
+        self.updatedAtMs = updatedAtMs
+        self.readOnly = readOnly
+    }
+
+    public init(json: JSONValue) {
+        let items = (json["items"]?.array ?? json["memories"]?.array ?? json["entries"]?.array ?? [])
+            .compactMap(BotMemoryItem.init(json:))
+        let directContent = json["content"]?.string ?? json["markdown"]?.string ?? json["text"]?.string
+        let resolvedContent = directContent ?? items.map(\.content).joined(separator: "\n")
+        self.content = resolvedContent
+        self.items = items
+        self.updatedAtMs = json["updatedAtMs"]?.double ?? json["updatedAt"]?.double
+        self.readOnly = json["readOnly"]?.bool ?? false
+    }
+}
+
+public struct RoutineRunRecord: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var status: String
+    public var startedAtMs: Double?
+    public var finishedAtMs: Double?
+    public var durationMs: Int?
+    public var output: String
+    public var error: String?
+    public var triggerType: String?
+
+    public init(
+        id: String,
+        status: String,
+        startedAtMs: Double? = nil,
+        finishedAtMs: Double? = nil,
+        durationMs: Int? = nil,
+        output: String = "",
+        error: String? = nil,
+        triggerType: String? = nil
+    ) {
+        self.id = id
+        self.status = status
+        self.startedAtMs = startedAtMs
+        self.finishedAtMs = finishedAtMs
+        self.durationMs = durationMs
+        self.output = output
+        self.error = error
+        self.triggerType = triggerType
+    }
+
+    public init?(json: JSONValue) {
+        let rawId = json["id"]?.text ?? json["runId"]?.text ?? json["executionId"]?.text
+        let started = json["startedAtMs"]?.double ?? json["startedAt"]?.double ?? json["createdAtMs"]?.double
+        let finished = json["finishedAtMs"]?.double ?? json["finishedAt"]?.double ?? json["completedAtMs"]?.double
+        let id = rawId ?? (started.map { "run-\(Int($0))" } ?? UUID().uuidString)
+        let status = (json["status"]?.text ?? json["outcome"]?.text ?? (json["ok"]?.bool == false ? "failed" : "completed")).lowercased()
+        let explicitDur = json["durationMs"]?.int ?? json["duration"]?.int
+        let derivedDur: Int? = {
+            if let explicitDur { return max(0, explicitDur) }
+            if let started, let finished, finished >= started { return Int(finished - started) }
+            return nil
+        }()
+        let output = json["output"]?.string
+            ?? json["summary"]?.string
+            ?? json["result"]?.string
+            ?? json["message"]?.string
+            ?? ""
+        self.init(
+            id: id,
+            status: status,
+            startedAtMs: started,
+            finishedAtMs: finished,
+            durationMs: derivedDur,
+            output: output,
+            error: json["error"]?.text,
+            triggerType: json["triggerType"]?.text
+        )
+    }
+
+    public var isSuccess: Bool {
+        ["ok", "success", "succeeded", "completed", "done"].contains(status.lowercased())
+    }
+
+    public var isFailure: Bool {
+        ["error", "failed", "failure", "timeout", "cancelled", "rejected"].contains(status.lowercased())
+    }
+
+    public var isRunning: Bool {
+        ["running", "pending", "queued", "started"].contains(status.lowercased())
+    }
+
+    public var formattedDuration: String {
+        guard let durationMs else { return "—" }
+        if durationMs < 1_000 { return "\(durationMs) ms" }
+        let secs = Double(durationMs) / 1_000.0
+        if secs < 60 { return String(format: "%.1fs", secs) }
+        let mins = Int(secs) / 60
+        let rem = Int(secs) % 60
+        return "\(mins)m \(rem)s"
+    }
+}
+
+public struct ConnectorOAuthStartResponse: Sendable, Equatable {
+    public var authorizationUrl: String?
+    public var stateId: String?
+    public var redirectUri: String?
+    public var requiresManualConfig: Bool
+    public var message: String?
+
+    public init(
+        authorizationUrl: String? = nil,
+        stateId: String? = nil,
+        redirectUri: String? = nil,
+        requiresManualConfig: Bool = false,
+        message: String? = nil
+    ) {
+        self.authorizationUrl = authorizationUrl
+        self.stateId = stateId
+        self.redirectUri = redirectUri
+        self.requiresManualConfig = requiresManualConfig
+        self.message = message
+    }
+
+    public init(json: JSONValue) {
+        let url = json["authorizationUrl"]?.text ?? json["authUrl"]?.text ?? json["url"]?.text
+        let state = json["stateId"]?.text ?? json["state"]?.text
+        let redirect = json["redirectUri"]?.text
+        let manual = json["requiresManualConfig"]?.bool ?? (url == nil || url?.isEmpty == true)
+        let msg = json["message"]?.text ?? json["error"]?.text
+        self.init(
+            authorizationUrl: url,
+            stateId: state,
+            redirectUri: redirect,
+            requiresManualConfig: manual,
+            message: msg
+        )
+    }
+}
+
+public struct OAuthCallbackResult: Sendable, Equatable {
+    public var code: String?
+    public var state: String?
+    public var status: String?
+    public var error: String?
+    public var errorDescription: String?
+    public var isSuccess: Bool
+    public var isCancelled: Bool
+
+    public init(
+        code: String? = nil,
+        state: String? = nil,
+        status: String? = nil,
+        error: String? = nil,
+        errorDescription: String? = nil,
+        isSuccess: Bool = false,
+        isCancelled: Bool = false
+    ) {
+        self.code = code
+        self.state = state
+        self.status = status
+        self.error = error
+        self.errorDescription = errorDescription
+        self.isSuccess = isSuccess
+        self.isCancelled = isCancelled
+    }
+}
+
+public enum RokBotOAuthCallbackParser {
+    public static let callbackScheme = "rokbot"
+
+    public static func parse(_ url: URL) -> OAuthCallbackResult {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return OAuthCallbackResult(error: "invalid_url", isSuccess: false)
+        }
+        let items = components.queryItems ?? []
+        func val(_ name: String) -> String? {
+            items.first(where: { $0.name.lowercased() == name.lowercased() })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .nilIfEmpty
+        }
+
+        let code = val("code") ?? val("authorizationCode")
+        let state = val("state") ?? val("stateId")
+        let status = val("status")?.lowercased() ?? val("authorization")?.lowercased()
+        let error = val("error")
+        let errorDesc = val("error_description") ?? val("errorDescription") ?? val("message")
+        let cancelled = error?.lowercased() == "access_denied" || error?.lowercased() == "cancelled"
+
+        if let error, !error.isEmpty {
+            return OAuthCallbackResult(
+                code: code,
+                state: state,
+                status: status ?? "error",
+                error: error,
+                errorDescription: errorDesc,
+                isSuccess: false,
+                isCancelled: cancelled
+            )
+        }
+        if status == "error" || status == "failed" {
+            return OAuthCallbackResult(
+                code: code,
+                state: state,
+                status: status,
+                error: "oauth_failed",
+                errorDescription: errorDesc,
+                isSuccess: false,
+                isCancelled: false
+            )
+        }
+        let ok = (code != nil && !(code?.isEmpty ?? true)) || status == "success" || status == "ok"
+        return OAuthCallbackResult(
+            code: code,
+            state: state,
+            status: status ?? (ok ? "success" : nil),
+            error: ok ? nil : "missing_code",
+            errorDescription: errorDesc,
+            isSuccess: ok,
+            isCancelled: false
+        )
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+public enum LibraryPreviewKind: String, Sendable, Equatable {
+    case image
+    case video
+    case audio
+    case document
+}
+
+public enum LibraryFileRouter {
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif", "svg",
+    ]
+    private static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp",
+    ]
+    private static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "wav", "ogg", "aac", "flac", "opus", "caf",
+    ]
+
+    public static func previewKind(fileName: String, contentType: String? = nil) -> LibraryPreviewKind {
+        let mime = (contentType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mime.hasPrefix("image/") { return .image }
+        if mime.hasPrefix("video/") { return .video }
+        if mime.hasPrefix("audio/") { return .audio }
+
+        let ext = ((fileName as NSString).pathExtension).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if imageExtensions.contains(ext) { return .image }
+        if videoExtensions.contains(ext) { return .video }
+        if audioExtensions.contains(ext) { return .audio }
+        return .document
+    }
+
+    public static func mimeType(for fileName: String, fallback: String = "application/octet-stream") -> String {
+        let ext = ((fileName as NSString).pathExtension).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch ext {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "heif": return "image/heif"
+        case "svg": return "image/svg+xml"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "m4v": return "video/x-m4v"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "ogg": return "audio/ogg"
+        case "aac": return "audio/aac"
+        case "flac": return "audio/flac"
+        case "pdf": return "application/pdf"
+        case "txt", "log": return "text/plain"
+        case "md", "markdown": return "text/markdown"
+        case "json": return "application/json"
+        case "csv": return "text/csv"
+        case "html", "htm": return "text/html"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        default: return fallback
+        }
+    }
+}
+
+/// Serializes toggle writes per routine ID so rapid double-taps execute strictly in FIFO order
+/// without interleaved network races.
+@MainActor
+public final class RoutineToggleQueue {
+    private var tails: [String: Task<Void, Never>] = [:]
+    public private(set) var inFlightCounts: [String: Int] = [:]
+
+    public init() {}
+
+    public func isInFlight(_ id: String) -> Bool {
+        (inFlightCounts[id] ?? 0) > 0
+    }
+
+    @discardableResult
+    public func enqueue(
+        id: String,
+        operation: @escaping @MainActor @Sendable () async -> Void
+    ) -> Task<Void, Never> {
+        let previous = tails[id]
+        inFlightCounts[id, default: 0] += 1
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await operation()
+            if let self {
+                let remaining = max(0, (self.inFlightCounts[id] ?? 1) - 1)
+                if remaining == 0 {
+                    self.inFlightCounts.removeValue(forKey: id)
+                } else {
+                    self.inFlightCounts[id] = remaining
+                }
+            }
+        }
+        tails[id] = task
+        return task
+    }
+}

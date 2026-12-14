@@ -802,6 +802,63 @@ public actor RokBotHTTPClient {
         ]))
     }
 
+    public func getAutomationRuns(id: String, automationId: String, limit: Int = 10) async throws -> [RoutineRunRecord] {
+        let clampedLimit = max(1, min(limit, 50))
+        do {
+            let res = try await rpc("getAgentAutomationRuns", args: .object([
+                "id": .string(id),
+                "automationId": .string(automationId),
+                "limit": .number(Double(clampedLimit)),
+            ]))
+            let arr = res["runs"]?.array ?? res["items"]?.array ?? res.array ?? []
+            return Array(arr.compactMap(RoutineRunRecord.init(json:)).prefix(clampedLimit))
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            do {
+                let res = try await getJSON("/local/automations/\(urlEscaped(automationId))/runs?agentId=\(urlEscaped(id))&limit=\(clampedLimit)")
+                let arr = res["runs"]?.array ?? res["items"]?.array ?? res.array ?? []
+                return Array(arr.compactMap(RoutineRunRecord.init(json:)).prefix(clampedLimit))
+            } catch let inner as RokBotError where inner.statusCode == 404 || inner.statusCode == 405 || inner.statusCode == 501 {
+                return []
+            }
+        }
+    }
+
+    public func getBotMemory(agentId: String) async throws -> BotMemoryDocument {
+        do {
+            let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/memory")
+            return BotMemoryDocument(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            do {
+                let json = try await getJSON("/local/memory/\(urlEscaped(agentId))")
+                return BotMemoryDocument(json: json)
+            } catch let inner as RokBotError where inner.statusCode == 404 || inner.statusCode == 405 || inner.statusCode == 501 {
+                return BotMemoryDocument(content: "", items: [], updatedAtMs: nil, readOnly: false)
+            }
+        }
+    }
+
+    public func putBotMemory(agentId: String, content: String) async throws -> BotMemoryDocument {
+        let body: JSONValue = .object([
+            "agentId": .string(agentId),
+            "content": .string(content),
+        ])
+        do {
+            let json = try await sendJSON("PUT", path: "/local/agents/\(urlEscaped(agentId))/memory", body: body)
+            var doc = BotMemoryDocument(json: json)
+            if doc.content.isEmpty && !content.isEmpty {
+                doc.content = content
+            }
+            return doc
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            let json = try await sendJSON("PUT", path: "/local/memory/\(urlEscaped(agentId))", body: body)
+            var doc = BotMemoryDocument(json: json)
+            if doc.content.isEmpty && !content.isEmpty {
+                doc.content = content
+            }
+            return doc
+        }
+    }
+
     public func getAgentExchange(id: String, peerAgentId: String, limit: Int = 60) async throws -> [JSONValue] {
         let res = try await rpc("getAgentExchange", args: .object([
             "id": .string(id),
@@ -960,13 +1017,23 @@ public actor RokBotHTTPClient {
     }
 
     public func uploadLibraryFile(agentId: String, fileName: String, contentType: String?, data: Data) async throws -> JSONValue {
-        var body: [String: JSONValue] = [
+        let resolvedMime = (contentType?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? contentType!
+            : LibraryFileRouter.mimeType(for: fileName)
+        let body: [String: JSONValue] = [
             "agentId": .string(agentId),
             "fileName": .string(fileName),
+            "contentType": .string(resolvedMime),
             "base64": .string(data.base64EncodedString()),
         ]
-        if let contentType { body["contentType"] = .string(contentType) }
         return try await sendJSON("POST", path: "/local/files", body: .object(body))
+    }
+
+    public func fetchLibraryFileContent(agentId: String, name: String) async throws -> (data: Data, contentType: String?) {
+        let path = "/local/files/content?agentId=\(urlEscaped(agentId))&name=\(urlEscaped(name))"
+        let req = try buildRequest(method: "GET", path: path, body: nil, timeout: 60)
+        let (data, resp) = try await execute(req)
+        return (data, resp.value(forHTTPHeaderField: "Content-Type"))
     }
 
     public func deleteLibraryFile(agentId: String, name: String) async throws {
@@ -1140,6 +1207,32 @@ public actor RokBotHTTPClient {
         if let label, !label.isEmpty { body["label"] = .string(label) }
         if let token, !token.isEmpty { body["token"] = .string(token) }
         return try await sendJSON("POST", path: "/local/connectors/\(urlEscaped(connectorId))/accounts", body: .object(body))
+    }
+
+    public func authorizeConnector(
+        id: String,
+        returnTo: String = "client",
+        accountKey: String? = nil,
+        redirectUri: String? = nil
+    ) async throws -> ConnectorOAuthStartResponse {
+        var body: [String: JSONValue] = [
+            "returnTo": .string(returnTo),
+        ]
+        if let accountKey, !accountKey.isEmpty {
+            body["accountKey"] = .string(accountKey)
+        }
+        if let redirectUri, !redirectUri.isEmpty {
+            body["redirectUri"] = .string(redirectUri)
+        }
+        let json = try await sendJSON("POST", path: "/local/connectors/\(urlEscaped(id))/authorize", body: .object(body))
+        return ConnectorOAuthStartResponse(json: json)
+    }
+
+    public func completeConnectorOAuth(state: String, code: String) async throws {
+        _ = try await rpc("completeMcpOAuth", args: .object([
+            "stateId": .string(state),
+            "authorizationCode": .string(code),
+        ]))
     }
 
     public func removeConnectorAccount(connectorId: String, accountId: String) async throws {

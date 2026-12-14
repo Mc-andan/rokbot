@@ -922,6 +922,18 @@ private struct ChatContentView: View {
             .task(id: "\(showFindBar)|\(findQuery)") {
                 await runFindQueryTask()
             }
+            .onAppear {
+                if session.pendingChatSearchAgentId == agentId {
+                    session.pendingChatSearchAgentId = nil
+                    showFindBar = true
+                }
+            }
+            .onChange(of: session.pendingChatSearchAgentId) { _, targetId in
+                if targetId == agentId {
+                    session.pendingChatSearchAgentId = nil
+                    showFindBar = true
+                }
+            }
             .onDisappear {
                 headerFinishedTask?.cancel()
                 jumpHighlightTask?.cancel()

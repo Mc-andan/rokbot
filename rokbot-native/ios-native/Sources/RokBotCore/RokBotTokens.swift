@@ -778,6 +778,95 @@ public enum AvatarCropMath {
         )
     }
 
+    public static func rubberBandValue(
+        _ raw: CGFloat,
+        min minVal: CGFloat,
+        max maxVal: CGFloat,
+        band: CGFloat = 56.0
+    ) -> CGFloat {
+        guard band > 0 else { return min(Swift.max(raw, minVal), maxVal) }
+        if raw < minVal {
+            let excess = minVal - raw
+            return minVal - (excess * band) / (excess + band)
+        }
+        if raw > maxVal {
+            let excess = raw - maxVal
+            return maxVal + (excess * band) / (excess + band)
+        }
+        return raw
+    }
+
+    public static func rubberBandPose(
+        imageWidth: Int,
+        imageHeight: Int,
+        zoom: CGFloat,
+        offsetX: CGFloat,
+        offsetY: CGFloat,
+        viewportSize: CGFloat
+    ) -> (zoom: CGFloat, offsetX: CGFloat, offsetY: CGFloat) {
+        let z = rubberBandValue(zoom, min: minZoom, max: maxZoom, band: 0.45)
+        let clampedZ = clampZoom(z)
+        let limits = maxPanOffsets(imageWidth: imageWidth, imageHeight: imageHeight, zoom: clampedZ, viewportSize: viewportSize)
+        return (
+            Swift.min(Swift.max(z, minZoom * 0.78), maxZoom * 1.18),
+            rubberBandValue(offsetX, min: -limits.maxX, max: limits.maxX, band: 52.0),
+            rubberBandValue(offsetY, min: -limits.maxY, max: limits.maxY, band: 52.0)
+        )
+    }
+
+    public static func focalZoomPose(
+        imageWidth: Int,
+        imageHeight: Int,
+        currentZoom: CGFloat,
+        currentOffsetX: CGFloat,
+        currentOffsetY: CGFloat,
+        targetZoom: CGFloat,
+        focalX: CGFloat,
+        focalY: CGFloat,
+        viewportSize: CGFloat,
+        allowRubberBand: Bool = false
+    ) -> (zoom: CGFloat, offsetX: CGFloat, offsetY: CGFloat) {
+        let safeCurrentZoom = max(0.001, currentZoom)
+        let boundedZoom = allowRubberBand
+            ? Swift.min(Swift.max(rubberBandValue(targetZoom, min: minZoom, max: maxZoom, band: 0.45), minZoom * 0.78), maxZoom * 1.18)
+            : clampZoom(targetZoom)
+        let ratio = boundedZoom / safeCurrentZoom
+        let rawOffsetX = focalX - (focalX - currentOffsetX) * ratio
+        let rawOffsetY = focalY - (focalY - currentOffsetY) * ratio
+        if allowRubberBand {
+            let limits = maxPanOffsets(imageWidth: imageWidth, imageHeight: imageHeight, zoom: clampZoom(boundedZoom), viewportSize: viewportSize)
+            return (
+                boundedZoom,
+                rubberBandValue(rawOffsetX, min: -limits.maxX, max: limits.maxX, band: 52.0),
+                rubberBandValue(rawOffsetY, min: -limits.maxY, max: limits.maxY, band: 52.0)
+            )
+        }
+        return clampPose(
+            imageWidth: imageWidth,
+            imageHeight: imageHeight,
+            zoom: boundedZoom,
+            offsetX: rawOffsetX,
+            offsetY: rawOffsetY,
+            viewportSize: viewportSize
+        )
+    }
+
+    public static func nextDoubleTapZoom(currentZoom: CGFloat) -> CGFloat {
+        currentZoom < 1.5 ? 2.0 : minZoom
+    }
+
+    public static func didSnapToBaseZoom(
+        previousZoom: CGFloat,
+        newZoom: CGFloat,
+        tolerance: CGFloat = 0.03
+    ) -> Bool {
+        abs(newZoom - minZoom) <= tolerance && abs(previousZoom - minZoom) > tolerance
+    }
+
+    public static func zoomPercentageText(_ zoom: CGFloat) -> String {
+        "\(Int((max(0.1, zoom) * 100.0).rounded()))%"
+    }
+
     public static func computeSourceCropBounds(
         imageWidth: Int,
         imageHeight: Int,

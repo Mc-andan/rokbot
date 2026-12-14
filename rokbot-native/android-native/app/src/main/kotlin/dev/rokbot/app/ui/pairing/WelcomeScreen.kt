@@ -42,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import android.os.Build
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -54,15 +56,19 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.ui.components.CircleIconButton
-import dev.rokbot.app.ui.components.RokBotMascotTile
+import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlin.math.roundToInt
 
 private data class FloatingMascotSpec(
+    val id: String,
+    val shapeKey: String,
+    val color: Color,
     val xFrac: Float,
     val yFrac: Float,
     val sizeDp: Dp,
@@ -71,18 +77,20 @@ private data class FloatingMascotSpec(
     val driftYDp: Float,
     val swayDeg: Float,
     val durationMs: Int,
-    val alpha: Float = 1f
+    val blurDp: Dp = 0.dp,
+    val alpha: Float = 1f,
+    val isHero: Boolean = false
 )
 
+// Concept A — Soft Atmospheric Light Orbital (7 diverse 3D organic mascots with depth of field)
 private val FLOATING_MASCOT_SPECS = listOf(
-    FloatingMascotSpec(xFrac = 0.39f, yFrac = 0.135f, sizeDp = 104.dp, baseRotateDeg = -3f, driftXDp = 5f, driftYDp = 7f, swayDeg = 2.2f, durationMs = 5200),
-    FloatingMascotSpec(xFrac = 0.74f, yFrac = 0.235f, sizeDp = 148.dp, baseRotateDeg = 3f, driftXDp = -6f, driftYDp = 8f, swayDeg = -2.0f, durationMs = 6100),
-    FloatingMascotSpec(xFrac = 0.06f, yFrac = 0.275f, sizeDp = 156.dp, baseRotateDeg = -4f, driftXDp = 7f, driftYDp = -6f, swayDeg = 1.8f, durationMs = 6600),
-    FloatingMascotSpec(xFrac = -0.02f, yFrac = 0.455f, sizeDp = 92.dp, baseRotateDeg = 5f, driftXDp = 5f, driftYDp = 6f, swayDeg = -2.4f, durationMs = 4900),
-    FloatingMascotSpec(xFrac = 1.00f, yFrac = 0.405f, sizeDp = 100.dp, baseRotateDeg = -5f, driftXDp = -6f, driftYDp = 5f, swayDeg = 2.1f, durationMs = 5600),
-    FloatingMascotSpec(xFrac = 0.03f, yFrac = 0.645f, sizeDp = 150.dp, baseRotateDeg = -3f, driftXDp = 6f, driftYDp = -6f, swayDeg = 1.9f, durationMs = 6400),
-    FloatingMascotSpec(xFrac = 0.36f, yFrac = 0.755f, sizeDp = 102.dp, baseRotateDeg = 4f, driftXDp = -5f, driftYDp = 7f, swayDeg = -2.2f, durationMs = 5400),
-    FloatingMascotSpec(xFrac = 0.76f, yFrac = 0.705f, sizeDp = 160.dp, baseRotateDeg = -2f, driftXDp = -7f, driftYDp = -5f, swayDeg = 1.7f, durationMs = 6900)
+    FloatingMascotSpec("m-hex", "hex", Color(0xFF94A3B8), xFrac = 0.43f, yFrac = 0.20f, sizeDp = 66.dp, baseRotateDeg = -8f, driftXDp = 4f, driftYDp = 6f, swayDeg = 2.0f, durationMs = 6400, blurDp = 1.6.dp, alpha = 0.88f),
+    FloatingMascotSpec("m-star", "star", Color(0xFFF59E0B), xFrac = 0.20f, yFrac = 0.31f, sizeDp = 104.dp, baseRotateDeg = -10f, driftXDp = 6f, driftYDp = -5f, swayDeg = 2.2f, durationMs = 5600, alpha = 0.98f),
+    FloatingMascotSpec("m-cloud", "cloud", Color(0xFFF97316), xFrac = 0.74f, yFrac = 0.285f, sizeDp = 114.dp, baseRotateDeg = 4f, driftXDp = -6f, driftYDp = 7f, swayDeg = -1.9f, durationMs = 6200, alpha = 1f),
+    FloatingMascotSpec("m-square", "square", Color(0xFF8B5CF6), xFrac = 0.11f, yFrac = 0.525f, sizeDp = 82.dp, baseRotateDeg = -14f, driftXDp = 5f, driftYDp = 6f, swayDeg = -2.4f, durationMs = 5100, blurDp = 0.5.dp, alpha = 0.96f),
+    FloatingMascotSpec("m-heart", "heart", Color(0xFFF43F5E), xFrac = 0.88f, yFrac = 0.455f, sizeDp = 84.dp, baseRotateDeg = 10f, driftXDp = -5f, driftYDp = 5f, swayDeg = 2.1f, durationMs = 5800, alpha = 0.98f),
+    FloatingMascotSpec("m-teardrop", "teardrop", Color(0xFF14B8A6), xFrac = 0.26f, yFrac = 0.695f, sizeDp = 106.dp, baseRotateDeg = -6f, driftXDp = 6f, driftYDp = -6f, swayDeg = 1.8f, durationMs = 6500, alpha = 1f),
+    FloatingMascotSpec("m-hero", "blob", Color(0xFF1D7AFC), xFrac = 0.73f, yFrac = 0.68f, sizeDp = 126.dp, baseRotateDeg = 6f, driftXDp = -7f, driftYDp = -5f, swayDeg = 1.7f, durationMs = 6900, alpha = 1f, isHero = true)
 )
 
 @Composable
@@ -98,11 +106,11 @@ fun WelcomeScreen(
     val reducedMotion = LocalReducedMotion.current
     val density = LocalDensity.current
 
-    val canvasBg = if (isDark) Color(0xFF070709) else Color(0xFFFCFCFC)
-    val titleColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val subtitleColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val footerColor = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
-    val ctaBg = if (isDark) Color(0xFFF5F5F5) else Color(0xFF0A0A0A)
+    val canvasBg = if (isDark) Color(0xFF111114) else Color(0xFFFCFCFC)
+    val titleColor = if (isDark) Color(0xFFFAFAFA) else Color(0xFF0F172A)
+    val subtitleColor = if (isDark) Color(0xFFA1A1AA) else Color(0xFF52525B)
+    val footerColor = if (isDark) Color(0xFF71717A) else Color(0xFF94A3B8)
+    val ctaBg = if (isDark) Color(0xFFFFFFFF) else Color(0xFF0B0B0B)
     val ctaText = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 
     val introProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
@@ -160,11 +168,11 @@ fun WelcomeScreen(
             .background(canvasBg)
             .clipToBounds()
     ) {
-        // Layer 1 (behind tiles): Subtle center breathing ambient halo without opaque dark stops so tile corners never clip
+        // Layer 1 (behind mascots): Sky-blue to lavender atmospheric radial mist (cobalt-indigo in dark)
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .size(320.dp)
+                .size(370.dp)
                 .graphicsLayer {
                     scaleX = haloPulse.value
                     scaleY = haloPulse.value
@@ -172,8 +180,8 @@ fun WelcomeScreen(
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.14f else 0.10f),
-                            Color(0xFF38BDF8).copy(alpha = if (isDark) 0.04f else 0.03f),
+                            Color(if (isDark) 0xFF2563EB else 0xFF38BDF8).copy(alpha = if (isDark) 0.18f else 0.14f),
+                            Color(if (isDark) 0xFF7C3AED else 0xFFA78BFA).copy(alpha = if (isDark) 0.10f else 0.08f),
                             Color.Transparent
                         )
                     ),
@@ -181,7 +189,7 @@ fun WelcomeScreen(
                 )
         )
 
-        // Layer 2: Multi-scale drifting RokBot mascot tiles framing outer perimeter
+        // Layer 2: Multi-scale glossy 3D organic RokBot mascots with hue-tinted ambient glow & depth of field
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val widthPx = with(density) { maxWidth.toPx() }
             val heightPx = with(density) { maxHeight.toPx() }
@@ -193,11 +201,16 @@ fun WelcomeScreen(
                 val dyPx = with(density) { (spec.driftYDp * (if (idx % 2 == 0) wave else -wave)).dp.toPx() }
                 val centerX = widthPx * spec.xFrac
                 val centerY = heightPx * spec.yFrac
+                val depthBlurModifier = if (Build.VERSION.SDK_INT >= 31 && spec.blurDp > 0.dp) {
+                    Modifier.blur(spec.blurDp)
+                } else {
+                    Modifier
+                }
 
-                RokBotMascotTile(
-                    isDark = isDark,
-                    size = spec.sizeDp,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .size(spec.sizeDp)
                         .offset {
                             IntOffset(
                                 x = (centerX - tilePx / 2f + dxPx).roundToInt(),
@@ -208,7 +221,33 @@ fun WelcomeScreen(
                         .graphicsLayer {
                             rotationZ = spec.baseRotateDeg + spec.swayDeg * wave
                         }
-                )
+                        .then(depthBlurModifier)
+                ) {
+                    // Hue-tinted soft ambient shadow halo behind the 3D organic shape
+                    Box(
+                        modifier = Modifier
+                            .size(spec.sizeDp * 1.18f)
+                            .offset(y = spec.sizeDp * 0.08f)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        spec.color.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                        spec.color.copy(alpha = if (isDark) 0.09f else 0.06f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                CircleShape
+                            )
+                    )
+                    RokBotLivingAvatar(
+                        id = spec.id,
+                        style = BotAvatarStyle.orb,
+                        shapeKey = spec.shapeKey,
+                        baseColor = spec.color,
+                        size = spec.sizeDp,
+                        isActive = spec.isHero
+                    )
+                }
             }
         }
 
@@ -268,9 +307,9 @@ fun WelcomeScreen(
                 Text(
                     text = "RokBot",
                     color = titleColor,
-                    fontSize = 36.sp,
+                    fontSize = 38.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.8).sp,
+                    letterSpacing = (-0.9).sp,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(10.dp))

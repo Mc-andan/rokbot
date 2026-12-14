@@ -3,6 +3,9 @@ import SwiftUI
 
 private struct FloatingMascotSpec: Identifiable {
     let id: Int
+    let seed: String
+    let shape: String
+    let hex: String
     let xFrac: CGFloat
     let yFrac: CGFloat
     let size: CGFloat
@@ -12,17 +15,20 @@ private struct FloatingMascotSpec: Identifiable {
     let swayDeg: Double
     let period: Double
     let phase: Double
+    let blur: CGFloat
+    let alpha: Double
+    let isHero: Bool
 }
 
+// Concept A — Soft Atmospheric Light Orbital (7 diverse 3D organic mascots with depth of field)
 private let welcomeMascotSpecs: [FloatingMascotSpec] = [
-    FloatingMascotSpec(id: 0, xFrac: 0.39, yFrac: 0.135, size: 104, baseRotateDeg: -3, driftX: 5, driftY: 7, swayDeg: 2.2, period: 6.8, phase: 0.2),
-    FloatingMascotSpec(id: 1, xFrac: 0.74, yFrac: 0.235, size: 148, baseRotateDeg: 3, driftX: -6, driftY: 8, swayDeg: -2.0, period: 7.6, phase: 1.4),
-    FloatingMascotSpec(id: 2, xFrac: 0.06, yFrac: 0.275, size: 156, baseRotateDeg: -4, driftX: 7, driftY: -6, swayDeg: 1.8, period: 8.2, phase: 2.5),
-    FloatingMascotSpec(id: 3, xFrac: -0.02, yFrac: 0.455, size: 92, baseRotateDeg: 5, driftX: 5, driftY: 6, swayDeg: -2.4, period: 6.4, phase: 3.1),
-    FloatingMascotSpec(id: 4, xFrac: 1.00, yFrac: 0.405, size: 100, baseRotateDeg: -5, driftX: -6, driftY: 5, swayDeg: 2.1, period: 7.2, phase: 4.0),
-    FloatingMascotSpec(id: 5, xFrac: 0.03, yFrac: 0.645, size: 150, baseRotateDeg: -3, driftX: 6, driftY: -6, swayDeg: 1.9, period: 8.0, phase: 0.9),
-    FloatingMascotSpec(id: 6, xFrac: 0.36, yFrac: 0.755, size: 102, baseRotateDeg: 4, driftX: -5, driftY: 7, swayDeg: -2.2, period: 6.9, phase: 2.1),
-    FloatingMascotSpec(id: 7, xFrac: 0.76, yFrac: 0.705, size: 160, baseRotateDeg: -2, driftX: -7, driftY: -5, swayDeg: 1.7, period: 8.6, phase: 5.0),
+    FloatingMascotSpec(id: 0, seed: "m-hex", shape: "hex", hex: "#94A3B8", xFrac: 0.43, yFrac: 0.20, size: 66, baseRotateDeg: -8, driftX: 4, driftY: 6, swayDeg: 2.0, period: 6.4, phase: 0.2, blur: 1.6, alpha: 0.88, isHero: false),
+    FloatingMascotSpec(id: 1, seed: "m-star", shape: "star", hex: "#F59E0B", xFrac: 0.20, yFrac: 0.31, size: 104, baseRotateDeg: -10, driftX: 6, driftY: -5, swayDeg: 2.2, period: 7.1, phase: 1.3, blur: 0, alpha: 0.98, isHero: false),
+    FloatingMascotSpec(id: 2, seed: "m-cloud", shape: "cloud", hex: "#F97316", xFrac: 0.74, yFrac: 0.285, size: 114, baseRotateDeg: 4, driftX: -6, driftY: 7, swayDeg: -1.9, period: 7.8, phase: 2.4, blur: 0, alpha: 1.0, isHero: false),
+    FloatingMascotSpec(id: 3, seed: "m-square", shape: "square", hex: "#8B5CF6", xFrac: 0.11, yFrac: 0.525, size: 82, baseRotateDeg: -14, driftX: 5, driftY: 6, swayDeg: -2.4, period: 6.2, phase: 3.1, blur: 0.5, alpha: 0.96, isHero: false),
+    FloatingMascotSpec(id: 4, seed: "m-heart", shape: "heart", hex: "#F43F5E", xFrac: 0.88, yFrac: 0.455, size: 84, baseRotateDeg: 10, driftX: -5, driftY: 5, swayDeg: 2.1, period: 6.9, phase: 4.0, blur: 0, alpha: 0.98, isHero: false),
+    FloatingMascotSpec(id: 5, seed: "m-teardrop", shape: "teardrop", hex: "#14B8A6", xFrac: 0.26, yFrac: 0.695, size: 106, baseRotateDeg: -6, driftX: 6, driftY: -6, swayDeg: 1.8, period: 7.9, phase: 0.9, blur: 0, alpha: 1.0, isHero: false),
+    FloatingMascotSpec(id: 6, seed: "m-hero", shape: "blob", hex: "#1D7AFC", xFrac: 0.73, yFrac: 0.68, size: 126, baseRotateDeg: 6, driftX: -7, driftY: -5, swayDeg: 1.7, period: 8.5, phase: 5.0, blur: 0, alpha: 1.0, isHero: true),
 ]
 
 struct WelcomeView: View {
@@ -36,11 +42,11 @@ struct WelcomeView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let isDark = scheme == .dark
-        let canvasBg = isDark ? Color(rokHex: "#070709") : Color(rokHex: "#FCFCFC")
-        let titleColor = isDark ? Color(rokHex: "#F8FAFC") : Color(rokHex: "#0F172A")
-        let subtitleColor = isDark ? Color(rokHex: "#94A3B8") : Color(rokHex: "#64748B")
-        let footerColor = isDark ? Color(rokHex: "#64748B") : Color(rokHex: "#94A3B8")
-        let ctaBg = isDark ? Color(rokHex: "#F5F5F5") : Color(rokHex: "#0A0A0A")
+        let canvasBg = isDark ? Color(rokHex: "#111114") : Color(rokHex: "#FCFCFC")
+        let titleColor = isDark ? Color(rokHex: "#FAFAFA") : Color(rokHex: "#0F172A")
+        let subtitleColor = isDark ? Color(rokHex: "#A1A1AA") : Color(rokHex: "#52525B")
+        let footerColor = isDark ? Color(rokHex: "#71717A") : Color(rokHex: "#94A3B8")
+        let ctaBg = isDark ? Color.white : Color(rokHex: "#0B0B0B")
         let ctaText = isDark ? Color(rokHex: "#0A0A0A") : Color.white
 
         ZStack {
@@ -53,21 +59,21 @@ struct WelcomeView: View {
                     let haloScale = reduceMotion ? 1.0 : (1.0 + 0.06 * sin(t * 1.5))
 
                     ZStack {
-                        // Subtle ambient center breathing halo (strictly behind all floating mascot tiles)
+                        // Subtle atmospheric dual-tone mist strictly behind floating mascots
                         Circle()
                             .fill(
                                 RadialGradient(
                                     colors: [
-                                        Color(rokHex: "#38BDF8").opacity(isDark ? 0.16 : 0.12),
-                                        Color(rokHex: "#38BDF8").opacity(isDark ? 0.04 : 0.03),
+                                        Color(rokHex: isDark ? "#2563EB" : "#38BDF8").opacity(isDark ? 0.18 : 0.14),
+                                        Color(rokHex: isDark ? "#7C3AED" : "#A78BFA").opacity(isDark ? 0.10 : 0.08),
                                         Color.clear,
                                     ],
                                     center: .center,
-                                    startRadius: 10,
-                                    endRadius: 165
+                                    startRadius: 12,
+                                    endRadius: 190
                                 )
                             )
-                            .frame(width: 330, height: 330)
+                            .frame(width: 380, height: 380)
                             .scaleEffect(haloScale)
                             .position(x: geo.size.width / 2, y: geo.size.height / 2)
                             .zIndex(-1)
@@ -78,14 +84,29 @@ struct WelcomeView: View {
                             let dx = spec.driftX * CGFloat(wave)
                             let dy = spec.driftY * CGFloat(spec.id % 2 == 0 ? wave : -wave)
 
-                            RokBotMascotTile(size: spec.size)
-                                .rotationEffect(.degrees(spec.baseRotateDeg + spec.swayDeg * wave))
-                                .position(
-                                    x: geo.size.width * spec.xFrac + dx,
-                                    y: geo.size.height * spec.yFrac + dy
-                                )
-                                .opacity(appeared ? 1.0 : 0.35)
-                                .zIndex(1)
+                            RokBotLivingAvatar(
+                                style: .orb,
+                                seed: spec.seed,
+                                name: spec.shape,
+                                shape: spec.shape,
+                                accentHex: spec.hex,
+                                size: spec.size,
+                                isActive: spec.isHero
+                            )
+                            .shadow(
+                                color: Color(rokHex: spec.hex).opacity(isDark ? 0.34 : 0.22),
+                                radius: spec.size * 0.14,
+                                x: 0,
+                                y: spec.size * 0.08
+                            )
+                            .blur(radius: spec.blur)
+                            .rotationEffect(.degrees(spec.baseRotateDeg + spec.swayDeg * wave))
+                            .position(
+                                x: geo.size.width * spec.xFrac + dx,
+                                y: geo.size.height * spec.yFrac + dy
+                            )
+                            .opacity(appeared ? spec.alpha : 0.35 * spec.alpha)
+                            .zIndex(1)
                         }
                     }
                 }
@@ -127,8 +148,8 @@ struct WelcomeView: View {
 
                 VStack(spacing: 10) {
                     Text("RokBot")
-                        .font(.system(size: 36, weight: .bold))
-                        .tracking(-0.8)
+                        .font(.system(size: 38, weight: .bold))
+                        .tracking(-0.9)
                         .foregroundStyle(titleColor)
                         .multilineTextAlignment(.center)
 

@@ -22,7 +22,8 @@ import { useRosterStore } from '@/stores/roster-store';
 import { dedupeAccountsByHostAndUser, useSessionStore } from '@/stores/session-store';
 import { navigateUrlForRoute, useUiStore } from '@/stores/ui-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
-import { RokBotLivingLogo, RokBotMascotTile } from '@/components/common/LivingLogo';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 
 export interface ConnectLinkParams {
   url: string;
@@ -299,16 +300,16 @@ export const LoginPage: React.FC = () => {
         ? bi('深色', 'Dark', lang)
         : bi('系统', 'System', lang);
 
-const FLOATING_MASCOTS = [
-  { id: 't1', x: '34%', y: '6%', size: 96, rot: -3, dx: 6, dy: 8, dur: '6.4s', anim: 'rok-welcome-float-a' },
-  { id: 't2', x: '70%', y: '14%', size: 136, rot: 3, dx: -7, dy: 9, dur: '7.2s', anim: 'rok-welcome-float-b' },
-  { id: 't3', x: '4%', y: '19%', size: 144, rot: -4, dx: 8, dy: -6, dur: '7.8s', anim: 'rok-welcome-float-a' },
-  { id: 't4', x: '-3%', y: '44%', size: 88, rot: 5, dx: 5, dy: 6, dur: '5.8s', anim: 'rok-welcome-float-b' },
-  { id: 't5', x: '91%', y: '37%', size: 96, rot: -5, dx: -6, dy: 6, dur: '6.6s', anim: 'rok-welcome-float-a' },
-  { id: 't6', x: '2%', y: '64%', size: 138, rot: -3, dx: 7, dy: -6, dur: '7.5s', anim: 'rok-welcome-float-b' },
-  { id: 't7', x: '31%', y: '75%', size: 96, rot: 4, dx: -6, dy: 7, dur: '6.2s', anim: 'rok-welcome-float-a' },
-  { id: 't8', x: '72%', y: '66%', size: 148, rot: -2, dx: -8, dy: -7, dur: '8.1s', anim: 'rok-welcome-float-b' },
-] as const;
+  // Concept A — Soft Atmospheric Light Orbital (7 diverse 3D organic mascots with depth of field)
+  const FLOATING_MASCOTS = [
+    { id: 'm-hex', shape: 'hex', color: '#94A3B8', x: '43%', y: '18%', size: 74, rot: -8, dx: 4, dy: 6, dur: '6.4s', anim: 'rok-welcome-float-a', blur: 1.5, opacity: 0.88, hero: false },
+    { id: 'm-star', shape: 'star', color: '#F59E0B', x: '20%', y: '27%', size: 112, rot: -10, dx: 6, dy: -5, dur: '5.8s', anim: 'rok-welcome-float-b', blur: 0, opacity: 0.98, hero: false },
+    { id: 'm-cloud', shape: 'cloud', color: '#F97316', x: '75%', y: '25%', size: 124, rot: 4, dx: -6, dy: 7, dur: '6.6s', anim: 'rok-welcome-float-a', blur: 0, opacity: 1, hero: false },
+    { id: 'm-square', shape: 'square', color: '#8B5CF6', x: '11%', y: '50%', size: 88, rot: -14, dx: 5, dy: 6, dur: '5.4s', anim: 'rok-welcome-float-b', blur: 0.5, opacity: 0.96, hero: false },
+    { id: 'm-heart', shape: 'heart', color: '#F43F5E', x: '88%', y: '45%', size: 90, rot: 10, dx: -5, dy: 5, dur: '6.1s', anim: 'rok-welcome-float-a', blur: 0, opacity: 0.98, hero: false },
+    { id: 'm-teardrop', shape: 'teardrop', color: '#14B8A6', x: '25%', y: '68%', size: 116, rot: -6, dx: 6, dy: -6, dur: '6.8s', anim: 'rok-welcome-float-b', blur: 0, opacity: 1, hero: false },
+    { id: 'm-hero', shape: 'blob', color: '#1D7AFC', x: '74%', y: '67%', size: 136, rot: 6, dx: -7, dy: -5, dur: '7.4s', anim: 'rok-welcome-float-a', blur: 0, opacity: 1, hero: true },
+  ] as const;
 
   return (
     <div
@@ -340,44 +341,57 @@ const FLOATING_MASCOTS = [
             }
           `}</style>
 
-          {/* Centered ambient breathing halo strictly behind floating mascot tiles (z-0 vs z-10) with zero corner clipping */}
+          {/* Centered atmospheric dual-tone mist strictly behind floating mascots (z-0 vs z-10) */}
           <div
             data-testid="welcome-ambient-glow"
             aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[520px] h-[520px] z-0 rok-living-breathe-idle"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[580px] h-[580px] z-0 rok-living-breathe-idle"
             style={{
               background:
-                'radial-gradient(circle, rgba(56,189,248,0.16) 0%, rgba(56,189,248,0.05) 38%, rgba(56,189,248,0) 68%)',
+                'radial-gradient(circle, rgba(56,189,248,0.16) 0%, rgba(167,139,250,0.09) 42%, rgba(56,189,248,0) 70%)',
             }}
           />
 
-          {/* Floating multi-scale RokBot mascot tiles framing outer perimeter (z-10) */}
+          {/* Floating multi-scale 3D glossy organic RokBot mascots framing center orbital (z-10) */}
           <div
             data-testid="welcome-mascots-layer"
-            className="absolute inset-0 z-10 pointer-events-none overflow-hidden"
+            className="absolute inset-0 z-10 pointer-events-none overflow-hidden flex items-center justify-center"
             aria-hidden="true"
           >
-            {FLOATING_MASCOTS.map((m) => (
-              <div
-                key={m.id}
-                className="absolute rok-welcome-tile z-10"
-                style={
-                  {
-                    left: m.x,
-                    top: m.y,
-                    animationName: m.anim,
-                    animationDuration: m.dur,
-                    '--rok-rot': `${m.rot}deg`,
-                    '--rok-dx': `${m.dx}px`,
-                    '--rok-dy': `${m.dy}px`,
-                    transform: `rotate(${m.rot}deg)`,
-                    filter: 'drop-shadow(0 8px 24px rgba(14, 74, 92, 0.08))',
-                  } as React.CSSProperties
-                }
-              >
-                <RokBotMascotTile size={m.size} />
-              </div>
-            ))}
+            <div className="relative w-full h-full max-w-[740px]">
+              {FLOATING_MASCOTS.map((m) => (
+                <div
+                  key={m.id}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 z-10"
+                  style={{ left: m.x, top: m.y, opacity: m.opacity }}
+                >
+                  <div
+                    className="rok-welcome-tile"
+                    style={
+                      {
+                        animationName: m.anim,
+                        animationDuration: m.dur,
+                        '--rok-rot': `${m.rot}deg`,
+                        '--rok-dx': `${m.dx}px`,
+                        '--rok-dy': `${m.dy}px`,
+                        transform: `rotate(${m.rot}deg)`,
+                        filter: `${m.blur > 0 ? `blur(${m.blur}px) ` : ''}drop-shadow(0 12px 24px ${m.color}38)`,
+                      } as React.CSSProperties
+                    }
+                  >
+                    <RokBotLivingAvatar
+                      id={m.id}
+                      name={m.shape}
+                      avatarStyle="orb"
+                      avatarShape={m.shape}
+                      avatarColor={m.color}
+                      size={m.size}
+                      thinking={m.hero}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </>
       )}

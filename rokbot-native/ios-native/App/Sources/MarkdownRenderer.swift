@@ -105,6 +105,8 @@ struct MarkdownRenderer: View {
     var excludeTables: Bool = false
     var knownBots: [AgentSummary] = []
     var onTapBotMention: ((AgentSummary) -> Void)? = nil
+    var onOpenDeepLink: ((URL) -> Void)? = nil
+    var onTableDragActive: ((Bool) -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
 
@@ -265,7 +267,8 @@ struct MarkdownRenderer: View {
                         palette: p,
                         findQuery: findQuery,
                         isActiveFindEntry: isActiveFindEntry,
-                        activeFindOccurrence: activeFindOccurrence
+                        activeFindOccurrence: activeFindOccurrence,
+                        onTableDragActive: onTableDragActive
                     )
                 }
             }
@@ -290,6 +293,13 @@ struct MarkdownRenderer: View {
                let onTapBotMention {
                 RokBotHaptics.lightClick()
                 onTapBotMention(bot)
+                return .handled
+            }
+            if let scheme = url.scheme?.lowercased(),
+               scheme == "rokbot" || scheme == "grokbot" || scheme == "rokbot-local",
+               let onOpenDeepLink {
+                RokBotHaptics.lightClick()
+                onOpenDeepLink(url)
                 return .handled
             }
             return .systemAction
@@ -631,7 +641,18 @@ private enum LatexMathPrettyFormatter {
     }
 }
 
-// MARK: - Standalone GFM Table Card (Hairline Rules, Zero Zebra Striping, 26x4 Bottom Track)
+// MARK: - Standalone GFM Table Card (Hairline Rules, Zero Zebra Striping, Live Scroll Track, Copy & Fullscreen)
+
+private struct TableScrollMetricsKey: PreferenceKey {
+    struct Metrics: Equatable {
+        var minX: CGFloat = 0
+        var width: CGFloat = 0
+    }
+    static let defaultValue = Metrics()
+    static func reduce(value: inout Metrics, nextValue: () -> Metrics) {
+        value = nextValue()
+    }
+}
 
 struct StandaloneMarkdownTableCard: View {
     let headers: [String]
@@ -643,60 +664,144 @@ struct StandaloneMarkdownTableCard: View {
     var findQuery: String = ""
     var isActiveFindEntry: Bool = false
     var activeFindOccurrence: Int = 0
+    var onTableDragActive: ((Bool) -> Void)? = nil
+
+    @State private var viewportWidth: CGFloat = 0
+    @State private var contentMetrics = TableScrollMetricsKey.Metrics()
+    @State private var copiedTable = false
+    @State private var showFullscreenReader = false
+
+    private var canScrollHorizontally: Bool {
+        contentMetrics.width > viewportWidth + 2
+    }
+
+    private var scrollProgress: CGFloat {
+        let maxScroll = max(1, contentMetrics.width - viewportWidth)
+        guard contentMetrics.width > viewportWidth + 2 else { return 0 }
+        return min(1, max(0, -contentMetrics.minX / maxScroll))
+    }
+
+    private var thumbRatio: CGFloat {
+        guard contentMetrics.width > 0, viewportWidth > 0 else { return 1 }
+        return min(1, max(0.28, viewportWidth / contentMetrics.width))
+    }
+
+    private var formattedMarkdownTable: String {
+        let headerLine = "| " + headers.joined(separator: " | ") + " |"
+        let sepLine = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
+        let bodyLines = rows.map { row in
+            "| " + row.joined(separator: " | ") + " |"
+        }
+        return ([headerLine, sepLine] + bodyLines).joined(separator: "\n")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    // Header Row
-                    GridRow {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
-                            inlineCell(cell)
-                                .font(.system(size: 13, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(palette.textPrimary)
-                                .fixedSize(horizontal: cell.count <= 28, vertical: true)
-                                .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: idx))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .gridColumnAlignment(gridAlign(for: idx))
-                        }
+            // Subtle utility bar: Copy table + Fullscreen table reader
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = formattedMarkdownTable
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                        copiedTable = true
                     }
-                    .background(palette.tableHeaderBg)
-
-                    // Body Rows (NO zebra striping; crisp hairline border rules)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        Rectangle()
-                            .fill(palette.border)
-                            .frame(height: 0.7)
-                            .gridCellUnsizedAxes(.horizontal)
-
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
-                                inlineCell(cell)
-                                    .font(.system(size: 13))
-                                    .monospacedDigit()
-                                    .foregroundStyle(textColor)
-                                    .tint(accentColor)
-                                    .lineLimit(5)
-                                    .fixedSize(horizontal: cell.count <= 28, vertical: true)
-                                    .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: cIdx))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await MainActor.run {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                copiedTable = false
                             }
                         }
-                        .background(palette.bgCard)
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedTable ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(copiedTable ? L10n.t("已复制", "Copied") : L10n.t("复制表格", "Copy table"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(copiedTable ? palette.success : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.bgSurface2.opacity(0.75))
+                    .clipShape(Capsule())
                 }
-                .padding(.trailing, 4)
-            }
+                .buttonStyle(.plain)
 
-            // 26 x 4pt bottom scroll track cue
+                Button {
+                    RokBotHaptics.lightClick()
+                    showFullscreenReader = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(palette.bgSurface2.opacity(0.75))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("全屏查看表格", "Open table reader"))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(palette.tableHeaderBg)
+
+            Rectangle()
+                .fill(palette.border.opacity(0.65))
+                .frame(height: 0.6)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                tableGrid
+                    .padding(.trailing, 4)
+                    .background(
+                        GeometryReader { geo in
+                            let frame = geo.frame(in: .named("table-scroll-space"))
+                            Color.clear.preference(
+                                key: TableScrollMetricsKey.self,
+                                value: TableScrollMetricsKey.Metrics(minX: frame.minX, width: frame.width)
+                            )
+                        }
+                    )
+            }
+            .coordinateSpace(name: "table-scroll-space")
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { viewportWidth = geo.size.width }
+                        .onChange(of: geo.size.width) { _, w in viewportWidth = w }
+                }
+            )
+            .onPreferenceChange(TableScrollMetricsKey.self) { metrics in
+                contentMetrics = metrics
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { val in
+                        if canScrollHorizontally && abs(val.translation.width) > abs(val.translation.height) {
+                            onTableDragActive?(true)
+                        }
+                    }
+                    .onEnded { _ in
+                        onTableDragActive?(false)
+                    }
+            )
+
+            // 26 x 4pt live bottom scroll track cue
             HStack {
                 Spacer()
-                Capsule()
-                    .fill(palette.textMuted.opacity(0.28))
-                    .frame(width: 26, height: 4)
+                let trackW: CGFloat = 26
+                let thumbW = max(8, trackW * thumbRatio)
+                let maxTravel = max(0, trackW - thumbW)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(palette.textMuted.opacity(0.20))
+                        .frame(width: trackW, height: 4)
+                    Capsule()
+                        .fill(palette.textMuted.opacity(canScrollHorizontally ? 0.68 : 0.34))
+                        .frame(width: thumbW, height: 4)
+                        .offset(x: maxTravel * scrollProgress)
+                }
                 Spacer()
             }
             .padding(.vertical, 5)
@@ -708,6 +813,59 @@ struct StandaloneMarkdownTableCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(palette.border, lineWidth: 0.7)
         )
+        .sheet(isPresented: $showFullscreenReader) {
+            FullscreenTableReaderSheet(
+                headers: headers,
+                alignments: alignments,
+                rows: rows,
+                markdownTable: formattedMarkdownTable,
+                accentColor: accentColor
+            )
+        }
+    }
+
+    private var tableGrid: some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            // Header Row
+            GridRow {
+                ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
+                    inlineCell(cell)
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                        .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: idx))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .gridColumnAlignment(gridAlign(for: idx))
+                }
+            }
+            .background(palette.tableHeaderBg)
+
+            // Body Rows (NO zebra striping; crisp hairline border rules)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(height: 0.7)
+                    .gridCellUnsizedAxes(.horizontal)
+
+                GridRow {
+                    ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                        inlineCell(cell)
+                            .font(.system(size: 13))
+                            .monospacedDigit()
+                            .foregroundStyle(textColor)
+                            .tint(accentColor)
+                            .lineLimit(5)
+                            .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                            .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: cIdx))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .background(palette.bgCard)
+            }
+        }
     }
 
     private func gridAlign(for col: Int) -> HorizontalAlignment {
@@ -748,6 +906,96 @@ struct StandaloneMarkdownTableCard: View {
             )
         }
         return Text(attr)
+    }
+}
+
+private struct FullscreenTableReaderSheet: View {
+    let headers: [String]
+    let alignments: [MarkdownTableAlignment]
+    let rows: [[String]]
+    let markdownTable: String
+    let accentColor: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var copied = false
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            ScrollView([.horizontal, .vertical]) {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
+                            Text(cell)
+                                .font(.system(size: 14, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(p.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(minWidth: 90, alignment: alignFor(idx))
+                        }
+                    }
+                    .background(p.tableHeaderBg)
+
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Rectangle()
+                            .fill(p.border)
+                            .frame(height: 0.7)
+                            .gridCellUnsizedAxes(.horizontal)
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                                Text(cell)
+                                    .font(.system(size: 14))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.textPrimary)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .frame(minWidth: 90, alignment: alignFor(cIdx))
+                            }
+                        }
+                        .background(p.bgCard)
+                    }
+                }
+                .background(p.bgCard)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(p.border, lineWidth: 0.7)
+                )
+                .padding(16)
+            }
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("表格阅读器", "Table Reader"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        RokBotHaptics.confirm()
+                        UIPasteboard.general.string = markdownTable
+                        copied = true
+                    } label: {
+                        Label(
+                            copied ? L10n.t("已复制", "Copied") : L10n.t("复制表格", "Copy table"),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func alignFor(_ col: Int) -> Alignment {
+        guard alignments.indices.contains(col) else { return .leading }
+        switch alignments[col] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
     }
 }
 

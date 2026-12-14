@@ -294,6 +294,24 @@ public enum AttachmentKindLabel {
     }
 }
 
+public func formatReasoningDuration(ms: Double?) -> String {
+    let totalSeconds = max(1, Int(((ms ?? 1000.0) / 1000.0).rounded()))
+    if totalSeconds < 60 {
+        return "\(totalSeconds)s"
+    }
+    let minutes = totalSeconds / 60
+    let seconds = totalSeconds % 60
+    if seconds == 0 {
+        return "\(minutes)m"
+    }
+    return "\(minutes)m \(seconds)s"
+}
+
+public func formatShortClock(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds.rounded(.down)))
+    return String(format: "%d:%02d", total / 60, total % 60)
+}
+
 extension String {
     public var singleLine: String {
         split(whereSeparator: { $0.isNewline }).joined(separator: " ")

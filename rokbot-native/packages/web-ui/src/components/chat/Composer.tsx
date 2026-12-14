@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Command,
   Disc,
@@ -10,6 +11,7 @@ import {
   Paperclip,
   Phone,
   Plus,
+  RefreshCw,
   Sparkles,
   Square,
   X,
@@ -170,6 +172,18 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
+function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 interface ComposerProps {
   agent: AgentSummary;
 }
@@ -192,15 +206,21 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const interruptRun = useChatStore((s) => s.interruptRun);
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
 
+  const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const ghostOverlayRef = useRef<HTMLDivElement>(null);
+  const lastTextareaHeightRef = useRef<number | null>(null);
   const attachContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const completionAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const dictationCancelledRef = useRef(false);
+  const lastDictationBlobRef = useRef<Blob | null>(null);
+  const attachmentFilesRef = useRef<Map<string, File>>(new Map());
   const lastPrefetchAtRef = useRef<number>(0);
   const wasRunningRef = useRef<boolean>(false);
 
@@ -225,12 +245,23 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     };
   }, [attachOpen]);
   const [dictating, setDictating] = useState(false);
+  const [dictationElapsedSec, setDictationElapsedSec] = useState(0);
+  const [dictationTranscribing, setDictationTranscribing] = useState(false);
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const [dictationLevels, setDictationLevels] = useState<number[]>(() =>
+    Array.from({ length: 16 }, () => 0.25),
+  );
+  const [composerFocused, setComposerFocused] = useState(false);
   const [ghostCompletion, setGhostCompletion] = useState('');
+  const ghostBaseTextRef = useRef('');
+  const draftTextRef = useRef(draft.text);
+  draftTextRef.current = draft.text;
   const [dismissedGhostForText, setDismissedGhostForText] = useState<string | null>(null);
   const [isComposing, setIsComposing] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
   const [suggestions, setSuggestions] = useState<SuggestionChipItem[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsShimmerVisible, setSuggestionsShimmerVisible] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const { runtime: pluginRuntime } = usePluginRuntime(agent.id);
@@ -276,13 +307,42 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     if (!atEnd) setGhostCompletion('');
   }, []);
 
-  // Auto-grow textarea up to 6 lines
-  useEffect(() => {
+  const syncGhostScrollTop = useCallback(() => {
+    const el = textareaRef.current;
+    const overlay = ghostOverlayRef.current;
+    if (el && overlay) {
+      overlay.scrollTop = el.scrollTop;
+    }
+  }, []);
+
+  // Auto-grow textarea up to 6 lines without layout jitter or unchanged height writes
+  useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const prevHeight = lastTextareaHeightRef.current;
+    const prevInline = el.style.height;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
-  }, [draft.text]);
+    const nextHeight = Math.min(el.scrollHeight, 144);
+    if (prevHeight === nextHeight && prevInline === `${nextHeight}px`) {
+      el.style.height = prevInline;
+    } else {
+      el.style.height = `${nextHeight}px`;
+      lastTextareaHeightRef.current = nextHeight;
+    }
+    syncGhostScrollTop();
+  }, [draft.text, syncGhostScrollTop]);
+
+  // 140ms shimmer grace period so fast suggestion responses never flash skeletons
+  useEffect(() => {
+    if (!suggestionsLoading) {
+      setSuggestionsShimmerVisible(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSuggestionsShimmerVisible(true);
+    }, 140);
+    return () => clearTimeout(timer);
+  }, [suggestionsLoading]);
 
   // Flush draft on unmount / switch
   useEffect(() => {
@@ -422,6 +482,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const cacheKey = `${agent.id}\0${lang}\0${text}`;
     const cached = inlineCompletionCache.get(cacheKey);
     if (cached !== undefined) {
+      ghostBaseTextRef.current = text;
       setGhostCompletion(cached);
       return;
     }
@@ -432,9 +493,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       void api
         .getInlineCompletion({ agentId: agent.id, text, locale: lang }, ctrl.signal)
         .then((res) => {
-          if (ctrl.signal.aborted) return;
+          if (ctrl.signal.aborted || draftTextRef.current !== text) return;
           if (res.enabled && res.completion) {
             inlineCompletionCache.set(cacheKey, res.completion);
+            ghostBaseTextRef.current = text;
             setGhostCompletion(res.completion);
           } else {
             inlineCompletionCache.set(cacheKey, '');
@@ -497,35 +559,13 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     return pluginCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 6);
   }, [slashQuery, pluginCommands]);
 
-  const handleUploadFilesRef = useRef<(files: FileList | null) => Promise<void>>(async () => undefined);
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setAttachOpen(false);
-    for (const file of Array.from(files)) {
-      const limit = VIDEO_EXT.test(file.name) ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
-      if (file.size > limit) {
-        pushToast(
-          bi(`${file.name} 超出大小限制`, `${file.name} exceeds size limit`, lang),
-          'danger',
-        );
-        continue;
-      }
-
-      const attId = generateNonce();
+  const uploadSingleAttachment = useCallback(
+    async (attId: string, file: File) => {
       const uploadId = generateNonce();
-      let previewDataUrl: string | undefined;
-      if (file.type.startsWith('image/')) {
-        previewDataUrl = URL.createObjectURL(file);
-      }
-
-      addDraftAttachment(agent.id, {
-        id: attId,
-        name: file.name,
-        size: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        previewDataUrl,
-        uploadProgress: 0,
+      updateDraftAttachment(agent.id, attId, {
         status: 'uploading',
+        uploadProgress: 0,
+        error: undefined,
       });
 
       try {
@@ -543,7 +583,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         } else {
           while (offset < totalSize) {
             const slice = file.slice(offset, Math.min(totalSize, offset + CHUNK_SIZE));
-            const buf = await slice.arrayBuffer();
+            const buf = await readBlobAsArrayBuffer(slice);
             const res = await api.uploadAttachmentChunk({
               agentId: agent.id,
               uploadId,
@@ -560,10 +600,12 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           }
         }
 
+        attachmentFilesRef.current.delete(attId);
         updateDraftAttachment(agent.id, attId, {
           status: 'ready',
           uploadProgress: 100,
           committedPath,
+          error: undefined,
         });
       } catch (err) {
         updateDraftAttachment(agent.id, attId, {
@@ -572,6 +614,45 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         });
         pushToast(bi(`上传失败: ${file.name}`, `Upload failed: ${file.name}`, lang), 'danger');
       }
+    },
+    [agent.id, lang, pushToast, updateDraftAttachment],
+  );
+
+  const handleUploadFilesRef = useRef<(files: FileList | File[] | null) => Promise<void>>(
+    async () => undefined,
+  );
+  const handleUploadFiles = async (files: FileList | File[] | null) => {
+    const fileArr = files ? Array.from(files) : [];
+    if (fileArr.length === 0) return;
+    setAttachOpen(false);
+    for (const file of fileArr) {
+      const limit = VIDEO_EXT.test(file.name) ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+      if (file.size > limit) {
+        pushToast(
+          bi(`${file.name} 超出大小限制`, `${file.name} exceeds size limit`, lang),
+          'danger',
+        );
+        continue;
+      }
+
+      const attId = generateNonce();
+      let previewDataUrl: string | undefined;
+      if (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
+        previewDataUrl = URL.createObjectURL(file);
+      }
+
+      attachmentFilesRef.current.set(attId, file);
+      addDraftAttachment(agent.id, {
+        id: attId,
+        name: file.name,
+        size: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        previewDataUrl,
+        uploadProgress: 0,
+        status: 'uploading',
+      });
+
+      await uploadSingleAttachment(attId, file);
     }
   };
   handleUploadFilesRef.current = handleUploadFiles;
@@ -587,52 +668,146 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     return () => window.removeEventListener('rokbot:composer-drop-files', onDroppedFiles);
   }, [agent.id]);
 
+  // Dictation timer & live waveform visualizer
+  useEffect(() => {
+    if (!dictating) return;
+    setDictationElapsedSec(0);
+    const secTimer = setInterval(() => {
+      setDictationElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(secTimer);
+  }, [dictating]);
+
+  const transcribeDictationBlob = async (blob: Blob) => {
+    setDictationTranscribing(true);
+    setDictationError(null);
+    try {
+      const b64 = arrayBufferToBase64(await readBlobAsArrayBuffer(blob));
+      const res = await api.transcribeAudio(b64, blob.type || 'audio/webm');
+      if (res.text) {
+        setDraftText(agent.id, draftTextRef.current ? `${draftTextRef.current} ${res.text}` : res.text);
+      }
+      lastDictationBlobRef.current = null;
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : bi('语音识别失败', 'Transcription failed', lang);
+      setDictationError(msg);
+      pushToast(bi('语音识别失败', 'Transcription failed', lang), 'danger');
+    } finally {
+      setDictationTranscribing(false);
+    }
+  };
+
+  const cancelDictation = () => {
+    dictationCancelledRef.current = true;
+    setDictating(false);
+    setDictationError(null);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+  };
+
   const toggleDictation = async () => {
     if (dictating && recorderRef.current) {
+      dictationCancelledRef.current = false;
       recorderRef.current.stop();
       setDictating(false);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      pushToast(bi('浏览器不支持录音', 'Microphone recording unavailable', lang), 'warning');
+      const msg = bi('浏览器不支持录音', 'Microphone recording unavailable', lang);
+      setDictationError(msg);
+      pushToast(msg, 'warning');
       return;
     }
+    setDictationError(null);
+    dictationCancelledRef.current = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
+
+      let audioCtx: AudioContext | null = null;
+      let rafId = 0;
+      if (typeof AudioContext !== 'undefined') {
+        try {
+          audioCtx = new AudioContext();
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          const bins = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            analyser.getByteFrequencyData(bins);
+            const bars = Array.from({ length: 16 }, (_, i) => {
+              const v = bins[i % bins.length] ?? 0;
+              return Math.max(0.18, Math.min(1, v / 180));
+            });
+            setDictationLevels(bars);
+            rafId = requestAnimationFrame(tick);
+          };
+          rafId = requestAnimationFrame(tick);
+        } catch {
+          // fallback levels
+        }
+      }
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       recorder.onstop = async () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        void audioCtx?.close().catch(() => undefined);
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        const b64 = arrayBufferToBase64(await blob.arrayBuffer());
-        try {
-          const res = await api.transcribeAudio(b64, blob.type);
-          if (res.text) {
-            setDraftText(agent.id, draft.text ? `${draft.text} ${res.text}` : res.text);
-          }
-        } catch {
-          pushToast(bi('语音识别失败', 'Transcription failed', lang), 'danger');
+        if (dictationCancelledRef.current) {
+          dictationCancelledRef.current = false;
+          return;
         }
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        lastDictationBlobRef.current = blob;
+        await transcribeDictationBlob(blob);
       };
       recorderRef.current = recorder;
       recorder.start();
       setDictating(true);
     } catch {
-      pushToast(bi('无法访问麦克风', 'Microphone permission denied', lang), 'danger');
+      const msg = bi('无法访问麦克风', 'Microphone permission denied', lang);
+      setDictationError(msg);
+      pushToast(msg, 'danger');
     }
   };
 
+  const localMatchedSuggestions = useMemo(() => {
+    const q = draft.text.trim().toLowerCase();
+    if (!q) return suggestions;
+    if (mentionQuery !== null || slashQuery !== null) return [];
+    return suggestions.filter((c) => {
+      const lower = c.text.toLowerCase();
+      return lower.includes(q) && lower !== q;
+    });
+  }, [draft.text, mentionQuery, slashQuery, suggestions]);
+
   const showSuggestionsBar =
+    composerFocused &&
     !suggestionsDismissed &&
-    draft.text.length === 0 &&
-    (suggestionsLoading || suggestions.length > 0);
+    mentionCandidates.length === 0 &&
+    slashCandidates.length === 0 &&
+    ((draft.text.trim().length === 0 && suggestionsShimmerVisible && suggestions.length === 0) ||
+      localMatchedSuggestions.length > 0);
+
+  const lastNewline = draft.text.lastIndexOf('\n');
+  const beforeLastLine = lastNewline >= 0 ? draft.text.slice(0, lastNewline + 1) : '';
+  const activeLine = lastNewline >= 0 ? draft.text.slice(lastNewline + 1) : draft.text;
+  const dictationClock = `${Math.floor(dictationElapsedSec / 60)}:${String(dictationElapsedSec % 60).padStart(2, '0')}`;
 
   return (
     <div
       data-testid="composer-container"
+      onFocusCapture={() => setComposerFocused(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setComposerFocused(false);
+        }
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -657,83 +832,181 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         dragOverComposer ? 'bg-[var(--rok-blue-accent)]/8 rounded-t-[20px]' : ''
       }`}
     >
-      {/* Suggestions bar (ref-desktop-1.11/04b: pale-blue bolt Quick Phrases vs neutral sparkle AI chips) */}
-      {showSuggestionsBar && (
+      {/* Zero-jitter floating overlays anchored above composer (position: absolute; bottom: 100%) */}
+      {(showSuggestionsBar || mentionCandidates.length > 0 || slashCandidates.length > 0) && (
         <div
-          data-testid="suggestions-bar"
-          className="mb-2 flex items-center gap-2 min-h-[32px]"
+          style={{ position: 'absolute', bottom: '100%' }}
+          className="left-3 right-3 sm:left-5 sm:right-5 pb-2 z-30 flex flex-col gap-2 pointer-events-none"
         >
-          <div className="flex-1 flex items-center gap-2 overflow-x-auto rok-no-scrollbar py-0.5">
-            {suggestionsLoading && suggestions.length === 0 ? (
-              [1, 2, 3].map((k) => (
-                <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
-              ))
-            ) : (
-              suggestions.map((chip, idx) => {
-                const isPhrase = chip.kind === 'phrase';
-                return (
-                  <button
-                    key={`${chip.kind}-${chip.text}-${idx}`}
-                    type="button"
-                    data-testid={`suggestion-chip-${idx}`}
-                    data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
-                    title={chip.text}
-                    style={{ animationDelay: `${idx * 45}ms` }}
-                    onClick={() => {
-                      setDraftText(agent.id, chip.text);
-                      textareaRef.current?.focus();
+          {/* Suggestions bar (ref-desktop-1.11/04b: pale-blue bolt Quick Phrases vs neutral sparkle AI chips) */}
+          {showSuggestionsBar && (
+            <div
+              data-testid="suggestions-bar"
+              className="rok-composer-overlay pointer-events-auto flex items-center gap-2 min-h-[32px]"
+            >
+              <div className="flex-1 flex items-center gap-2 overflow-x-auto rok-no-scrollbar py-0.5">
+                {suggestionsShimmerVisible && suggestions.length === 0 ? (
+                  [1, 2, 3].map((k) => (
+                    <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
+                  ))
+                ) : (
+                  localMatchedSuggestions.map((chip, idx) => {
+                    const isPhrase = chip.kind === 'phrase';
+                    return (
+                      <button
+                        key={`${chip.kind}-${chip.text}-${idx}`}
+                        type="button"
+                        data-testid={`suggestion-chip-${idx}`}
+                        data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
+                        title={chip.text}
+                        onClick={() => {
+                          setDraftText(agent.id, chip.text);
+                          textareaRef.current?.focus();
+                          void api
+                            .sendSuggestionFeedback({
+                              agentId: agent.id,
+                              action: 'tap',
+                              text: chip.text,
+                              shown: suggestions.map((s) => s.text),
+                            })
+                            .catch(() => undefined);
+                        }}
+                        className={`rok-chip-in h-[28px] max-w-[300px] px-3 rounded-full border text-[12.5px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                          isPhrase
+                            ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
+                            : 'bg-[#F4F4F6] dark:bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[#EAEAEF] dark:hover:bg-[var(--rok-bg-card)]'
+                        }`}
+                      >
+                        {isPhrase ? (
+                          <Zap
+                            data-testid="suggestion-icon-bolt"
+                            className="w-3 h-3 shrink-0 text-[#2563EB] dark:text-[#60A5FA]"
+                          />
+                        ) : (
+                          <Sparkles
+                            data-testid="suggestion-icon-sparkle"
+                            className="w-3 h-3 shrink-0 text-[#8e8e93]"
+                          />
+                        )}
+                        <span className="truncate">{chip.text}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="suggestions-dismiss-btn"
+                aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
+                onClick={() => {
+                  setSuggestionsDismissed(true);
+                  writeSuggestionsDismissedAt(hostId, agent.id, Date.now());
+                  void api
+                    .sendSuggestionFeedback({
+                      agentId: agent.id,
+                      action: 'dismiss',
+                      text: '',
+                      shown: suggestions.map((s) => s.text),
+                    })
+                    .catch(() => undefined);
+                }}
+                className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* `@` mention popup */}
+          {mentionCandidates.length > 0 && (
+            <div
+              data-testid="composer-mention-menu"
+              className="rok-composer-overlay pointer-events-auto w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
+            >
+              {mentionCandidates.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    const updated = draft.text.replace(/@([^\s@]*)$/, `@${m.name} `);
+                    setDraftText(agent.id, updated);
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2 font-medium min-w-0">
+                    <RokBotLivingAvatar
+                      id={m.id}
+                      name={m.name}
+                      avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
+                      avatarShape={(m as { avatarShape?: string }).avatarShape}
+                      avatarColor={(m as { avatarColor?: string }).avatarColor}
+                      avatarUrl={m.avatarUrl}
+                      avatarDataUrl={m.avatarDataUrl}
+                      size={22}
+                    />
+                    <span className="truncate text-[var(--rok-text-primary)]">{m.name}</span>
+                  </span>
+                  <span className="text-[12px] text-[#8e8e93] shrink-0">Bot</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* `/` plugin command popup */}
+          {slashCandidates.length > 0 && (
+            <div
+              data-testid="composer-slash-menu"
+              className="rok-composer-overlay pointer-events-auto w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
+            >
+              {slashCandidates.map((c) => (
+                <button
+                  key={c.cmd}
+                  type="button"
+                  onClick={() => {
+                    if (c.pluginId && c.actionId) {
+                      setDraftText(agent.id, '');
                       void api
-                        .sendSuggestionFeedback({
+                        .executePluginAction(c.pluginId, {
+                          actionId: c.actionId,
                           agentId: agent.id,
-                          action: 'tap',
-                          text: chip.text,
-                          shown: suggestions.map((s) => s.text),
                         })
-                        .catch(() => undefined);
-                    }}
-                    className={`rok-chip-in h-[28px] max-w-[300px] px-3 rounded-full border text-[12.5px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
-                      isPhrase
-                        ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
-                        : 'bg-[#F4F4F6] dark:bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[#EAEAEF] dark:hover:bg-[var(--rok-bg-card)]'
-                    }`}
-                  >
-                    {isPhrase ? (
-                      <Zap
-                        data-testid="suggestion-icon-bolt"
-                        className="w-3 h-3 shrink-0 text-[#2563EB] dark:text-[#60A5FA]"
-                      />
-                    ) : (
-                      <Sparkles
-                        data-testid="suggestion-icon-sparkle"
-                        className="w-3 h-3 shrink-0 text-[#8e8e93]"
-                      />
-                    )}
-                    <span className="truncate">{chip.text}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-          <button
-            type="button"
-            data-testid="suggestions-dismiss-btn"
-            aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
-            onClick={() => {
-              setSuggestionsDismissed(true);
-              writeSuggestionsDismissedAt(hostId, agent.id, Date.now());
-              void api
-                .sendSuggestionFeedback({
-                  agentId: agent.id,
-                  action: 'dismiss',
-                  text: '',
-                  shown: suggestions.map((s) => s.text),
-                })
-                .catch(() => undefined);
-            }}
-            className="w-6 h-6 flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+                        .then((res) => {
+                          if (res.insertText) {
+                            setDraftText(agent.id, res.insertText);
+                          }
+                          if (res.toast) {
+                            pushToast(
+                              lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
+                              'success',
+                            );
+                          }
+                        })
+                        .catch((err) =>
+                          pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
+                        );
+                    } else if (c.insertText) {
+                      setDraftText(agent.id, c.insertText);
+                    } else {
+                      setDraftText(agent.id, `${c.cmd} `);
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-full px-3 py-2 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-3 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Command className="w-3.5 h-3.5 text-[#8e8e93] shrink-0" />
+                    <span className="font-medium truncate text-[var(--rok-text-primary)]">
+                      {c.desc || c.cmd}
+                    </span>
+                  </span>
+                  <span className="text-[12px] text-[#8e8e93] shrink-0">
+                    {c.cmd.replace(/^\//, '')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -770,106 +1043,113 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         </div>
       )}
 
-      {/* `@` mention popup */}
-      {mentionCandidates.length > 0 && (
+      {/* Upgraded Dictation bar with waveform visualizer, timer, cancel, and error notice */}
+      {(dictating || dictationTranscribing || dictationError) && (
         <div
-          data-testid="composer-mention-menu"
-          className="mb-2 w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
+          data-testid="composer-dictation-bar"
+          className={`mb-2 px-3 py-2 rounded-[14px] border flex items-center justify-between gap-2.5 text-[12.5px] ${
+            dictationError
+              ? 'bg-[var(--rok-danger)]/10 border-[var(--rok-danger)]/35 text-[var(--rok-danger)]'
+              : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)]'
+          }`}
         >
-          {mentionCandidates.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => {
-                const updated = draft.text.replace(/@([^\s@]*)$/, `@${m.name} `);
-                setDraftText(agent.id, updated);
-                textareaRef.current?.focus();
-              }}
-              className="w-full px-2.5 py-1.5 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer transition"
-            >
-              <span className="flex items-center gap-2 font-medium min-w-0">
-                <RokBotLivingAvatar
-                  id={m.id}
-                  name={m.name}
-                  avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
-                  avatarShape={(m as { avatarShape?: string }).avatarShape}
-                  avatarColor={(m as { avatarColor?: string }).avatarColor}
-                  avatarUrl={m.avatarUrl}
-                  avatarDataUrl={m.avatarDataUrl}
-                  size={22}
-                />
-                <span className="truncate text-[var(--rok-text-primary)]">{m.name}</span>
-              </span>
-              <span className="text-[12px] text-[#8e8e93] shrink-0">Bot</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* `/` plugin command popup */}
-      {slashCandidates.length > 0 && (
-        <div
-          data-testid="composer-slash-menu"
-          className="mb-2 w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
-        >
-          {slashCandidates.map((c) => (
-            <button
-              key={c.cmd}
-              type="button"
-              onClick={() => {
-                if (c.pluginId && c.actionId) {
-                  setDraftText(agent.id, '');
-                  void api
-                    .executePluginAction(c.pluginId, {
-                      actionId: c.actionId,
-                      agentId: agent.id,
-                    })
-                    .then((res) => {
-                      if (res.insertText) {
-                        setDraftText(agent.id, res.insertText);
-                      }
-                      if (res.toast) {
-                        pushToast(
-                          lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
-                          'success',
-                        );
-                      }
-                    })
-                    .catch((err) =>
-                      pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
-                    );
-                } else if (c.insertText) {
-                  setDraftText(agent.id, c.insertText);
-                } else {
-                  setDraftText(agent.id, `${c.cmd} `);
-                }
-                textareaRef.current?.focus();
-              }}
-              className="w-full px-3 py-2 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-3 cursor-pointer transition"
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                <Command className="w-3.5 h-3.5 text-[#8e8e93] shrink-0" />
-                <span className="font-medium truncate text-[var(--rok-text-primary)]">
-                  {c.desc || c.cmd}
+          {dictationError ? (
+            <>
+              <div data-testid="composer-dictation-error" className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="truncate font-medium">{dictationError}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {lastDictationBlobRef.current && (
+                  <button
+                    type="button"
+                    data-testid="composer-dictation-retry"
+                    onClick={() =>
+                      lastDictationBlobRef.current &&
+                      void transcribeDictationBlob(lastDictationBlobRef.current)
+                    }
+                    className="h-7 px-2.5 rounded-full bg-[var(--rok-danger)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{bi('重试', 'Retry', lang)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="composer-dictation-dismiss-error"
+                  onClick={() => setDictationError(null)}
+                  aria-label={bi('关闭', 'Dismiss', lang)}
+                  className="w-6 h-6 rounded-full hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </>
+          ) : dictationTranscribing ? (
+            <div className="flex items-center gap-2 text-[var(--rok-text-secondary)]">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+              <span>{bi('正在转写语音…', 'Transcribing voice…', lang)}</span>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="w-2 h-2 rounded-full bg-[var(--rok-danger)] animate-pulse shrink-0" />
+                <div
+                  data-testid="composer-dictation-waveform"
+                  className="flex items-center gap-[3px] h-5 flex-1 max-w-[160px]"
+                >
+                  {dictationLevels.map((lvl, idx) => (
+                    <span
+                      key={idx}
+                      style={{ height: `${Math.round(4 + lvl * 14)}px` }}
+                      className="w-[2.5px] rounded-full bg-[var(--rok-blue-accent)] transition-[height] duration-75"
+                    />
+                  ))}
+                </div>
+                <span
+                  data-testid="composer-dictation-timer"
+                  className="font-mono tabular-nums text-[12px] text-[var(--rok-text-secondary)] shrink-0"
+                >
+                  {dictationClock}
                 </span>
-              </span>
-              <span className="text-[12px] text-[#8e8e93] shrink-0">
-                {c.cmd.replace(/^\//, '')}
-              </span>
-            </button>
-          ))}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="composer-dictation-cancel"
+                  onClick={cancelDictation}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[12px] font-medium cursor-pointer"
+                >
+                  {bi('取消', 'Cancel', lang)}
+                </button>
+                <button
+                  type="button"
+                  data-testid="composer-dictation-stop"
+                  onClick={() => void toggleDictation()}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer"
+                >
+                  {bi('完成', 'Done', lang)}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
-      {/* Quote strip */}
+      {/* Clickable Quote strip */}
       {draft.quote && (
         <div
           data-testid="composer-quote-strip"
           className="mb-2 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-2"
         >
-          <div className="min-w-0 border-l-2 border-[var(--rok-blue-accent)] pl-2.5 text-[12.5px] text-[var(--rok-text-secondary)] truncate">
+          <button
+            type="button"
+            data-testid="composer-quote-jump-btn"
+            onClick={() => setPendingJumpEntryId(draft.quote!.entryId)}
+            className="min-w-0 flex-1 text-left border-l-2 border-[var(--rok-blue-accent)] pl-2.5 text-[12.5px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] truncate cursor-pointer transition-colors"
+          >
             {draft.quote.excerpt}
-          </div>
+          </button>
           <button
             type="button"
             onClick={() => setQuote(agent.id, undefined)}
@@ -888,7 +1168,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             <div
               key={att.id}
               data-testid={`composer-attachment-${att.id}`}
-              className="relative w-16 h-16 rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] overflow-hidden shrink-0 flex items-center justify-center"
+              className={`relative w-16 h-16 rounded-[12px] border bg-[var(--rok-bg-card)] overflow-hidden shrink-0 flex items-center justify-center ${
+                att.status === 'error' ? 'border-[var(--rok-danger)]' : 'border-[var(--rok-border)]'
+              }`}
             >
               {att.previewDataUrl ? (
                 <img src={att.previewDataUrl} alt={att.name} className="w-full h-full object-cover" />
@@ -906,11 +1188,34 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 </div>
               )}
 
+              {att.status === 'error' && (
+                <button
+                  type="button"
+                  data-testid={`composer-attachment-retry-${att.id}`}
+                  title={att.error || bi('点击重试上传', 'Retry upload', lang)}
+                  onClick={() => {
+                    const file = attachmentFilesRef.current.get(att.id);
+                    if (file) {
+                      void uploadSingleAttachment(att.id, file);
+                    } else {
+                      pushToast(att.error || bi('请重新选择文件上传', 'Please re-attach file to retry', lang), 'warning');
+                    }
+                  }}
+                  className="absolute inset-0 bg-[var(--rok-danger)]/80 text-white flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer hover:bg-[var(--rok-danger)]/90 transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 mb-0.5" />
+                  <span>{bi('重试', 'Retry', lang)}</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => removeDraftAttachment(agent.id, att.id)}
+                onClick={() => {
+                  attachmentFilesRef.current.delete(att.id);
+                  removeDraftAttachment(agent.id, att.id);
+                }}
                 aria-label="Remove attachment"
-                className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer z-10"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -1032,6 +1337,28 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               setIsComposing(false);
               syncCaretAtEnd();
             }}
+            onScroll={syncGhostScrollTop}
+            onPaste={(e) => {
+              const pastedImages: File[] = [];
+              if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                for (const f of Array.from(e.clipboardData.files)) {
+                  if (f.type.startsWith('image/')) pastedImages.push(f);
+                }
+              } else if (e.clipboardData?.items) {
+                for (const item of Array.from(e.clipboardData.items)) {
+                  if (item.kind === 'file' && item.type.startsWith('image/')) {
+                    const f = item.getAsFile();
+                    if (f) pastedImages.push(f);
+                  }
+                }
+              }
+              if (pastedImages.length > 0) {
+                if (!e.clipboardData?.getData('text/plain')) {
+                  e.preventDefault();
+                }
+                void handleUploadFiles(pastedImages);
+              }
+            }}
             onSelect={syncCaretAtEnd}
             onClick={syncCaretAtEnd}
             onKeyUp={syncCaretAtEnd}
@@ -1042,7 +1369,25 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               const atEnd =
                 e.target.selectionStart === next.length && e.target.selectionEnd === next.length;
               setCaretAtEnd(atEnd);
-              if (!atEnd) setGhostCompletion('');
+              if (!atEnd) {
+                setGhostCompletion('');
+              } else if (ghostCompletion) {
+                const base = ghostBaseTextRef.current;
+                if (next.startsWith(base) && next.length >= base.length) {
+                  const typedSuffix = next.slice(base.length);
+                  if (typedSuffix.length > 0) {
+                    if (ghostCompletion.startsWith(typedSuffix)) {
+                      ghostBaseTextRef.current = next;
+                      setGhostCompletion(ghostCompletion.slice(typedSuffix.length));
+                    } else {
+                      setGhostCompletion('');
+                    }
+                  }
+                } else {
+                  setGhostCompletion('');
+                }
+              }
+              syncGhostScrollTop();
             }}
             onKeyDown={(e) => {
               const composing = isComposing || e.nativeEvent.isComposing;
@@ -1071,34 +1416,53 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           />
           {ghostCompletion && !isComposing && caretAtEnd && (
             <div
+              ref={ghostOverlayRef}
               data-testid="composer-ghost-overlay"
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 py-1.5 z-20 overflow-hidden text-[15px] leading-[1.45] whitespace-pre-wrap break-words"
+              className="pointer-events-none absolute inset-0 py-1.5 z-20 overflow-hidden text-[15px] leading-[1.45]"
             >
-              <span className="invisible">{draft.text}</span>
-              <span
-                data-testid="composer-ghost-text"
-                onClick={acceptGhostCompletion}
-                className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60"
-              >
-                {ghostCompletion}
-              </span>
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="composer-ghost-tab-hint"
-                onClick={acceptGhostCompletion}
-                aria-label={bi('接受补全', 'Accept completion', lang)}
-                className="pointer-events-auto cursor-pointer ml-1.5 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
-              >
-                Tab
-              </button>
+              {beforeLastLine && (
+                <span className="invisible whitespace-pre-wrap break-words block">{beforeLastLine}</span>
+              )}
+              <div className="flex items-baseline min-w-0 whitespace-nowrap overflow-hidden">
+                <span className="invisible whitespace-pre shrink-0">{activeLine}</span>
+                <span
+                  data-testid="composer-ghost-text"
+                  onClick={acceptGhostCompletion}
+                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60 min-w-0"
+                >
+                  {ghostCompletion}
+                </span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="composer-ghost-tab-hint"
+                  onClick={acceptGhostCompletion}
+                  aria-label={bi('接受补全', 'Accept completion', lang)}
+                  className="pointer-events-auto cursor-pointer ml-1.5 shrink-0 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
+                >
+                  Tab
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Trailing smart action */}
-        <div className="self-center shrink-0">
+        {/* Trailing smart action: keep Stop accessible while typing during isRunning */}
+        <div className="self-center shrink-0 flex items-center gap-1.5">
+          {isRunning && (
+            <button
+              key="stop"
+              type="button"
+              data-testid="composer-stop-btn"
+              onClick={() => void interruptRun(agent.id)}
+              aria-label={bi('停止生成', 'Stop', lang)}
+              className="rok-spring-pop w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          )}
           {canSend ? (
             <button
               key="send"
@@ -1110,18 +1474,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             >
               <ArrowUp className="w-4 h-4" />
             </button>
-          ) : isRunning ? (
-            <button
-              key="stop"
-              type="button"
-              data-testid="composer-stop-btn"
-              onClick={() => void interruptRun(agent.id)}
-              aria-label={bi('停止生成', 'Stop', lang)}
-              className="rok-spring-pop w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-          ) : (
+          ) : !isRunning ? (
             <button
               key="mic"
               type="button"
@@ -1137,7 +1490,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             >
               {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

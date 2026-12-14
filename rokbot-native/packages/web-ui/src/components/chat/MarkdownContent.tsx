@@ -1,15 +1,17 @@
 import 'katex/dist/katex.min.css';
-import React, { useEffect, useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { Check, ChevronDown, Copy, Sparkles } from 'lucide-react';
-import type { AgentSummary } from '@rokbot/protocol';
+import { Check, ChevronDown, Copy, Maximize2, Sparkles } from 'lucide-react';
+import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { resolveEffectiveTheme } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
+import { Modal } from '@/components/common/Modal';
 import { renderTextWithBotChips } from './InlineBotChip';
 
 type ShikiHighlighter = {
@@ -361,6 +363,193 @@ function transformInlineNode(
   return node;
 }
 
+function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
+  const a = (anchor ?? '').toLowerCase();
+  if (a.includes('usage') || a === 'billing') return 'usage';
+  if (a.includes('model')) return 'models';
+  if (a.includes('suggestion')) return 'suggestions';
+  if (a.includes('proactive')) return 'proactive';
+  if (a.includes('computer')) return 'computers';
+  if (a.includes('connector') || a.includes('plugin')) return 'connectors';
+  if (a.includes('review')) return 'autoreview';
+  if (a.includes('appearance') || a.includes('notification')) return 'appearance';
+  if (a.includes('diagnostic')) return 'diagnostics';
+  if (a.includes('update')) return 'updates';
+  if (a === 'about') return 'about';
+  return 'account';
+}
+
+export function routeInAppDeepLink(rawHref: string): boolean {
+  const parsed = parseRokBotInAppUri(rawHref);
+  if (!parsed) return false;
+  const ui = useUiStore.getState();
+  const roster = useRosterStore.getState();
+
+  if (parsed.kind === 'agent') {
+    roster.selectAgent(parsed.agentId);
+    if (parsed.entryId) {
+      ui.setPendingJumpEntryId(parsed.entryId);
+    }
+    return true;
+  }
+  if (parsed.kind === 'settings') {
+    ui.openSettings(mapAnchorToSettingsSection(parsed.anchor));
+    return true;
+  }
+  if (parsed.kind === 'connectors') {
+    ui.openConnectors(
+      parsed.tab === 'accounts' || parsed.tab === 'permissions' || parsed.tab === 'cua'
+        ? parsed.tab
+        : 'catalog',
+    );
+    return true;
+  }
+  if (parsed.kind === 'search') {
+    ui.setSearchOpen(true);
+    return true;
+  }
+  if (parsed.kind === 'computer') {
+    ui.openComputerModal(parsed.agentId);
+    return true;
+  }
+  if (parsed.kind === 'voice') {
+    ui.setVoiceCallAgentId(parsed.agentId);
+    return true;
+  }
+  return false;
+}
+
+function readTableMatrix(tableEl: HTMLTableElement | null): string[][] {
+  if (!tableEl) return [];
+  const rows: string[][] = [];
+  tableEl.querySelectorAll('tr').forEach((tr) => {
+    const cells: string[] = [];
+    tr.querySelectorAll('th, td').forEach((cell) => {
+      cells.push((cell.textContent ?? '').replace(/\s+/g, ' ').trim());
+    });
+    if (cells.length > 0) rows.push(cells);
+  });
+  return rows;
+}
+
+function serializeMatrixCsv(rows: string[][]): string {
+  return rows
+    .map((r) =>
+      r
+        .map((c) => {
+          if (/[",\n\r]/.test(c)) return `"${c.replace(/"/g, '""')}"`;
+          return c;
+        })
+        .join(','),
+    )
+    .join('\n');
+}
+
+function serializeMatrixMarkdown(rows: string[][]): string {
+  if (rows.length === 0) return '';
+  const header = rows[0]!;
+  const esc = (s: string) => s.replace(/\|/g, '\\|');
+  const lines = [
+    `| ${header.map(esc).join(' | ')} |`,
+    `| ${header.map(() => '---').join(' | ')} |`,
+    ...rows.slice(1).map((r) => `| ${r.map(esc).join(' | ')} |`),
+  ];
+  return lines.join('\n');
+}
+
+const MarkdownTableCard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [copiedFmt, setCopiedFmt] = useState<'csv' | 'md' | null>(null);
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
+
+  const handleCopyFormat = async (fmt: 'csv' | 'md') => {
+    const matrix = readTableMatrix(tableRef.current);
+    const out = fmt === 'csv' ? serializeMatrixCsv(matrix) : serializeMatrixMarkdown(matrix);
+    if (!out) return;
+    try {
+      await navigator.clipboard?.writeText(out);
+      setCopiedFmt(fmt);
+      setTimeout(() => setCopiedFmt((cur) => (cur === fmt ? null : cur)), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <>
+      <div data-testid="markdown-table-card" className="rok-table-card group/tbl">
+        <div className="px-2.5 py-1.5 border-b border-[var(--rok-stroke-soft)] flex items-center justify-end gap-1.5 bg-[var(--rok-bg-card)]">
+          <button
+            type="button"
+            data-testid="table-copy-csv-btn"
+            onClick={() => void handleCopyFormat('csv')}
+            className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer transition"
+          >
+            {copiedFmt === 'csv' ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+            <span>{copiedFmt === 'csv' ? bi('已复制 CSV', 'Copied CSV', lang) : 'CSV'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="table-copy-md-btn"
+            onClick={() => void handleCopyFormat('md')}
+            className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer transition"
+          >
+            {copiedFmt === 'md' ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+            <span>{copiedFmt === 'md' ? bi('已复制 MD', 'Copied MD', lang) : 'Markdown'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="table-fullscreen-btn"
+            onClick={() => setFullscreenOpen(true)}
+            aria-label={bi('全屏查看表格', 'Fullscreen table', lang)}
+            className="w-6 h-6 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center justify-center cursor-pointer transition"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
+        </div>
+        <div className="rok-table-wrap">
+          <table ref={tableRef}>{children}</table>
+        </div>
+      </div>
+
+      <Modal
+        open={fullscreenOpen}
+        onClose={() => setFullscreenOpen(false)}
+        title={bi('表格详情', 'Table View', lang)}
+        maxWidthClass="max-w-4xl"
+        testId="table-fullscreen-modal"
+      >
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyFormat('csv')}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{bi('复制 CSV', 'Copy CSV', lang)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyFormat('md')}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{bi('复制 Markdown', 'Copy Markdown', lang)}</span>
+            </button>
+          </div>
+          <div className="rok-table-card max-h-[70vh] overflow-auto">
+            <div className="rok-table-wrap">
+              <table>{children}</table>
+            </div>
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
+};
+
 export const MarkdownContent: React.FC<{
   content: string;
   streaming?: boolean;
@@ -386,6 +575,9 @@ export const MarkdownContent: React.FC<{
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
+          urlTransform={(url) =>
+            /^(?:grokbot|rokbot|rokbot-local):\/\//i.test(url) ? url : defaultUrlTransform(url)
+          }
           components={{
             p: ({ children }) => <p>{transformInlineNode(children, agents, hq)}</p>,
             li: ({ children }) => <li>{transformInlineNode(children, agents, hq)}</li>,
@@ -418,13 +610,7 @@ export const MarkdownContent: React.FC<{
               }
               return <input type={type} checked={checked} {...props} />;
             },
-            table: ({ children }) => (
-              <div data-testid="markdown-table-card" className="rok-table-card">
-                <div className="rok-table-wrap">
-                  <table>{children}</table>
-                </div>
-              </div>
-            ),
+            table: ({ children }) => <MarkdownTableCard>{children}</MarkdownTableCard>,
             code: ({ className, children, ...props }) => {
               const match = /language-([\w+#.-]+)/.exec(className || '');
               const text = String(children).replace(/\n$/, '');
@@ -439,11 +625,36 @@ export const MarkdownContent: React.FC<{
               );
             },
             pre: ({ children }) => <>{children}</>,
-            a: ({ href, children }) => (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {hq ? transformInlineNode(children, [], hq) : children}
-              </a>
-            ),
+            a: ({ href, children }) => {
+              const isInApp = Boolean(
+                href && /^(?:grokbot|rokbot|rokbot-local):\/\//i.test(href),
+              );
+              if (isInApp && href) {
+                return (
+                  <a
+                    href={href}
+                    data-testid="inapp-deep-link"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      routeInAppDeepLink(href);
+                    }}
+                    className="active:opacity-60"
+                  >
+                    {hq ? transformInlineNode(children, [], hq) : children}
+                  </a>
+                );
+              }
+              return (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="active:opacity-60"
+                >
+                  {hq ? transformInlineNode(children, [], hq) : children}
+                </a>
+              );
+            },
           }}
         >
           {normalized}

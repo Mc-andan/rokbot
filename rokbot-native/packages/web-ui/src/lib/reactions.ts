@@ -16,6 +16,78 @@ export const PICKER_REACTIONS = [
   '🚀', '💡', '😴', '🤝',
 ] as const;
 
+export type EmojiCategoryId = 'all' | 'recent' | 'faces' | 'gestures' | 'symbols' | 'objects';
+
+export interface EmojiCatalogEntry {
+  emoji: string;
+  category: Exclude<EmojiCategoryId, 'all' | 'recent'>;
+  keywords: string;
+}
+
+export const EMOJI_CATALOG: EmojiCatalogEntry[] = [
+  { emoji: '👍', category: 'gestures', keywords: 'thumbs up like approve yes ok 赞 同意' },
+  { emoji: '👎', category: 'gestures', keywords: 'thumbs down dislike no bad 踩 反对' },
+  { emoji: '❤️', category: 'symbols', keywords: 'heart love red like 爱心 喜欢' },
+  { emoji: '🔥', category: 'symbols', keywords: 'fire hot lit flame 火 热' },
+  { emoji: '😂', category: 'faces', keywords: 'joy laugh tears haha funny 笑哭 哈哈' },
+  { emoji: '😮', category: 'faces', keywords: 'wow surprised open mouth shock 惊讶 哇' },
+  { emoji: '😢', category: 'faces', keywords: 'cry sad tear 哭 难过' },
+  { emoji: '😡', category: 'faces', keywords: 'angry mad rage 生气 愤怒' },
+  { emoji: '🎉', category: 'objects', keywords: 'party tada celebrate congrats 庆祝 礼花' },
+  { emoji: '👏', category: 'gestures', keywords: 'clap applause bravo 鼓掌' },
+  { emoji: '🙏', category: 'gestures', keywords: 'pray please thanks thanks 谢谢 拜托' },
+  { emoji: '💯', category: 'symbols', keywords: '100 hundred perfect score 满分' },
+  { emoji: '🤔', category: 'faces', keywords: 'think hmm question 思考 疑惑' },
+  { emoji: '😍', category: 'faces', keywords: 'heart eyes love adore 花痴 喜爱' },
+  { emoji: '😎', category: 'faces', keywords: 'cool sunglasses awesome 酷' },
+  { emoji: '🥳', category: 'faces', keywords: 'party celebrate birthday 派对' },
+  { emoji: '🤯', category: 'faces', keywords: 'mind blown shocked 震撼' },
+  { emoji: '😅', category: 'faces', keywords: 'sweat smile nervous awkward 尴尬 汗' },
+  { emoji: '🙌', category: 'gestures', keywords: 'hands up hooray yay 举手 欢呼' },
+  { emoji: '💪', category: 'gestures', keywords: 'muscle strong flex power 加油 力量' },
+  { emoji: '👀', category: 'faces', keywords: 'eyes look watching see 围观 看' },
+  { emoji: '✅', category: 'symbols', keywords: 'check done yes complete 完成 对勾' },
+  { emoji: '❌', category: 'symbols', keywords: 'cross wrong no cancel 错误 叉' },
+  { emoji: '⭐', category: 'symbols', keywords: 'star favorite 星星 收藏' },
+  { emoji: '🚀', category: 'objects', keywords: 'rocket launch ship fast 火箭 发布' },
+  { emoji: '💡', category: 'objects', keywords: 'bulb idea light 灵感 灯泡' },
+  { emoji: '😴', category: 'faces', keywords: 'sleep tired zzz 困 睡觉' },
+  { emoji: '🤝', category: 'gestures', keywords: 'handshake deal agree 握手 合作' },
+];
+
+export const EMOJI_CATEGORIES: Array<{ id: EmojiCategoryId; labelZh: string; labelEn: string }> = [
+  { id: 'all', labelZh: '全部', labelEn: 'All' },
+  { id: 'recent', labelZh: '最近', labelEn: 'Recent' },
+  { id: 'faces', labelZh: '表情', labelEn: 'Faces' },
+  { id: 'gestures', labelZh: '手势', labelEn: 'Hands' },
+  { id: 'symbols', labelZh: '符号', labelEn: 'Symbols' },
+  { id: 'objects', labelZh: '物品', labelEn: 'Objects' },
+];
+
+const RECENT_EMOJIS_KEY = 'rokbot:recent-emojis';
+
+export function readRecentEmojis(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_EMOJIS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentEmoji(emoji: string): string[] {
+  const prev = readRecentEmojis().filter((e) => e !== emoji);
+  const next = [emoji, ...prev].slice(0, 14);
+  try {
+    localStorage.setItem(RECENT_EMOJIS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
 export interface ReactionPill {
   emoji: string;
   count: number;

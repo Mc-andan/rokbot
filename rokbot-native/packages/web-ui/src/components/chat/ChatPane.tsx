@@ -2,32 +2,42 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertOctagon,
   Bell,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FolderDown,
+  Forward,
   Layers,
   Loader2,
   Monitor,
   MoreHorizontal,
+  Pause,
   Phone,
+  Play,
+  RefreshCw,
   RotateCcw,
   Search,
   Share,
   Square,
   SquareCheck,
   Trash2,
+  Volume2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
-import { useChatStore } from '@/stores/chat-store';
+import { useTtsStore } from '@/lib/tts-player';
+import { generateNonce, useChatStore } from '@/stores/chat-store';
+import { useOutboxStore } from '@/stores/outbox-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { isRealtimeSyncActive, startRealtimeSync } from '@/stores/sse-coordinator';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api, type SearchConversationItem } from '@/transport/api-client';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
@@ -40,11 +50,14 @@ const EMPTY_ENTRIES: never[] = [];
 
 export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
   const lang = useSessionStore((s) => s.lang);
+  const connectionState = useSessionStore((s) => s.connectionState);
+  const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
   const loadAgents = useRosterStore((s) => s.loadAgents);
 
   const openChat = useChatStore((s) => s.openChat);
+  const refreshTail = useChatStore((s) => s.refreshTail);
   const startFresh = useChatStore((s) => s.startFresh);
   const entries = useChatStore((s) =>
     selectedAgentId ? (s.entriesByAgent[selectedAgentId] ?? EMPTY_ENTRIES) : EMPTY_ENTRIES,
@@ -55,6 +68,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const exitMultiSelect = useChatStore((s) => s.exitMultiSelect);
   const selectAllDeletable = useChatStore((s) => s.selectAllDeletable);
   const deleteSelected = useChatStore((s) => s.deleteSelected);
+
+  const ttsStatus = useTtsStore((s) => s.status);
+  const ttsPreview = useTtsStore((s) => s.preview);
+  const toggleTtsPause = useTtsStore((s) => s.togglePause);
+  const stopTts = useTtsStore((s) => s.stop);
 
   const setMobileView = useUiStore((s) => s.setMobileView);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
@@ -73,6 +91,12 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const dragDepthRef = useRef(0);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
+  const [forwardModalOpen, setForwardModalOpen] = useState(false);
+  const [forwardingBusy, setForwardingBusy] = useState(false);
+  const [retryingConnection, setRetryingConnection] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findHits, setFindHits] = useState<SearchConversationItem[]>([]);
@@ -89,6 +113,17 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
     [agents, selectedAgentId],
   );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedAgentId) {
@@ -228,6 +263,98 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     },
     [findHits, findIndex, setPendingJumpEntryId],
   );
+
+  const buildSelectedPlainText = useCallback((): string => {
+    const selectedSet = new Set(selectedEntryIds);
+    const picked = entries.filter((e) => e.id && selectedSet.has(e.id));
+    const lines: string[] = [];
+    for (const e of picked) {
+      const rec = e as {
+        role?: string;
+        content?: string;
+        text?: string;
+        author?: { name?: string };
+        senderName?: string;
+        message?: { content?: string; text?: string; caption?: string };
+      };
+      const body =
+        (rec.content ?? rec.text ?? rec.message?.content ?? rec.message?.text ?? rec.message?.caption ?? '').trim();
+      if (!body) continue;
+      if (picked.length === 1) {
+        lines.push(body);
+      } else {
+        const speaker =
+          rec.role === 'user'
+            ? bi('你', 'You', lang)
+            : rec.author?.name || rec.senderName || agent?.name || 'Bot';
+        lines.push(`${speaker}: ${body}`);
+      }
+    }
+    return lines.join('\n\n');
+  }, [agent?.name, entries, lang, selectedEntryIds]);
+
+  const handleCopySelected = useCallback(async () => {
+    const text = buildSelectedPlainText();
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      pushToast(
+        bi(`已复制 ${selectedEntryIds.length} 条消息`, `Copied ${selectedEntryIds.length} messages`, lang),
+        'success',
+      );
+      exitMultiSelect();
+    } catch {
+      pushToast(bi('复制失败', 'Copy failed', lang), 'danger');
+    }
+  }, [buildSelectedPlainText, exitMultiSelect, lang, pushToast, selectedEntryIds.length]);
+
+  const handleForwardToTarget = useCallback(
+    async (targetAgentId: string) => {
+      const text = buildSelectedPlainText();
+      if (!text || forwardingBusy) return;
+      setForwardingBusy(true);
+      try {
+        await api.sendPrompt({
+          agentId: targetAgentId,
+          clientNonce: generateNonce(),
+          prompt: text,
+        });
+        const targetName = agents.find((a) => a.id === targetAgentId)?.name || targetAgentId;
+        pushToast(
+          bi(`已转发给 ${targetName}`, `Forwarded to ${targetName}`, lang),
+          'success',
+        );
+        setForwardModalOpen(false);
+        exitMultiSelect();
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : bi('转发失败', 'Forward failed', lang), 'danger');
+      } finally {
+        setForwardingBusy(false);
+      }
+    },
+    [agents, buildSelectedPlainText, exitMultiSelect, forwardingBusy, lang, pushToast],
+  );
+
+  const handleRetryConnection = useCallback(async () => {
+    if (retryingConnection) return;
+    setRetryingConnection(true);
+    try {
+      startRealtimeSync();
+      await Promise.all([
+        refreshHostContext().catch(() => undefined),
+        loadAgents().catch(() => undefined),
+        agent ? refreshTail(agent.id).catch(() => undefined) : Promise.resolve(),
+        useOutboxStore.getState().retryAllOnReconnect().catch(() => undefined),
+      ]);
+    } finally {
+      setRetryingConnection(false);
+    }
+  }, [agent, loadAgents, refreshHostContext, refreshTail, retryingConnection]);
+
+  const showConnectionBanner =
+    !isOnline ||
+    connectionState === 'connecting' ||
+    (isRealtimeSyncActive() && connectionState === 'closed');
 
   const chatImages = useMemo(() => {
     const imgs: LightboxImageItem[] = [];
@@ -726,6 +853,77 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         </div>
       )}
 
+      {/* Offline / Reconnecting banner with Retry */}
+      {showConnectionBanner && (
+        <div
+          data-testid="chat-connection-banner"
+          className={`${findOpen ? 'mt-2' : 'mt-[56px]'} mx-3 sm:mx-5 px-3 py-2 rounded-[14px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/35 text-[var(--rok-text-primary)] flex items-center justify-between gap-2 text-[12.5px] shrink-0 z-10`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <WifiOff className="w-4 h-4 text-[var(--rok-warning)] shrink-0" />
+            <span className="truncate font-medium">
+              {!isOnline
+                ? bi('网络已断开，等待恢复连接…', 'Offline — check your connection', lang)
+                : bi('正在重新连接服务器…', 'Reconnecting to host…', lang)}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="chat-connection-retry"
+            disabled={retryingConnection}
+            onClick={() => void handleRetryConnection()}
+            className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1 hover:bg-[var(--rok-bg-surface-2)] cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${retryingConnection ? 'animate-spin' : ''}`} />
+            <span>{bi('重试', 'Retry', lang)}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Persistent Read Aloud mini bar (pause / resume / stop) */}
+      {ttsStatus !== 'idle' && (
+        <div
+          data-testid="tts-mini-bar"
+          className={`${findOpen || showConnectionBanner ? 'mt-2' : 'mt-[56px]'} mx-3 sm:mx-5 px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-glass-stroke)] shadow-sm flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {ttsStatus === 'loading' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+            ) : (
+              <Volume2
+                className={`w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0 ${
+                  ttsStatus === 'playing' ? 'animate-pulse' : ''
+                }`}
+              />
+            )}
+            <span className="truncate text-[var(--rok-text-secondary)]">
+              {ttsPreview || bi('正在朗读…', 'Reading aloud…', lang)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="tts-pause-btn"
+              disabled={ttsStatus === 'loading'}
+              onClick={toggleTtsPause}
+              aria-label={ttsStatus === 'paused' ? bi('继续', 'Resume', lang) : bi('暂停', 'Pause', lang)}
+              className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer disabled:opacity-40"
+            >
+              {ttsStatus === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              data-testid="tts-stop-btn"
+              onClick={stopTts}
+              aria-label={bi('停止朗读', 'Stop', lang)}
+              className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       <VoiceCallOverlay />
 
@@ -753,8 +951,98 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         }}
       />
 
-      {/* Composer */}
-      <Composer agent={agent} />
+      {/* Composer or Multi-select floating bottom pill */}
+      {multiSelectMode ? (
+        <div className="px-3 sm:px-5 pb-3 pt-1.5 flex justify-center">
+          <div
+            data-testid="multiselect-floating-bar"
+            className="rok-pop-glass rok-pop-spring rounded-full px-3 py-1.5 flex items-center gap-2 text-[13px] font-medium"
+          >
+            <span className="px-2 text-[var(--rok-text-secondary)] tabular-nums">
+              {bi(`已选 ${selectedEntryIds.length}`, `${selectedEntryIds.length} selected`, lang)}
+            </span>
+            <button
+              type="button"
+              data-testid="multiselect-copy-btn"
+              disabled={selectedEntryIds.length === 0}
+              onClick={() => void handleCopySelected()}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{bi('复制', 'Copy', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="multiselect-forward-btn"
+              disabled={selectedEntryIds.length === 0}
+              onClick={() => setForwardModalOpen(true)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition"
+            >
+              <Forward className="w-3.5 h-3.5" />
+              <span>{bi('转发', 'Forward', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="multiselect-pill-delete-btn"
+              disabled={selectedEntryIds.length === 0}
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="h-8 px-3 rounded-full bg-[var(--rok-danger)] text-white font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bi('删除', 'Delete', lang)}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <Composer agent={agent} />
+      )}
+
+      {/* Forward target picker modal */}
+      <Modal
+        open={forwardModalOpen}
+        onClose={() => setForwardModalOpen(false)}
+        title={bi('转发消息给…', 'Forward messages to…', lang)}
+        maxWidthClass="max-w-sm"
+        testId="forward-target-modal"
+      >
+        <div className="p-3 max-h-[60vh] overflow-y-auto space-y-1">
+          {agents
+            .filter((a) => !a.isHiddenFromSidebar)
+            .map((target) => (
+              <button
+                key={target.id}
+                type="button"
+                data-testid={`forward-target-${target.id}`}
+                disabled={forwardingBusy}
+                onClick={() => void handleForwardToTarget(target.id)}
+                className="w-full px-3 py-2 rounded-[12px] hover:bg-[var(--rok-bg-surface-2)] flex items-center gap-2.5 text-left cursor-pointer transition disabled:opacity-50"
+              >
+                <RokBotLivingAvatar
+                  id={target.id}
+                  name={target.name}
+                  avatarStyle={(target as { avatarStyle?: string }).avatarStyle}
+                  avatarShape={(target as { avatarShape?: string }).avatarShape}
+                  avatarColor={(target as { avatarColor?: string }).avatarColor}
+                  avatarUrl={target.avatarUrl}
+                  avatarDataUrl={target.avatarDataUrl}
+                  isGroup={target.isGroup}
+                  size={28}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
+                    {target.name}
+                  </div>
+                  {target.title && (
+                    <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                      {target.title}
+                    </div>
+                  )}
+                </div>
+                <Forward className="w-4 h-4 text-[var(--rok-text-muted)] shrink-0" />
+              </button>
+            ))}
+        </div>
+      </Modal>
 
       {/* Tool detail drawer */}
       <ToolDetailDrawer

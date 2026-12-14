@@ -145,6 +145,18 @@ export function normaliseTranscriptEntry(
         : {}),
       ...(readString(box, 'reason') ? { reason: readString(box, 'reason') } : {}),
       ...(readString(box, 'command') ? { command: readString(box, 'command') } : {}),
+      ...(readString(box, 'caution') ?? readString(send.message, 'caution')
+        ? { caution: readString(box, 'caution') ?? readString(send.message, 'caution') }
+        : {}),
+      ...(readString(box, 'rulePreview') ?? readString(send.message, 'rulePreview')
+        ? { rulePreview: readString(box, 'rulePreview') ?? readString(send.message, 'rulePreview') }
+        : {}),
+      ...(readString(box, 'surface') ?? readString(send.message, 'surface')
+        ? { surface: readString(box, 'surface') ?? readString(send.message, 'surface') }
+        : {}),
+      ...(readString(box, 'approvalGroupId') ?? readString(send.message, 'approvalGroupId')
+        ? { approvalGroupId: readString(box, 'approvalGroupId') ?? readString(send.message, 'approvalGroupId') }
+        : {}),
       ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
       actions: [
         { id: 'deny', label: 'Deny' },

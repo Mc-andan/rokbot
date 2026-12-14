@@ -111,11 +111,20 @@ private struct ChatContentView: View {
     @State private var findMatchIndex = 0
     @State private var isFindingRemote = false
 
-    // Focus-gated Suggestions & Inline Ghost Completion (>= 2 chars)
+    // Focus-gated Suggestions & Unified Ghost Completion (single source of truth in ChatViewModel)
     @State private var suggestionSettings = SuggestionSettings()
-    @State private var inlineGhostText = ""
-    @State private var localGhostTask: Task<Void, Never>?
     @State private var suppressSuggestionsUntilRefocus = false
+    @State private var scrolledEntryId: String? = nil
+    @State private var showMicDeniedAlert = false
+    @State private var isHoldDictating = false
+    @State private var dictationDragTranslation: CGSize = .zero
+    @State private var fullScreenReaderEntry: TranscriptEntry? = nil
+    @State private var showMultiSelectForwardSheet = false
+    @State private var holdOverlayDragPoint: CGPoint? = nil
+    @State private var holdOverlayEndedNonce: Int = 0
+    @State private var composerTextFieldWidth: CGFloat = 240
+    @State private var activeApprovalDetail: NormalisedApproval? = nil
+    @State private var isTableDragActive: Bool = false
 
     @FocusState private var composerFocused: Bool
 
@@ -184,8 +193,66 @@ private struct ChatContentView: View {
     }
 
     private var effectiveGhostCompletion: String {
-        if !inlineGhostText.isEmpty { return inlineGhostText }
-        return sanitizeGhostCompletion(draft: vm.composerText, raw: vm.ghostCompletion ?? "")
+        vm.ghostCompletion ?? ""
+    }
+
+    private enum TranscriptRenderItem: Identifiable {
+        case single(TranscriptEntry)
+        case toolGroup(id: String, entries: [TranscriptEntry])
+        case approvalStack(id: String, entries: [TranscriptEntry])
+
+        var id: String {
+            switch self {
+            case .single(let e): return e.id
+            case .toolGroup(let id, _): return id
+            case .approvalStack(let id, _): return id
+            }
+        }
+
+        var representativeEntry: TranscriptEntry {
+            switch self {
+            case .single(let e): return e
+            case .toolGroup(_, let list): return list[0]
+            case .approvalStack(_, let list): return list[0]
+            }
+        }
+    }
+
+    private func buildRenderItems(from entries: [TranscriptEntry]) -> [TranscriptRenderItem] {
+        var out: [TranscriptRenderItem] = []
+        var i = 0
+        while i < entries.count {
+            let current = entries[i]
+            if current.kind == "tool-call" {
+                var j = i + 1
+                while j < entries.count && entries[j].kind == "tool-call" {
+                    j += 1
+                }
+                let slice = Array(entries[i..<j])
+                if slice.count >= 2 {
+                    out.append(.toolGroup(id: "tg-\(slice[0].id)", entries: slice))
+                } else {
+                    out.append(.single(current))
+                }
+                i = j
+            } else if current.kind == "approval", current.approval?.status == .pending {
+                var j = i + 1
+                while j < entries.count, entries[j].kind == "approval", entries[j].approval?.status == .pending {
+                    j += 1
+                }
+                let slice = Array(entries[i..<j])
+                if slice.count >= 2 {
+                    out.append(.approvalStack(id: "apstack-\(slice[0].id)", entries: slice))
+                } else {
+                    out.append(.single(current))
+                }
+                i = j
+            } else {
+                out.append(.single(current))
+                i += 1
+            }
+        }
+        return out
     }
 
     // MARK: Inline Find Matches
@@ -262,7 +329,7 @@ private struct ChatContentView: View {
                                 if !vm.isMultiSelectMode {
                                     Color.clear.frame(height: 60)
                                 }
-                                if vm.nextBeforeSeq != nil {
+                                if !vm.windowReachesBoundary, vm.nextBeforeSeq != nil {
                                     HStack {
                                         Spacer()
                                         if vm.isLoadingOlder {
@@ -287,11 +354,16 @@ private struct ChatContentView: View {
                                         .padding(.top, 60)
                                 }
 
-                                let items = vm.visibleEntries
+                                let rawItems = vm.visibleEntries
+                                let renderItems = buildRenderItems(from: rawItems)
                                 let knownBots = session.home.agents.filter { !$0.isHiddenFromSidebar }
-                                ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
-                                    let prev = index > 0 ? items[index - 1] : nil
-                                    let next = index + 1 < items.count ? items[index + 1] : nil
+                                let pendingApprovals = rawItems.filter { $0.kind == "approval" && $0.approval?.status == .pending }
+                                let queuedDividerId = vm.queuedDividerEntryId
+
+                                ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
+                                    let entry = renderItem.representativeEntry
+                                    let prev = index > 0 ? renderItems[index - 1].representativeEntry : nil
+                                    let next = index + 1 < renderItems.count ? renderItems[index + 1].representativeEntry : nil
                                     let showTs = shouldShowTimestamp(entry: entry, previous: prev)
                                     let firstInRun = showTs || !isSameSenderRun(entry, prev)
                                     let lastInRun = (next.map { shouldShowTimestamp(entry: $0, previous: entry) } ?? true) || !isSameSenderRun(entry, next)
@@ -311,81 +383,153 @@ private struct ChatContentView: View {
                                             .padding(.vertical, 6)
                                     }
 
-                                    let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
-                                    let isGroup = agent?.isGroup ?? false
-                                    let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
-                                    let activeMatch = activeFindMatch
+                                    if queuedDividerId == entry.id {
+                                        queuedDivider(palette: p)
+                                            .padding(.vertical, 6)
+                                    }
 
-                                    TranscriptRowView(
-                                        entry: entry,
-                                        agent: agent,
-                                        authorAgent: speakerAgent,
-                                        quotedEntry: quotedEntry,
-                                        knownBots: knownBots,
-                                        globalStyle: session.globalAvatarStyle,
-                                        isGroup: isGroup,
-                                        isFirstInRun: firstInRun,
-                                        isLastInRun: lastInRun,
-                                        showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
-                                        showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
-                                        toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
-                                        isMultiSelect: vm.isMultiSelectMode,
-                                        isSelected: vm.selectedIds.contains(entry.id),
-                                        timestampPeekOffset: timestampPeekOffset,
-                                        findQuery: showFindBar ? findQuery : "",
-                                        isActiveFindEntry: activeMatch?.entryId == entry.id,
-                                        activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
-                                        animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
-                                        vm: vm,
-                                        http: session.http,
-                                        onEntranceAnimated: { settledEntryIds.insert(entry.id) },
-                                        onToggleSelect: { vm.toggleSelect(entry) },
-                                        onQuote: {
-                                            vm.quoteEntry(entry)
-                                            composerFocused = true
-                                        },
-                                        onTapReplyQuote: { targetId in
-                                            Task { await jumpToEntryId(targetId) }
-                                        },
-                                        onDoubleTapHeart: {
-                                            guard entry.localSendStatus == nil else { return }
-                                            RokBotHaptics.emojiPop()
-                                            Task { await vm.toggleReaction(entryId: entry.id, emoji: "❤️") }
-                                        },
-                                        onTapMemberAvatar: { member in
-                                            RokBotHaptics.lightClick()
-                                            memberQuickMenuAgent = member
-                                        },
-                                        onTapBotChip: { bot in
-                                            session.activeChatAgentId = bot.id
-                                        },
-                                        onOpenExchange: { peerId in
-                                            exchangePeerAgentId = IdentifiableString(id: peerId)
-                                        },
-                                        onOpenVoiceReceipt: { receipt in
-                                            activeVoiceReceipt = receipt
-                                        },
-                                        myReactorId: vm.myReactorId,
-                                        isHighlighted: highlightedEntryId == entry.id,
-                                        onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
-                                        onLongPress: {
-                                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                                                overlayEntryId = entry.id
+                                    switch renderItem {
+                                    case .toolGroup(_, let groupEntries):
+                                        ToolGroupCard(
+                                            entries: groupEntries,
+                                            toolResultsByCallId: vm.toolResultsByCallId,
+                                            agentId: agentId,
+                                            http: session.http,
+                                            palette: p,
+                                            onOpenImage: { att, img in
+                                                openImageLightbox(entryId: groupEntries[0].id, attachment: att, tappedImage: img)
                                             }
-                                        },
-                                        onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
-                                        onResolveApproval: { decision in Task { await vm.resolveApproval(entry, decision: decision) } },
-                                        onRespondWidget: { val in await vm.respondWidget(entry, value: val) },
-                                        onDismissWidget: { await vm.dismissWidget(entry) },
-                                        onSubmitForm: { vals in await vm.submitForm(entry, values: vals) },
-                                        onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
-                                        onOpenImage: { att, img in
-                                            openImageLightbox(entryId: entry.id, attachment: att, tappedImage: img)
-                                        },
-                                        onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
-                                    )
-                                    .authorTintScope(speaker: speakerAgent, enabled: isGroup)
-                                    .id(entry.id)
+                                        )
+                                        .id(groupEntries[0].id)
+
+                                    case .approvalStack(_, let stackEntries):
+                                        ApprovalStackCard(
+                                            entries: stackEntries,
+                                            resolvingIds: vm.resolvingApprovalIds,
+                                            errorsByEntryId: vm.approvalErrorByEntryId,
+                                            palette: p,
+                                            onResolve: { target, decision in
+                                                await vm.resolveApproval(target, decision: decision)
+                                            },
+                                            onResolveAll: { decision in
+                                                await vm.resolveAllApprovals(stackEntries, decision: decision)
+                                            },
+                                            onExpire: { targetId in
+                                                withAnimation(.easeOut(duration: 0.26)) {
+                                                    vm.expireApproval(entryId: targetId)
+                                                }
+                                            },
+                                            onOpenDetail: { apr in
+                                                activeApprovalDetail = apr
+                                            }
+                                        )
+                                        .id(stackEntries[0].id)
+
+                                    case .single:
+                                        let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+                                        let isGroup = agent?.isGroup ?? false
+                                        let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
+                                        let activeMatch = activeFindMatch
+
+                                        TranscriptRowView(
+                                            entry: entry,
+                                            agent: agent,
+                                            authorAgent: speakerAgent,
+                                            quotedEntry: quotedEntry,
+                                            knownBots: knownBots,
+                                            globalStyle: session.globalAvatarStyle,
+                                            isGroup: isGroup,
+                                            isFirstInRun: firstInRun,
+                                            isLastInRun: lastInRun,
+                                            showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
+                                            showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
+                                            toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
+                                            pendingApprovalsCount: pendingApprovals.count,
+                                            isResolvingApproval: vm.resolvingApprovalIds.contains(entry.id),
+                                            approvalError: vm.approvalErrorByEntryId[entry.id],
+                                            isMultiSelect: vm.isMultiSelectMode,
+                                            isSelected: vm.selectedIds.contains(entry.id),
+                                            isTableDragActive: isTableDragActive,
+                                            timestampPeekOffset: timestampPeekOffset,
+                                            findQuery: showFindBar ? findQuery : "",
+                                            isActiveFindEntry: activeMatch?.entryId == entry.id,
+                                            activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
+                                            animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
+                                            vm: vm,
+                                            http: session.http,
+                                            onEntranceAnimated: { settledEntryIds.insert(entry.id) },
+                                            onToggleSelect: { vm.toggleSelect(entry) },
+                                            onQuote: {
+                                                vm.quoteEntry(entry)
+                                                composerFocused = true
+                                            },
+                                            onTapReplyQuote: { targetId in
+                                                Task { await jumpToEntryId(targetId) }
+                                            },
+                                            onDoubleTapHeart: {
+                                                guard entry.localSendStatus == nil else { return }
+                                                RokBotHaptics.emojiPop()
+                                                Task { await vm.toggleReaction(entryId: entry.id, emoji: "❤️") }
+                                            },
+                                            onTapMemberAvatar: { member in
+                                                RokBotHaptics.lightClick()
+                                                memberQuickMenuAgent = member
+                                            },
+                                            onTapBotChip: { bot in
+                                                session.activeChatAgentId = bot.id
+                                            },
+                                            onOpenDeepLink: { url in
+                                                session.handleMarkdownDeepLink(url)
+                                            },
+                                            onTableDragActive: { active in
+                                                isTableDragActive = active
+                                            },
+                                            onOpenExchange: { peerId in
+                                                exchangePeerAgentId = IdentifiableString(id: peerId)
+                                            },
+                                            onOpenVoiceReceipt: { receipt in
+                                                activeVoiceReceipt = receipt
+                                            },
+                                            myReactorId: vm.myReactorId,
+                                            isHighlighted: highlightedEntryId == entry.id,
+                                            onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
+                                            onLongPress: {
+                                                holdOverlayDragPoint = nil
+                                                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                                    overlayEntryId = entry.id
+                                                }
+                                            },
+                                            onHoldDragChanged: { pt in
+                                                holdOverlayDragPoint = pt
+                                            },
+                                            onHoldDragEnded: {
+                                                holdOverlayDragPoint = nil
+                                                holdOverlayEndedNonce += 1
+                                            },
+                                            onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
+                                            onCancelSending: { Task { await vm.cancelSendingEntry(entry) } },
+                                            onResolveApproval: { decision in await vm.resolveApproval(entry, decision: decision) },
+                                            onResolveAllApprovals: { decision in await vm.resolveAllApprovals(pendingApprovals, decision: decision) },
+                                            onExpireApproval: {
+                                                withAnimation(.easeOut(duration: 0.26)) {
+                                                    vm.expireApproval(entryId: entry.id)
+                                                }
+                                            },
+                                            onOpenApprovalDetail: { apr in
+                                                activeApprovalDetail = apr
+                                            },
+                                            onRespondWidget: { val in await vm.respondWidget(entry, value: val) },
+                                            onDismissWidget: { await vm.dismissWidget(entry) },
+                                            onSubmitForm: { vals in await vm.submitForm(entry, values: vals) },
+                                            onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
+                                            onOpenImage: { att, img in
+                                                openImageLightbox(entryId: entry.id, attachment: att, tappedImage: img)
+                                            },
+                                            onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
+                                        )
+                                        .authorTintScope(speaker: speakerAgent, enabled: isGroup)
+                                        .id(entry.id)
+                                    }
                                 }
 
                                 // In-Transcript Bottom-Left Living Bot Activity Row (hidden immediately when streaming!)
@@ -429,7 +573,9 @@ private struct ChatContentView: View {
                             .padding(.horizontal, 14)
                             .padding(.top, 10)
                             .padding(.bottom, 12)
+                            .scrollTargetLayout()
                         }
+                        .scrollPosition(id: $scrolledEntryId, anchor: .top)
                         .coordinateSpace(name: "chat-scroll")
                         .background(
                             GeometryReader { geo in
@@ -466,8 +612,8 @@ private struct ChatContentView: View {
                                             isPinnedToBottom = false
                                             vm.isReaderPinnedToBottom = false
                                         }
-                                    } else if !vm.isMultiSelectMode && val.translation.width < -12 && abs(val.translation.width) > abs(val.translation.height) * 1.5 {
-                                        timestampPeekOffset = rokBotRubberBand(val.translation.width * 0.72, limit: -88)
+                                    } else if !vm.isMultiSelectMode && !isTableDragActive && val.translation.width < -12 && abs(val.translation.width) > abs(val.translation.height) * 1.5 {
+                                        timestampPeekOffset = rokBotRubberBand(val.translation.width * 0.72, limit: 88)
                                     }
                                 }
                                 .onEnded { _ in
@@ -649,6 +795,39 @@ private struct ChatContentView: View {
                 }
             }
 
+            // Read Aloud Mini Bar (visible with Pause/Stop while loading/playing/paused)
+            if !vm.isMultiSelectMode && (vm.isLoadingTTS || vm.audioHelper.isPlayingTTS || vm.audioHelper.isTTSPaused) {
+                ReadAloudMiniBar(
+                    isLoading: vm.isLoadingTTS,
+                    isPlaying: vm.audioHelper.isPlayingTTS,
+                    label: vm.audioHelper.ttsLabel,
+                    palette: p,
+                    onTogglePause: {
+                        RokBotHaptics.tick()
+                        vm.pauseOrResumeReadAloud()
+                    },
+                    onStop: {
+                        RokBotHaptics.lightClick()
+                        vm.stopReadAloud()
+                    }
+                )
+                .transition(.opacity.combined(with: .offset(y: 3)))
+            }
+
+            // Offline / Reconnecting Retry Banner above composer
+            if !vm.isMultiSelectMode && session.connectionState != .connected {
+                OfflineConnectionBanner(
+                    state: session.connectionState,
+                    palette: p,
+                    onRetry: {
+                        RokBotHaptics.lightClick()
+                        session.reconnectNow()
+                        Task { await vm.loadInitialWindow() }
+                    }
+                )
+                .transition(.opacity.combined(with: .offset(y: 3)))
+            }
+
             // Sticky Failed-Sends Banner above composer
             if !vm.isMultiSelectMode && vm.failedOutboxCount > 0 {
                 FailedSendsBanner(
@@ -673,38 +852,20 @@ private struct ChatContentView: View {
                 )
             }
 
-            // Group @ mention popup (1:1 r7-android-group-chat.png)
-            if !vm.isMultiSelectMode, let trigger = activeMentionTrigger {
-                mentionPopup(prefix: trigger.prefix, query: trigger.query, palette: p)
-            } else if !vm.isMultiSelectMode, let slashQuery = activeSlashQuery {
-                slashCommandPopup(query: slashQuery, palette: p)
-            }
-
-            // Focus-gated Suggestions Strip (Quick Phrases + AI Suggestions OR typing Local-Match chips)
-            if !vm.isMultiSelectMode && editingEntry == nil {
-                focusGatedSuggestionsStrip(palette: p)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Group @Bot quick-mention strip (when composer not showing suggestions or @ popup)
-            if let agent, agent.isGroup, !vm.isMultiSelectMode, activeMentionTrigger == nil, !shouldShowSuggestionsStrip {
-                let members = session.home.groupMembers(for: agent)
-                if !members.isEmpty {
-                    groupMentionStrip(members: members, palette: p)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-
-            // Composer (UX_SPEC §4.4 + R7 Edit Mode + Ghost Completion)
+            // Composer (UX_SPEC §4.4 + R7 Edit Mode + Unified Ghost Completion + Zero-Jitter Floating Overlays)
             if !vm.isMultiSelectMode {
                 composerBar(palette: p)
+                    .overlay(alignment: .top) {
+                        floatingComposerOverlays(palette: p)
+                            .alignmentGuide(.top) { $0[.bottom] + 2 }
+                    }
+                    .zIndex(12)
+            } else {
+                multiSelectFloatingPill(palette: p)
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .offset(y: 6)))
             }
         }
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: shouldShowSuggestionsStrip)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.quote)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.attachments.count)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: editingEntry?.id)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: effectiveGhostCompletion.isEmpty)
         .background(p.bgPaper.ignoresSafeArea())
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
@@ -771,14 +932,13 @@ private struct ChatContentView: View {
                     }
                 }
             }
-            .onChange(of: vm.composerText) { _, next in
-                scheduleLocalGhostCompletion(for: next)
+            .onChange(of: editingEntry?.id) { _, nextId in
+                vm.isEditingMessage = (nextId != nil)
             }
             .task(id: "\(showFindBar)|\(findQuery)") {
                 await runFindQueryTask()
             }
             .onDisappear {
-                localGhostTask?.cancel()
                 headerFinishedTask?.cancel()
                 endVoiceCall()
                 vm.onDisappear()
@@ -843,6 +1003,54 @@ private struct ChatContentView: View {
                 if let txt = selectTextContent {
                     SelectMessageTextSheet(text: txt)
                 }
+            }
+            .sheet(item: $fullScreenReaderEntry) { readerEntry in
+                FullScreenMessageReaderSheet(
+                    entry: readerEntry,
+                    knownBots: session.home.agents.filter { !$0.isHiddenFromSidebar },
+                    onTapBot: { bot in
+                        fullScreenReaderEntry = nil
+                        session.activeChatAgentId = bot.id
+                    },
+                    onOpenDeepLink: { url in
+                        fullScreenReaderEntry = nil
+                        session.handleMarkdownDeepLink(url)
+                    },
+                    onReadAloud: {
+                        Task { await vm.readAloud(readerEntry.content ?? "") }
+                    }
+                )
+            }
+            .sheet(item: $activeApprovalDetail) { apr in
+                ApprovalDetailSheet(approval: apr)
+                    .presentationDetents([.medium, .large])
+                    .presentationCornerRadius(RokBotRadius.sheet)
+            }
+            .sheet(isPresented: $showMultiSelectForwardSheet) {
+                MultiSelectForwardTargetSheet(
+                    agents: session.home.agents.filter { !$0.isHiddenFromSidebar && $0.id != agentId },
+                    globalStyle: session.globalAvatarStyle,
+                    http: session.http,
+                    memberAvatars: { session.home.memberAvatars(for: $0) }
+                ) { target in
+                    showMultiSelectForwardSheet = false
+                    Task {
+                        await vm.forwardSelectedMessages(to: target)
+                        RokBotHaptics.confirm()
+                    }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(RokBotRadius.sheet)
+            }
+            .alert(L10n.t("需要麦克风权限", "Microphone Access Required"), isPresented: $showMicDeniedAlert) {
+                Button(L10n.t("打开设置", "Open Settings")) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(L10n.t("请在 iOS 设置中允许 RokBot 使用麦克风以进行语音输入。", "Please allow microphone access in iOS Settings to use voice dictation."))
             }
             .confirmationDialog(
                 memberQuickMenuAgent?.name ?? "Bot",
@@ -1119,6 +1327,7 @@ private struct ChatContentView: View {
         if let fetched = try? await session.http.fetchSuggestionSettings() {
             guard !Task.isCancelled, vm.agentId == agentId else { return }
             suggestionSettings = fetched
+            vm.suggestionSettings = fetched
         }
         await session.refreshPluginRuntime(agentId: agentId)
     }
@@ -1176,6 +1385,7 @@ private struct ChatContentView: View {
                     canBranchThread: entry.localSendStatus == nil && deletable && agent?.isGroup != true,
                     canCopy: !text.isEmpty,
                     canSelectText: !text.isEmpty,
+                    canOpenFullScreen: !text.isEmpty,
                     canReadAloud: !isUser && !text.isEmpty,
                     canEdit: isUser && !text.isEmpty && entry.localSendStatus == nil,
                     canRegenerate: !isUser && entry.localSendStatus == nil && deletable,
@@ -1190,10 +1400,7 @@ private struct ChatContentView: View {
                         composerFocused = true
                     },
                     onMarkUnread: {
-                        Task {
-                            try? await session.http.setAgentUnread(id: agentId, unread: true)
-                            session.showToast(L10n.t("已标为未读", "Marked as unread"))
-                        }
+                        Task { await vm.markAsUnread(from: entry) }
                     },
                     onBranchThread: {
                         Task {
@@ -1208,6 +1415,9 @@ private struct ChatContentView: View {
                     },
                     onSelectText: {
                         selectTextContent = entry.content ?? ""
+                    },
+                    onOpenFullScreen: {
+                        fullScreenReaderEntry = entry
                     },
                     onReadAloud: { Task { await vm.readAloud(entry.content ?? "") } },
                     onEdit: {
@@ -1225,7 +1435,10 @@ private struct ChatContentView: View {
                         singleDeleteCandidate = entry
                     }
                 ),
+                holdDragLocation: holdOverlayDragPoint,
+                holdEndedNonce: holdOverlayEndedNonce,
                 onDismiss: {
+                    holdOverlayDragPoint = nil
                     withAnimation(.easeOut(duration: 0.18)) { overlayEntryId = nil }
                 }
             )
@@ -1592,6 +1805,75 @@ private struct ChatContentView: View {
         .padding(.vertical, 6)
     }
 
+    private func queuedDivider(palette p: RokBotPalette) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(p.warning.opacity(0.45)).frame(height: 1)
+            Text(L10n.t("排队中", "QUEUED"))
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(p.warning)
+            Rectangle().fill(p.warning.opacity(0.45)).frame(height: 1)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func multiSelectFloatingPill(palette p: RokBotPalette) -> some View {
+        let hasSel = !vm.selectedIds.isEmpty
+        return HStack(spacing: 6) {
+            Button {
+                RokBotHaptics.lightClick()
+                let copied = vm.copySelectedMessagesText()
+                if !copied.isEmpty {
+                    UIPasteboard.general.string = copied
+                    session.showToast(L10n.t("已复制 \(vm.selectedIds.count) 条消息", "Copied \(vm.selectedIds.count) messages"))
+                }
+                vm.exitMultiSelect()
+            } label: {
+                Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(hasSel ? p.textPrimary : p.textMuted)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSel)
+
+            Rectangle().fill(p.border).frame(width: 0.7, height: 20)
+
+            Button {
+                RokBotHaptics.lightClick()
+                showMultiSelectForwardSheet = true
+            } label: {
+                Label(L10n.t("转发", "Forward"), systemImage: "arrowshape.turn.up.right")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(hasSel ? p.textPrimary : p.textMuted)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSel)
+
+            Rectangle().fill(p.border).frame(width: 0.7, height: 20)
+
+            Button {
+                RokBotHaptics.tick()
+                showDeleteConfirm = true
+            } label: {
+                Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(hasSel ? p.danger : p.textMuted)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSel)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
+        .shadow(color: Color.black.opacity(scheme == .dark ? 0.20 : 0.10), radius: 14, y: 4)
+    }
+
     // MARK: - Group @ Mention Popup (1:1 r7-android-group-chat.png)
 
     private var activeMentionTrigger: (prefix: String, query: String)? {
@@ -1817,7 +2099,7 @@ private struct ChatContentView: View {
             var count = 0
             for chip in vm.suggestions where chip.kind != "phrase" && chip.kind != "quick_phrase" {
                 let clean = chip.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if clean.isEmpty || isAssistantOfferPhrase(clean) { continue }
+                if clean.isEmpty || GhostCompletionHelper.isAssistantOfferPhrase(clean) { continue }
                 if seen.insert(clean).inserted {
                     out.append(.init(id: "ai-\(clean)", text: clean, kind: chip.kind == "frequent" ? .frequent : .ai))
                     count += 1
@@ -1994,7 +2276,126 @@ private struct ChatContentView: View {
         .padding(.bottom, 4)
     }
 
-    // MARK: - Composer Bar (Edit Mode + Quote + Inline Gray Ghost Completion >= 2 chars)
+    // MARK: - Floating Zero-Jitter Overlays (2pt above composerBar, 0.17s easeOut opacity + 3pt offset)
+
+    @ViewBuilder
+    private func floatingComposerOverlays(palette p: RokBotPalette) -> some View {
+        let overlayTransition = AnyTransition.opacity.combined(with: .offset(y: 3))
+        let ghost = effectiveGhostCompletion
+        let showGhostPill = !ghost.isEmpty && editingEntry == nil
+        let showGroupMembers: Bool = {
+            guard let agent, agent.isGroup, activeMentionTrigger == nil, !shouldShowSuggestionsStrip else { return false }
+            return !session.home.groupMembers(for: agent).isEmpty
+        }()
+
+        VStack(spacing: 4) {
+            if let trigger = activeMentionTrigger {
+                mentionPopup(prefix: trigger.prefix, query: trigger.query, palette: p)
+                    .transition(overlayTransition)
+            } else if let slashQuery = activeSlashQuery {
+                slashCommandPopup(query: slashQuery, palette: p)
+                    .transition(overlayTransition)
+            }
+
+            if showGhostPill {
+                ghostAcceptPill(ghost: ghost, palette: p)
+                    .transition(overlayTransition)
+            }
+
+            if editingEntry == nil {
+                focusGatedSuggestionsStrip(palette: p)
+                    .transition(overlayTransition)
+            }
+
+            if showGroupMembers, let agent {
+                let members = session.home.groupMembers(for: agent)
+                groupMentionStrip(members: members, palette: p)
+                    .transition(overlayTransition)
+            }
+        }
+        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: shouldShowSuggestionsStrip)
+        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: showGhostPill)
+        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: activeMentionTrigger?.query)
+        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: activeSlashQuery)
+        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: showGroupMembers)
+    }
+
+    private func ghostAcceptPill(ghost: String, palette p: RokBotPalette) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                RokBotHaptics.tick()
+                vm.acceptGhostCompletion()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(L10n.t("⇥ 补全", "⇥ Accept"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.blueAccent)
+                    Text(ghost.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF"))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.blueAccent.opacity(0.4), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                RokBotHaptics.tick()
+                vm.dismissGhostCompletion()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(p.textMuted)
+                    .frame(width: 22, height: 22)
+                    .background(p.bgCard)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+    }
+
+    // MARK: - Composer Bar (Edit Mode + Quote + Inline Single-Line Ghost + DictationPillBar)
+
+    private var isComposerTextSingleLine: Bool {
+        let text = vm.composerText
+        guard !text.contains("\n"), !text.isEmpty else { return !text.contains("\n") }
+        let width = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: RokBotType.inputSize)]).width
+        return width + 18 < max(80, composerTextFieldWidth)
+    }
+
+    private func pasteImageFromClipboard() {
+        if let img = UIPasteboard.general.image,
+           let data = img.jpegData(compressionQuality: 0.88) ?? img.pngData() {
+            RokBotHaptics.confirm()
+            let name = "paste-\(UUID().uuidString.prefix(6)).jpg"
+            vm.addAttachment(data: data, filename: name, mimeType: "image/jpeg")
+        } else {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("剪贴板中没有图片", "No image in clipboard"))
+        }
+    }
+
+    private func startDictationWithPermissionCheck() {
+        Task {
+            do {
+                try await vm.audioHelper.requestAndStartDictationRecording()
+                RokBotHaptics.lightClick()
+            } catch DictationError.permissionDenied {
+                RokBotHaptics.reject()
+                showMicDeniedAlert = true
+            } catch {
+                RokBotHaptics.reject()
+                session.showToast(error.localizedDescription)
+            }
+        }
+    }
 
     private func composerBar(palette p: RokBotPalette) -> some View {
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
@@ -2030,7 +2431,6 @@ private struct ChatContentView: View {
                 .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 12)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Quote preview strip
@@ -2057,16 +2457,22 @@ private struct ChatContentView: View {
                 .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 12)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Attachments tray with real image & video poster thumbnails
+            // Attachments tray with real image/video poster thumbnails + tap-to-retry on upload error
             if !vm.attachments.isEmpty && editingEntry == nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(vm.attachments) { att in
                             ZStack(alignment: .topTrailing) {
-                                QueuedComposerAttachmentThumb(att: att, palette: p)
+                                QueuedComposerAttachmentThumb(
+                                    att: att,
+                                    palette: p,
+                                    onRetry: {
+                                        RokBotHaptics.lightClick()
+                                        vm.retryAttachment(id: att.id)
+                                    }
+                                )
 
                                 Button {
                                     vm.removeAttachment(id: att.id)
@@ -2084,47 +2490,6 @@ private struct ChatContentView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Tap-to-accept Ghost Completion chip (`⇥ Accept` + dismiss)
-            let ghost = effectiveGhostCompletion
-            if !ghost.isEmpty && editingEntry == nil {
-                HStack(spacing: 6) {
-                    Button {
-                        RokBotHaptics.tick()
-                        acceptEffectiveGhostCompletion()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(L10n.t("⇥ 补全", "⇥ Accept"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(p.blueAccent)
-                            Text(ghost.trimmingCharacters(in: .whitespacesAndNewlines))
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textSecondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF"))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.blueAccent.opacity(0.4), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        inlineGhostText = ""
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.textMuted)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
             }
 
             if editingEntry == nil {
@@ -2137,157 +2502,153 @@ private struct ChatContentView: View {
                 )
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                if editingEntry == nil {
-                    Menu {
-                        Button {
-                            RokBotHaptics.lightClick()
-                            showPhotosPicker = true
-                        } label: {
-                            Label(L10n.t("照片或视频", "Photo or video"), systemImage: "photo.on.rectangle")
-                        }
+            if vm.audioHelper.isRecording || vm.isTranscribingDictation {
+                DictationPillBar(
+                    level: vm.audioHelper.recordingLevel,
+                    durationSec: vm.audioHelper.recordingDurationSec,
+                    isTranscribing: vm.isTranscribingDictation,
+                    isHoldMode: isHoldDictating,
+                    dragTranslation: dictationDragTranslation,
+                    accentColor: accent,
+                    onAccentColor: botTint.enabled ? botTint.onSolid : p.accentText,
+                    palette: p,
+                    onCancel: {
+                        RokBotHaptics.tick()
+                        vm.cancelDictation()
+                    },
+                    onConfirm: {
+                        RokBotHaptics.confirm()
+                        Task { await vm.stopDictationAndTranscribe(autoSend: false) }
+                    }
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    if editingEntry == nil {
+                        Menu {
+                            Button {
+                                RokBotHaptics.lightClick()
+                                showPhotosPicker = true
+                            } label: {
+                                Label(L10n.t("照片或视频", "Photo or video"), systemImage: "photo.on.rectangle")
+                            }
 
-                        Button {
-                            RokBotHaptics.lightClick()
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                showCameraPicker = true
-                            } else {
-                                session.showToast(L10n.t("当前设备不支持相机", "Camera unavailable on this device"))
+                            Button {
+                                RokBotHaptics.lightClick()
+                                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                    showCameraPicker = true
+                                } else {
+                                    session.showToast(L10n.t("当前设备不支持相机", "Camera unavailable on this device"))
+                                }
+                            } label: {
+                                Label(L10n.t("拍照", "Take photo"), systemImage: "camera")
+                            }
+
+                            Button {
+                                RokBotHaptics.lightClick()
+                                showFileImporter = true
+                            } label: {
+                                Label(L10n.t("选择文件", "Choose file"), systemImage: "doc")
+                            }
+
+                            if UIPasteboard.general.hasImages {
+                                Button {
+                                    pasteImageFromClipboard()
+                                } label: {
+                                    Label(L10n.t("粘贴图片", "Paste image"), systemImage: "doc.on.clipboard")
+                                }
                             }
                         } label: {
-                            Label(L10n.t("拍照", "Take photo"), systemImage: "camera")
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 36, height: 36)
+                                .background(p.bgSurface2)
+                                .clipShape(Circle())
                         }
-
-                        Button {
-                            RokBotHaptics.lightClick()
-                            showFileImporter = true
-                        } label: {
-                            Label(L10n.t("选择文件", "Choose file"), systemImage: "doc")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(p.textPrimary)
-                            .frame(width: 36, height: 36)
-                            .background(p.bgSurface2)
-                            .clipShape(Circle())
+                        .buttonStyle(RokBotTactileButtonStyle())
+                        .accessibilityLabel(L10n.t("添加附件", "Add attachment"))
                     }
-                    .buttonStyle(RokBotTactileButtonStyle())
-                    .accessibilityLabel(L10n.t("添加附件", "Add attachment"))
-                }
 
-                // TextField with inline gray ghost completion suffix overlay
-                ZStack(alignment: .leading) {
-                    if !ghost.isEmpty && !vm.composerText.contains("\n") {
-                        HStack(spacing: 0) {
-                            Text(vm.composerText)
-                                .font(.system(size: RokBotType.inputSize))
-                                .foregroundStyle(.clear)
-                            Text(ghost)
-                                .font(.system(size: RokBotType.inputSize))
-                                .foregroundStyle(p.textMuted.opacity(0.6))
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
+                    // TextField with single-line clipped inline gray ghost completion suffix
+                    let ghost = effectiveGhostCompletion
+                    ZStack(alignment: .leading) {
+                        if !ghost.isEmpty && isComposerTextSingleLine && editingEntry == nil {
+                            HStack(spacing: 0) {
+                                Text(vm.composerText)
+                                    .font(.system(size: RokBotType.inputSize))
+                                    .foregroundStyle(.clear)
+                                    .lineLimit(1)
+                                Text(ghost)
+                                    .font(.system(size: RokBotType.inputSize))
+                                    .foregroundStyle(p.textMuted.opacity(0.6))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .clipped()
+                            .padding(.vertical, 8)
+                            .allowsHitTesting(false)
                         }
+
+                        TextField(
+                            editingEntry != nil
+                                ? L10n.t("编辑消息…", "Edit message…")
+                                : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")"),
+                            text: $vm.composerText,
+                            axis: .vertical
+                        )
+                        .lineLimit(1...6)
+                        .font(.system(size: RokBotType.inputSize))
+                        .focused($composerFocused)
                         .padding(.vertical, 8)
-                        .allowsHitTesting(false)
-                    }
-
-                    TextField(
-                        editingEntry != nil
-                            ? L10n.t("编辑消息…", "Edit message…")
-                            : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")"),
-                        text: $vm.composerText,
-                        axis: .vertical
-                    )
-                    .lineLimit(1...6)
-                    .font(.system(size: RokBotType.inputSize))
-                    .focused($composerFocused)
-                    .padding(.vertical, 8)
-                    .onKeyPress(.tab) {
-                        if !effectiveGhostCompletion.isEmpty {
-                            acceptEffectiveGhostCompletion()
-                            return .handled
-                        }
-                        return .ignored
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 20).onEnded { val in
-                            if val.translation.width > 36, !effectiveGhostCompletion.isEmpty {
-                                RokBotHaptics.tick()
-                                acceptEffectiveGhostCompletion()
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { composerTextFieldWidth = geo.size.width }
+                                    .onChange(of: geo.size.width) { _, w in composerTextFieldWidth = w }
                             }
+                        )
+                        .onKeyPress(.tab) {
+                            if !effectiveGhostCompletion.isEmpty {
+                                vm.acceptGhostCompletion()
+                                return .handled
+                            }
+                            return .ignored
                         }
-                    )
+                        .gesture(
+                            DragGesture(minimumDistance: 20).onEnded { val in
+                                if val.translation.width > 36, !effectiveGhostCompletion.isEmpty {
+                                    RokBotHaptics.tick()
+                                    vm.acceptGhostCompletion()
+                                }
+                            }
+                        )
+                    }
+
+                    trailingComposerButton(palette: p)
                 }
-
-                trailingComposerButton(palette: p)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(minHeight: 50)
-            .background(p.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(p.glassStroke, lineWidth: 0.75))
-            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-        }
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.quote)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: vm.attachments.count)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: editingEntry?.id)
-        .animation(.spring(response: 0.30, dampingFraction: 0.84), value: effectiveGhostCompletion.isEmpty)
-    }
-
-    private func acceptEffectiveGhostCompletion() {
-        let g = effectiveGhostCompletion
-        guard !g.isEmpty else { return }
-        vm.composerText += g
-        inlineGhostText = ""
-    }
-
-    private func scheduleLocalGhostCompletion(for text: String) {
-        localGhostTask?.cancel()
-        inlineGhostText = ""
-        guard suggestionSettings.enabled, suggestionSettings.completionEnabled, editingEntry == nil else { return }
-        guard !text.contains("\n") else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2, !trimmed.hasPrefix("/"), !text.contains("```") else { return }
-        localGhostTask = Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            if let raw = try? await session.http.fetchCompletion(agentId: agentId, text: text),
-               !Task.isCancelled,
-               vm.composerText == text {
-                let cleaned = sanitizeGhostCompletion(draft: text, raw: raw)
-                if !cleaned.isEmpty {
-                    inlineGhostText = cleaned
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(minHeight: 50)
+                .background(p.bgCard)
+                .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(p.glassStroke, lineWidth: 0.75))
+                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .contextMenu {
+                    if UIPasteboard.general.hasImages {
+                        Button {
+                            pasteImageFromClipboard()
+                        } label: {
+                            Label(L10n.t("粘贴图片", "Paste image"), systemImage: "doc.on.clipboard")
+                        }
+                    }
                 }
             }
         }
-    }
-
-    private func isAssistantOfferPhrase(_ text: String) -> Bool {
-        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let patterns = [
-            "要不要我", "需要我帮", "我可以帮你", "我来帮你", "是否需要我", "要我帮你", "请问需要",
-            "would you like me", "shall i ", "do you want me to", "can i help", "let me know if you"
-        ]
-        return patterns.contains { lower.contains($0) }
-    }
-
-    private func sanitizeGhostCompletion(draft: String, raw: String) -> String {
-        let clean = raw.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
-        let trimmedEnd = clean.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
-        guard !trimmedEnd.trimmingCharacters(in: .whitespaces).isEmpty else { return "" }
-        if !isAssistantOfferPhrase(draft) && isAssistantOfferPhrase(draft + trimmedEnd) { return "" }
-        let normDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normComp = trimmedEnd.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normDraft.count >= 4 {
-            let prefixLen = max(1, (normDraft.count * 3) / 4)
-            if normComp.hasPrefix(String(normDraft.prefix(prefixLen))) { return "" }
-        }
-        return trimmedEnd
     }
 
     private func isOrderedFuzzyMatch(query: String, target: String) -> Bool {
@@ -2304,9 +2665,10 @@ private struct ChatContentView: View {
 
     private enum TrailingComposerMode: Equatable {
         case edit(canSave: Bool)
+        case sendAndStop(canSend: Bool)
         case send(canSend: Bool)
         case stop
-        case dictation(recording: Bool)
+        case dictation
     }
 
     @ViewBuilder
@@ -2318,12 +2680,13 @@ private struct ChatContentView: View {
 
         let mode: TrailingComposerMode = {
             if editingEntry != nil { return .edit(canSave: !trimmed.isEmpty) }
+            if hasContent && vm.isRunning { return .sendAndStop(canSend: vm.canSend) }
             if hasContent { return .send(canSend: vm.canSend) }
             if vm.isRunning { return .stop }
-            return .dictation(recording: vm.audioHelper.isRecording)
+            return .dictation
         }()
 
-        ZStack {
+        HStack(spacing: 6) {
             if let editing = editingEntry {
                 Button {
                     RokBotHaptics.confirm()
@@ -2345,9 +2708,26 @@ private struct ChatContentView: View {
                 .accessibilityLabel(L10n.t("保存编辑", "Save edit"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             } else if hasContent {
+                if vm.isRunning {
+                    Button {
+                        RokBotHaptics.heavyClick()
+                        Task { await vm.stopRun() }
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(p.bgSurface2)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .accessibilityLabel(L10n.t("停止", "Stop"))
+                    .transition(.scale(scale: 0.78).combined(with: .opacity))
+                }
+
                 Button {
                     RokBotHaptics.lightClick()
-                    inlineGhostText = ""
+                    vm.dismissGhostCompletion(rememberDraft: false)
                     let text = trimmed
                     if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
                         vm.voiceCall.sendVoiceTextTurn(text)
@@ -2365,7 +2745,7 @@ private struct ChatContentView: View {
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
                 .disabled(!vm.canSend)
-                .accessibilityLabel(L10n.t("发送", "Send"))
+                .accessibilityLabel(vm.isRunning ? L10n.t("排队发送", "Queue message") : L10n.t("发送", "Send"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             } else if vm.isRunning {
                 Button {
@@ -2384,27 +2764,64 @@ private struct ChatContentView: View {
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             } else {
                 Button {
-                    RokBotHaptics.lightClick()
-                    if vm.audioHelper.isRecording {
-                        Task { await vm.stopDictationAndTranscribe() }
-                    } else {
-                        try? vm.audioHelper.startDictationRecording()
-                    }
+                    startDictationWithPermissionCheck()
                 } label: {
-                    Image(systemName: vm.audioHelper.isRecording ? "stop.fill" : "mic")
+                    Image(systemName: "mic")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(vm.audioHelper.isRecording ? .white : p.textPrimary)
+                        .foregroundStyle(p.textPrimary)
                         .frame(width: 36, height: 36)
-                        .background(vm.audioHelper.isRecording ? p.danger : p.bgSurface2)
+                        .background(p.bgSurface2)
                         .clipShape(Circle())
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.25)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .onChanged { value in
+                            switch value {
+                            case .second(true, let drag):
+                                if !isHoldDictating {
+                                    isHoldDictating = true
+                                    dictationDragTranslation = .zero
+                                    startDictationWithPermissionCheck()
+                                }
+                                if let drag {
+                                    dictationDragTranslation = drag.translation
+                                }
+                            default:
+                                break
+                            }
+                        }
+                        .onEnded { value in
+                            guard isHoldDictating else { return }
+                            let translation: CGSize
+                            if case .second(true, let drag?) = value {
+                                translation = drag.translation
+                            } else {
+                                translation = dictationDragTranslation
+                            }
+                            isHoldDictating = false
+                            dictationDragTranslation = .zero
+                            if translation.width < -60 {
+                                RokBotHaptics.reject()
+                                vm.cancelDictation()
+                            } else if translation.height < -56 {
+                                RokBotHaptics.confirm()
+                                Task {
+                                    await vm.stopDictationAndTranscribe(autoSend: true)
+                                    forceScrollTrigger += 1
+                                }
+                            } else {
+                                RokBotHaptics.lightClick()
+                                Task { await vm.stopDictationAndTranscribe(autoSend: false) }
+                            }
+                        }
+                )
                 .accessibilityLabel(L10n.t("语音输入", "Voice dictation"))
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
         }
-        .frame(width: 36, height: 36)
-        .animation(.spring(response: 0.32, dampingFraction: 0.80), value: mode)
+        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: mode)
     }
 
     private func sendAndScrollToBottom() {
@@ -2696,6 +3113,333 @@ private struct FailedSendsBanner: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.danger.opacity(0.3), lineWidth: 1))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+    }
+}
+
+private struct OfflineConnectionBanner: View {
+    let state: SSEConnectionState
+    let palette: RokBotPalette
+    let onRetry: () -> Void
+
+    var body: some View {
+        let isReconnecting = (state == .connecting)
+        HStack(spacing: 8) {
+            if isReconnecting {
+                ProgressView()
+                    .scaleEffect(0.72)
+                    .tint(palette.warning)
+            } else {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.warning)
+            }
+            Text(isReconnecting
+                 ? L10n.t("正在重新连接…", "Reconnecting…")
+                 : L10n.t("连接已断开，消息将在恢复后同步", "Offline · Reconnect to sync"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button(L10n.t("重试", "Retry"), action: onRetry)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(palette.blueAccent)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.warning.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.warning.opacity(0.3), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+}
+
+private struct ReadAloudMiniBar: View {
+    let isLoading: Bool
+    let isPlaying: Bool
+    let label: String?
+    let palette: RokBotPalette
+    let onTogglePause: () -> Void
+    let onStop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if isLoading {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .tint(palette.blueAccent)
+            } else {
+                Image(systemName: isPlaying ? "speaker.wave.2.fill" : "speaker.wave.2")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isLoading
+                     ? L10n.t("正在合成语音…", "Synthesizing audio…")
+                     : (isPlaying ? L10n.t("正在朗读", "Reading aloud") : L10n.t("已暂停朗读", "Paused")))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                if let label, !label.isEmpty {
+                    Text(label)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if !isLoading {
+                Button(action: onTogglePause) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 30, height: 30)
+                        .background(palette.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(RokBotTactileButtonStyle())
+                .accessibilityLabel(isPlaying ? L10n.t("暂停", "Pause") : L10n.t("继续", "Resume"))
+            }
+
+            Button(action: onStop) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 30, height: 30)
+                    .background(palette.bgSurface2)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(RokBotTactileButtonStyle())
+            .accessibilityLabel(L10n.t("停止朗读", "Stop reading aloud"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: 1))
+        .shadow(color: palette.shadowAmbient, radius: 4, y: 2)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+}
+
+private struct DictationPillBar: View {
+    let level: Float
+    let durationSec: TimeInterval
+    let isTranscribing: Bool
+    let isHoldMode: Bool
+    let dragTranslation: CGSize
+    let accentColor: Color
+    let onAccentColor: Color
+    let palette: RokBotPalette
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    @State private var history: [Float] = Array(repeating: 0.14, count: 24)
+
+    private var isCancellingGesture: Bool {
+        isHoldMode && dragTranslation.width < -60
+    }
+
+    private var isSwipeUpSendGesture: Bool {
+        isHoldMode && dragTranslation.height < -56
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if !isTranscribing {
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(isCancellingGesture ? .white : palette.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(isCancellingGesture ? palette.danger : palette.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(RokBotTactileButtonStyle())
+                .accessibilityLabel(L10n.t("取消语音输入", "Cancel dictation"))
+            } else {
+                ProgressView()
+                    .scaleEffect(0.78)
+                    .frame(width: 34, height: 34)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                if isTranscribing {
+                    Text(L10n.t("正在识别语音…", "Transcribing…"))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(spacing: 2.5) {
+                        ForEach(Array(history.enumerated()), id: \.offset) { _, val in
+                            Capsule(style: .continuous)
+                                .fill(isCancellingGesture ? palette.danger : accentColor)
+                                .frame(width: 2.5, height: max(4, CGFloat(val) * 20))
+                        }
+                    }
+                    .frame(height: 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if isHoldMode {
+                        Text(
+                            isCancellingGesture
+                            ? L10n.t("松开取消", "Release to cancel")
+                            : (isSwipeUpSendGesture
+                               ? L10n.t("松开立即发送", "Release to send")
+                               : L10n.t("← 左滑取消 · ↑ 上滑发送", "← Slide to cancel · ↑ Slide up to send"))
+                        )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isCancellingGesture ? palette.danger : (isSwipeUpSendGesture ? accentColor : palette.textMuted))
+                    }
+                }
+            }
+
+            Text(formatShortClock(durationSec))
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+
+            if !isTranscribing && !isHoldMode {
+                Button(action: onConfirm) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(onAccentColor)
+                        .frame(width: 36, height: 36)
+                        .background(accentColor)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(RokBotTactileButtonStyle())
+                .accessibilityLabel(L10n.t("完成转写", "Finish dictation"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 50)
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 25, style: .continuous)
+                .stroke(isCancellingGesture ? palette.danger.opacity(0.6) : palette.glassStroke, lineWidth: 0.9)
+        )
+        .shadow(color: palette.shadowAmbient, radius: 6, y: 2)
+        .onChange(of: level) { _, newLevel in
+            var next = history
+            if !next.isEmpty { next.removeFirst() }
+            next.append(max(0.12, newLevel))
+            history = next
+        }
+    }
+}
+
+private struct FullScreenMessageReaderSheet: View {
+    let entry: TranscriptEntry
+    let knownBots: [AgentSummary]
+    let onTapBot: (AgentSummary) -> Void
+    let onOpenDeepLink: (URL) -> Void
+    let onReadAloud: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var copied = false
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            ScrollView {
+                MarkdownRenderer(
+                    text: entry.content ?? "",
+                    textColor: p.textPrimary,
+                    accentColor: p.blueAccent,
+                    surfaceColor: p.bgSurface2,
+                    borderColor: p.border,
+                    knownBots: knownBots,
+                    onTapBotMention: onTapBot,
+                    onOpenDeepLink: onOpenDeepLink
+                )
+                .padding(18)
+            }
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("全屏阅读", "Message Reader"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if entry.role != "user" {
+                        Button {
+                            RokBotHaptics.lightClick()
+                            onReadAloud()
+                        } label: {
+                            Image(systemName: "speaker.wave.2")
+                        }
+                    }
+                    Button {
+                        RokBotHaptics.confirm()
+                        UIPasteboard.general.string = entry.content ?? ""
+                        copied = true
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct MultiSelectForwardTargetSheet: View {
+    let agents: [AgentSummary]
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient
+    let memberAvatars: (AgentSummary) -> [AgentSummary]
+    let onPick: (AgentSummary) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(agents) { target in
+                    Button {
+                        RokBotHaptics.lightClick()
+                        onPick(target)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AgentAvatarView(
+                                agent: target,
+                                members: memberAvatars(target),
+                                size: 40,
+                                globalStyle: globalStyle,
+                                http: http
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(target.name)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                if !target.title.isEmpty {
+                                    Text(target.title)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle(L10n.t("转发给…", "Forward to…"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -3118,147 +3862,162 @@ private struct LinkPreviewCardView: View {
 
     private func richFace(data: LinkPreviewData, hero: UIImage, targetUrl: String, palette p: RokBotPalette) -> some View {
         let site = !data.siteName.isEmpty ? data.siteName : (!data.hostname.isEmpty ? data.hostname : hostname)
-        return VStack(alignment: .leading, spacing: 0) {
-            Image(uiImage: hero)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity)
-                .frame(height: 132)
-                .clipped()
-                .background(p.bgSurface2)
+        return Button {
+            openTarget(targetUrl)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Image(uiImage: hero)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 132)
+                    .clipped()
+                    .background(p.bgSurface2)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
-                        Image(uiImage: favImg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 15, height: 15)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    } else {
-                        Image(systemName: "link")
-                            .font(.system(size: 11))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
+                            Image(uiImage: favImg)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 15, height: 15)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        } else {
+                            Image(systemName: "link")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Text(site)
+                            .font(.system(size: 11.5))
                             .foregroundStyle(p.textMuted)
+                            .lineLimit(1)
+                        Spacer()
                     }
-                    Text(site)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.textMuted)
-                        .lineLimit(1)
-                    Spacer()
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.textMuted)
+                    if !data.title.isEmpty {
+                        Text(data.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .lineLimit(2)
+                    }
+                    if !data.description.isEmpty {
+                        Text(data.description)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(2)
+                    }
                 }
-                if !data.title.isEmpty {
-                    Text(data.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(2)
-                }
-                if !data.description.isEmpty {
-                    Text(data.description)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(2)
-                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .background(p.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
         }
-        .background(p.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture { openTarget(targetUrl) }
-        .onLongPressGesture(minimumDuration: 0.4) {
-            RokBotHaptics.lightClick()
-            UIPasteboard.general.string = targetUrl
-            onCopyUrl()
-        }
+        .buttonStyle(LinkCardPressStyle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                RokBotHaptics.lightClick()
+                UIPasteboard.general.string = targetUrl
+                onCopyUrl()
+            }
+        )
     }
 
     private func compactFace(data: LinkPreviewData, targetUrl: String, palette p: RokBotPalette) -> some View {
         let site = !data.siteName.isEmpty ? data.siteName : (!data.hostname.isEmpty ? data.hostname : hostname)
-        return HStack(spacing: 10) {
-            if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
-                Image(uiImage: favImg)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 24, height: 24)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            } else {
-                Image(systemName: "link")
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.textSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(p.bgSurface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        return Button {
+            openTarget(targetUrl)
+        } label: {
+            HStack(spacing: 10) {
+                if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
+                    Image(uiImage: favImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 24, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else {
+                    Image(systemName: "link")
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(data.title.isEmpty ? site : data.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(2)
+                    Text(site)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(data.title.isEmpty ? site : data.title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(p.textPrimary)
-                    .lineLimit(2)
-                Text(site)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.textMuted)
-                    .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(p.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
+        }
+        .buttonStyle(LinkCardPressStyle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                RokBotHaptics.lightClick()
+                UIPasteboard.general.string = targetUrl
+                onCopyUrl()
             }
-            Spacer(minLength: 4)
-            Image(systemName: "arrow.up.right.square")
-                .font(.system(size: 13))
-                .foregroundStyle(p.textMuted)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(p.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture { openTarget(targetUrl) }
-        .onLongPressGesture(minimumDuration: 0.4) {
-            RokBotHaptics.lightClick()
-            UIPasteboard.general.string = targetUrl
-            onCopyUrl()
-        }
+        )
     }
 
     private func loadPromptFace(loading: Bool, palette p: RokBotPalette) -> some View {
-        HStack(spacing: 8) {
-            if loading {
-                ProgressView().scaleEffect(0.68).tint(p.textMuted)
-            } else {
-                Image(systemName: "link")
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.textSecondary)
-            }
-            Text(hostname)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(p.textPrimary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(loading ? L10n.t("加载预览…", "Loading…") : L10n.t("加载预览", "Load preview"))
-                .font(.system(size: 11.5))
-                .foregroundStyle(p.textMuted)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
-        .background(p.bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
+        Button {
             if case .failed = loadState {
                 Task { await fetch(force: true) }
             } else {
                 openTarget(url)
             }
+        } label: {
+            HStack(spacing: 8) {
+                if loading {
+                    ProgressView().scaleEffect(0.68).tint(p.textMuted)
+                } else {
+                    Image(systemName: "link")
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.textSecondary)
+                }
+                Text(hostname)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(loading ? L10n.t("加载预览…", "Loading…") : L10n.t("加载预览", "Load preview"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.textMuted)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(p.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: RokBotSize.border))
         }
-        .onLongPressGesture(minimumDuration: 0.4) {
-            RokBotHaptics.lightClick()
-            UIPasteboard.general.string = url
-            onCopyUrl()
-        }
+        .buttonStyle(LinkCardPressStyle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                RokBotHaptics.lightClick()
+                UIPasteboard.general.string = url
+                onCopyUrl()
+            }
+        )
+    }
+}
+
+private struct LinkCardPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.70 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -3277,8 +4036,12 @@ private struct TranscriptRowView: View {
     let showGroupAuthor: Bool
     let showGroupBottomAvatar: Bool
     let toolResult: TranscriptEntry?
+    let pendingApprovalsCount: Int
+    let isResolvingApproval: Bool
+    let approvalError: String?
     let isMultiSelect: Bool
     let isSelected: Bool
+    let isTableDragActive: Bool
     let timestampPeekOffset: CGFloat
     let findQuery: String
     let isActiveFindEntry: Bool
@@ -3294,14 +4057,22 @@ private struct TranscriptRowView: View {
     let onDoubleTapHeart: () -> Void
     let onTapMemberAvatar: (AgentSummary) -> Void
     let onTapBotChip: (AgentSummary) -> Void
+    let onOpenDeepLink: (URL) -> Void
+    let onTableDragActive: (Bool) -> Void
     let onOpenExchange: (String) -> Void
     let onOpenVoiceReceipt: (VoiceCallReceipt) -> Void
     let myReactorId: String
     let isHighlighted: Bool
     let onToggleReaction: (String) -> Void
     let onLongPress: () -> Void
+    let onHoldDragChanged: (CGPoint) -> Void
+    let onHoldDragEnded: () -> Void
     let onRetryFailed: () -> Void
-    let onResolveApproval: (String) -> Void
+    let onCancelSending: () -> Void
+    let onResolveApproval: (String) async -> Bool
+    let onResolveAllApprovals: (String) async -> Void
+    let onExpireApproval: () -> Void
+    let onOpenApprovalDetail: (NormalisedApproval) -> Void
     let onRespondWidget: (String) async -> Bool
     let onDismissWidget: () async -> Bool
     let onSubmitForm: ([String: String]) async -> Bool
@@ -3316,6 +4087,7 @@ private struct TranscriptRowView: View {
     @State private var swipeAxisLock: SwipeAxis? = nil
     @State private var hapticFired = false
     @State private var pressed = false
+    @State private var isHoldOverlayActive = false
     @State private var entranceAppeared: Bool = true
     @State private var didCheckEntrance = false
 
@@ -3420,7 +4192,8 @@ private struct TranscriptRowView: View {
                             .padding(.horizontal, isGroup && !isUserSide ? 30 : 4)
                         }
                     }
-                    .scaleEffect(pressed ? 0.97 : 1.0)
+                    .scaleEffect(pressed ? 0.97 : (isHighlighted ? 1.02 : 1.0), anchor: isUserSide ? .trailing : .leading)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isHighlighted)
                     .background(
                         RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous)
                             .fill((botTint.enabled ? botTint.strong : p.blueAccent).opacity(isHighlighted ? 0.18 : 0))
@@ -3442,12 +4215,12 @@ private struct TranscriptRowView: View {
                 }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                DragGesture(minimumDistance: 10, coordinateSpace: .local)
                     .onChanged { val in
-                        guard !isMultiSelect && deletable else { return }
+                        guard !isMultiSelect && deletable && !isTableDragActive && !isHoldOverlayActive else { return }
                         if swipeAxisLock == nil {
                             // 20pt left-edge back exclusion so interactive pop gesture always wins
-                            if val.startLocation.x > 20 && val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 1.35 {
+                            if val.startLocation.x > 20 && val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 1.28 {
                                 swipeAxisLock = .horizontal
                             } else {
                                 swipeAxisLock = .vertical
@@ -3455,7 +4228,7 @@ private struct TranscriptRowView: View {
                             }
                         }
                         guard swipeAxisLock == .horizontal else { return }
-                        let damped = rokBotRubberBand(max(0, val.translation.width), limit: 54)
+                        let damped = rokBotRubberBand(max(0, val.translation.width), limit: 56)
                         dragX = damped
                         if damped >= 34 && !hapticFired {
                             hapticFired = true
@@ -3476,21 +4249,50 @@ private struct TranscriptRowView: View {
                             RokBotHaptics.confirm()
                             onQuote()
                         }
-                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                             dragX = 0
                         }
                         hapticFired = false
                     }
             )
-            .onLongPressGesture(minimumDuration: 0.38, maximumDistance: 14, perform: {
-                guard isMessageLike, !isMultiSelect else { return }
-                RokBotHaptics.longPressTrigger()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pressed = false }
-                onLongPress()
-            }, onPressingChanged: { isPressing in
-                guard isMessageLike, !isMultiSelect else { return }
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.62)) { pressed = isPressing }
-            })
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.32, maximumDistance: 14)
+                    .onChanged { isPressing in
+                        guard isMessageLike, !isMultiSelect else { return }
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.65)) {
+                            pressed = isPressing
+                        }
+                    }
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                    .onChanged { value in
+                        guard isMessageLike, !isMultiSelect else { return }
+                        switch value {
+                        case .second(true, let drag):
+                            if !isHoldOverlayActive {
+                                isHoldOverlayActive = true
+                                RokBotHaptics.longPressTrigger()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+                                    pressed = false
+                                }
+                                onLongPress()
+                            }
+                            if let drag {
+                                onHoldDragChanged(drag.location)
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.7)) {
+                            pressed = false
+                        }
+                        if isHoldOverlayActive {
+                            isHoldOverlayActive = false
+                            onHoldDragEnded()
+                        }
+                    }
+            )
         }
         .offset(y: (!didCheckEntrance && animateEntrance) ? 12 : (entranceAppeared ? 0 : 12))
         .opacity((!didCheckEntrance && animateEntrance) ? 0 : (entranceAppeared ? 1 : 0))
@@ -3566,10 +4368,27 @@ private struct TranscriptRowView: View {
             case "reasoning":
                 ReasoningCard(entry: entry, palette: p)
             case "tool-call":
-                ToolCallCard(entry: entry, result: toolResult, palette: p)
+                ToolCallCard(
+                    entry: entry,
+                    result: toolResult,
+                    agentId: vm.agentId,
+                    http: http,
+                    palette: p,
+                    onOpenImage: onOpenImage
+                )
             case "approval":
                 if let apr = entry.approval {
-                    ApprovalCard(approval: apr, palette: p, onResolve: onResolveApproval)
+                    ApprovalCard(
+                        approval: apr,
+                        pendingCount: pendingApprovalsCount,
+                        isBusy: isResolvingApproval,
+                        inlineError: approvalError,
+                        palette: p,
+                        onResolve: onResolveApproval,
+                        onResolveAll: onResolveAllApprovals,
+                        onExpire: onExpireApproval,
+                        onOpenDetail: { onOpenApprovalDetail(apr) }
+                    )
                 }
             case "form":
                 if let form = entry.form {
@@ -3587,7 +4406,14 @@ private struct TranscriptRowView: View {
             case "handoff":
                 HandoffBannerCard(reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"), palette: p, onTap: onTakeOverComputer)
             case "subagent":
-                SubagentRowCard(entry: entry, palette: p)
+                AgentCommChip(
+                    entry: entry,
+                    knownBots: knownBots,
+                    globalStyle: globalStyle,
+                    http: http,
+                    palette: p,
+                    onOpenExchange: onOpenExchange
+                )
             case "context-compaction":
                 HStack(spacing: 10) {
                     Rectangle().fill(p.border).frame(height: 1)
@@ -3617,6 +4443,7 @@ private struct TranscriptRowView: View {
                         attachments: entry.attachments,
                         agentId: vm.agentId,
                         isUser: true,
+                        isVoiceMemoMessage: entry.voiceMemo,
                         http: http,
                         palette: p,
                         fallbackTranscript: entry.voiceMemo ? entry.content : nil,
@@ -3763,26 +4590,53 @@ private struct TranscriptRowView: View {
                         replyToQuotePill(replyId: rid, isUser: true, palette: p)
                     }
 
-                    if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(
-                            attachments: nonImageAtts,
+                    if entry.voiceMemo {
+                        let audioAtt = nonImageAtts.first(where: { attachmentKindResolved($0) == "audio" })
+                        let otherAtts = nonImageAtts.filter { attachmentKindResolved($0) != "audio" }
+                        VoiceMemoPellet(
+                            att: audioAtt,
                             agentId: vm.agentId,
                             isUser: true,
                             http: http,
                             palette: p,
-                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
-                            onLongPress: isMessageLike ? onLongPress : nil,
-                            onOpenImage: onOpenImage
+                            fallbackTranscript: text,
+                            onLongPress: isMessageLike ? onLongPress : nil
                         )
-                    }
+                        if !otherAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: otherAtts,
+                                agentId: vm.agentId,
+                                isUser: true,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
+                    } else {
+                        if !nonImageAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: nonImageAtts,
+                                agentId: vm.agentId,
+                                isUser: true,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                fallbackTranscript: nil,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
 
-                    if !text.isEmpty {
-                        userBubbleTextView(text, userInk: userInk, palette: p)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(userBg)
-                            .clipShape(userBubbleShape)
-                            .opacity(entry.localSendStatus == .sending ? 0.6 : 1.0)
+                        if !text.isEmpty {
+                            userBubbleTextView(text, userInk: userInk, palette: p)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(userBg)
+                                .clipShape(userBubbleShape)
+                                .opacity(entry.localSendStatus == .sending ? 0.6 : 1.0)
+                        }
                     }
 
                     // AfterBubbleImages OUTSIDE below bubble (6pt gap)
@@ -3798,9 +4652,20 @@ private struct TranscriptRowView: View {
                     }
                     linkPreviewsSection(for: text)
                     if entry.localSendStatus == .sending {
-                        Image(systemName: "clock")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.textMuted)
+                        HStack(spacing: 8) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.textMuted)
+                            Button {
+                                RokBotHaptics.tick()
+                                onCancelSending()
+                            } label: {
+                                Text(L10n.t("取消发送", "Cancel send"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(p.textSecondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     } else if entry.localSendStatus == .failed {
                         Button(action: onRetryFailed) {
                             HStack(spacing: 4) {
@@ -3855,53 +4720,83 @@ private struct TranscriptRowView: View {
                     if let rid = entry.replyTo, !rid.isEmpty {
                         replyToQuotePill(replyId: rid, isUser: false, palette: p)
                     }
-                    if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(
-                            attachments: nonImageAtts,
+                    if entry.voiceMemo {
+                        let audioAtt = nonImageAtts.first(where: { attachmentKindResolved($0) == "audio" })
+                        let otherAtts = nonImageAtts.filter { attachmentKindResolved($0) != "audio" }
+                        VoiceMemoPellet(
+                            att: audioAtt,
                             agentId: vm.agentId,
                             isUser: false,
                             http: http,
                             palette: p,
-                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
-                            onLongPress: isMessageLike ? onLongPress : nil,
-                            onOpenImage: onOpenImage
+                            fallbackTranscript: text,
+                            onLongPress: isMessageLike ? onLongPress : nil
                         )
-                    }
-                    let tables = extractedTables(from: text)
-                    let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
-                    if showProseBubble {
-                        MarkdownRenderer(
-                            text: text,
-                            textColor: p.assistantBubbleText,
-                            accentColor: authorTint?.strong ?? p.blueAccent,
-                            surfaceColor: p.bgSurface2,
-                            borderColor: p.border,
-                            findQuery: findQuery,
-                            isActiveFindEntry: isActiveFindEntry,
-                            activeFindOccurrence: activeFindOccurrence,
-                            excludeTables: !tables.isEmpty,
-                            knownBots: knownBots,
-                            onTapBotMention: onTapBotChip
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(p.assistantBubble)
-                        .clipShape(assistantBubbleShape)
-                        .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
-                    }
-                    // Standalone TableCards extracted outside text bubble
-                    ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
-                        StandaloneMarkdownTableCard(
-                            headers: tbl.headers,
-                            alignments: tbl.alignments,
-                            rows: tbl.rows,
-                            textColor: p.assistantBubbleText,
-                            accentColor: authorTint?.strong ?? p.blueAccent,
-                            palette: p,
-                            findQuery: findQuery,
-                            isActiveFindEntry: isActiveFindEntry,
-                            activeFindOccurrence: activeFindOccurrence
-                        )
+                        if !otherAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: otherAtts,
+                                agentId: vm.agentId,
+                                isUser: false,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
+                    } else {
+                        if !nonImageAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: nonImageAtts,
+                                agentId: vm.agentId,
+                                isUser: false,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                fallbackTranscript: nil,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
+                        let tables = extractedTables(from: text)
+                        let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
+                        if showProseBubble {
+                            MarkdownRenderer(
+                                text: text,
+                                textColor: p.assistantBubbleText,
+                                accentColor: authorTint?.strong ?? p.blueAccent,
+                                surfaceColor: p.bgSurface2,
+                                borderColor: p.border,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence,
+                                excludeTables: !tables.isEmpty,
+                                knownBots: knownBots,
+                                onTapBotMention: onTapBotChip,
+                                onOpenDeepLink: onOpenDeepLink,
+                                onTableDragActive: onTableDragActive
+                            )
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(p.assistantBubble)
+                            .clipShape(assistantBubbleShape)
+                            .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
+                        }
+                        // Standalone TableCards extracted outside text bubble
+                        ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
+                            StandaloneMarkdownTableCard(
+                                headers: tbl.headers,
+                                alignments: tbl.alignments,
+                                rows: tbl.rows,
+                                textColor: p.assistantBubbleText,
+                                accentColor: authorTint?.strong ?? p.blueAccent,
+                                palette: p,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence,
+                                onTableDragActive: onTableDragActive
+                            )
+                        }
                     }
                     if !imageAtts.isEmpty {
                         AttachmentBubbleList(attachments: imageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
@@ -3917,52 +4812,82 @@ private struct TranscriptRowView: View {
                     if let rid = entry.replyTo, !rid.isEmpty {
                         replyToQuotePill(replyId: rid, isUser: false, palette: p)
                     }
-                    if !nonImageAtts.isEmpty {
-                        AttachmentBubbleList(
-                            attachments: nonImageAtts,
+                    if entry.voiceMemo {
+                        let audioAtt = nonImageAtts.first(where: { attachmentKindResolved($0) == "audio" })
+                        let otherAtts = nonImageAtts.filter { attachmentKindResolved($0) != "audio" }
+                        VoiceMemoPellet(
+                            att: audioAtt,
                             agentId: vm.agentId,
                             isUser: false,
                             http: http,
                             palette: p,
-                            fallbackTranscript: entry.voiceMemo ? entry.content : nil,
-                            onLongPress: isMessageLike ? onLongPress : nil,
-                            onOpenImage: onOpenImage
+                            fallbackTranscript: text,
+                            onLongPress: isMessageLike ? onLongPress : nil
                         )
-                    }
-                    let tables = extractedTables(from: text)
-                    let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
-                    if showProseBubble {
-                        MarkdownRenderer(
-                            text: text,
-                            textColor: p.assistantBubbleText,
-                            accentColor: mdAccent,
-                            surfaceColor: p.bgSurface2,
-                            borderColor: p.border,
-                            findQuery: findQuery,
-                            isActiveFindEntry: isActiveFindEntry,
-                            activeFindOccurrence: activeFindOccurrence,
-                            excludeTables: !tables.isEmpty,
-                            knownBots: knownBots,
-                            onTapBotMention: onTapBotChip
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(p.assistantBubble)
-                        .clipShape(assistantBubbleShape)
-                        .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
-                    }
-                    ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
-                        StandaloneMarkdownTableCard(
-                            headers: tbl.headers,
-                            alignments: tbl.alignments,
-                            rows: tbl.rows,
-                            textColor: p.assistantBubbleText,
-                            accentColor: mdAccent,
-                            palette: p,
-                            findQuery: findQuery,
-                            isActiveFindEntry: isActiveFindEntry,
-                            activeFindOccurrence: activeFindOccurrence
-                        )
+                        if !otherAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: otherAtts,
+                                agentId: vm.agentId,
+                                isUser: false,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
+                    } else {
+                        if !nonImageAtts.isEmpty {
+                            AttachmentBubbleList(
+                                attachments: nonImageAtts,
+                                agentId: vm.agentId,
+                                isUser: false,
+                                isVoiceMemoMessage: false,
+                                http: http,
+                                palette: p,
+                                fallbackTranscript: nil,
+                                onLongPress: isMessageLike ? onLongPress : nil,
+                                onOpenImage: onOpenImage
+                            )
+                        }
+                        let tables = extractedTables(from: text)
+                        let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
+                        if showProseBubble {
+                            MarkdownRenderer(
+                                text: text,
+                                textColor: p.assistantBubbleText,
+                                accentColor: mdAccent,
+                                surfaceColor: p.bgSurface2,
+                                borderColor: p.border,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence,
+                                excludeTables: !tables.isEmpty,
+                                knownBots: knownBots,
+                                onTapBotMention: onTapBotChip,
+                                onOpenDeepLink: onOpenDeepLink,
+                                onTableDragActive: onTableDragActive
+                            )
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(p.assistantBubble)
+                            .clipShape(assistantBubbleShape)
+                            .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
+                        }
+                        ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
+                            StandaloneMarkdownTableCard(
+                                headers: tbl.headers,
+                                alignments: tbl.alignments,
+                                rows: tbl.rows,
+                                textColor: p.assistantBubbleText,
+                                accentColor: mdAccent,
+                                palette: p,
+                                findQuery: findQuery,
+                                isActiveFindEntry: isActiveFindEntry,
+                                activeFindOccurrence: activeFindOccurrence,
+                                onTableDragActive: onTableDragActive
+                            )
+                        }
                     }
                     if !imageAtts.isEmpty {
                         AttachmentBubbleList(attachments: imageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
@@ -3984,9 +4909,11 @@ private struct ReasoningCard: View {
     private var p: RokBotPalette { palette }
     @Environment(\.botTint) private var botTint
     @State private var expanded = false
+    @State private var pulseActive = false
 
     var body: some View {
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let durLabel = formatReasoningDuration(ms: entry.durationMs)
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 RokBotHaptics.tick()
@@ -3998,14 +4925,18 @@ private struct ReasoningCard: View {
                     Image(systemName: "brain.head.profile")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(entry.isStreaming ? accent : p.textSecondary)
+                        .opacity(entry.isStreaming ? (pulseActive ? 0.55 : 1.0) : 1.0)
                     Text(entry.isStreaming
                          ? L10n.t("思考中…", "Thinking…")
-                         : L10n.t("已思考 \(max(1, Int((entry.durationMs ?? 1000) / 1000)))s", "Thought for \(max(1, Int((entry.durationMs ?? 1000) / 1000)))s"))
+                         : L10n.t("已思考 \(durLabel)", "Thought for \(durLabel)"))
                         .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
                     if entry.isStreaming {
                         Circle()
                             .fill(accent)
                             .frame(width: 6, height: 6)
+                            .scaleEffect(pulseActive ? 1.35 : 0.8)
+                            .opacity(pulseActive ? 0.45 : 1.0)
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
@@ -4019,6 +4950,24 @@ private struct ReasoningCard: View {
                 .overlay(Capsule().stroke(p.border.opacity(0.6), lineWidth: 0.7))
             }
             .buttonStyle(.plain)
+            .onAppear {
+                if entry.isStreaming {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulseActive = true
+                    }
+                }
+            }
+            .onChange(of: entry.isStreaming) { _, streaming in
+                if streaming {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulseActive = true
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        pulseActive = false
+                    }
+                }
+            }
 
             if expanded, let text = entry.content, !text.isEmpty {
                 MarkdownRenderer(
@@ -4042,12 +4991,123 @@ private struct ReasoningCard: View {
     }
 }
 
+private struct ToolGroupCard: View {
+    let entries: [TranscriptEntry]
+    let toolResultsByCallId: [String: TranscriptEntry]
+    let agentId: String
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
+
+    @State private var expanded = false
+
+    private var hasRunning: Bool {
+        entries.contains { e in
+            let res = e.toolCallId.flatMap { toolResultsByCallId[$0] }
+            return res == nil && (e.toolStatus ?? "running") == "running"
+        }
+    }
+
+    private var hasError: Bool {
+        entries.contains { e in
+            (e.toolCallId.flatMap { toolResultsByCallId[$0] }?.toolIsError) == true
+        }
+    }
+
+    private var headlineText: String {
+        if hasRunning, let active = entries.last(where: { ($0.toolCallId.flatMap { toolResultsByCallId[$0] }) == nil })?.toolName {
+            return L10n.t("正在调用 \(active) (\(entries.count))", "Running \(active) (\(entries.count))")
+        }
+        return L10n.t("已调用 \(entries.count) 个工具", "Used \(entries.count) tools")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                RokBotHaptics.tick()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text(headlineText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    if hasRunning {
+                        ProgressView().scaleEffect(0.72)
+                    } else {
+                        Image(systemName: hasError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(hasError ? palette.danger : palette.success)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textMuted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(palette.toolBubble)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(palette.border.opacity(0.6), lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(entries) { entry in
+                        ToolCallCard(
+                            entry: entry,
+                            result: entry.toolCallId.flatMap { toolResultsByCallId[$0] },
+                            agentId: agentId,
+                            http: http,
+                            palette: palette,
+                            onOpenImage: onOpenImage
+                        )
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct ToolCallCard: View {
     let entry: TranscriptEntry
     let result: TranscriptEntry?
+    let agentId: String
+    let http: RokBotHTTPClient
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
+
     @State private var expanded = false
+    @State private var copiedJson = false
+
+    private var formattedInputJSON: String? {
+        guard let inp = entry.toolInput,
+              let data = try? inp.encoded(),
+              let str = String(data: data, encoding: .utf8) else { return nil }
+        return str
+    }
+
+    private var cuaScreenshotAttachment: AttachmentRef? {
+        if let imgAtt = result?.attachments.first(where: { attachmentKindResolved($0) == "image" }) {
+            return imgAtt
+        }
+        if let imgAtt = entry.attachments.first(where: { attachmentKindResolved($0) == "image" }) {
+            return imgAtt
+        }
+        if let out = result?.toolOutput, out.contains("data:image/") {
+            return AttachmentRef(kind: "image", name: "\(entry.toolName ?? "cua").png", dataUrl: out.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
 
     var body: some View {
         let isError = result?.toolIsError ?? false
@@ -4055,12 +5115,13 @@ private struct ToolCallCard: View {
 
         VStack(alignment: .leading, spacing: 8) {
             Button {
+                RokBotHaptics.tick()
                 withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
                     expanded.toggle()
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "wrench.and.screwdriver")
+                    Image(systemName: (entry.toolName ?? "").lowercased().contains("cua") ? "desktopcomputer" : "wrench.and.screwdriver")
                         .font(.system(size: 13))
                         .foregroundStyle(p.textSecondary)
                     Text(entry.toolName ?? "tool")
@@ -4074,6 +5135,10 @@ private struct ToolCallCard: View {
                             .font(.system(size: 13))
                             .foregroundStyle(isError ? p.danger : p.success)
                     }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -4082,21 +5147,50 @@ private struct ToolCallCard: View {
             }
             .buttonStyle(.plain)
 
+            if let cuaAtt = cuaScreenshotAttachment {
+                RemoteAttachmentImage(att: cuaAtt, agentId: agentId, http: http, palette: p) { img in
+                    onOpenImage(cuaAtt, img)
+                }
+            }
+
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let inp = entry.toolInput, let d = try? inp.encoded(), let s = String(data: d, encoding: .utf8) {
-                        Text(s)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(p.textSecondary)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(p.bgSurface2)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    if let jsonStr = formattedInputJSON {
+                        ZStack(alignment: .topTrailing) {
+                            Text(jsonStr)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(p.textSecondary)
+                                .textSelection(.enabled)
+                                .padding(10)
+                                .padding(.trailing, 30)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                            Button {
+                                RokBotHaptics.tick()
+                                UIPasteboard.general.string = jsonStr
+                                copiedJson = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                    await MainActor.run { copiedJson = false }
+                                }
+                            } label: {
+                                Image(systemName: copiedJson ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(copiedJson ? p.success : p.textSecondary)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(4)
+                            .accessibilityLabel(L10n.t("复制 JSON", "Copy JSON"))
+                        }
                     }
-                    if let out = result?.toolOutput {
+                    if let out = result?.toolOutput, !out.hasPrefix("data:image/") {
                         Text(out)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(isError ? p.danger : p.textPrimary)
+                            .textSelection(.enabled)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(p.bgSurface2)
@@ -4110,33 +5204,104 @@ private struct ToolCallCard: View {
 
 private struct ApprovalCard: View {
     let approval: NormalisedApproval
+    var pendingCount: Int = 1
+    var isBusy: Bool = false
+    var inlineError: String? = nil
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
-    let onResolve: (String) -> Void
+    let onResolve: (String) async -> Bool
+    var onResolveAll: ((String) async -> Void)? = nil
+    let onExpire: () -> Void
+    let onOpenDetail: () -> Void
+
     @State private var remainingSec: Int = 0
+    @State private var pendingAction: String? = nil
+    @State private var copiedDetail = false
+
+    private var answerLocked: Bool {
+        isBusy || pendingAction != nil
+    }
+
+    private var sourceSpec: (icon: String, label: String, isCaution: Bool) {
+        let t = approval.approvalType.lowercased()
+        let tool = (approval.toolName ?? "").lowercased()
+        if t == "connector-grant" {
+            return ("link.badge.plus", L10n.t("连接器授权", "Connector"), false)
+        }
+        if t == "x-money-challenge" || t == "virtual-card-approval" {
+            return ("creditcard", L10n.t("支付确认", "Payment"), true)
+        }
+        if t == "credential-request" {
+            return ("key.fill", L10n.t("凭据请求", "Credentials"), true)
+        }
+        if t == "publish-approval" {
+            return ("paperplane.fill", L10n.t("发布确认", "Publish"), true)
+        }
+        if tool.contains("shell") || tool.contains("bash") || tool.contains("exec") || tool.contains("terminal") {
+            return ("terminal", L10n.t("终端命令", "Terminal"), true)
+        }
+        if tool.contains("write") || tool.contains("edit") || tool.contains("delete") || tool.contains("file") {
+            return ("doc.text", L10n.t("文件操作", "Files"), tool.contains("delete"))
+        }
+        return ("desktopcomputer", L10n.t("电脑", "Computer"), approval.reason != nil)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Group {
+            if approval.status != .pending {
+                CardSettledRow(
+                    approval: approval,
+                    sourceIcon: sourceSpec.icon,
+                    palette: p,
+                    onTap: onOpenDetail
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else {
+                activeApprovalView
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.26), value: approval.status)
+        .task(id: "\(approval.status.rawValue)|\(approval.expiresAtMs ?? 0)") {
+            guard approval.status == .pending, let exp = approval.expiresAtMs else { return }
+            while !Task.isCancelled {
+                let left = Int(((exp - Date().timeIntervalSince1970 * 1000) / 1000).rounded(.down))
+                remainingSec = max(0, left)
+                if left <= 0 {
+                    onExpire()
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private var activeApprovalView: some View {
+        let src = sourceSpec
+        let codeDetail = approval.detail ?? approval.command
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "desktopcomputer")
+                Image(systemName: src.icon)
                     .font(.system(size: 13))
                     .foregroundStyle(p.textSecondary)
                     .frame(width: 24, height: 24)
                     .background(p.bgSurface2)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                Text(L10n.t("电脑", "Computer"))
+                Text(src.label)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(p.textPrimary)
                 Spacer()
-                if approval.status == .pending && remainingSec > 0 {
+                if remainingSec > 0 {
                     Text("\(remainingSec / 60):\(String(format: "%02d", remainingSec % 60))")
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(p.warning)
+                        .monospacedDigit()
+                        .foregroundStyle(remainingSec <= 15 ? p.danger : p.warning)
                 }
             }
 
             Text(approval.title)
-                .font(.system(size: 18, weight: .bold))
+                .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(p.textPrimary)
 
             if let sub = approval.subtitle, !sub.isEmpty {
@@ -4145,84 +5310,463 @@ private struct ApprovalCard: View {
                     .foregroundStyle(p.textSecondary)
             }
 
-            if let detail = approval.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(p.success)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.bgSurface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if src.isCaution || (approval.reason?.isEmpty == false) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.warning)
+                        .padding(.top, 1)
+                    Text(approval.reason?.isEmpty == false
+                         ? approval.reason!
+                         : L10n.t("此操作将修改系统或外部状态，请确认后继续。", "This action may modify system or external state. Review before allowing."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.warning)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.warning.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
-            if approval.status == .pending {
-                HStack(spacing: 8) {
-                    Spacer()
-                    Menu {
-                        Button(L10n.t("始终允许 (24小时)", "Always allow (24h)")) {
-                            onResolve("always")
+            if let detail = codeDetail, !detail.isEmpty {
+                ZStack(alignment: .topTrailing) {
+                    Text(detail)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(p.textPrimary)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .padding(.trailing, 28)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Button {
+                        RokBotHaptics.confirm()
+                        UIPasteboard.general.string = detail
+                        copiedDetail = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_400_000_000)
+                            await MainActor.run { copiedDetail = false }
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .frame(width: 34, height: 34)
-                            .background(p.bgSurface2)
-                            .clipShape(Circle())
+                        Image(systemName: copiedDetail ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(copiedDetail ? p.success : p.textSecondary)
+                            .frame(width: 28, height: 28)
                     }
+                    .buttonStyle(.plain)
+                    .padding(4)
+                    .accessibilityLabel(L10n.t("复制详情", "Copy detail"))
+                }
+            }
 
-                    Button {
-                        onResolve("deny")
-                    } label: {
+            HStack(spacing: 8) {
+                Spacer()
+
+                // Ghost Deny button
+                Button {
+                    triggerDecision("deny")
+                } label: {
+                    HStack(spacing: 6) {
+                        if pendingAction == "deny" {
+                            ProgressView().scaleEffect(0.72)
+                        }
                         Text(L10n.t("拒绝", "Deny"))
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.textPrimary)
-                            .padding(.horizontal, 16)
-                            .frame(height: 36)
-                            .background(p.bgSurface2)
-                            .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .foregroundStyle(p.textPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(p.bgSurface2)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 0.8))
+                }
+                .buttonStyle(RokBotTactileButtonStyle())
+                .disabled(answerLocked)
+                .opacity(answerLocked && pendingAction != "deny" ? 0.45 : 1.0)
 
-                    Button {
-                        onResolve("allow-once")
-                    } label: {
-                        Text(L10n.t("允许一次", "Allow once"))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(p.accentText)
-                            .padding(.horizontal, 16)
-                            .frame(height: 36)
-                            .background(p.accent)
-                            .clipShape(Capsule())
+                // Joined CardSplitAction pill (Allow once + ▾ Menu)
+                CardSplitAction(
+                    primaryTitle: L10n.t("允许一次", "Allow once"),
+                    isBusy: pendingAction == "allow-once" || pendingAction == "always" || pendingAction == "allow-all",
+                    disabled: answerLocked,
+                    dimmed: answerLocked && pendingAction == "deny",
+                    pendingCount: pendingCount,
+                    palette: p,
+                    onPrimary: { triggerDecision("allow-once") },
+                    onAlways: { triggerDecision("always") },
+                    onAllowAll: {
+                        guard !answerLocked else { return }
+                        RokBotHaptics.confirm()
+                        pendingAction = "allow-all"
+                        Task {
+                            await onResolveAll?("allow-once")
+                            pendingAction = nil
+                        }
                     }
+                )
+            }
+
+            if let inlineError, !inlineError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                    Text(inlineError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                        .lineLimit(2)
+                    Spacer()
+                    Button(L10n.t("重试", "Retry")) {
+                        triggerDecision("allow-once")
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(p.blueAccent)
                     .buttonStyle(.plain)
                 }
-            } else {
-                Text(statusLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(approval.status == .denied || approval.status == .expired ? p.danger : p.success)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(p.danger.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
         .padding(16)
         .background(p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
-        .task(id: approval.expiresAtMs) {
-            guard approval.status == .pending, let exp = approval.expiresAtMs else { return }
-            while !Task.isCancelled {
-                let left = Int((exp - Date().timeIntervalSince1970 * 1000) / 1000)
-                remainingSec = max(0, left)
-                if left <= 0 { break }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+
+    private func triggerDecision(_ decision: String) {
+        guard !answerLocked else { return }
+        if decision == "deny" {
+            RokBotHaptics.reject()
+        } else {
+            RokBotHaptics.confirm()
+        }
+        pendingAction = decision
+        Task {
+            let ok = await onResolve(decision)
+            if !ok {
+                RokBotHaptics.reject()
             }
+            pendingAction = nil
+        }
+    }
+}
+
+private struct CardSplitAction: View {
+    let primaryTitle: String
+    let isBusy: Bool
+    let disabled: Bool
+    let dimmed: Bool
+    let pendingCount: Int
+    let palette: RokBotPalette
+    let onPrimary: () -> Void
+    let onAlways: () -> Void
+    let onAllowAll: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onPrimary) {
+                HStack(spacing: 6) {
+                    if isBusy {
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(palette.accentText)
+                    }
+                    Text(primaryTitle)
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .foregroundStyle(palette.accentText)
+                .padding(.leading, 15)
+                .padding(.trailing, 10)
+                .frame(height: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+
+            Rectangle()
+                .fill(palette.accentText.opacity(0.26))
+                .frame(width: 1, height: 18)
+
+            Menu {
+                Button {
+                    RokBotHaptics.tick()
+                    onPrimary()
+                } label: {
+                    Text(L10n.t("允许一次", "Allow once"))
+                    Text(L10n.t("仅批准本次请求", "Approve this request only"))
+                }
+
+                Button {
+                    RokBotHaptics.tick()
+                    onAlways()
+                } label: {
+                    Text(L10n.t("始终允许 (24小时)", "Allow always (24h)"))
+                    Text(L10n.t("24小时内自动批准同类操作", "Auto-approve similar actions for 24h"))
+                }
+
+                if pendingCount > 1 {
+                    Button {
+                        RokBotHaptics.tick()
+                        onAllowAll()
+                    } label: {
+                        Text(L10n.t("全部允许 (\(pendingCount))", "Allow all \(pendingCount)"))
+                        Text(L10n.t("批准当前所有待处理请求", "Approve all pending requests"))
+                    }
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(palette.accentText)
+                    .frame(width: 30, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .disabled(disabled)
+        }
+        .background(palette.accent)
+        .clipShape(Capsule())
+        .opacity(dimmed ? 0.45 : 1.0)
+    }
+}
+
+private struct CardSettledRow: View {
+    let approval: NormalisedApproval
+    let sourceIcon: String
+    let palette: RokBotPalette
+    let onTap: () -> Void
+
+    private var statusInfo: (icon: String, label: String, color: Color) {
+        switch approval.status {
+        case .approved:
+            return ("checkmark.circle.fill", L10n.t("已允许", "Allowed"), palette.success)
+        case .alwaysAllowed:
+            return ("checkmark.shield.fill", L10n.t("已始终允许", "Always allowed"), palette.success)
+        case .denied:
+            return ("xmark.circle.fill", L10n.t("已拒绝", "Denied"), palette.danger)
+        case .expired:
+            return ("clock.badge.xmark", L10n.t("已过期", "Expired"), palette.textMuted)
+        case .pending:
+            return ("clock", L10n.t("待处理", "Pending"), palette.warning)
         }
     }
 
-    private var statusLabel: String {
-        switch approval.status {
-        case .approved: return L10n.t("已允许", "Allowed")
-        case .alwaysAllowed: return L10n.t("已始终允许", "Always allowed")
-        case .denied: return L10n.t("已拒绝", "Denied")
-        case .expired: return L10n.t("已过期", "Expired")
-        case .pending: return ""
+    var body: some View {
+        let info = statusInfo
+        Button {
+            RokBotHaptics.lightClick()
+            onTap()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: info.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(info.color)
+
+                Image(systemName: sourceIcon)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+
+                Text(approval.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+
+                Text("· \(info.label)")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(info.color)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.textMuted)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: 1))
+        }
+        .buttonStyle(RokBotRowPressStyle())
+    }
+}
+
+private struct ApprovalDetailSheet: View {
+    let approval: NormalisedApproval
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var copied = false
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(approval.title)
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
+
+                    if let sub = approval.subtitle, !sub.isEmpty {
+                        Text(sub)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(p.textSecondary)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(L10n.t("类型", "Type"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.textMuted)
+                        Text(approval.approvalType)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
+                        Text(approval.status.rawValue)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(approval.status == .denied || approval.status == .expired ? p.danger : p.success)
+                    }
+                    .padding(12)
+                    .background(p.bgSurface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if let reason = approval.reason, !reason.isEmpty {
+                        Text(reason)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.warning)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.warning.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    if let detail = approval.detail ?? approval.command, !detail.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(L10n.t("命令 / 详情", "Command / Detail"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                                Spacer()
+                                Button {
+                                    RokBotHaptics.confirm()
+                                    UIPasteboard.general.string = detail
+                                    copied = true
+                                } label: {
+                                    Label(copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"),
+                                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                            }
+                            Text(detail)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(p.textPrimary)
+                                .textSelection(.enabled)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            .background(p.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("权限详情", "Approval Details"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ApprovalStackCard: View {
+    let entries: [TranscriptEntry]
+    let resolvingIds: Set<String>
+    let errorsByEntryId: [String: String]
+    let palette: RokBotPalette
+    let onResolve: (TranscriptEntry, String) async -> Bool
+    let onResolveAll: (String) async -> Void
+    let onExpire: (String) -> Void
+    let onOpenDetail: (NormalisedApproval) -> Void
+
+    @State private var activeIndex: Int = 0
+
+    var body: some View {
+        let clamped = min(max(0, activeIndex), max(0, entries.count - 1))
+        let current = entries[clamped]
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(L10n.t("\(entries.count) 项待处理确认", "\(entries.count) pending approvals"))
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                if entries.count > 1 {
+                    HStack(spacing: 6) {
+                        Button {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                                activeIndex = max(0, clamped - 1)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(clamped > 0 ? palette.textPrimary : palette.textMuted.opacity(0.4))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(clamped == 0)
+
+                        Text("\(clamped + 1)/\(entries.count)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textSecondary)
+
+                        Button {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                                activeIndex = min(entries.count - 1, clamped + 1)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(clamped < entries.count - 1 ? palette.textPrimary : palette.textMuted.opacity(0.4))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(clamped >= entries.count - 1)
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if let apr = current.approval {
+                ZStack(alignment: .bottom) {
+                    if entries.count > 1 {
+                        RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous)
+                            .fill(palette.bgSurface2)
+                            .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(palette.border.opacity(0.7), lineWidth: 0.8))
+                            .frame(height: 24)
+                            .padding(.horizontal, 10)
+                            .offset(y: 6)
+                    }
+
+                    ApprovalCard(
+                        approval: apr,
+                        pendingCount: entries.count,
+                        isBusy: resolvingIds.contains(current.id),
+                        inlineError: errorsByEntryId[current.id],
+                        palette: palette,
+                        onResolve: { decision in await onResolve(current, decision) },
+                        onResolveAll: onResolveAll,
+                        onExpire: { onExpire(current.id) },
+                        onOpenDetail: { onOpenDetail(apr) }
+                    )
+                }
+                .padding(.bottom, entries.count > 1 ? 6 : 0)
+            }
         }
     }
 }
@@ -4362,10 +5906,16 @@ private struct InteractiveFormCard: View {
         Group {
             if form.resolved {
                 resolvedReceiptView
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
             } else {
                 activeFormView
+                    .transition(.opacity)
             }
         }
+        .clipped()
+        .animation(.easeOut(duration: 0.26), value: form.resolved)
+        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: stepIndex)
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isSettledExpanded)
         .onAppear { restoreDraftIfPresent() }
     }
 
@@ -4642,7 +6192,7 @@ private struct InteractiveFormCard: View {
                                         .stroke(isSelected ? accentColor.opacity(0.65) : Color.clear, lineWidth: 1.2)
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(InteractiveFormOptionPressStyle())
                             .disabled(isSubmitting)
                         }
                     }
@@ -4853,7 +6403,7 @@ private struct InteractiveFormCard: View {
                                                     .stroke(selected ? accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
                                             )
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(InteractiveFormOptionPressStyle())
                                     }
                                 }
                             } else if fieldType == "textarea" {
@@ -5197,38 +6747,120 @@ private struct HandoffBannerCard: View {
     }
 }
 
-private struct SubagentRowCard: View {
+private struct InteractiveFormOptionPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.70 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct AgentCommChip: View {
     let entry: TranscriptEntry
+    let knownBots: [AgentSummary]
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient
     let palette: RokBotPalette
+    let onOpenExchange: (String) -> Void
+
     private var p: RokBotPalette { palette }
     @State private var expanded = false
+    @State private var pulse = false
+
+    private var peerId: String? {
+        if let sid = entry.subagentId, !sid.isEmpty { return sid }
+        if let from = entry.fromAgent, !from.isEmpty { return from }
+        if let to = entry.toAgent, !to.isEmpty { return to }
+        return nil
+    }
+
+    private var peerBot: AgentSummary? {
+        guard let peerId else { return nil }
+        return knownBots.first(where: { $0.id == peerId || $0.name == entry.subagentName })
+    }
+
+    private var isRunning: Bool {
+        let s = (entry.subagentStatus ?? "running").lowercased()
+        return s == "running" || s == "pending" || s == "active"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                expanded.toggle()
+                RokBotHaptics.tick()
+                if let peerId, !peerId.isEmpty {
+                    onOpenExchange(peerId)
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        expanded.toggle()
+                    }
+                }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "person.badge.clock")
-                        .foregroundStyle(p.blueAccent)
-                    Text(entry.subagentName ?? "Subagent")
+                    ZStack(alignment: .bottomTrailing) {
+                        if let peerBot {
+                            AgentAvatarView(
+                                agent: peerBot,
+                                size: 20,
+                                globalStyle: globalStyle,
+                                http: http
+                            )
+                        } else {
+                            Image(systemName: "person.2.wave.2.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.blueAccent)
+                        }
+                        if isRunning {
+                            Circle()
+                                .fill(p.blueAccent)
+                                .frame(width: 7, height: 7)
+                                .scaleEffect(pulse ? 1.35 : 0.85)
+                                .opacity(pulse ? 0.5 : 1.0)
+                                .overlay(Circle().stroke(p.toolBubble, lineWidth: 1))
+                        }
+                    }
+
+                    Text(entry.subagentName ?? peerBot?.name ?? L10n.t("协作代理", "Subagent"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
-                    Text(entry.subagentStatus ?? "running")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.textSecondary)
-                    Spacer()
-                }
-                .padding(10)
-                .background(p.toolBubble)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
+                        .lineLimit(1)
 
-            if expanded, let s = entry.subagentSummary {
-                Text(s).font(.system(size: 13)).foregroundStyle(p.textSecondary)
+                    Text(isRunning ? L10n.t("协作中", "Active") : (entry.subagentStatus ?? L10n.t("已完成", "Done")))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(isRunning ? p.blueAccent : p.textSecondary)
+
+                    Image(systemName: peerId != nil ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .rotationEffect(.degrees(peerId == nil && expanded ? 180 : 0))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(p.toolBubble)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.border.opacity(0.65), lineWidth: 0.75))
+            }
+            .buttonStyle(RokBotRowPressStyle())
+            .onAppear {
+                if isRunning {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        pulse = true
+                    }
+                }
+            }
+
+            if expanded, let s = entry.subagentSummary, !s.isEmpty {
+                Text(s)
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.textSecondary)
+                    .padding(10)
+                    .background(p.toolBubble)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -5310,6 +6942,7 @@ private func attachmentKindResolved(_ att: AttachmentRef) -> String {
 private struct QueuedComposerAttachmentThumb: View {
     let att: ComposerAttachment
     let palette: RokBotPalette
+    var onRetry: (() -> Void)? = nil
 
     @State private var thumb: UIImage?
 
@@ -5362,7 +6995,26 @@ private struct QueuedComposerAttachmentThumb: View {
         )
         .overlay(
             Group {
-                if !att.isUploaded {
+                if att.error != nil {
+                    Button {
+                        onRetry?()
+                    } label: {
+                        ZStack {
+                            Color.black.opacity(0.62)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            VStack(spacing: 2) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(palette.danger)
+                                Text(L10n.t("重试", "Retry"))
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("重试上传", "Retry upload"))
+                } else if !att.isUploaded {
                     ZStack {
                         Color.black.opacity(0.32)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -6115,6 +7767,7 @@ private struct AttachmentBubbleList: View {
     let attachments: [AttachmentRef]
     let agentId: String
     let isUser: Bool
+    var isVoiceMemoMessage: Bool = false
     let http: RokBotHTTPClient
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
@@ -6123,17 +7776,16 @@ private struct AttachmentBubbleList: View {
     let onOpenImage: (AttachmentRef, UIImage) -> Void
 
     var body: some View {
+        let imageAtts = attachments.filter { attachmentKindResolved($0) == "image" }
+        let nonImageAtts = attachments.filter { attachmentKindResolved($0) != "image" }
+
         VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-            ForEach(attachments) { att in
+            ForEach(nonImageAtts) { att in
                 let kind = attachmentKindResolved(att)
-                if kind == "image" {
-                    RemoteAttachmentImage(att: att, agentId: agentId, http: http, palette: p) { img in
-                        onOpenImage(att, img)
-                    }
-                } else if kind == "video" {
+                if kind == "video" {
                     VideoAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
-                } else if kind == "audio" {
-                    AudioWaveformBubble(
+                } else if kind == "audio" && isVoiceMemoMessage {
+                    VoiceMemoPellet(
                         att: att,
                         agentId: agentId,
                         isUser: isUser,
@@ -6143,10 +7795,165 @@ private struct AttachmentBubbleList: View {
                         onLongPress: onLongPress
                     )
                 } else {
-                    ClickableFileAttachmentBubbleView(att: att, agentId: agentId, isUser: isUser, http: http, palette: p)
+                    FileAttachmentCard(
+                        att: att,
+                        agentId: agentId,
+                        isUser: isUser,
+                        http: http,
+                        palette: p,
+                        fallbackTranscript: fallbackTranscript
+                    )
                 }
             }
+
+            if imageAtts.count == 1, let single = imageAtts.first {
+                RemoteAttachmentImage(att: single, agentId: agentId, http: http, palette: p) { img in
+                    onOpenImage(single, img)
+                }
+            } else if imageAtts.count == 2 {
+                ImagePairPile(
+                    attachments: imageAtts,
+                    agentId: agentId,
+                    isUser: isUser,
+                    http: http,
+                    palette: p,
+                    onOpenImage: onOpenImage
+                )
+            } else if imageAtts.count >= 3 {
+                ImageFanPile(
+                    attachments: imageAtts,
+                    agentId: agentId,
+                    isUser: isUser,
+                    http: http,
+                    palette: p,
+                    onOpenImage: onOpenImage
+                )
+            }
         }
+    }
+}
+
+private struct ImagePairPile: View {
+    let attachments: [AttachmentRef]
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
+
+    var body: some View {
+        HStack(spacing: -18) {
+            ForEach(Array(attachments.prefix(2).enumerated()), id: \.element.id) { idx, att in
+                RemoteAttachmentImage(
+                    att: att,
+                    agentId: agentId,
+                    http: http,
+                    palette: palette,
+                    maxSize: 152
+                ) { img in
+                    onOpenImage(att, img)
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(palette.bgPaper, lineWidth: 2)
+                )
+                .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
+                .rotationEffect(.degrees(idx == 0 ? -3.0 : 3.0))
+                .zIndex(idx == 0 ? 1 : 2)
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+    }
+}
+
+private struct ImageFanPile: View {
+    let attachments: [AttachmentRef]
+    let agentId: String
+    let isUser: Bool
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+    let onOpenImage: (AttachmentRef, UIImage) -> Void
+
+    @State private var frontIndex: Int = 0
+    @State private var dragX: CGFloat = 0
+
+    var body: some View {
+        let count = attachments.count
+        let visibleDepth = min(3, count)
+
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                ForEach((0..<visibleDepth).reversed(), id: \.self) { offset in
+                    let idx = (frontIndex + offset) % count
+                    let att = attachments[idx]
+                    let isTop = (offset == 0)
+                    let angle: Double = offset == 0 ? Double(dragX / 24.0) : (offset == 1 ? 5.0 : -5.0)
+                    let shiftX: CGFloat = isTop ? dragX : (offset == 1 ? 10 : -10)
+                    let shiftY: CGFloat = CGFloat(offset) * 4
+
+                    RemoteAttachmentImage(
+                        att: att,
+                        agentId: agentId,
+                        http: http,
+                        palette: palette,
+                        maxSize: 200
+                    ) { img in
+                        if isTop {
+                            onOpenImage(att, img)
+                        } else {
+                            RokBotHaptics.tick()
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                frontIndex = idx
+                            }
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(palette.bgPaper, lineWidth: 2)
+                    )
+                    .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
+                    .scaleEffect(1.0 - CGFloat(offset) * 0.05)
+                    .rotationEffect(.degrees(angle))
+                    .offset(x: shiftX, y: shiftY)
+                    .zIndex(Double(visibleDepth - offset))
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { val in
+                        dragX = val.translation.width * 0.85
+                    }
+                    .onEnded { val in
+                        if abs(val.translation.width) > 48 {
+                            RokBotHaptics.tick()
+                            let step = val.translation.width < 0 ? 1 : (count - 1)
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                                frontIndex = (frontIndex + step) % count
+                                dragX = 0
+                            }
+                        } else {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                dragX = 0
+                            }
+                        }
+                    }
+            )
+
+            Text("\((frontIndex % count) + 1)/\(count)")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.62))
+                .clipShape(Capsule())
+                .padding(10)
+                .zIndex(10)
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }
 
@@ -6182,6 +7989,27 @@ private func generateVideoPosterThumbnail(url: URL, headers: [String: String]) a
     return nil
 }
 
+private struct VideoPlayButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .environment(\.videoPlayPressed, configuration.isPressed)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct VideoPlayPressedKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+private extension EnvironmentValues {
+    var videoPlayPressed: Bool {
+        get { self[VideoPlayPressedKey.self] }
+        set { self[VideoPlayPressedKey.self] = newValue }
+    }
+}
+
 private struct VideoAttachmentBubbleView: View {
     let att: AttachmentRef
     let agentId: String
@@ -6189,244 +8017,332 @@ private struct VideoAttachmentBubbleView: View {
     let http: RokBotHTTPClient
     let palette: RokBotPalette
 
-    @State private var player: AVPlayer?
     @State private var thumbnail: UIImage?
+    @State private var durationSeconds: Double? = nil
     @State private var showFullscreen = false
+    @State private var streamSpec: (url: URL, headers: [String: String])? = nil
 
     private var cacheKey: String {
         "\(agentId)|\(att.path ?? att.id)|\(att.name)"
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            if let player {
-                ZStack(alignment: .topTrailing) {
-                    VideoPlayer(player: player)
-                        .frame(width: 256, height: 180)
-                    Button {
-                        showFullscreen = true
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(8)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                    }
-                    .padding(8)
-                }
-            } else {
-                Button {
-                    Task {
-                        if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
-                            let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
-                            player = p
-                            p.play()
-                        }
-                    }
-                } label: {
-                    ZStack {
-                        palette.bgSurface2
-                        if let thumbnail {
-                            Image(uiImage: thumbnail)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 256, height: 156)
-                                .clipped()
-                        } else {
-                            Color.black.opacity(0.72)
-                        }
-
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .frame(width: 52, height: 52)
-                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
-                            .overlay(
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .offset(x: 1.5)
-                            )
-                            .shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
-
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Text(att.name)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .lineLimit(1)
-                                    .shadow(color: Color.black.opacity(0.55), radius: 3, y: 1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(
-                                LinearGradient(
-                                    colors: [Color.clear, Color.black.opacity(0.65)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        }
-                    }
-                    .frame(width: 256, height: 156)
-                }
-                .buttonStyle(.plain)
-            }
+    private var aspectRatio: CGFloat {
+        if let w = att.width, let h = att.height, w > 0, h > 0 {
+            return min(1.85, max(0.55, CGFloat(w) / CGFloat(h)))
         }
+        if let img = thumbnail, img.size.width > 0, img.size.height > 0 {
+            return min(1.85, max(0.55, img.size.width / img.size.height))
+        }
+        return 16.0 / 9.0
+    }
+
+    var body: some View {
+        Button {
+            RokBotHaptics.lightClick()
+            showFullscreen = true
+        } label: {
+            VideoPosterCardBody(
+                thumbnail: thumbnail,
+                durationSeconds: durationSeconds ?? (att.durationMs.map { $0 / 1000.0 }),
+                aspectRatio: aspectRatio,
+                palette: palette
+            )
+        }
+        .buttonStyle(VideoPlayButtonStyle())
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
         .task(id: cacheKey) {
             if let cached = VideoThumbnailCache.shared.image(for: cacheKey) {
                 thumbnail = cached
-                return
             }
             guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
                 return
             }
-            if let generated = await generateVideoPosterThumbnail(url: spec.url, headers: spec.headers) {
+            streamSpec = spec
+            if thumbnail == nil, let generated = await generateVideoPosterThumbnail(url: spec.url, headers: spec.headers) {
                 VideoThumbnailCache.shared.setImage(generated, for: cacheKey)
                 thumbnail = generated
             }
-        }
-        .onDisappear { player?.pause() }
-        .fullScreenCover(isPresented: $showFullscreen) {
-            if let player {
-                ZStack(alignment: .topTrailing) {
-                    VideoPlayer(player: player)
-                        .ignoresSafeArea()
-                    Button {
-                        showFullscreen = false
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                    }
-                    .padding(16)
+            if durationSeconds == nil {
+                let options: [String: Any] = spec.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": spec.headers]
+                let asset = AVURLAsset(url: spec.url, options: options)
+                if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0 {
+                    durationSeconds = loaded.seconds
                 }
             }
+        }
+        .fullScreenCover(isPresented: $showFullscreen) {
+            FullscreenVideoPlayerView(
+                att: att,
+                agentId: agentId,
+                http: http,
+                initialSpec: streamSpec,
+                onDismiss: { showFullscreen = false }
+            )
+            .presentationBackground(.clear)
         }
     }
 }
 
-private struct ClickableFileAttachmentBubbleView: View {
-    let att: AttachmentRef
-    let agentId: String
-    let isUser: Bool
-    let http: RokBotHTTPClient
+private struct VideoPosterCardBody: View {
+    let thumbnail: UIImage?
+    let durationSeconds: Double?
+    let aspectRatio: CGFloat
     let palette: RokBotPalette
 
-    @State private var loading = false
-    @State private var previewURL: URL?
-
-    private var fileSubtitle: String {
-        let ext = (att.name as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        var parts: [String] = []
-        if !ext.isEmpty {
-            parts.append(ext)
-        }
-        if let sz = att.sizeBytes, sz > 0 {
-            parts.append(ByteCountFormatter.string(fromByteCount: Int64(sz), countStyle: .file))
-        }
-        return parts.joined(separator: " · ")
-    }
+    @Environment(\.videoPlayPressed) private var isPressed
 
     var body: some View {
-        Button {
-            Task { await openPreview() }
-        } label: {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.blueAccent.opacity(0.12))
-                    .frame(width: 34, height: 34)
-                    .overlay(
-                        Image(systemName: "doc.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(palette.blueAccent)
-                    )
+        ZStack {
+            palette.bgSurface2
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Color.black.opacity(0.72)
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(att.name)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    if !fileSubtitle.isEmpty {
-                        Text(fileSubtitle)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
+            // 56pt play circle with 0.45 -> 0.65 opacity on press
+            Circle()
+                .fill(Color.black.opacity(isPressed ? 0.65 : 0.45))
+                .frame(width: 56, height: 56)
+                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                .overlay(
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(x: 1.5)
+                )
+                .shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
+
+            // Bottom-left VideoDurationPill
+            VStack {
+                Spacer()
+                HStack {
+                    if let sec = durationSeconds, sec > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "video.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(formatShortClock(sec))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.62))
+                        .clipShape(Capsule())
                     }
+                    Spacer(minLength: 0)
                 }
-
-                if loading {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                } else {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-            .padding(9)
-            .frame(maxWidth: 276, alignment: .leading)
-            .background(palette.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
-            if let previewURL {
-                QuickLookPreviewSheet(url: previewURL)
+                .padding(8)
             }
         }
-    }
-
-    private func openPreview() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
-        let safeName = att.name.replacingOccurrences(of: "/", with: "_")
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
-        if FileManager.default.fileExists(atPath: dest.path) {
-            previewURL = dest
-            return
-        }
-        if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true) {
-            var req = URLRequest(url: spec.url)
-            spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let httpResp = resp as? HTTPURLResponse,
-               (200...299).contains(httpResp.statusCode) {
-                try? data.write(to: dest)
-                previewURL = dest
-            }
-        }
+        .frame(maxWidth: 268, maxHeight: 320)
+        .aspectRatio(aspectRatio, contentMode: .fit)
     }
 }
 
-private struct QuickLookPreviewSheet: UIViewControllerRepresentable {
-    let url: URL
+private struct FullscreenVideoPlayerView: View {
+    let att: AttachmentRef
+    let agentId: String
+    let http: RokBotHTTPClient
+    let initialSpec: (url: URL, headers: [String: String])?
+    let onDismiss: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+    @State private var player: AVPlayer?
+    @State private var dismissDragY: CGFloat = 0
+    @State private var isDragging = false
+    @State private var localShareURL: URL?
+    @State private var isSaving = false
+    @State private var statusMessage: String?
 
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let ql = QLPreviewController()
-        ql.dataSource = context.coordinator
-        return UINavigationController(rootViewController: ql)
+    var body: some View {
+        let backdropOpacity = 1.0 - 0.85 * min(1.0, abs(dismissDragY) / 280.0)
+        let dismissScale = 1.0 - 0.14 * min(1.0, abs(dismissDragY) / 260.0)
+
+        ZStack {
+            Color.black.opacity(backdropOpacity).ignoresSafeArea()
+
+            Group {
+                if let player {
+                    VideoPlayer(player: player)
+                        .clipShape(RoundedRectangle(cornerRadius: isDragging ? 18 : 0, style: .continuous))
+                        .scaleEffect(dismissScale)
+                        .offset(y: dismissDragY)
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 14)
+                    .onChanged { val in
+                        guard abs(val.translation.height) > abs(val.translation.width) * 1.15 else { return }
+                        isDragging = true
+                        dismissDragY = val.translation.height
+                    }
+                    .onEnded { val in
+                        if abs(val.translation.height) > 130 || abs(val.predictedEndTranslation.height) > 260 {
+                            RokBotHaptics.lightClick()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                dismissDragY = val.translation.height >= 0 ? 540 : -540
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                                onDismiss()
+                            }
+                        } else {
+                            withAnimation(RokBotMotion.sheet) {
+                                dismissDragY = 0
+                                isDragging = false
+                            }
+                        }
+                    }
+            )
+
+            if !isDragging {
+                VStack {
+                    HStack {
+                        Button {
+                            RokBotHaptics.lightClick()
+                            onDismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        HStack(spacing: 10) {
+                            if let localShareURL {
+                                ShareLink(item: localShareURL) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 42, height: 42)
+                                        .background(Color.white.opacity(0.16))
+                                        .clipShape(Circle())
+                                }
+                            }
+
+                            Button {
+                                RokBotHaptics.lightClick()
+                                Task { await saveVideoToPhotos() }
+                            } label: {
+                                Group {
+                                    if isSaving {
+                                        ProgressView().scaleEffect(0.7).tint(.white)
+                                    } else {
+                                        Image(systemName: "square.and.arrow.down")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: 42, height: 42)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSaving)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+
+                    if let statusMessage {
+                        Text(statusMessage)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.72))
+                            .clipShape(Capsule())
+                            .padding(.top, 8)
+                    }
+
+                    Spacer()
+                }
+            }
+        }
+        .task {
+            let spec: (url: URL, headers: [String: String])?
+            if let initialSpec {
+                spec = initialSpec
+            } else {
+                spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http)
+            }
+            guard let spec else { return }
+            let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
+            player = p
+            p.play()
+
+            // Pre-fetch local copy for ShareLink / Save
+            if let downloaded = await downloadVideoFile(spec: spec) {
+                localShareURL = downloaded
+            }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
     }
 
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+    private func downloadVideoFile(spec: (url: URL, headers: [String: String])) async -> URL? {
+        let safeName = att.name.replacingOccurrences(of: "/", with: "_")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("vid_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
+        if FileManager.default.fileExists(atPath: dest.path) {
+            return dest
+        }
+        var req = URLRequest(url: spec.url)
+        spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           let httpResp = resp as? HTTPURLResponse,
+           (200...299).contains(httpResp.statusCode) {
+            try? data.write(to: dest)
+            return dest
+        }
+        return nil
+    }
 
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let url: URL
-        init(url: URL) { self.url = url }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
-            url as NSURL
+    private func saveVideoToPhotos() async {
+        isSaving = true
+        defer { isSaving = false }
+        var fileURL = localShareURL
+        if fileURL == nil {
+            let resolvedSpec: (url: URL, headers: [String: String])?
+            if let initialSpec {
+                resolvedSpec = initialSpec
+            } else {
+                resolvedSpec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true)
+            }
+            if let spec = resolvedSpec {
+                fileURL = await downloadVideoFile(spec: spec)
+            }
+        }
+        guard let url = fileURL else {
+            statusMessage = L10n.t("无法下载视频", "Unable to download video")
+            return
+        }
+        let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard auth == .authorized || auth == .limited else {
+            statusMessage = L10n.t("请允许访问相册", "Photos permission required")
+            return
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }
+            RokBotHaptics.confirm()
+            statusMessage = L10n.t("已保存到相册", "Saved to Photos")
+        } catch {
+            RokBotHaptics.reject()
+            statusMessage = L10n.t("保存失败", "Failed to save")
         }
     }
 }
@@ -6436,9 +8352,13 @@ private struct RemoteAttachmentImage: View {
     let agentId: String
     let http: RokBotHTTPClient
     let palette: RokBotPalette
+    var maxSize: CGFloat = 220
     private var p: RokBotPalette { palette }
     let onOpenImage: (UIImage) -> Void
+
     @State private var image: UIImage?
+    @State private var loadFailed = false
+    @State private var retryNonce = 0
 
     var body: some View {
         Group {
@@ -6449,18 +8369,41 @@ private struct RemoteAttachmentImage: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .frame(maxWidth: 220, maxHeight: 220)
+                        .frame(maxWidth: maxSize, maxHeight: maxSize)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else if loadFailed {
+                Button {
+                    RokBotHaptics.lightClick()
+                    loadFailed = false
+                    retryNonce += 1
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.system(size: 22))
+                            .foregroundStyle(p.textMuted)
+                        Text(L10n.t("图片不可用 · 点按重试", "Media unavailable · Tap to retry"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(12)
+                    .frame(width: min(maxSize, 190), height: 120)
+                    .background(p.bgSurface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             } else {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(p.bgSurface2)
-                    .frame(width: 180, height: 120)
+                    .frame(width: min(maxSize, 180), height: 120)
                     .overlay(ProgressView())
             }
         }
-        .task(id: att.path ?? att.name) {
+        .task(id: "\(att.path ?? att.name)|\(retryNonce)") {
+            loadFailed = false
             if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
                 image = img
                 return
@@ -6473,11 +8416,14 @@ private struct RemoteAttachmentImage: View {
             if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
                 var req = URLRequest(url: spec.url)
                 spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-                if let (data, _) = try? await URLSession.shared.data(for: req),
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
                    let img = UIImage(data: data) {
                     image = img
+                    return
                 }
             }
+            loadFailed = true
         }
     }
 }

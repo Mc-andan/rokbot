@@ -23,6 +23,7 @@ export interface OptimisticMessage {
   replyTo?: string;
   timestampMs: number;
   status: 'sending' | 'failed';
+  queued?: boolean;
   error?: string;
 }
 
@@ -360,8 +361,10 @@ interface ChatState {
 
   // Send & control
   sendMessage: (agentId: string) => Promise<void>;
+  cancelQueuedSend: (agentId: string, clientNonce: string) => void;
   interruptRun: (agentId: string) => Promise<void>;
   startFresh: (agentId: string) => Promise<void>;
+  markAsUnreadFromEntry: (agentId: string, entryId: string) => void;
 
   // Interactive cards
   resolveApproval: (
@@ -688,6 +691,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const attachmentPaths = readyAttachments.map((a) => a.committedPath!);
     const attachmentNames = readyAttachments.map((a) => a.name);
 
+    const activeAgent = useRosterStore.getState().agents.find((a) => a.id === agentId);
+    const isAgentRunning = Boolean(activeAgent?.isRunning || activeAgent?.isComposingMessage);
+
     const optMsg: OptimisticMessage = {
       clientNonce,
       agentId,
@@ -696,6 +702,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       replyTo: draft.quote?.entryId,
       timestampMs: Date.now(),
       status: 'sending',
+      ...(isAgentRunning ? { queued: true } : {}),
     };
 
     // Clear draft immediately & show optimistic bubble (60% opacity)
@@ -762,6 +769,31 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
+  cancelQueuedSend: (agentId, clientNonce) => {
+    const curOpt = (get().optimisticByAgent[agentId] ?? []).find(
+      (o) => o.clientNonce === clientNonce,
+    );
+    set((s) => {
+      const nextOpt = (s.optimisticByAgent[agentId] ?? []).filter(
+        (o) => o.clientNonce !== clientNonce,
+      );
+      const curDraft = s.draftByAgent[agentId] ?? EMPTY_DRAFT;
+      const shouldRestore = Boolean(curOpt?.prompt && !curDraft.text.trim());
+      return {
+        optimisticByAgent: { ...s.optimisticByAgent, [agentId]: nextOpt },
+        ...(shouldRestore && curOpt
+          ? {
+              draftByAgent: {
+                ...s.draftByAgent,
+                [agentId]: { ...curDraft, text: curOpt.prompt, updatedAt: Date.now() },
+              },
+            }
+          : {}),
+      };
+    });
+    useOutboxStore.getState().discardItem(`outbox-${clientNonce}`);
+  },
+
   interruptRun: async (agentId) => {
     await api.interruptAgentRun(agentId);
   },
@@ -772,6 +804,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
       entriesByAgent: { ...s.entriesByAgent, [agentId]: [] },
       nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: null },
     }));
+  },
+
+  markAsUnreadFromEntry: (agentId, entryId) => {
+    set((s) => ({
+      unreadDividerEntryIdByAgent: {
+        ...s.unreadDividerEntryIdByAgent,
+        [agentId]: entryId,
+      },
+    }));
+    const agent = useRosterStore.getState().agents.find((a) => a.id === agentId);
+    if (agent) {
+      useRosterStore.getState().upsertAgent({
+        ...agent,
+        hasUnread: true,
+        unreadCount: Math.max(1, agent.unreadCount),
+      });
+    }
+    void api.setAgentUnread(agentId, true).catch(() => undefined);
   },
 
   resolveApproval: async (agentId, entryId, approvalType, decision) => {

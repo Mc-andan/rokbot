@@ -566,16 +566,91 @@ public final class VoiceCallEngine {
 
 // MARK: - Dictation WAV Recorder & TTS Player
 
+public enum DictationError: LocalizedError, Sendable {
+    case permissionDenied
+    case recorderUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return L10n.t("请在系统设置中允许 RokBot 访问麦克风", "Please allow microphone access in Settings")
+        case .recorderUnavailable:
+            return L10n.t("无法启动语音录制", "Unable to start voice recording")
+        }
+    }
+}
+
+private final class TTSPlayerDelegateBridge: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    var onFinished: (@Sendable () -> Void)?
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        onFinished?()
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        onFinished?()
+    }
+}
+
 @MainActor
 @Observable
 public final class AudioHelper {
     public private(set) var isRecording: Bool = false
+    public private(set) var recordingLevel: Float = 0
+    public private(set) var recordingDurationSec: TimeInterval = 0
+    public private(set) var micPermissionDenied: Bool = false
     public private(set) var isPlayingTTS: Bool = false
+    public private(set) var isTTSPaused: Bool = false
+    public private(set) var ttsLabel: String? = nil
+
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
+    private var playerDelegate: TTSPlayerDelegateBridge?
     private var tempFileURL: URL?
+    private var meterTask: Task<Void, Never>?
+    private var recordingStartedAt: Date?
 
     public init() {}
+
+    public func ensureMicrophonePermission() async -> Bool {
+#if os(iOS)
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted:
+                micPermissionDenied = false
+                return true
+            case .denied:
+                micPermissionDenied = true
+                return false
+            case .undetermined:
+                let granted = await AVAudioApplication.requestRecordPermission()
+                micPermissionDenied = !granted
+                return granted
+            @unknown default:
+                return false
+            }
+        } else {
+            return await withCheckedContinuation { cont in
+                AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                    Task { @MainActor in
+                        self.micPermissionDenied = !granted
+                    }
+                    cont.resume(returning: granted)
+                }
+            }
+        }
+#else
+        return true
+#endif
+    }
+
+    public func requestAndStartDictationRecording() async throws {
+        let granted = await ensureMicrophonePermission()
+        guard granted else {
+            throw DictationError.permissionDenied
+        }
+        try startDictationRecording()
+    }
 
     public func startDictationRecording() throws {
 #if os(iOS)
@@ -593,34 +668,105 @@ public final class AudioHelper {
             AVLinearPCMIsBigEndianKey: false,
         ]
         let rec = try AVAudioRecorder(url: url, settings: settings)
-        rec.record()
+        rec.isMeteringEnabled = true
+        guard rec.record() else {
+            throw DictationError.recorderUnavailable
+        }
         recorder = rec
         tempFileURL = url
+        recordingStartedAt = Date()
+        recordingDurationSec = 0
+        recordingLevel = 0
         isRecording = true
+
+        meterTask?.cancel()
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard !Task.isCancelled, let self, let r = self.recorder, r.isRecording else { break }
+                r.updateMeters()
+                let db = r.averagePower(forChannel: 0)
+                let norm = max(0.0, min(1.0, (db + 52.0) / 48.0))
+                self.recordingLevel = norm
+                if let started = self.recordingStartedAt {
+                    self.recordingDurationSec = Date().timeIntervalSince(started)
+                }
+            }
+        }
     }
 
     public func stopDictationRecording() -> Data? {
+        meterTask?.cancel()
+        meterTask = nil
         recorder?.stop()
         recorder = nil
         isRecording = false
+        recordingLevel = 0
+        recordingDurationSec = 0
+        recordingStartedAt = nil
         guard let url = tempFileURL else { return nil }
         defer { try? FileManager.default.removeItem(at: url) }
         tempFileURL = nil
         return try? Data(contentsOf: url)
     }
 
-    public func playAudioData(_ data: Data) throws {
+    public func cancelDictationRecording() {
+        meterTask?.cancel()
+        meterTask = nil
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        recordingLevel = 0
+        recordingDurationSec = 0
+        recordingStartedAt = nil
+        if let url = tempFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        tempFileURL = nil
+    }
+
+    public func playAudioData(_ data: Data, label: String? = nil) throws {
         player?.stop()
         let p = try AVAudioPlayer(data: data)
+        let bridge = TTSPlayerDelegateBridge()
+        bridge.onFinished = { [weak self] in
+            Task { @MainActor in
+                self?.isPlayingTTS = false
+                self?.isTTSPaused = false
+                self?.ttsLabel = nil
+            }
+        }
+        p.delegate = bridge
         p.prepareToPlay()
         p.play()
         player = p
+        playerDelegate = bridge
+        ttsLabel = label
+        isTTSPaused = false
         isPlayingTTS = true
     }
 
+    public func pauseTTS() {
+        guard let player, player.isPlaying else { return }
+        player.pause()
+        isPlayingTTS = false
+        isTTSPaused = true
+    }
+
+    public func resumeTTS() {
+        guard let player, isTTSPaused else { return }
+        player.play()
+        isPlayingTTS = true
+        isTTSPaused = false
+    }
+
     public func stopPlayback() {
+        player?.delegate = nil
         player?.stop()
         player = nil
+        playerDelegate = nil
         isPlayingTTS = false
+        isTTSPaused = false
+        ttsLabel = nil
     }
 }

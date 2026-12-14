@@ -42,6 +42,19 @@ public struct TranscriptPage: Sendable {
     public var entries: [TranscriptEntry]
     public var nextBeforeSeq: Double?
     public var threadCounts: [String: Int]
+    public var windowReachesBoundary: Bool
+
+    public init(
+        entries: [TranscriptEntry],
+        nextBeforeSeq: Double? = nil,
+        threadCounts: [String: Int] = [:],
+        windowReachesBoundary: Bool? = nil
+    ) {
+        self.entries = entries
+        self.nextBeforeSeq = nextBeforeSeq
+        self.threadCounts = threadCounts
+        self.windowReachesBoundary = windowReachesBoundary ?? (nextBeforeSeq == nil)
+    }
 }
 
 public actor RokBotHTTPClient {
@@ -400,10 +413,15 @@ public actor RokBotHTTPClient {
                 if let n = v.int { counts[k] = n }
             }
         }
+        let nextBeforeSeq = json["nextBeforeSeq"]?.double
+        let reachesBoundary = json["windowReachesBoundary"]?.bool
+            ?? json["reachesBoundary"]?.bool
+            ?? (nextBeforeSeq == nil)
         return TranscriptPage(
             entries: entries,
-            nextBeforeSeq: json["nextBeforeSeq"]?.double,
-            threadCounts: counts
+            nextBeforeSeq: nextBeforeSeq,
+            threadCounts: counts,
+            windowReachesBoundary: reachesBoundary
         )
     }
 

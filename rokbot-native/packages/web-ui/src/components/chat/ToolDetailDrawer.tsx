@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Wrench, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertCircle, Check, CheckCircle2, Copy, Loader2, Terminal, Wrench, X } from 'lucide-react';
 import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
@@ -10,16 +10,69 @@ interface ToolDetailDrawerProps {
   onClose: () => void;
 }
 
+function parseToolExecOutput(output: unknown): {
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+} | null {
+  let obj: Record<string, unknown> | null = null;
+  if (output && typeof output === 'object' && !Array.isArray(output)) {
+    obj = output as Record<string, unknown>;
+  } else if (typeof output === 'string') {
+    const t = output.trim();
+    if (t.startsWith('{') && t.endsWith('}') && (t.includes('"exitCode"') || t.includes('"stderr"') || t.includes('"stdout"'))) {
+      try {
+        const parsed = JSON.parse(t);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          obj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (!obj || !('exitCode' in obj || 'stderr' in obj || 'stdout' in obj)) return null;
+  return {
+    exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : undefined,
+    stdout: typeof obj.stdout === 'string' ? obj.stdout : undefined,
+    stderr: typeof obj.stderr === 'string' ? obj.stderr : undefined,
+  };
+}
+
 export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
   toolCall,
   toolResult,
   onClose,
 }) => {
   const lang = useSessionStore((s) => s.lang);
+  const [copiedKey, setCopiedKey] = useState<'input' | 'cmd' | 'output' | null>(null);
   if (!toolCall) return null;
 
   const name = toolCall.name ?? toolCall.toolName ?? toolCall.title ?? 'Tool';
   const status = toolResult?.isError ? 'error' : toolCall.status ?? (toolResult ? 'done' : 'running');
+  const inputJson = JSON.stringify(toolCall.input ?? {}, null, 2);
+  const commandStr =
+    typeof toolCall.input?.command === 'string'
+      ? toolCall.input.command
+      : typeof toolCall.input?.cmd === 'string'
+        ? toolCall.input.cmd
+        : null;
+  const outputText = toolResult
+    ? typeof toolResult.output === 'string'
+      ? toolResult.output
+      : JSON.stringify(toolResult.output ?? toolResult.error ?? '', null, 2)
+    : '';
+  const parsedExec = toolResult ? parseToolExecOutput(toolResult.output) : null;
+
+  const copyText = async (key: 'input' | 'cmd' | 'output', text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1400);
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div
@@ -54,38 +107,113 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div>
-            <div className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase mb-1.5">
-              {bi('输入参数', 'Input', lang)}
+          {commandStr && (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase flex items-center gap-1.5">
+                  <Terminal className="w-3.5 h-3.5" />
+                  {bi('命令', 'Command', lang)}
+                </span>
+                <button
+                  type="button"
+                  data-testid="tool-drawer-copy-command"
+                  onClick={() => void copyText('cmd', commandStr)}
+                  className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-85"
+                >
+                  {copiedKey === 'cmd' ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedKey === 'cmd' ? bi('已复制', 'Copied', lang) : bi('复制命令', 'Copy command', lang)}</span>
+                </button>
+              </div>
+              <pre className="p-3 rounded-[12px] bg-[var(--rok-bg-code-block)] text-[var(--rok-code-command)] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all m-0">
+                {commandStr}
+              </pre>
             </div>
-            <pre className="p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all">
-              {JSON.stringify(toolCall.input ?? {}, null, 2)}
+          )}
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
+                {bi('输入参数', 'Input', lang)}
+              </span>
+              <button
+                type="button"
+                data-testid="tool-drawer-copy-input"
+                onClick={() => void copyText('input', inputJson)}
+                className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-85"
+              >
+                {copiedKey === 'input' ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedKey === 'input' ? bi('已复制', 'Copied', lang) : bi('复制 JSON', 'Copy JSON', lang)}</span>
+              </button>
+            </div>
+            <pre className="p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all m-0">
+              {inputJson}
             </pre>
           </div>
 
           {toolResult && (
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
-                  {toolResult.isError ? bi('错误输出', 'Error Output', lang) : bi('输出结果', 'Output', lang)}
-                </span>
-                {toolResult.durationMs !== undefined && (
-                  <span className="text-[11.5px] text-[var(--rok-text-muted)] font-mono">
-                    {toolResult.durationMs} ms
+                <div className="flex items-center gap-2">
+                  <span className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
+                    {toolResult.isError ? bi('错误输出', 'Error Output', lang) : bi('输出结果', 'Output', lang)}
                   </span>
-                )}
+                  {parsedExec?.exitCode !== undefined && (
+                    <span
+                      data-testid="tool-drawer-exit-code"
+                      className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-mono font-semibold ${
+                        parsedExec.exitCode === 0
+                          ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+                          : 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
+                      }`}
+                    >
+                      exit {parsedExec.exitCode}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {toolResult.durationMs !== undefined && (
+                    <span className="text-[11.5px] text-[var(--rok-text-muted)] font-mono">
+                      {toolResult.durationMs} ms
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="tool-drawer-copy-output"
+                    onClick={() => void copyText('output', outputText)}
+                    className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-85"
+                  >
+                    {copiedKey === 'output' ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'output' ? bi('已复制', 'Copied', lang) : bi('复制 JSON', 'Copy JSON', lang)}</span>
+                  </button>
+                </div>
               </div>
-              <pre
-                className={`p-3 rounded-[12px] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all ${
-                  toolResult.isError
-                    ? 'bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                    : 'bg-[var(--rok-bg-surface-2)]'
-                }`}
-              >
-                {typeof toolResult.output === 'string'
-                  ? toolResult.output
-                  : JSON.stringify(toolResult.output ?? toolResult.error ?? '', null, 2)}
-              </pre>
+              {parsedExec && (parsedExec.stdout || parsedExec.stderr) ? (
+                <div className="space-y-2">
+                  {parsedExec.stdout && (
+                    <pre className="p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all m-0">
+                      {parsedExec.stdout}
+                    </pre>
+                  )}
+                  {parsedExec.stderr && (
+                    <pre
+                      data-testid="tool-drawer-stderr"
+                      className="p-3 rounded-[12px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all m-0"
+                    >
+                      {parsedExec.stderr}
+                    </pre>
+                  )}
+                </div>
+              ) : (
+                <pre
+                  className={`p-3 rounded-[12px] text-[12.5px] font-mono overflow-x-auto whitespace-pre-wrap break-all m-0 ${
+                    toolResult.isError
+                      ? 'bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+                      : 'bg-[var(--rok-bg-surface-2)]'
+                  }`}
+                >
+                  {outputText}
+                </pre>
+              )}
             </div>
           )}
         </div>

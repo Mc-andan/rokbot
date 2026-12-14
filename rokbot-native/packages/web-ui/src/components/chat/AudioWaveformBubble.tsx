@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, Check, Copy, Download, Loader2, Pause, Play, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, AlertTriangle, Captions, Check, Copy, Download, Loader2, Pause, Play, RefreshCw } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { Modal } from '@/components/common/Modal';
 import { MarkdownContent } from './MarkdownContent';
@@ -172,6 +172,7 @@ interface WaveformBarsProps {
   bars?: number[];
   label: string;
   playing?: boolean;
+  tone?: 'accent' | 'textPrimary';
   onSeekRatio?: (ratio: number) => void;
   onTap?: () => void;
   heightClass?: string;
@@ -182,6 +183,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
   bars = WAVEFORM_BARS,
   label,
   playing = false,
+  tone = 'accent',
   onSeekRatio,
   onTap,
   heightClass = 'h-5',
@@ -301,11 +303,15 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
             }}
             style={{ height: `${Math.round(4 + amp * 16)}px` }}
             className={`w-[2.5px] rounded-full transition-colors duration-150 ${
-              active
-                ? 'bg-[var(--rok-blue-accent)]'
-                : playing
-                  ? 'bg-[var(--rok-text-muted)]/45'
-                  : 'bg-[var(--rok-text-muted)]/35'
+              tone === 'textPrimary'
+                ? active
+                  ? 'bg-current'
+                  : 'bg-current opacity-30'
+                : active
+                  ? 'bg-[var(--rok-blue-accent)]'
+                  : playing
+                    ? 'bg-[var(--rok-text-muted)]/45'
+                    : 'bg-[var(--rok-text-muted)]/35'
             } ${onSeekRatio || onTap ? 'cursor-pointer' : ''}`}
           />
         );
@@ -330,6 +336,7 @@ export interface AudioWaveformBubbleProps {
 export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   src,
   name,
+  isUser = false,
   durationMs,
   peaks,
   voiceMemo = false,
@@ -340,6 +347,8 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
 }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
+  const [audioError, setAudioError] = useState(false);
+  const [karaokeOpen, setKaraokeOpen] = useState(false);
   const [duration, setDuration] = useState(() =>
     durationMs && Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 0,
   );
@@ -348,12 +357,16 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   const [inlineModalOpen, setInlineModalOpen] = useState(false);
 
   useEffect(() => {
+    setAudioError(false);
+  }, [src]);
+
+  useEffect(() => {
     if (durationMs && Number.isFinite(durationMs) && durationMs > 0) {
       setDuration((prev) => (prev > 0 ? prev : durationMs / 1000));
     }
   }, [durationMs]);
 
-  const resolvedBars = React.useMemo(() => {
+  const resolvedBars = useMemo(() => {
     if (!peaks || peaks.length === 0) return WAVEFORM_BARS;
     return peaks.map((p) => (Number.isFinite(p) ? Math.min(1, Math.max(0.08, p)) : 0.2));
   }, [peaks]);
@@ -361,12 +374,28 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   const togglePlay = () => {
     const el = audioRef.current;
     if (!el || !src) return;
+    setAudioError(false);
     if (el.paused) {
       el.playbackRate = speed;
-      void el.play().catch(() => undefined);
+      void el.play().catch(() => {
+        setAudioError(true);
+        setPlaying(false);
+      });
     } else {
       el.pause();
     }
+  };
+
+  const retryAudioLoad = () => {
+    const el = audioRef.current;
+    if (!el || !src) return;
+    setAudioError(false);
+    el.load();
+    el.playbackRate = speed;
+    void el.play().catch(() => {
+      setAudioError(true);
+      setPlaying(false);
+    });
   };
 
   const handleCycleSpeed = () => {
@@ -389,12 +418,180 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
     onOpenTranscript ?? (transcript !== undefined || voiceMemo ? () => setInlineModalOpen(true) : undefined);
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const karaokeWords = useMemo(
+    () => (transcript ? transcript.trim().split(/\s+/).filter(Boolean) : []),
+    [transcript],
+  );
+  const activeWordCount =
+    karaokeWords.length > 0 ? Math.round(progress * karaokeWords.length) : 0;
+
+  if (voiceMemo) {
+    const countdownText =
+      (playing || currentTime > 0) && duration > 0
+        ? `-${formatMediaClock(Math.max(0, duration - currentTime))}`
+        : `${formatMediaClock(currentTime)}${duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}`;
+
+    return (
+      <>
+        <div
+          data-testid="audio-waveform-bubble"
+          data-voice-memo="true"
+          data-pellet="true"
+          className={`flex flex-col gap-1.5 min-w-[236px] max-w-[340px] py-1 px-1 ${
+            isUser ? 'text-current' : 'text-[var(--rok-text-primary)]'
+          }`}
+        >
+          {src && (
+            <audio
+              ref={audioRef}
+              src={src}
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const d = e.currentTarget.duration;
+                if (Number.isFinite(d) && d > 0) setDuration(d);
+              }}
+              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+              onPlay={() => {
+                setAudioError(false);
+                setPlaying(true);
+              }}
+              onPause={() => setPlaying(false)}
+              onError={() => {
+                setPlaying(false);
+                setAudioError(true);
+              }}
+              onEnded={() => {
+                setPlaying(false);
+                setCurrentTime(0);
+              }}
+            />
+          )}
+
+          <div className="flex items-center gap-2">
+            {/* 38px ghost play button */}
+            <button
+              type="button"
+              data-testid="audio-waveform-play-btn"
+              onClick={togglePlay}
+              disabled={!src}
+              aria-label={playing ? 'Pause' : 'Play'}
+              className="w-[38px] h-[38px] rounded-full bg-transparent hover:bg-current/10 flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95 disabled:opacity-40 disabled:cursor-default"
+            >
+              {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            </button>
+
+            <div
+              className={`flex-1 min-w-0 ${handleWaveformTap ? 'cursor-pointer' : ''}`}
+              title={handleWaveformTap ? bi('点击查看语音转文字', 'Tap for transcript', lang) : undefined}
+            >
+              <WaveformScrubBars
+                progress={progress}
+                bars={resolvedBars}
+                label={name}
+                playing={playing}
+                tone="textPrimary"
+                onSeekRatio={src ? seekByRatio : undefined}
+                onTap={handleWaveformTap}
+              />
+            </div>
+
+            {/* Vertical speed + countdown stack */}
+            <div className="flex flex-col items-end justify-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                data-testid="audio-waveform-speed-btn"
+                onClick={handleCycleSpeed}
+                className="h-5 px-1.5 rounded-full text-[10px] font-mono tabular-nums font-semibold cursor-pointer bg-current/10 hover:bg-current/15 transition"
+              >
+                {formatWaveformSpeed(speed)}
+              </button>
+              <span
+                data-testid="audio-waveform-timer"
+                className="text-[10.5px] font-mono tabular-nums opacity-75 leading-tight"
+              >
+                {countdownText}
+              </span>
+            </div>
+
+            {(transcript || handleWaveformTap) && (
+              <button
+                type="button"
+                data-testid="voice-memo-karaoke-toggle"
+                aria-pressed={karaokeOpen}
+                aria-label={bi('切换卡拉OK字幕', 'Toggle live transcript', lang)}
+                title={bi('字幕', 'Transcript', lang)}
+                onClick={() => {
+                  if (transcript) {
+                    setKaraokeOpen((v) => !v);
+                  } else {
+                    handleWaveformTap?.();
+                  }
+                }}
+                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
+                  karaokeOpen ? 'bg-current/15' : 'hover:bg-current/10 opacity-75'
+                }`}
+              >
+                <Captions className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {audioError && (
+            <div
+              data-testid="voice-memo-error-row"
+              className="flex items-center justify-between gap-2 px-2 py-1 rounded-[10px] bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-[11.5px]"
+            >
+              <span>{bi('音频加载失败', 'Audio playback failed', lang)}</span>
+              <button
+                type="button"
+                data-testid="voice-memo-retry-btn"
+                onClick={retryAudioLoad}
+                className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{bi('重试', 'Retry', lang)}</span>
+              </button>
+            </div>
+          )}
+
+          {karaokeOpen && karaokeWords.length > 0 && (
+            <div
+              data-testid="voice-memo-karaoke-view"
+              className="px-2 pt-1 text-[13px] leading-[1.45] select-text"
+            >
+              {karaokeWords.map((word, idx) => (
+                <React.Fragment key={idx}>
+                  <span
+                    className={
+                      idx < activeWordCount ? 'font-semibold opacity-100' : 'opacity-60'
+                    }
+                  >
+                    {word}
+                  </span>
+                  {idx < karaokeWords.length - 1 ? ' ' : ''}
+                </React.Fragment>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {!onOpenTranscript && (transcript !== undefined || voiceMemo) && (
+          <VoiceMemoTranscriptModal
+            open={inlineModalOpen}
+            onClose={() => setInlineModalOpen(false)}
+            state={transcript !== undefined ? 'ready' : 'gone'}
+            transcript={transcript}
+            lang={lang}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
     <>
       <div
         data-testid="audio-waveform-bubble"
-        data-voice-memo={voiceMemo ? 'true' : undefined}
         className="flex items-center gap-2.5 px-2.5 py-2 rounded-[26px] w-fit min-w-[244px] max-w-[356px] border bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] shadow-xs"
       >
         {src && (
@@ -409,6 +606,10 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
+            onError={() => {
+              setPlaying(false);
+              setAudioError(true);
+            }}
             onEnded={() => {
               setPlaying(false);
               setCurrentTime(0);
@@ -451,10 +652,19 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               {formatMediaClock(currentTime)}
               {duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}
             </span>
-            <span className="truncate max-w-[115px] ml-2 font-sans">
-              {voiceMemo ? bi('语音备忘录', 'Voice memo', lang) : name}
-            </span>
+            <span className="truncate max-w-[115px] ml-2 font-sans">{name}</span>
           </div>
+          {audioError && (
+            <button
+              type="button"
+              data-testid="voice-memo-retry-btn"
+              onClick={retryAudioLoad}
+              className="mt-1 inline-flex items-center gap-1 text-[11px] text-[var(--rok-danger)] underline cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{bi('重试播放', 'Retry audio', lang)}</span>
+            </button>
+          )}
         </div>
 
         <button
@@ -490,3 +700,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
     </>
   );
 };
+
+export const VoiceMemoPellet: React.FC<Omit<AudioWaveformBubbleProps, 'voiceMemo'>> = (props) => (
+  <AudioWaveformBubble {...props} voiceMemo />
+);

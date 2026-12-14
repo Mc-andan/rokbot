@@ -55,7 +55,7 @@ export const InlineBotChip: React.FC<{
               color: hex,
             }
       }
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full align-middle text-[13px] font-semibold cursor-pointer transition hover:opacity-85 ${
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full align-middle text-[13px] font-semibold cursor-pointer transition hover:opacity-85 active:opacity-60 ${
         inUserBubble ? 'text-current' : 'border'
       }`}
     >

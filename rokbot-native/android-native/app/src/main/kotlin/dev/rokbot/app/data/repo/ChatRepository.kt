@@ -103,6 +103,19 @@ class ChatRepository(
     private val _deletedAgentEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val deletedAgentEvents: SharedFlow<String> = _deletedAgentEvents.asSharedFlow()
 
+    data class OAuthCallbackEvent(
+        val status: String = "",
+        val connectorId: String? = null,
+        val error: String? = null
+    )
+
+    private val _oauthCallbackEvents = MutableSharedFlow<OAuthCallbackEvent>(extraBufferCapacity = 4)
+    val oauthCallbackEvents: SharedFlow<OAuthCallbackEvent> = _oauthCallbackEvents.asSharedFlow()
+
+    fun emitOAuthCallback(event: OAuthCallbackEvent) {
+        _oauthCallbackEvents.tryEmit(event)
+    }
+
     // Adaptive stream coalescing pacer (50ms..500ms, maxDutyCycle=0.5, relaxWeight=0.25)
     private val pendingEntriesLock = Any()
     private val pendingTranscriptMap = LinkedHashMap<String, TranscriptEntry>()
@@ -417,6 +430,16 @@ class ChatRepository(
             includeAvatarNull = includeAvatarNull
         )
         _homeState.update { it.copy(profile = updated) }
+        val updatedAccounts = runCatching {
+            SavedAccountStore.updateAvatarForCurrent(
+                context,
+                avatarDataUrl = updated.avatarDataUrl,
+                clear = includeAvatarNull && updated.avatarDataUrl.isNullOrBlank()
+            )
+        }.getOrNull()
+        if (updatedAccounts != null) {
+            _homeState.update { it.copy(savedAccounts = updatedAccounts) }
+        }
         scheduleHomeSnapshotSave()
         runCatching { HostProfile.refresh(context, true) }
         return updated
@@ -425,7 +448,12 @@ class ChatRepository(
     suspend fun deleteProfileAvatar(): ProfileResponse {
         val updated = api.deleteProfileAvatar()
         val cleared = updated.copy(avatarDataUrl = null)
-        _homeState.update { it.copy(profile = cleared) }
+        _homeState.update { st ->
+            val nextAccounts = runCatching {
+                SavedAccountStore.updateAvatarForCurrent(context, avatarDataUrl = null, clear = true)
+            }.getOrDefault(st.savedAccounts)
+            st.copy(profile = cleared, savedAccounts = nextAccounts)
+        }
         scheduleHomeSnapshotSave()
         runCatching { HostProfile.refresh(context, true) }
         return cleared
@@ -625,6 +653,11 @@ class ChatRepository(
                 val route = healthDeferred.await()?.second
                 val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
                 pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
+                if (!profile.avatarDataUrl.isNullOrBlank()) {
+                    runCatching {
+                        SavedAccountStore.updateAvatarForCurrent(context, profile.avatarDataUrl, clear = false)
+                    }
+                }
                 val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
 
                 _homeState.update {

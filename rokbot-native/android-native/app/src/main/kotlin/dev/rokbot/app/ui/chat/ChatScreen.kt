@@ -589,7 +589,8 @@ fun ChatScreen(
     onOpenBotChat: (String) -> Unit = onOpenBotDetail,
     initialJumpEntryId: String? = null,
     initialJumpToken: String? = null,
-    onConsumeJump: (String) -> Unit = {}
+    onConsumeJump: (String) -> Unit = {},
+    initialOpenSearch: Boolean = false
 ) {
     val homeState by repository.homeState.collectAsState()
     val chatState by repository.chatState.collectAsState()
@@ -653,7 +654,7 @@ fun ChatScreen(
 
     // UI overlays & dialogs
     var showStartFreshConfirm by remember { mutableStateOf(false) }
-    var showFindBar by remember(agentId) { mutableStateOf(false) }
+    var showFindBar by remember(agentId, initialOpenSearch) { mutableStateOf(initialOpenSearch) }
     var findQuery by remember(agentId) { mutableStateOf("") }
     var findRemoteHits by remember(agentId) { mutableStateOf<List<SearchConversationHit>>(emptyList()) }
     var findIsSearchingOlder by remember(agentId) { mutableStateOf(false) }

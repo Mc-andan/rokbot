@@ -1064,6 +1064,89 @@ class HostApiService(
         })
     }
 
+    suspend fun getAutomationRuns(
+        agentId: String,
+        automationId: String,
+        limit: Int = 10
+    ): List<RoutineRunRecord> {
+        val safeLimit = limit.coerceIn(1, 50)
+        val raw = runCatching {
+            getRaw("/local/agents/${encodeSegment(agentId)}/automations/${encodeSegment(automationId)}/runs?limit=$safeLimit")
+        }.getOrElse { err ->
+            if (err is HostHttpException && (err.statusCode == 404 || err.statusCode == 501)) {
+                runCatching {
+                    rpcRaw("getAgentAutomationRuns", buildJsonObject {
+                        put("id", agentId)
+                        put("automationId", automationId)
+                        put("limit", safeLimit)
+                    })
+                }.getOrNull() ?: return emptyList()
+            } else {
+                throw err
+            }
+        }
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> (elem["runs"] as? JsonArray)
+                ?: (elem["items"] as? JsonArray)
+                ?: (elem["history"] as? JsonArray)
+                ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<RoutineRunRecord>(it) }.getOrNull() }
+            .take(safeLimit)
+    }
+
+    suspend fun getAgentMemory(agentId: String): BotMemoryResponse {
+        val raw = try {
+            getRaw("/local/agents/${encodeSegment(agentId)}/memory")
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                try {
+                    getRaw("/local/memory?agentId=${encodeSegment(agentId)}")
+                } catch (e2: HostHttpException) {
+                    if (e2.statusCode == 404 || e2.statusCode == 501) {
+                        return BotMemoryResponse(agentId = agentId)
+                    }
+                    throw e2
+                }
+            } else {
+                throw e
+            }
+        }
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return BotMemoryResponse(agentId = agentId)
+        val obj = (elem as? JsonObject) ?: return BotMemoryResponse(agentId = agentId, content = elem.str.orEmpty())
+        val target = obj["memory"] as? JsonObject ?: obj
+        return runCatching { json.decodeFromJsonElement<BotMemoryResponse>(target) }
+            .getOrElse {
+                BotMemoryResponse(
+                    agentId = agentId,
+                    content = target["content"]?.str ?: target["text"]?.str ?: target["profile"]?.str.orEmpty()
+                )
+            }
+    }
+
+    suspend fun updateAgentMemory(agentId: String, content: String): BotMemoryResponse {
+        val body = buildJsonObject {
+            put("agentId", agentId)
+            put("content", content)
+        }
+        val raw = try {
+            requestRaw("PUT", "/local/agents/${encodeSegment(agentId)}/memory", body.toString(), 20L)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                requestRaw("PUT", "/local/memory", body.toString(), 20L)
+            } else {
+                throw e
+            }
+        }
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+        val target = (elem as? JsonObject)?.let { it["memory"] as? JsonObject ?: it }
+        return target?.let { runCatching { json.decodeFromJsonElement<BotMemoryResponse>(it) }.getOrNull() }
+            ?: BotMemoryResponse(agentId = agentId, content = content, updatedAtMs = System.currentTimeMillis())
+    }
+
     suspend fun getAgentExchange(
         agentId: String,
         peerAgentId: String,
@@ -1331,6 +1414,69 @@ class HostApiService(
 
     suspend fun deleteLibraryDoc(docId: String) {
         requestRaw("DELETE", "/local/docs/${encodeSegment(docId)}", null, 20L)
+    }
+
+    suspend fun listLibraryFiles(agentId: String): LocalFilesResponse {
+        return getJson("/local/files?agentId=${encodeSegment(agentId)}")
+    }
+
+    suspend fun uploadLibraryFile(
+        agentId: String,
+        name: String,
+        contentType: String,
+        bytes: ByteArray
+    ): LocalFileItem {
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val raw = postJsonRaw(
+            "/local/files",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("name", name)
+                put("contentType", contentType.ifBlank { "application/octet-stream" })
+                put("bytesBase64", b64)
+            },
+            timeoutSeconds = 60L
+        )
+        val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+        val obj = (elem as? JsonObject)?.let { it["file"] as? JsonObject ?: it }
+        return obj?.let { runCatching { json.decodeFromJsonElement<LocalFileItem>(it) }.getOrNull() }
+            ?: LocalFileItem(name = name, sizeBytes = bytes.size.toLong(), contentType = contentType)
+    }
+
+    suspend fun deleteLibraryFile(agentId: String, name: String) {
+        requestRaw(
+            "DELETE",
+            "/local/files",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("name", name)
+            }.toString(),
+            20L
+        )
+    }
+
+    fun libraryFileContentUrl(gatewayUrl: String, agentId: String, name: String): String {
+        val base = gatewayUrl.trimEnd('/')
+        return "$base/local/files/content?agentId=${encodeSegment(agentId)}&name=${encodeSegment(name)}"
+    }
+
+    suspend fun getComputers(): ComputersListResponse = getJson("/local/computers")
+
+    suspend fun getUsageReportJson(pathAndQuery: String): JsonObject {
+        val raw = getRaw(pathAndQuery)
+        return json.parseToJsonElement(raw).jsonObject
+    }
+
+    suspend fun getUsageReportText(pathAndQuery: String): String = getRaw(pathAndQuery)
+
+    suspend fun startConnectorOAuth(connectorId: String, accountKey: String? = null): JsonObject {
+        return postJson(
+            "/local/connectors/${encodeSegment(connectorId)}/authorize",
+            buildJsonObject {
+                put("returnTo", "client")
+                if (!accountKey.isNullOrBlank()) put("accountKey", accountKey)
+            }
+        )
     }
 
     // ---- Audio & Realtime Voice ----

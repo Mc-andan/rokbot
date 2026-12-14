@@ -12,11 +12,22 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,9 +90,11 @@ import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -150,6 +164,90 @@ object AvatarCropMath {
             z,
             offsetX.coerceIn(-maxX, maxX),
             offsetY.coerceIn(-maxY, maxY)
+        )
+    }
+
+    /**
+     * Softly resists values outside `[minVal, maxVal]` up to `±elasticSpan` using an asymptotic
+     * rubber-band curve `excess * span / (excess + span)`.
+     */
+    fun applyRubberBand(
+        value: Float,
+        minVal: Float,
+        maxVal: Float,
+        elasticSpan: Float
+    ): Float {
+        if (elasticSpan <= 0f) return value.coerceIn(minVal, maxVal)
+        return when {
+            value < minVal -> {
+                val excess = minVal - value
+                minVal - (excess * elasticSpan) / (excess + elasticSpan)
+            }
+            value > maxVal -> {
+                val excess = value - maxVal
+                maxVal + (excess * elasticSpan) / (excess + elasticSpan)
+            }
+            else -> value
+        }
+    }
+
+    /**
+     * Computes `(nextZoom, nextOffsetX, nextOffsetY)` when zooming by [gestureZoom] and panning by
+     * `(panX, panY)` around a pinch focal point `(centroidX, centroidY)` in viewport coordinates.
+     */
+    fun computeCentroidZoomPose(
+        currentZoom: Float,
+        currentOffsetX: Float,
+        currentOffsetY: Float,
+        gestureZoom: Float,
+        panX: Float,
+        panY: Float,
+        centroidX: Float,
+        centroidY: Float,
+        viewportPx: Float,
+        minZoom: Float = MIN_CROP_ZOOM,
+        maxZoom: Float = MAX_CROP_ZOOM
+    ): Triple<Float, Float, Float> {
+        val safeCurrent = currentZoom.coerceAtLeast(0.01f)
+        val rawNextZoom = (safeCurrent * gestureZoom).coerceIn(minZoom, maxZoom)
+        val scaleDelta = rawNextZoom / safeCurrent
+        val half = viewportPx / 2f
+        val relX = centroidX - half
+        val relY = centroidY - half
+        val nextX = currentOffsetX * scaleDelta + relX * (1f - scaleDelta) + panX
+        val nextY = currentOffsetY * scaleDelta + relY * (1f - scaleDelta) + panY
+        return Triple(rawNextZoom, nextX, nextY)
+    }
+
+    /**
+     * Rubber-band pose for active touch manipulation allowing elastic over-zoom (`0.72x .. 5.8x`)
+     * and over-pan beyond crop edges before spring bounce-back on pointer release.
+     */
+    fun rubberBandPose(
+        imageWidth: Int,
+        imageHeight: Int,
+        rawZoom: Float,
+        rawOffsetX: Float,
+        rawOffsetY: Float,
+        viewportPx: Float
+    ): Triple<Float, Float, Float> {
+        val rubberZoom = applyRubberBand(
+            value = rawZoom,
+            minVal = MIN_CROP_ZOOM,
+            maxVal = MAX_CROP_ZOOM,
+            elasticSpan = 0.45f
+        ).coerceIn(0.70f, MAX_CROP_ZOOM + 0.65f)
+        val (maxX, maxY) = maxPanOffsets(
+            imageWidth = imageWidth,
+            imageHeight = imageHeight,
+            zoom = rubberZoom.coerceAtLeast(MIN_CROP_ZOOM),
+            viewportPx = viewportPx
+        )
+        val elasticPan = (viewportPx * 0.22f).coerceAtLeast(24f)
+        return Triple(
+            rubberZoom,
+            applyRubberBand(rawOffsetX, -maxX, maxX, elasticPan),
+            applyRubberBand(rawOffsetY, -maxY, maxY, elasticPan)
         )
     }
 
@@ -383,9 +481,16 @@ fun AdjustPhotoScreen(
     var isExporting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    var zoom by remember(imageUri) { mutableFloatStateOf(MIN_CROP_ZOOM) }
-    var offsetX by remember(imageUri) { mutableFloatStateOf(0f) }
-    var offsetY by remember(imageUri) { mutableFloatStateOf(0f) }
+    val zoomAnim = remember(imageUri) { Animatable(MIN_CROP_ZOOM) }
+    val offsetXAnim = remember(imageUri) { Animatable(0f) }
+    val offsetYAnim = remember(imageUri) { Animatable(0f) }
+    var isGesturing by remember(imageUri) { mutableStateOf(false) }
+    var showZoomPill by remember(imageUri) { mutableStateOf(false) }
+    var lastDetentZoom by remember(imageUri) { mutableFloatStateOf(MIN_CROP_ZOOM) }
+
+    val zoom = zoomAnim.value
+    val offsetX = offsetXAnim.value
+    val offsetY = offsetYAnim.value
 
     BackHandler(enabled = !isExporting) {
         onDismiss()
@@ -401,9 +506,10 @@ fun AdjustPhotoScreen(
         AvatarPhotoLoader.decodeSafelyWithExif(context, imageUri)
             .onSuccess { bmp ->
                 loadedBitmap = bmp
-                zoom = MIN_CROP_ZOOM
-                offsetX = 0f
-                offsetY = 0f
+                zoomAnim.snapTo(MIN_CROP_ZOOM)
+                offsetXAnim.snapTo(0f)
+                offsetYAnim.snapTo(0f)
+                lastDetentZoom = MIN_CROP_ZOOM
                 isLoading = false
             }
             .onFailure { err ->
@@ -415,6 +521,17 @@ fun AdjustPhotoScreen(
             }
     }
 
+    LaunchedEffect(isGesturing, zoom) {
+        if (isGesturing || abs(zoom - MIN_CROP_ZOOM) > 0.02f) {
+            showZoomPill = true
+        } else {
+            delay(1100L)
+            if (!isGesturing && abs(zoomAnim.value - MIN_CROP_ZOOM) <= 0.02f) {
+                showZoomPill = false
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             val bmp = loadedBitmap
@@ -424,7 +541,16 @@ fun AdjustPhotoScreen(
         }
     }
 
-    fun applyPose(nextZoom: Float, nextOffsetX: Float, nextOffsetY: Float) {
+    fun maybeFireOneXDetent(nextZoom: Float) {
+        val wasAwayFromOne = lastDetentZoom > 1.03f || lastDetentZoom < 0.97f
+        val isAtOne = abs(nextZoom - MIN_CROP_ZOOM) <= 0.02f
+        if (wasAwayFromOne && isAtOne) {
+            haptics.detent()
+        }
+        lastDetentZoom = nextZoom
+    }
+
+    suspend fun snapPoseImmediate(nextZoom: Float, nextOffsetX: Float, nextOffsetY: Float) {
         val bmp = loadedBitmap ?: return
         val (z, cx, cy) = AvatarCropMath.clampPose(
             imageWidth = bmp.width,
@@ -434,9 +560,36 @@ fun AdjustPhotoScreen(
             offsetY = nextOffsetY,
             viewportPx = viewportPx
         )
-        zoom = z
-        offsetX = cx
-        offsetY = cy
+        zoomAnim.snapTo(z)
+        offsetXAnim.snapTo(cx)
+        offsetYAnim.snapTo(cy)
+        maybeFireOneXDetent(z)
+    }
+
+    suspend fun springPoseTo(nextZoom: Float, nextOffsetX: Float, nextOffsetY: Float) {
+        val bmp = loadedBitmap ?: return
+        val (z, cx, cy) = AvatarCropMath.clampPose(
+            imageWidth = bmp.width,
+            imageHeight = bmp.height,
+            zoom = nextZoom,
+            offsetX = nextOffsetX,
+            offsetY = nextOffsetY,
+            viewportPx = viewportPx
+        )
+        maybeFireOneXDetent(z)
+        val spec = spring<Float>(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        )
+        kotlinx.coroutines.coroutineScope {
+            launch { zoomAnim.animateTo(z, spec) }
+            launch { offsetXAnim.animateTo(cx, spec) }
+            launch { offsetYAnim.animateTo(cy, spec) }
+        }
+    }
+
+    fun applyPose(nextZoom: Float, nextOffsetX: Float, nextOffsetY: Float) {
+        scope.launch { snapPoseImmediate(nextZoom, nextOffsetX, nextOffsetY) }
     }
 
     val zoomStep = (MAX_CROP_ZOOM - MIN_CROP_ZOOM) * 0.10f // 10% step
@@ -524,72 +677,182 @@ fun AdjustPhotoScreen(
 
             Spacer(Modifier.weight(1f))
 
-            // 272dp Circular Crop Viewport
+            // 272dp Circular Crop Viewport with focal-point centroid zoom, rubber-band bounce-back & double-tap 1x<->2x
             val bmp = loadedBitmap
             Box(
-                modifier = Modifier
-                    .size(viewportDp)
-                    .clip(CircleShape)
-                    .background(colors.bgSurface2)
-                    .border(BorderStroke(1.5.dp, colors.border), CircleShape)
-                    .clipToBounds()
-                    .pointerInput(bmp, viewportPx) {
-                        if (bmp == null) return@pointerInput
-                        detectTransformGestures { _, pan, gestureZoom, _ ->
-                            val nextZ = AvatarCropMath.clampZoom(zoom * gestureZoom)
-                            val scaleDelta = if (zoom > 0f) nextZ / zoom else 1f
-                            applyPose(
-                                nextZoom = nextZ,
-                                nextOffsetX = offsetX * scaleDelta + pan.x,
-                                nextOffsetY = offsetY * scaleDelta + pan.y
-                            )
-                        }
-                    },
+                modifier = Modifier.size(viewportDp),
                 contentAlignment = Alignment.Center
             ) {
-                when {
-                    isLoading -> {
-                        CircularProgressIndicator(
-                            color = colors.textPrimary,
-                            strokeWidth = 2.5.dp
-                        )
-                    }
-                    bmp != null && !bmp.isRecycled -> {
-                        val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
-                        val aspect = bmp.width.toFloat() / bmp.height.toFloat()
-                        val baseWidthDp = if (aspect >= 1f) viewportDp * aspect else viewportDp
-                        val baseHeightDp = if (aspect >= 1f) viewportDp else viewportDp / aspect
-                        Image(
-                            bitmap = imageBitmap,
-                            contentDescription = tr("头像裁剪预览", "Avatar crop preview"),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = baseWidthDp, height = baseHeightDp)
-                                .graphicsLayer {
-                                    scaleX = zoom
-                                    scaleY = zoom
-                                    translationX = offsetX
-                                    translationY = offsetY
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(colors.bgSurface2)
+                        .border(BorderStroke(1.5.dp, colors.border), CircleShape)
+                        .clipToBounds()
+                        .pointerInput(bmp, viewportPx) {
+                            if (bmp == null) return@pointerInput
+                            detectTapGestures(
+                                onDoubleTap = { tapOffset ->
+                                    scope.launch {
+                                        val curZoom = zoomAnim.value
+                                        if (curZoom > 1.15f) {
+                                            haptics.detent()
+                                            springPoseTo(MIN_CROP_ZOOM, 0f, 0f)
+                                        } else {
+                                            haptics.tick()
+                                            val targetZoom = 2.0f
+                                            val factor = targetZoom / curZoom.coerceAtLeast(0.1f)
+                                            val (nz, nx, ny) = AvatarCropMath.computeCentroidZoomPose(
+                                                currentZoom = curZoom,
+                                                currentOffsetX = offsetXAnim.value,
+                                                currentOffsetY = offsetYAnim.value,
+                                                gestureZoom = factor,
+                                                panX = 0f,
+                                                panY = 0f,
+                                                centroidX = tapOffset.x,
+                                                centroidY = tapOffset.y,
+                                                viewportPx = viewportPx
+                                            )
+                                            springPoseTo(nz, nx, ny)
+                                        }
+                                    }
                                 }
-                        )
-                        if (!shapeClipKey.isNullOrBlank()) {
-                            val silhouette = remember(shapeClipKey) {
-                                BotAvatarClipShape(normalizeShapeKey(shapeClipKey))
+                            )
+                        }
+                        .pointerInput(bmp, viewportPx) {
+                            if (bmp == null) return@pointerInput
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                isGesturing = true
+                                var rawZ = zoomAnim.value
+                                var rawX = offsetXAnim.value
+                                var rawY = offsetYAnim.value
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val canceled = event.changes.any { it.isConsumed }
+                                    if (!canceled) {
+                                        val gestureZoom = event.calculateZoom()
+                                        val pan = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        val hasTransform = gestureZoom != 1f || pan != Offset.Zero
+                                        if (hasTransform) {
+                                            val c = if (centroid == Offset.Unspecified) {
+                                                Offset(viewportPx / 2f, viewportPx / 2f)
+                                            } else {
+                                                centroid
+                                            }
+                                            val (nz, nx, ny) = AvatarCropMath.computeCentroidZoomPose(
+                                                currentZoom = rawZ,
+                                                currentOffsetX = rawX,
+                                                currentOffsetY = rawY,
+                                                gestureZoom = gestureZoom,
+                                                panX = pan.x,
+                                                panY = pan.y,
+                                                centroidX = c.x,
+                                                centroidY = c.y,
+                                                viewportPx = viewportPx,
+                                                minZoom = 0.65f,
+                                                maxZoom = MAX_CROP_ZOOM + 0.9f
+                                            )
+                                            rawZ = nz
+                                            rawX = nx
+                                            rawY = ny
+                                            val (rbZ, rbX, rbY) = AvatarCropMath.rubberBandPose(
+                                                imageWidth = bmp.width,
+                                                imageHeight = bmp.height,
+                                                rawZoom = rawZ,
+                                                rawOffsetX = rawX,
+                                                rawOffsetY = rawY,
+                                                viewportPx = viewportPx
+                                            )
+                                            scope.launch {
+                                                zoomAnim.snapTo(rbZ)
+                                                offsetXAnim.snapTo(rbX)
+                                                offsetYAnim.snapTo(rbY)
+                                                maybeFireOneXDetent(rbZ)
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                                isGesturing = false
+                                scope.launch {
+                                    springPoseTo(zoomAnim.value, offsetXAnim.value, offsetYAnim.value)
+                                }
                             }
-                            Box(
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isLoading -> {
+                            CircularProgressIndicator(
+                                color = colors.textPrimary,
+                                strokeWidth = 2.5.dp
+                            )
+                        }
+                        bmp != null && !bmp.isRecycled -> {
+                            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+                            val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+                            val baseWidthDp = if (aspect >= 1f) viewportDp * aspect else viewportDp
+                            val baseHeightDp = if (aspect >= 1f) viewportDp else viewportDp / aspect
+                            Image(
+                                bitmap = imageBitmap,
+                                contentDescription = tr("头像裁剪预览", "Avatar crop preview"),
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .border(1.dp, Color.White.copy(alpha = 0.45f), silhouette)
+                                    .size(width = baseWidthDp, height = baseHeightDp)
+                                    .graphicsLayer {
+                                        scaleX = zoom
+                                        scaleY = zoom
+                                        translationX = offsetX
+                                        translationY = offsetY
+                                    }
+                            )
+                            if (!shapeClipKey.isNullOrBlank()) {
+                                val silhouette = remember(shapeClipKey) {
+                                    BotAvatarClipShape(normalizeShapeKey(shapeClipKey))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .border(1.dp, Color.White.copy(alpha = 0.45f), silhouette)
+                                )
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = errorMessage ?: tr("无法加载图片", "Couldn't load photo"),
+                                color = colors.danger,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(24.dp)
                             )
                         }
                     }
-                    else -> {
+                }
+
+                // Floating % zoom readout pill
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showZoomPill && bmp != null && !isLoading,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                ) {
+                    val pct = (zoom.coerceAtLeast(0.5f) * 100f).roundToInt()
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
                         Text(
-                            text = errorMessage ?: tr("无法加载图片", "Couldn't load photo"),
-                            color = colors.danger,
-                            fontSize = 14.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(24.dp)
+                            text = "$pct%",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -636,7 +899,7 @@ fun AdjustPhotoScreen(
 
                 val zoomSliderDesc = tr("缩放", "Zoom")
                 Slider(
-                    value = zoom,
+                    value = zoom.coerceIn(MIN_CROP_ZOOM, MAX_CROP_ZOOM),
                     onValueChange = { nextZ ->
                         val ratio = if (zoom > 0f) nextZ / zoom else 1f
                         applyPose(nextZ, offsetX * ratio, offsetY * ratio)

@@ -35,6 +35,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.VoiceOptionsResponse
+import dev.rokbot.app.data.model.VoicePreference
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.theme.AvatarHelpers
@@ -74,6 +75,26 @@ data class BotProfileDraft(
 )
 
 /**
+ * Hydrates the voice ID and speed from the Bot's server profile (`agent.voice` / `voiceId` /
+ * `voiceSpeed`), falling back to the locally cached per-Bot [VoicePreference] before defaulting
+ * to Automatic (`null`) and `1.0f`.
+ */
+internal fun hydrateBotVoicePreference(
+    agent: AgentSummary,
+    localPref: VoicePreference?
+): Pair<String?, Float> {
+    val voiceId = agent.voice?.resolvedId
+        ?: agent.voiceId?.takeIf { it.isNotBlank() }
+        ?: localPref?.resolvedId
+    val rawSpeed = agent.voice?.speed
+        ?: agent.voiceSpeed
+        ?: localPref?.speed
+        ?: 1.0f
+    val clampedSpeed = rawSpeed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+    return voiceId to clampedSpeed
+}
+
+/**
  * 1:1 Reference `Edit Bot` / `Edit Group` screen (`ref-09b-edit-bot.png`):
  * - Top bar: `[ < Back | "Edit Bot" | Done (solid black/accent pill) ]` with unsaved-changes guard
  * - Centered 96dp Hero Avatar with floating bottom-right circular pencil badge -> opens [BotAvatarEditorSheet]
@@ -101,18 +122,39 @@ fun EditBotProfileSheet(
     var title by remember(agent.id) { mutableStateOf(agent.title) }
     var desc by remember(agent.id) { mutableStateOf(agent.description) }
 
+    val initialHydrated = remember(agent.id, agent.voiceId, agent.voiceSpeed, agent.voice) {
+        hydrateBotVoicePreference(agent, repository.getBotVoicePreference(agent.id))
+    }
     var voiceOptions by remember(agent.id) { mutableStateOf<VoiceOptionsResponse?>(null) }
-    var selectedVoiceId by remember(agent.id) { mutableStateOf<String?>(null) } // null = Automatic
-    var selectedSpeed by remember(agent.id) { mutableStateOf(1.0f) }
-    var voiceChanged by remember(agent.id) { mutableStateOf(false) }
+    var initialVoiceId by remember(agent.id) { mutableStateOf(initialHydrated.first) }
+    var initialSpeed by remember(agent.id) { mutableFloatStateOf(initialHydrated.second) }
+    var selectedVoiceId by remember(agent.id) { mutableStateOf(initialHydrated.first) }
+    var selectedSpeed by remember(agent.id) { mutableFloatStateOf(initialHydrated.second) }
 
     var showVoiceMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showDiscardAlert by remember { mutableStateOf(false) }
 
+    val voiceChanged = !agent.isGroup && (
+        selectedVoiceId != initialVoiceId ||
+            kotlin.math.abs(selectedSpeed - initialSpeed) > 0.01f
+        )
+
     LaunchedEffect(agent.id, agent.isGroup) {
         if (!agent.isGroup) {
-            voiceOptions = runCatching { repository.api.getVoiceOptions() }.getOrNull()
+            launch {
+                voiceOptions = runCatching { repository.api.getVoiceOptions() }.getOrNull()
+            }
+            launch {
+                val fresh = runCatching { repository.api.getAgent(agent.id) }.getOrNull()
+                if (fresh != null && !voiceChanged) {
+                    val hydrated = hydrateBotVoicePreference(fresh, repository.getBotVoicePreference(agent.id))
+                    initialVoiceId = hydrated.first
+                    initialSpeed = hydrated.second
+                    selectedVoiceId = hydrated.first
+                    selectedSpeed = hydrated.second
+                }
+            }
         }
     }
 
@@ -384,7 +426,6 @@ fun EditBotProfileSheet(
                                             if (selectedVoiceId != null) {
                                                 haptics.tick()
                                                 selectedVoiceId = null
-                                                voiceChanged = true
                                             }
                                         }
                                     )
@@ -407,7 +448,6 @@ fun EditBotProfileSheet(
                                                 if (selectedVoiceId != option.id) {
                                                     haptics.tick()
                                                     selectedVoiceId = option.id
-                                                    voiceChanged = true
                                                 }
                                             }
                                         )
@@ -443,7 +483,6 @@ fun EditBotProfileSheet(
                                                 if (!isPicked) {
                                                     haptics.tick()
                                                     selectedSpeed = spd
-                                                    voiceChanged = true
                                                 }
                                             }
                                         )

@@ -113,7 +113,10 @@ data class AgentSummary(
     val memberIds: List<String> = emptyList(),
     val lastMessageAt: Long? = null,
     val pendingAction: PendingAction? = null,
-    val activeProgress: ActiveProgress? = null
+    val activeProgress: ActiveProgress? = null,
+    val voiceId: String? = null,
+    val voiceSpeed: Float? = null,
+    val voice: VoicePreference? = null
 ) {
     val sortTimestamp: Long
         get() = lastMessageAt ?: maxOf(lastActivityAt, updatedAt, updatedAtMs, createdAt, createdAtMs)
@@ -745,6 +748,76 @@ data class AutomationWebhookCredential(
 }
 
 @Serializable
+data class RoutineRunRecord(
+    val id: String = "",
+    val automationId: String = "",
+    val status: String = "unknown",
+    val startedAtMs: Long = 0L,
+    val finishedAtMs: Long = 0L,
+    val durationMs: Long? = null,
+    val trigger: String? = null,
+    val output: String? = null,
+    val summary: String? = null,
+    val detail: String? = null,
+    val error: String? = null
+) {
+    val effectiveOutput: String?
+        get() = output?.takeIf { it.isNotBlank() }
+            ?: summary?.takeIf { it.isNotBlank() }
+            ?: detail?.takeIf { it.isNotBlank() }
+            ?: error?.takeIf { it.isNotBlank() }
+
+    val effectiveDurationMs: Long?
+        get() = durationMs ?: if (finishedAtMs > startedAtMs && startedAtMs > 0L) finishedAtMs - startedAtMs else null
+}
+
+@Serializable
+data class BotMemoryResponse(
+    val agentId: String = "",
+    val content: String = "",
+    val profile: String = "",
+    val items: List<BotMemoryEntry> = emptyList(),
+    val updatedAtMs: Long = 0L
+) {
+    val resolvedContent: String
+        get() = when {
+            content.isNotBlank() -> content
+            profile.isNotBlank() -> profile
+            items.isNotEmpty() -> items.joinToString("\n\n") { item ->
+                val prefix = item.title?.takeIf { it.isNotBlank() }?.let { "## $it\n" } ?: ""
+                "$prefix${item.content}"
+            }
+            else -> ""
+        }
+}
+
+@Serializable
+data class BotMemoryEntry(
+    val id: String = "",
+    val title: String? = null,
+    val content: String = "",
+    val kind: String? = null,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class ComputerNodeInfo(
+    val id: String = "",
+    val label: String = "",
+    val connected: Boolean = false,
+    val platform: String = "",
+    val capabilities: List<String> = emptyList(),
+    val diskPressure: BoxDiskPressure? = null
+)
+
+@Serializable
+data class ComputersListResponse(
+    val available: Boolean = false,
+    val computers: List<ComputerNodeInfo> = emptyList(),
+    val diskPressure: BoxDiskPressure? = null
+)
+
+@Serializable
 data class WorkflowItem(
     val id: String = "",
     val name: String = "",
@@ -1217,7 +1290,8 @@ data class SavedAccountRecord(
     val deviceId: String = "",
     val clientDeviceId: String = "",
     val isTailcat: Boolean = false,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val avatarDataUrl: String? = null
 )
 
 // ---- Unified Plugin Platform & Declarative UI ----

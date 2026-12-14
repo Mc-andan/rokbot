@@ -2,6 +2,11 @@ package dev.rokbot.app.ui.components
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,7 +46,8 @@ private data class SwitcherAccountUi(
     val subtitle: String,
     val role: String,
     val deviceId: String,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val avatarDataUrl: String? = null
 )
 
 private fun extractMetaUsername(meta: String): String {
@@ -85,7 +91,12 @@ private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<Swi
                 subtitle = meta,
                 role = role,
                 deviceId = entry.deviceId.orEmpty(),
-                isActive = active
+                isActive = active,
+                avatarDataUrl = if (active) {
+                    state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } ?: rec?.avatarDataUrl
+                } else {
+                    rec?.avatarDataUrl
+                }
             )
             val existing = deduped[key]
             if (existing == null || (ui.isActive && !existing.isActive)) {
@@ -106,7 +117,12 @@ private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<Swi
             ).joinToString(" · "),
             role = rec.role,
             deviceId = rec.deviceId,
-            isActive = active
+            isActive = active,
+            avatarDataUrl = if (active) {
+                state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } ?: rec.avatarDataUrl
+            } else {
+                rec.avatarDataUrl
+            }
         )
     }
 }
@@ -209,10 +225,22 @@ fun AccountSwitcherSheet(
                 }
             }
 
+            val activeKey = accounts.firstOrNull { it.isActive }?.id.orEmpty()
+            AnimatedContent(
+                targetState = activeKey to (switchingId ?: ""),
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
+                },
+                label = "accountSwitchCrossfade"
+            ) { (_, _) ->
             InsetGroup {
                 accounts.forEachIndexed { idx, item ->
                     if (idx > 0) InsetDivider()
-                    val profileAvatar = if (item.isActive) state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } else null
+                    val profileAvatar = if (item.isActive) {
+                        state.profile.avatarDataUrl?.takeIf { it.isNotBlank() } ?: item.avatarDataUrl
+                    } else {
+                        item.avatarDataUrl?.takeIf { it.isNotBlank() }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,6 +373,7 @@ fun AccountSwitcherSheet(
                     }
                 )
             }
+            }
 
             Spacer(Modifier.height(12.dp))
 
@@ -385,7 +414,7 @@ fun AccountSwitcherSheet(
                     scope.launch {
                         repository.removeSavedAccount(id)
                         reloadTick++
-                        haptics.confirm()
+                        haptics.destructiveConfirm()
                         Toast.makeText(context, if (isZh) "已移除账号" else "Account removed", Toast.LENGTH_SHORT).show()
                     }
                 }) {
@@ -419,7 +448,7 @@ fun AccountSwitcherSheet(
                     showSignOutConfirm = false
                     scope.launch {
                         repository.unpairCurrentHost()
-                        haptics.confirm()
+                        haptics.destructiveConfirm()
                         onDismiss()
                         onSignedOut()
                     }

@@ -11,10 +11,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,15 +38,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.rokbot.app.NativeActivityLauncher
@@ -174,35 +181,246 @@ fun AppearanceSubpage(
     onBack: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
     val options = listOf(
         "auto" to tr("跟随系统", "System"),
         "light" to tr("浅色", "Light"),
         "dark" to tr("深色", "Dark")
     )
+    var previewSwatchHex by remember {
+        mutableStateOf(
+            state.agents.firstOrNull { it.avatarColor.isNotBlank() }?.avatarColor ?: "#10B981"
+        )
+    }
+    val swatches = listOf("#10B981", "#3B82F6", "#8B5CF6", "#F97316", "#EC4899")
+
     SubpageScaffold(title = tr("外观", "Appearance"), onBack = onBack) {
-        Spacer(Modifier.height(8.dp))
-        InsetGroup {
-            options.forEachIndexed { idx, (key, label) ->
-                if (idx > 0) InsetDivider()
-                InsetNavRow(
-                    title = label,
-                    trailingIcon = if (state.appearance == key) Icons.Rounded.Check else null,
-                    onClick = { repository.setAppearance(key) }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                options.forEach { (key, label) ->
+                    val selected = state.appearance == key
+                    AppearanceMiniChatPreviewCard(
+                        mode = key,
+                        label = label,
+                        selected = selected,
+                        onClick = {
+                            haptics.tick()
+                            repository.setAppearance(key)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            SectionLabel(tr("聊天个性化", "Chat Personalization"))
+            InsetGroup {
+                InsetToggleRow(
+                    title = tr("聊天中使用 Bot 主题色", "Bot Color in Chat"),
+                    subtitle = tr("使用每个 Bot 的主题色柔和点缀聊天界面", "Tint chat accents subtly with each Bot's color"),
+                    checked = state.botColorInChat,
+                    leadingIcon = Icons.Rounded.Palette,
+                    onCheckedChange = { enabled ->
+                        haptics.tick()
+                        repository.setBotColorInChat(enabled)
+                    }
+                )
+                InsetDivider()
+                val rawTint = runCatching { Color(android.graphics.Color.parseColor(previewSwatchHex)) }
+                    .getOrDefault(colors.accent)
+                val liveTint by animateColorAsState(
+                    targetValue = if (state.botColorInChat) rawTint else colors.textSecondary,
+                    label = "botColorPreviewTint"
+                )
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tr("实时色彩预览", "Live Swatch Preview"),
+                            color = colors.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            swatches.forEach { hex ->
+                                val c = Color(android.graphics.Color.parseColor(hex))
+                                val active = previewSwatchHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(c)
+                                        .border(
+                                            width = if (active) 2.dp else 0.dp,
+                                            color = if (active) colors.textPrimary else Color.Transparent,
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            haptics.tick()
+                                            previewSwatchHex = hex
+                                        }
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.input),
+                        color = colors.bgSidebar,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(liveTint.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(liveTint)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = liveTint.copy(alpha = if (state.botColorInChat) 0.14f else 0.08f),
+                                    border = BorderStroke(0.8.dp, liveTint.copy(alpha = 0.28f))
+                                ) {
+                                    Text(
+                                        text = tr("已按当前主题色渲染 Bot 气泡", "Previewing live Bot accent tint"),
+                                        color = colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun AppearanceMiniChatPreviewCard(
+    mode: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    Surface(
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgPaper,
+        border = BorderStroke(
+            width = if (selected) 2.dp else 0.8.dp,
+            color = if (selected) colors.accent else colors.border
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(RokBotRadius.card))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(RokBotRadius.input))
+            ) {
+                when (mode) {
+                    "light" -> MiniPreviewPane(dark = false, modifier = Modifier.fillMaxSize())
+                    "dark" -> MiniPreviewPane(dark = true, modifier = Modifier.fillMaxSize())
+                    else -> Row(modifier = Modifier.fillMaxSize()) {
+                        MiniPreviewPane(dark = false, modifier = Modifier.weight(1f).fillMaxHeight())
+                        MiniPreviewPane(dark = true, modifier = Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (selected) {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    color = if (selected) colors.accent else colors.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1
                 )
             }
         }
-        SectionLabel(tr("聊天个性化", "Chat Personalization"))
-        InsetGroup {
-            InsetToggleRow(
-                title = tr("聊天中使用 Bot 主题色", "Bot Color in Chat"),
-                subtitle = tr("使用每个 Bot 的主题色柔和点缀聊天界面", "Tint chat accents subtly with each Bot's color"),
-                checked = state.botColorInChat,
-                leadingIcon = Icons.Rounded.Palette,
-                onCheckedChange = { enabled ->
-                    repository.setBotColorInChat(enabled)
-                }
-            )
-        }
+    }
+}
+
+@Composable
+private fun MiniPreviewPane(dark: Boolean, modifier: Modifier = Modifier) {
+    val bg = if (dark) Color(0xFF141519) else Color(0xFFF6F6F2)
+    val botBubble = if (dark) Color(0xFF23252C) else Color(0xFFFFFFFF)
+    val userBubble = if (dark) Color(0xFF3A7AFE) else Color(0xFF1A1A1A)
+    Column(
+        modifier = modifier
+            .background(bg)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.75f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(botBubble)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .fillMaxWidth(0.62f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(userBubble)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(botBubble.copy(alpha = 0.7f))
+        )
     }
 }
 
@@ -375,9 +593,13 @@ fun SoundPreviewSubpage(
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playingSoundKey by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { activePlayer?.release() }
+        onDispose {
+            activePlayer?.release()
+            playingSoundKey = null
+        }
     }
 
     val sounds = remember(isZh) {
@@ -414,11 +636,20 @@ fun SoundPreviewSubpage(
             sounds.forEachIndexed { idx, (key, resId, label) ->
                 if (idx > 0) InsetDivider()
                 val selected = state.selectedSoundResName == key
+                val isPlaying = playingSoundKey == key
                 InsetNavRow(
                     title = label,
-                    leadingIcon = Icons.Rounded.MusicNote,
-                    trailingText = if (selected) tr("已选", "Selected") else tr("试听", "Play"),
-                    trailingIcon = if (selected) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
+                    leadingIcon = if (isPlaying) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.MusicNote,
+                    trailingText = when {
+                        isPlaying -> tr("播放中…", "Playing…")
+                        selected -> tr("已选", "Selected")
+                        else -> tr("试听", "Play")
+                    },
+                    trailingIcon = when {
+                        isPlaying -> Icons.Rounded.GraphicEq
+                        selected -> Icons.Rounded.Check
+                        else -> Icons.Rounded.PlayArrow
+                    },
                     enabled = state.playNotificationSound,
                     onClick = {
                         haptics.tick()
@@ -426,13 +657,17 @@ fun SoundPreviewSubpage(
                         runCatching { NotificationService.createChannels(context) }
                         runCatching {
                             activePlayer?.release()
+                            playingSoundKey = key
                             activePlayer = MediaPlayer.create(context, resId)?.apply {
                                 setOnCompletionListener { mp ->
                                     mp.release()
                                     if (activePlayer === mp) activePlayer = null
+                                    if (playingSoundKey == key) playingSoundKey = null
                                 }
                                 start()
                             }
+                        }.onFailure {
+                            playingSoundKey = null
                         }
                         scope.launch {
                             runCatching {
@@ -739,9 +974,13 @@ fun InputSuggestionsSubpage(
     var offlineError by remember { mutableStateOf<String?>(null) }
 
     var newPhraseText by remember { mutableStateOf("") }
-    var editingPhrase by remember { mutableStateOf<QuickPhrase?>(null) }
+    var inlineEditingId by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var showClearHabitsConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    var draggingPhraseId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun loadSettings() {
         if (isSyncing) return
@@ -851,17 +1090,28 @@ fun InputSuggestionsSubpage(
         }
     }
 
-    fun deletePhrase(phrase: QuickPhrase) {
+    fun deletePhraseWithUndo(phrase: QuickPhrase) {
         if (!writesEnabled) return
         val previous = settings
-        isMutating = true
-        repository.updateSuggestionSettingsLocal(
-            settings.copy(quickPhrases = settings.quickPhrases.filterNot { it.id == phrase.id })
-        )
+        val filtered = settings.quickPhrases.filterNot { it.id == phrase.id }
+        pendingDeleteIds = pendingDeleteIds + phrase.id
+        repository.updateSuggestionSettingsLocal(settings.copy(quickPhrases = filtered))
+        haptics.destructiveConfirm()
         scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = if (isZh) "已删除「${phrase.text}」" else "Deleted \"${phrase.text}\"",
+                actionLabel = if (isZh) "撤销" else "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                pendingDeleteIds = pendingDeleteIds - phrase.id
+                repository.updateSuggestionSettingsLocal(previous)
+                haptics.tick()
+                return@launch
+            }
+            isMutating = true
             runCatching { repository.api.deleteQuickPhrase(phrase.id) }
                 .onSuccess { res ->
-                    haptics.confirm()
                     val nextList = if (res.quickPhrases.isNotEmpty() || previous.quickPhrases.size <= 1) {
                         res.quickPhrases
                     } else {
@@ -881,10 +1131,66 @@ fun InputSuggestionsSubpage(
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            pendingDeleteIds = pendingDeleteIds - phrase.id
             isMutating = false
         }
     }
 
+    fun commitInlineEdit(phrase: QuickPhrase) {
+        val cleaned = editDraft.replace(Regex("\\s+"), " ").trim().take(MAX_QUICK_PHRASE_LEN)
+        if (cleaned.isEmpty() || cleaned == phrase.text) {
+            inlineEditingId = null
+            return
+        }
+        isMutating = true
+        scope.launch {
+            runCatching { repository.api.updateQuickPhrase(phrase.id, cleaned) }
+                .onSuccess { res ->
+                    haptics.confirm()
+                    inlineEditingId = null
+                    repository.updateSuggestionSettingsLocal(
+                        settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
+                    )
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "更新失败：" else "Update failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    fun commitReorderedList(reordered: List<QuickPhrase>, previous: SuggestionSettings) {
+        isMutating = true
+        scope.launch {
+            runCatching { repository.api.reorderQuickPhrases(reordered.map { it.id }) }
+                .onSuccess { res ->
+                    if (res.quickPhrases.isNotEmpty()) {
+                        repository.updateSuggestionSettingsLocal(
+                            settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
+                        )
+                    }
+                    repository.invalidateSuggestionsAndRefresh()
+                }
+                .onFailure { err ->
+                    haptics.reject()
+                    repository.updateSuggestionSettingsLocal(previous)
+                    Toast.makeText(
+                        context,
+                        (if (isZh) "排序失败：" else "Reorder failed: ") + (err.message ?: ""),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            isMutating = false
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     SubpageScaffold(
         title = tr("输入建议", "Input Suggestions"),
         onBack = onBack,
@@ -1131,82 +1437,197 @@ fun InputSuggestionsSubpage(
                             .padding(vertical = 20.dp, horizontal = 16.dp)
                     )
                 } else {
+                    val density = LocalDensity.current
+                    val rowStepPx = with(density) { 56.dp.toPx() }
+                    var dragStartSnapshot by remember { mutableStateOf<SuggestionSettings?>(null) }
+
                     settings.quickPhrases.forEachIndexed { idx, phrase ->
                         if (idx > 0) InsetDivider()
-                        val isFirst = idx == 0
-                        val isLast = idx == settings.quickPhrases.lastIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 52.dp)
-                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        val isDragging = draggingPhraseId == phrase.id
+                        val isInlineEditing = inlineEditingId == phrase.id
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart && writesEnabled && !isInlineEditing) {
+                                    deletePhraseWithUndo(phrase)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        )
+
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = false,
+                            enableDismissFromEndToStart = writesEnabled && !isInlineEditing && draggingPhraseId == null,
+                            backgroundContent = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.danger.copy(alpha = 0.9f))
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = tr("删除", "Delete"),
+                                        tint = Color.White
+                                    )
+                                }
+                            }
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = colors.blueAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = phrase.text,
-                                color = colors.textPrimary,
-                                fontSize = 14.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { reorderPhrase(idx, -1) },
-                                enabled = writesEnabled && !isFirst,
-                                modifier = Modifier.size(44.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .offset { IntOffset(0, if (isDragging) dragOffsetY.roundToInt() else 0) }
+                                    .background(if (isDragging) colors.bgSurface2 else colors.bgPaper)
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = tr("上移", "Move up"),
-                                    tint = colors.textSecondary.copy(alpha = if (!isFirst && writesEnabled) 1f else 0.28f),
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = Icons.Rounded.DragIndicator,
+                                    contentDescription = tr("拖动排序", "Drag to reorder"),
+                                    tint = colors.textMuted,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .padding(6.dp)
+                                        .pointerInput(phrase.id, settings.quickPhrases.size, writesEnabled) {
+                                            if (!writesEnabled) return@pointerInput
+                                            detectVerticalDragGestures(
+                                                onDragStart = {
+                                                    draggingPhraseId = phrase.id
+                                                    dragOffsetY = 0f
+                                                    dragStartSnapshot = settings
+                                                    haptics.tick()
+                                                },
+                                                onDragEnd = {
+                                                    val snap = dragStartSnapshot
+                                                    draggingPhraseId = null
+                                                    dragOffsetY = 0f
+                                                    dragStartSnapshot = null
+                                                    if (snap != null) {
+                                                        commitReorderedList(settings.quickPhrases, snap)
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    val snap = dragStartSnapshot
+                                                    draggingPhraseId = null
+                                                    dragOffsetY = 0f
+                                                    dragStartSnapshot = null
+                                                    if (snap != null) {
+                                                        repository.updateSuggestionSettingsLocal(snap)
+                                                    }
+                                                },
+                                                onVerticalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount
+                                                    val curList = settings.quickPhrases
+                                                    val curIdx = curList.indexOfFirst { it.id == phrase.id }
+                                                    if (curIdx >= 0) {
+                                                        if (dragOffsetY > rowStepPx * 0.65f && curIdx < curList.lastIndex) {
+                                                            val swapped = curList.toMutableList().apply {
+                                                                val item = removeAt(curIdx)
+                                                                add(curIdx + 1, item)
+                                                            }
+                                                            repository.updateSuggestionSettingsLocal(settings.copy(quickPhrases = swapped))
+                                                            dragOffsetY -= rowStepPx
+                                                            haptics.tick()
+                                                        } else if (dragOffsetY < -rowStepPx * 0.65f && curIdx > 0) {
+                                                            val swapped = curList.toMutableList().apply {
+                                                                val item = removeAt(curIdx)
+                                                                add(curIdx - 1, item)
+                                                            }
+                                                            repository.updateSuggestionSettingsLocal(settings.copy(quickPhrases = swapped))
+                                                            dragOffsetY += rowStepPx
+                                                            haptics.tick()
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
                                 )
-                            }
-                            IconButton(
-                                onClick = { reorderPhrase(idx, 1) },
-                                enabled = writesEnabled && !isLast,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = tr("下移", "Move down"),
-                                    tint = colors.textSecondary.copy(alpha = if (!isLast && writesEnabled) 1f else 0.28f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    editingPhrase = phrase
-                                    editDraft = phrase.text
-                                },
-                                enabled = writesEnabled,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = tr("编辑", "Edit"),
-                                    tint = colors.textPrimary.copy(alpha = if (writesEnabled) 1f else 0.35f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { deletePhrase(phrase) },
-                                enabled = writesEnabled,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = tr("删除", "Delete"),
-                                    tint = colors.danger.copy(alpha = if (writesEnabled) 1f else 0.35f),
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                if (isInlineEditing) {
+                                    OutlinedTextField(
+                                        value = editDraft,
+                                        onValueChange = { if (it.length <= MAX_QUICK_PHRASE_LEN) editDraft = it },
+                                        singleLine = true,
+                                        enabled = !isMutating,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { commitInlineEdit(phrase) }),
+                                        shape = RoundedCornerShape(RokBotRadius.input),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(vertical = 2.dp)
+                                    )
+                                    IconButton(
+                                        onClick = { commitInlineEdit(phrase) },
+                                        enabled = !isMutating && editDraft.trim().isNotEmpty(),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = tr("保存", "Save"),
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { inlineEditingId = null },
+                                        enabled = !isMutating,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = tr("取消", "Cancel"),
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = phrase.text,
+                                        color = colors.textPrimary,
+                                        fontSize = 14.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable(enabled = writesEnabled) {
+                                                inlineEditingId = phrase.id
+                                                editDraft = phrase.text
+                                            }
+                                            .padding(vertical = 6.dp)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            inlineEditingId = phrase.id
+                                            editDraft = phrase.text
+                                        },
+                                        enabled = writesEnabled,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = tr("编辑", "Edit"),
+                                            tint = colors.textSecondary.copy(alpha = if (writesEnabled) 1f else 0.35f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deletePhraseWithUndo(phrase) },
+                                        enabled = writesEnabled,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = tr("删除", "Delete"),
+                                            tint = colors.danger.copy(alpha = if (writesEnabled) 1f else 0.35f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1271,71 +1692,13 @@ fun InputSuggestionsSubpage(
         )
     }
 
-    editingPhrase?.let { phrase ->
-        AlertDialog(
-            onDismissRequest = { if (!isMutating) editingPhrase = null },
-            containerColor = colors.bgCard,
-            title = { Text(tr("编辑常用语", "Edit Quick Phrase"), color = colors.textPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = editDraft,
-                    onValueChange = { if (it.length <= MAX_QUICK_PHRASE_LEN) editDraft = it },
-                    singleLine = true,
-                    enabled = !isMutating,
-                    shape = RoundedCornerShape(RokBotRadius.input),
-                    supportingText = {
-                        Text(
-                            text = "${editDraft.length}/$MAX_QUICK_PHRASE_LEN",
-                            color = colors.textMuted,
-                            fontSize = 11.sp
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isMutating && editDraft.trim().isNotEmpty(),
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
-                    onClick = {
-                        val cleaned = editDraft.replace(Regex("\\s+"), " ").trim().take(MAX_QUICK_PHRASE_LEN)
-                        if (cleaned.isEmpty() || cleaned == phrase.text) {
-                            editingPhrase = null
-                            return@Button
-                        }
-                        isMutating = true
-                        scope.launch {
-                            runCatching { repository.api.updateQuickPhrase(phrase.id, cleaned) }
-                                .onSuccess { res ->
-                                    haptics.confirm()
-                                    editingPhrase = null
-                                    repository.updateSuggestionSettingsLocal(
-                                        settings.copy(quickPhrases = res.quickPhrases, updatedAt = res.updatedAt)
-                                    )
-                                    repository.invalidateSuggestionsAndRefresh()
-                                }
-                                .onFailure { err ->
-                                    haptics.reject()
-                                    Toast.makeText(
-                                        context,
-                                        (if (isZh) "更新失败：" else "Update failed: ") + (err.message ?: ""),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            isMutating = false
-                        }
-                    }
-                ) {
-                    Text(tr("保存", "Save"), fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !isMutating, onClick = { editingPhrase = null }) {
-                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
-                }
-            }
-        )
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(16.dp)
+    )
     }
 }
 

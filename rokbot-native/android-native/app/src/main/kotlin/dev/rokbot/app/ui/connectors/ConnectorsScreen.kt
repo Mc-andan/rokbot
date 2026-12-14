@@ -100,12 +100,14 @@ internal sealed interface UnifiedSheetTarget {
 fun ConnectorsScreen(
     repository: ChatRepository,
     initialAgentId: String? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenComputers: (() -> Unit)? = null
 ) {
     UnifiedMarketplaceScreen(
         repository = repository,
         initialAgentId = initialAgentId,
-        onBack = onBack
+        onBack = onBack,
+        onOpenComputers = onOpenComputers
     )
 }
 
@@ -198,7 +200,8 @@ internal fun ConnectorSheet(
     initialAgentId: String?,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
-    onCustomPermissionSaved: (connectorId: String) -> Unit = {}
+    onCustomPermissionSaved: (connectorId: String) -> Unit = {},
+    onOpenComputers: (() -> Unit)? = null
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -252,6 +255,8 @@ internal fun ConnectorSheet(
                     initialStatus = target.status,
                     repository = repository,
                     onRefresh = onRefresh,
+                    onDismiss = onDismiss,
+                    onOpenComputers = onOpenComputers,
                     ok = ::ok,
                     fail = ::fail
                 )
@@ -363,6 +368,7 @@ private fun ConnectorDetailSheetContent(
     var accountBusy by remember { mutableStateOf(false) }
     var confirmRemoveConnector by remember { mutableStateOf(false) }
     var removingConnector by remember { mutableStateOf(false) }
+    var launchingOAuth by remember { mutableStateOf(false) }
 
     suspend fun reloadAccounts() {
         if (!installed) return
@@ -372,11 +378,67 @@ private fun ConnectorDetailSheetContent(
         accountsLoading = false
     }
 
+    fun startAddOrOAuthAccount() {
+        val isOAuth = connector.requiresAuth || connector.transport == "oauth" || !connector.oauthProvider.isNullOrBlank()
+        if (!isOAuth) {
+            showAddAccount = true
+            return
+        }
+        launchingOAuth = true
+        scope.launch {
+            if (!installed) {
+                runCatching {
+                    repository.api.installConnectorStrict(
+                        context,
+                        connector.copy(url = endpointUrl.ifBlank { null }),
+                        enabled = true
+                    )
+                }.onSuccess {
+                    installed = true
+                    enabled = true
+                }.onFailure { err ->
+                    launchingOAuth = false
+                    fail(err, "安装连接器失败", "Couldn't install connector")
+                    return@launch
+                }
+            }
+            when (val res = repository.api.beginConnectorOAuth(connector.id)) {
+                is ConnectorAuthLaunchResult.OAuthUrl -> {
+                    val opened = launchOAuthCustomTab(context, res.url)
+                    if (opened) {
+                        ok("请在浏览器中完成授权", "Complete authorization in browser")
+                    } else {
+                        showAddAccount = true
+                    }
+                }
+                is ConnectorAuthLaunchResult.ConnectedDirectly -> {
+                    reloadAccounts()
+                    onRefresh()
+                    ok("已连接 ${connector.name}", "Connected ${connector.name}")
+                }
+                is ConnectorAuthLaunchResult.ManualFallback -> {
+                    // Host returned non-OAuth config: preserve manual token/key fallback
+                    showAddAccount = true
+                }
+            }
+            launchingOAuth = false
+        }
+    }
+
     LaunchedEffect(connector.id) {
         launch { reloadAccounts() }
         val loadedTools = runCatching { repository.api.listConnectorTools(connector.id) }.getOrDefault(emptyList())
         if (loadedTools.isNotEmpty()) {
             tools = loadedTools
+        }
+    }
+
+    LaunchedEffect(connector.id) {
+        repository.oauthCallbackEvents.collect { ev ->
+            if (ev.connectorId == null || ev.connectorId.equals(connector.id, ignoreCase = true)) {
+                reloadAccounts()
+                onRefresh()
+            }
         }
     }
 
@@ -526,11 +588,16 @@ private fun ConnectorDetailSheetContent(
                 }
                 if (accounts.isEmpty()) {
                     InsetNavRow(
-                        title = tr("尚未绑定账号", "No account linked"),
-                        subtitle = tr("点击添加账号（可填写 API Key）", "Tap to add an account (API key optional)"),
+                        title = if (launchingOAuth) tr("正在打开授权…", "Opening OAuth…") else tr("尚未绑定账号", "No account linked"),
+                        subtitle = if (connector.requiresAuth) {
+                            tr("点击通过 OAuth 授权或填写访问令牌", "Tap to authorize via OAuth or enter token")
+                        } else {
+                            tr("点击添加账号（可填写 API Key）", "Tap to add an account (API key optional)")
+                        },
                         leadingIcon = Icons.Rounded.AccountCircle,
                         trailingIcon = Icons.Rounded.Add,
-                        onClick = { showAddAccount = true }
+                        enabled = !launchingOAuth,
+                        onClick = { startAddOrOAuthAccount() }
                     )
                 } else {
                     accounts.forEachIndexed { idx, acct ->
@@ -548,11 +615,12 @@ private fun ConnectorDetailSheetContent(
                     }
                     InsetDivider()
                     InsetNavRow(
-                        title = tr("添加账号", "Add account"),
+                        title = if (launchingOAuth) tr("正在打开授权…", "Opening OAuth…") else tr("添加账号", "Add account"),
                         leadingIcon = Icons.Rounded.PersonAdd,
                         trailingIcon = null,
                         titleColor = colors.blueAccent,
-                        onClick = { showAddAccount = true }
+                        enabled = !launchingOAuth,
+                        onClick = { startAddOrOAuthAccount() }
                     )
                 }
             }
@@ -793,6 +861,7 @@ private fun PluginSheetContent(
     var installed by remember(plugin) { mutableStateOf(plugin.installed) }
     var enabled by remember(plugin) { mutableStateOf(plugin.enabled) }
     var busy by remember { mutableStateOf(false) }
+    var confirmUninstall by remember { mutableStateOf(false) }
 
     val textValues = remember(plugin) {
         mutableStateMapOf<String, String>().apply {
@@ -998,20 +1067,7 @@ private fun PluginSheetContent(
         if (installed && !plugin.builtin) {
             OutlinedButton(
                 enabled = !busy,
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        runCatching { repository.api.uninstallMarketplacePlugin(plugin.id) }
-                            .onSuccess {
-                                ok("已卸载 ${plugin.name.resolve(true)}", "Uninstalled ${plugin.name.resolve(false)}")
-                                repository.refreshPluginRuntime()
-                                onRefresh()
-                                onDismiss()
-                            }
-                            .onFailure { fail(it, "卸载失败", "Uninstall failed") }
-                        busy = false
-                    }
-                },
+                onClick = { confirmUninstall = true },
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
@@ -1021,6 +1077,51 @@ private fun PluginSheetContent(
         }
         Spacer(Modifier.height(20.dp))
     }
+
+    if (confirmUninstall) {
+        val pluginName = plugin.name.resolve(isZh)
+        AlertDialog(
+            onDismissRequest = { if (!busy) confirmUninstall = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("卸载 $pluginName？", "Uninstall $pluginName?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr(
+                        "卸载后该插件的 UI 插槽、工具和斜杠命令将从当前工作区移除。",
+                        "Its UI slots, tools, and slash commands will be removed from your workspace."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            runCatching { repository.api.uninstallMarketplacePlugin(plugin.id) }
+                                .onSuccess {
+                                    confirmUninstall = false
+                                    ok("已卸载 ${plugin.name.resolve(true)}", "Uninstalled ${plugin.name.resolve(false)}")
+                                    repository.refreshPluginRuntime()
+                                    onRefresh()
+                                    onDismiss()
+                                }
+                                .onFailure { fail(it, "卸载失败", "Uninstall failed") }
+                            busy = false
+                        }
+                    }
+                ) {
+                    Text(tr("卸载", "Uninstall"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { confirmUninstall = false }) {
+                    Text(tr("取消", "Cancel"))
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1028,6 +1129,8 @@ private fun DeviceCuaSheetContent(
     initialStatus: CuaDriverStatus,
     repository: ChatRepository,
     onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpenComputers: (() -> Unit)?,
     ok: (String, String) -> Unit,
     fail: (Throwable?, String, String) -> Unit
 ) {
@@ -1095,7 +1198,14 @@ private fun DeviceCuaSheetContent(
                 title = tr("管理桌面设备", "Manage Computers"),
                 leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
                 titleColor = colors.blueAccent,
-                onClick = { NativeActivityLauncher.launchComputers(context) }
+                onClick = {
+                    if (onOpenComputers != null) {
+                        onDismiss()
+                        onOpenComputers()
+                    } else {
+                        NativeActivityLauncher.launchComputers(context)
+                    }
+                }
             )
         }
         Spacer(Modifier.height(20.dp))

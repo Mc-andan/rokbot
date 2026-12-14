@@ -59,6 +59,9 @@ fun SettingsHomeScreen(
     onOpenConnectors: () -> Unit,
     onOpenAvatarStyle: () -> Unit,
     onOpenPairing: () -> Unit,
+    onOpenUsage: () -> Unit = {},
+    onOpenComputers: () -> Unit = {},
+    onOpenPushSettings: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
@@ -80,6 +83,8 @@ fun SettingsHomeScreen(
     var savingAutoReview by remember { mutableStateOf(false) }
     var savingNotif by remember { mutableStateOf(false) }
     var savingFreq by remember { mutableStateOf(false) }
+    var sendingTestPush by remember { mutableStateOf(false) }
+    var testPushPill by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var showAddAccountLogin by remember { mutableStateOf(false) }
@@ -252,7 +257,7 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("用量", "Usage"),
                     leadingIcon = Icons.Rounded.BarChart,
-                    onClick = { NativeActivityLauncher.launchUsage(context) }
+                    onClick = onOpenUsage
                 )
             }
 
@@ -319,7 +324,7 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("Bot 的电脑", "Bot computer"),
                     leadingIcon = Icons.Rounded.Computer,
-                    onClick = { NativeActivityLauncher.launchComputers(context) }
+                    onClick = onOpenComputers
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -442,8 +447,76 @@ fun SettingsHomeScreen(
                 InsetNavRow(
                     title = tr("推送方式", "Push provider"),
                     leadingIcon = Icons.Rounded.NotificationsActive,
-                    onClick = { NativeActivityLauncher.launchPushSettings(context) }
+                    onClick = onOpenPushSettings
                 )
+                InsetDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !sendingTestPush) {
+                            haptics.tick()
+                            sendingTestPush = true
+                            testPushPill = null
+                            scope.launch {
+                                runCatching { repository.api.sendTestPush() }
+                                    .onSuccess {
+                                        haptics.confirm()
+                                        testPushPill = true to (if (isZh) "已发送 ✓" else "Sent ✓")
+                                    }
+                                    .onFailure { err ->
+                                        haptics.reject()
+                                        testPushPill = false to humanizePushError(err.message.orEmpty(), isZh)
+                                    }
+                                sendingTestPush = false
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Send,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = tr("发送测试推送", "Send test push"),
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (sendingTestPush) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = colors.accent,
+                            strokeWidth = 2.dp
+                        )
+                    } else if (testPushPill != null) {
+                        val (ok, msg) = testPushPill!!
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = (if (ok) colors.success else colors.danger).copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = msg,
+                                color = if (ok) colors.success else colors.danger,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
             // 6. Appearance & Personalization
@@ -593,6 +666,7 @@ fun SettingsHomeScreen(
                             subtitle = sub,
                             trailingIcon = if (selected) Icons.Rounded.Check else null,
                             onClick = {
+                                haptics.tick()
                                 showNotifFreqSheet = false
                                 val previous = notifFreq
                                 notifFreq = key
@@ -628,6 +702,7 @@ fun SettingsHomeScreen(
                 TextButton(
                     enabled = !revokingDevice,
                     onClick = {
+                        haptics.destructiveConfirm()
                         showRevokeConfirm = false
                         attemptRevokeDevice()
                     }
@@ -689,6 +764,7 @@ fun SettingsHomeScreen(
             text = { Text(tr("将清除本地设备凭证并返回配对页。", "Clears local credentials and returns to pairing."), color = colors.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
+                    haptics.destructiveConfirm()
                     showSignOutConfirm = false
                     clearLocalSessionAndSignOut()
                 }) { Text(tr("退出", "Sign out"), color = colors.danger) }
@@ -790,6 +866,10 @@ fun SettingsHomeScreen(
                 onOpenConnectors = {
                     showPluginMarketplace = false
                     onOpenConnectors()
+                },
+                onOpenComputers = {
+                    showPluginMarketplace = false
+                    onOpenComputers()
                 }
             )
         }

@@ -69,7 +69,6 @@ private struct ChatContentView: View {
     @State private var showCameraPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
-    @State private var showVoiceCall = false
     @State private var showTaskProgressCard = false
     @State private var showStartFreshConfirm = false
     @State private var showDeleteConfirm = false
@@ -767,21 +766,7 @@ private struct ChatContentView: View {
                                 }
                             )
                         }
-
-                        if showVoiceCall {
-                            VoiceCallView(
-                                agent: agent,
-                                agentId: agentId,
-                                session: session,
-                                engine: vm.voiceCall,
-                                onEndCall: {
-                                    endVoiceCall()
-                                }
-                            )
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                        }
                     }
-                    .animation(.spring(response: 0.34, dampingFraction: 0.82), value: showVoiceCall)
                     .zIndex(15)
                 }
             }
@@ -862,7 +847,7 @@ private struct ChatContentView: View {
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture(
             enabled: overlayEntryId == nil
-                && !showVoiceCall
+                && !(session.isVoiceCallPresented && session.isVoiceCallExpanded)
                 && lightboxSession == nil
                 && !showFindBar
                 && !showTaskProgressCard
@@ -940,7 +925,6 @@ private struct ChatContentView: View {
             .onDisappear {
                 headerFinishedTask?.cancel()
                 jumpHighlightTask?.cancel()
-                endVoiceCall()
                 vm.onDisappear()
             }
             .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
@@ -973,12 +957,12 @@ private struct ChatContentView: View {
             .fullScreenCover(item: $vncPayload) { payload in
                 VNCWebViewSheet(
                     title: agent?.name ?? L10n.t("Bot 电脑", "Bot computer"),
-                    vncURL: payload.url,
-                    token: payload.token,
-                    interactive: payload.interactive,
-                    onHandBack: {
+                    payload: payload,
+                    http: session.http,
+                    availableBots: session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar },
+                    onHandBack: { targetAgentId in
                         Task {
-                            try? await session.http.handBackForeverBox(id: agentId)
+                            try? await session.http.handBackForeverBox(id: targetAgentId)
                             session.showToast(L10n.t("已交还控制权", "Control handed back"))
                         }
                     }
@@ -1273,17 +1257,6 @@ private struct ChatContentView: View {
         }
     }
 
-    private func endVoiceCall() {
-        if vm.voiceCall.isCallActive {
-            // Host VoiceGateway persists the canonical voice-call receipt on WS close;
-            // passing recordReceipt: false prevents duplicate synthetic client receipts.
-            vm.voiceCall.stopCall(ending: "hung-up", recordReceipt: false)
-        }
-        if showVoiceCall {
-            showVoiceCall = false
-        }
-    }
-
     private func deleteSingleMessageWithoutMultiSelect(_ entry: TranscriptEntry) async {
         if entry.localSendStatus != nil {
             await vm.discardFailedEntry(entry)
@@ -1313,7 +1286,6 @@ private struct ChatContentView: View {
     private func runAgentAppearTask() async {
         let pushStartedAt = Date()
         if vm.agentId != agentId {
-            endVoiceCall()
             jumpHighlightTask?.cancel()
             jumpTargetId = nil
             jumpPulseDelayNs = 0
@@ -1591,18 +1563,25 @@ private struct ChatContentView: View {
                 onInsertText: { insertPluginText($0) }
             )
 
+            if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
+                HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                    session.expandVoiceCall()
+                }
+            }
+
             if agent?.isGroup != true {
+                let isCallingThisBot = session.isVoiceCallPresented && session.voiceCallAgentId == agentId
                 Button {
                     RokBotHaptics.lightClick()
-                    if showVoiceCall {
-                        endVoiceCall()
+                    if isCallingThisBot {
+                        session.endVoiceCall(ending: "hung-up", showFeedbackIfTurns: true)
                     } else {
-                        showVoiceCall = true
+                        session.startVoiceCall(agentId: agentId)
                     }
                 } label: {
-                    Image(systemName: showVoiceCall ? "phone.down.fill" : "phone.fill")
+                    Image(systemName: isCallingThisBot ? "phone.down.fill" : "phone.fill")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(showVoiceCall ? p.danger : p.textPrimary)
+                        .foregroundStyle(isCallingThisBot ? p.danger : p.textPrimary)
                         .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
@@ -1610,7 +1589,7 @@ private struct ChatContentView: View {
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
                 .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
-                .accessibilityLabel(showVoiceCall ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
+                .accessibilityLabel(isCallingThisBot ? L10n.t("挂断语音通话", "End voice call") : L10n.t("语音通话", "Voice call"))
             }
         }
         .padding(.horizontal, RokBotPad.headerHorizontal)
@@ -2788,7 +2767,7 @@ private struct ChatContentView: View {
                     RokBotHaptics.lightClick()
                     vm.dismissGhostCompletion(rememberDraft: false)
                     let text = trimmed
-                    if showVoiceCall && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
+                    if session.isVoiceCallPresented && session.voiceCallAgentId == agentId && vm.voiceCall.isReadyForTurns && vm.attachments.isEmpty && vm.quote == nil && !text.isEmpty {
                         vm.voiceCall.sendVoiceTextTurn(text)
                         vm.composerText = ""
                     } else {
@@ -2989,11 +2968,8 @@ private struct ChatContentView: View {
         guard !isOpeningVNC else { return }
         isOpeningVNC = true
         defer { isOpeningVNC = false }
-        guard let payload = await ensureRunningVncURL(http: session.http, agentId: agentId, interactive: interactive) else {
-            session.showToast(L10n.t("电脑尚未就绪", "Computer not ready"))
-            return
-        }
-        vncPayload = payload
+        // Present the Cloud Computer sheet IMMEDIATELY on tap so BoxScreensaver + live waking status render while polling.
+        vncPayload = VNCLaunchPayload(agentId: agentId, interactive: interactive)
     }
 }
 

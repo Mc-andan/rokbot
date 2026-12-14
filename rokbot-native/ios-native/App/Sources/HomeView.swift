@@ -519,6 +519,12 @@ struct HomeView: View {
 
             Spacer(minLength: 4)
 
+            if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
+                HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                    session.expandVoiceCall()
+                }
+            }
+
             if failedOutboxCount > 0 {
                 FailuresButton(count: failedOutboxCount) {
                     RokBotHaptics.lightClick()

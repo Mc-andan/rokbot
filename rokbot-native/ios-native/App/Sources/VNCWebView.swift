@@ -5,14 +5,23 @@ import WebKit
 
 struct VNCLaunchPayload: Identifiable {
     let id = UUID()
-    let url: URL
+    let url: URL?
     let token: String?
     let interactive: Bool
+    let agentId: String?
 
-    init(url: URL, token: String?, interactive: Bool = false) {
+    init(url: URL?, token: String?, interactive: Bool = false, agentId: String? = nil) {
         self.url = url
         self.token = token
         self.interactive = interactive
+        self.agentId = agentId
+    }
+
+    init(agentId: String, token: String? = nil, interactive: Bool = false) {
+        self.url = nil
+        self.token = token
+        self.interactive = interactive
+        self.agentId = agentId
     }
 }
 
@@ -166,7 +175,12 @@ func ensureRunningVncURL(
             http: http
         )
     )
-    return VNCLaunchPayload(url: url, token: token, interactive: interactive)
+    return VNCLaunchPayload(url: url, token: token, interactive: interactive, agentId: agentId)
+}
+
+struct VNCWatchClickHalo: Identifiable, Equatable {
+    let id = UUID()
+    let point: VNCWatchClickPoint?
 }
 
 @MainActor
@@ -182,9 +196,18 @@ final class VNCWebController: ObservableObject {
     @Published var isLoading: Bool = true
     @Published var loadError: String? = nil
     @Published var reloadNonce: Int = 0
+    @Published var modifiers = VNCModifierState()
+    @Published var watchClickHalo: VNCWatchClickHalo? = nil
+    @Published var watchPillPulse: Bool = false
+    @Published var holdFrameImage: UIImage? = nil
+    @Published var isReconnectingHoldFrame: Bool = false
+    @Published var lastCopySelectionToken: Int = 0
 
     weak var webView: WKWebView?
     private var syncedOnConnect: Bool = false
+    private var lastLiveSnapshot: UIImage? = nil
+    private var hasEverConnected: Bool = false
+    private var pendingCopySelection: Bool = false
     private static let pointerModeStorageKey = "rokbot.vncPointerMode"
 
     init(interactive: Bool = false) {
@@ -198,7 +221,23 @@ final class VNCWebController: ObservableObject {
         isLoading = true
         phase = "connecting"
         syncedOnConnect = false
+        isReconnectingHoldFrame = false
+        holdFrameImage = nil
         reloadNonce += 1
+    }
+
+    func resetForTargetSwitch(interactive: Bool) {
+        self.interactive = interactive
+        self.loadError = nil
+        self.isLoading = true
+        self.phase = "connecting"
+        self.syncedOnConnect = false
+        self.hasEverConnected = false
+        self.isReconnectingHoldFrame = false
+        self.holdFrameImage = nil
+        self.lastLiveSnapshot = nil
+        self.modifiers.clearAll()
+        self.reloadNonce += 1
     }
 
     func setViewOnly(_ viewOnly: Bool) {
@@ -206,6 +245,8 @@ final class VNCWebController: ObservableObject {
         execCommand(["rokbotVncCmd": "setViewOnly", "value": viewOnly])
         if !viewOnly {
             focus()
+        } else {
+            modifiers.clearAll()
         }
     }
 
@@ -244,9 +285,48 @@ final class VNCWebController: ObservableObject {
         execCommand(["rokbotVncCmd": "sendClipboard", "text": text])
     }
 
+    func copySelection() {
+        pendingCopySelection = true
+        RokBotHaptics.tick()
+        execCommand(["rokbotVncCmd": "copySelection"])
+    }
+
+    func pasteText(_ text: String) {
+        guard !text.isEmpty else { return }
+        RokBotHaptics.tick()
+        execCommand(["rokbotVncCmd": "pasteText", "text": text])
+    }
+
     func typeText(_ text: String) {
         guard !text.isEmpty else { return }
+        if modifiers.hasActiveModifier, text.count == 1 {
+            let mods = modifiers
+            modifiers.clearAll()
+            sendKey(
+                key: text,
+                code: nil,
+                ctrl: mods.ctrl,
+                alt: mods.alt,
+                shift: false,
+                meta: mods.meta
+            )
+            return
+        }
         execCommand(["rokbotVncCmd": "typeText", "text": text])
+    }
+
+    func sendStripKey(key: String, code: String) {
+        let mods = modifiers
+        modifiers.clearAll()
+        RokBotHaptics.tick()
+        sendKey(
+            key: key,
+            code: code,
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            shift: false,
+            meta: mods.meta
+        )
     }
 
     func sendKey(
@@ -284,44 +364,117 @@ final class VNCWebController: ObservableObject {
         }
     }
 
-    func handleBridgeMessage(_ body: Any) {
-        guard let dict = body as? [String: Any] else { return }
-        if let version = dict["rokbotVnc"] as? Int, version != 1 {
-            return
-        }
-        if let newPhase = dict["phase"] as? String, !newPhase.isEmpty {
-            phase = newPhase
-            if newPhase == "connected" || newPhase == "reconnected" {
-                isLoading = false
-                loadError = nil
+    func captureLiveSnapshotIfReady() {
+        guard let webView, hasEverConnected, !isReconnectingHoldFrame else { return }
+        webView.takeSnapshot(with: nil) { [weak self] img, _ in
+            guard let img else { return }
+            Task { @MainActor [weak self] in
+                self?.lastLiveSnapshot = img
             }
         }
-        if let w = dict["width"] as? Int, w > 0,
-           let h = dict["height"] as? Int, h > 0 {
+    }
+
+    func handleBridgeMessage(_ body: Any) {
+        guard let msg = VNCBridgeMessage.parse(body) else { return }
+
+        if let preset = msg.hapticPreset {
+            RokBotHaptics.trigger(preset)
+        }
+
+        if let newPhase = msg.phase {
+            let oldPhase = phase
+            phase = newPhase
+            if newPhase == "connected" || newPhase == "reconnected" {
+                let firstConnect = !hasEverConnected || oldPhase != newPhase
+                hasEverConnected = true
+                isLoading = false
+                loadError = nil
+                isReconnectingHoldFrame = false
+                holdFrameImage = nil
+                if firstConnect && msg.hapticPreset == nil {
+                    RokBotHaptics.confirm()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.captureLiveSnapshotIfReady()
+                }
+            } else if newPhase == "reconnecting" || newPhase == "disconnected" {
+                if hasEverConnected {
+                    enterHoldFrameReconnectState()
+                }
+            } else if newPhase == "error" || newPhase == "failed" {
+                if msg.hapticPreset == nil {
+                    RokBotHaptics.reject()
+                }
+            }
+        }
+
+        if msg.holdFrame == true && hasEverConnected {
+            enterHoldFrameReconnectState()
+        } else if msg.holdFrame == false && (phase == "connected" || phase == "reconnected") {
+            isReconnectingHoldFrame = false
+            holdFrameImage = nil
+        }
+
+        if let w = msg.width, let h = msg.height {
             remoteWidth = w
             remoteHeight = h
         }
-        if let zNum = dict["zoom"] as? NSNumber {
-            let z = zNum.doubleValue
-            if z.isFinite, z >= 1.0, z <= 4.0 {
-                zoomScale = z
-            }
+        if let z = msg.zoom {
+            zoomScale = z
         }
-        if let mode = dict["pointerMode"] as? String,
-           mode == "trackpad" || mode == "direct" {
-            if pointerMode != mode {
-                pointerMode = mode
-                UserDefaults.standard.set(mode, forKey: Self.pointerModeStorageKey)
-            }
+        if let mode = msg.pointerMode, pointerMode != mode {
+            pointerMode = mode
+            UserDefaults.standard.set(mode, forKey: Self.pointerModeStorageKey)
         }
-        if let remoteClip = dict["remoteClipboard"] as? String {
+        if let remoteClip = msg.remoteClipboard {
+            let changed = remoteClip != remoteClipboard
             remoteClipboard = remoteClip
+            if (pendingCopySelection || msg.clipboardCopied) && !remoteClip.isEmpty {
+                pendingCopySelection = false
+                UIPasteboard.general.string = remoteClip
+                lastCopySelectionToken += 1
+                if msg.hapticPreset == nil {
+                    RokBotHaptics.confirm()
+                }
+            } else if changed && msg.clipboardCopied && msg.hapticPreset == nil {
+                RokBotHaptics.confirm()
+            }
+        }
+        if msg.isWatchClick {
+            if msg.hapticPreset == nil {
+                RokBotHaptics.tick()
+            }
+            let halo = VNCWatchClickHalo(point: msg.watchClickPoint)
+            watchClickHalo = halo
+            watchPillPulse = true
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                guard let self else { return }
+                if self.watchClickHalo?.id == halo.id {
+                    self.watchClickHalo = nil
+                }
+                self.watchPillPulse = false
+            }
         }
         if (phase == "connected" || phase == "reconnected") && !syncedOnConnect {
             syncedOnConnect = true
-            let bridgeViewOnly = dict["viewOnly"] as? Bool
-            if bridgeViewOnly != !interactive {
+            if msg.viewOnly != !interactive {
                 syncAfterLoad()
+            }
+        }
+    }
+
+    private func enterHoldFrameReconnectState() {
+        isReconnectingHoldFrame = true
+        if let cached = lastLiveSnapshot {
+            holdFrameImage = cached
+        }
+        webView?.takeSnapshot(with: nil) { [weak self] img, _ in
+            guard let img else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isReconnectingHoldFrame else { return }
+                self.lastLiveSnapshot = img
+                self.holdFrameImage = img
             }
         }
     }
@@ -339,18 +492,34 @@ final class VNCWebController: ObservableObject {
     }
 }
 
+private enum VNCWakingPhase: Equatable {
+    case idle
+    case waking(state: String)
+    case ready
+    case failed(message: String)
+}
+
+private enum VNCPasteTarget {
+    case clipboardOnly
+    case pasteAtCursor
+}
+
 struct VNCWebViewSheet: View {
     let title: String
-    let vncURL: URL
-    let token: String?
     let initialInteractive: Bool
     let explicitAgentId: String?
-    var onHandBack: (() -> Void)? = nil
+    var onHandBack: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller: VNCWebController
+    @State private var activeURL: URL?
+    @State private var activeToken: String?
+    @State private var wakingPhase: VNCWakingPhase = .idle
+    @State private var wakingNonce: Int = 0
+    @State private var isRecovering: Bool = false
     @State private var showHelpSheet = false
     @State private var showPastePrompt = false
+    @State private var pastePromptTarget: VNCPasteTarget = .clipboardOnly
     @State private var manualPasteText: String = ""
     @State private var keyboardActive = false
     @State private var feedbackToast: String? = nil
@@ -358,6 +527,7 @@ struct VNCWebViewSheet: View {
     @State private var resolvedAgent: AgentSummary?
     @State private var resolvedGlobalStyle: BotAvatarStyle
     @State private var resolvedHTTP: RokBotHTTPClient?
+    @State private var switcherBots: [AgentSummary] = []
 
     init(
         title: String,
@@ -368,20 +538,47 @@ struct VNCWebViewSheet: View {
         onHandBack: (() -> Void)? = nil
     ) {
         self.title = title
-        self.vncURL = vncURL
-        self.token = token
         self.initialInteractive = interactive
         self.explicitAgentId = agentId
-        self.onHandBack = onHandBack
+        self.onHandBack = onHandBack.map { cb in { _ in cb() } }
         let cached = VNCLaunchContextCache.shared.entry(for: vncURL)
         _controller = StateObject(wrappedValue: VNCWebController(interactive: interactive))
+        _activeURL = State(initialValue: vncURL)
+        _activeToken = State(initialValue: token)
+        _wakingPhase = State(initialValue: .ready)
         _resolvedAgentId = State(initialValue: agentId ?? cached?.agentId)
         _resolvedAgent = State(initialValue: cached?.agent)
         _resolvedGlobalStyle = State(initialValue: cached?.globalStyle ?? .orb)
         _resolvedHTTP = State(initialValue: cached?.http)
     }
 
+    init(
+        title: String,
+        payload: VNCLaunchPayload,
+        http: RokBotHTTPClient,
+        availableBots: [AgentSummary] = [],
+        onHandBack: ((String) -> Void)? = nil
+    ) {
+        self.title = title
+        self.initialInteractive = payload.interactive
+        self.explicitAgentId = payload.agentId
+        self.onHandBack = onHandBack
+        let cached = payload.url.flatMap { VNCLaunchContextCache.shared.entry(for: $0) }
+        _controller = StateObject(wrappedValue: VNCWebController(interactive: payload.interactive))
+        _activeURL = State(initialValue: payload.url)
+        _activeToken = State(initialValue: payload.token)
+        _wakingPhase = State(initialValue: payload.url != nil ? .ready : .waking(state: "starting"))
+        _resolvedAgentId = State(initialValue: payload.agentId ?? cached?.agentId)
+        _resolvedAgent = State(initialValue: cached?.agent ?? availableBots.first(where: { $0.id == payload.agentId }))
+        _resolvedGlobalStyle = State(initialValue: cached?.globalStyle ?? .orb)
+        _resolvedHTTP = State(initialValue: http)
+        _switcherBots = State(initialValue: availableBots.filter { !$0.isGroup && !$0.isHiddenFromSidebar })
+    }
+
     private var displayBotName: String {
+        if let name = resolvedAgent?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "noVNC" {
             return L10n.t("云电脑", "Cloud Computer")
@@ -394,72 +591,130 @@ struct VNCWebViewSheet: View {
     }
 
     private var isLive: Bool {
-        controller.loadError == nil && !controller.isLoading
+        activeURL != nil && controller.loadError == nil && !controller.isLoading && !controller.isReconnectingHoldFrame
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VNCWebRepresentable(
-                url: vncURL,
-                bearerToken: token,
-                controller: controller
-            )
-            .ignoresSafeArea()
+            if let vncURL = activeURL {
+                VNCWebRepresentable(
+                    url: vncURL,
+                    bearerToken: activeToken,
+                    controller: controller
+                )
+                .ignoresSafeArea()
+            } else {
+                BoxScreensaver(
+                    botName: displayBotName,
+                    agent: resolvedAgent,
+                    agentId: resolvedAgentId,
+                    globalStyle: resolvedGlobalStyle,
+                    http: resolvedHTTP,
+                    wakingPhase: wakingPhase,
+                    isRecovering: isRecovering,
+                    onRetry: {
+                        RokBotHaptics.tick()
+                        wakingPhase = .waking(state: "starting")
+                        wakingNonce += 1
+                    },
+                    onRecover: {
+                        RokBotHaptics.heavyClick()
+                        Task { await recoverDesktopBox() }
+                    }
+                )
+            }
 
             // Hidden UIKeyInput bridge for native soft keyboard typing without obstructing the canvas
             RemoteKeyInputBridge(
                 isActive: keyboardActive && controller.interactive,
                 onInsertText: { text in
+                    let mods = controller.modifiers
                     if text == "\n" {
-                        controller.sendKey(key: "Enter", code: "Enter")
+                        controller.modifiers.clearAll()
+                        controller.sendKey(key: "Enter", code: "Enter", ctrl: mods.ctrl, alt: mods.alt, meta: mods.meta)
                     } else {
                         controller.typeText(text)
                     }
                 },
                 onBackspace: {
-                    controller.sendKey(key: "Backspace", code: "Backspace")
+                    let mods = controller.modifiers
+                    controller.modifiers.clearAll()
+                    controller.sendKey(key: "Backspace", code: "Backspace", ctrl: mods.ctrl, alt: mods.alt, meta: mods.meta)
                 }
             )
             .frame(width: 1, height: 1)
             .opacity(0.01)
             .allowsHitTesting(false)
 
-            // Center Loading / Unreachable state matching d_computer_open.png on #000000
-            if controller.isLoading && controller.loadError == nil {
+            // Tap ripple halo when tapping the canvas in Watch-only mode
+            if let halo = controller.watchClickHalo {
+                VNCWatchClickHaloOverlay(point: halo.point)
+                    .id(halo.id)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            // Frozen holdFrame reconnect overlay when stream drops mid-session
+            if activeURL != nil && controller.isReconnectingHoldFrame && controller.loadError == nil {
+                holdFrameReconnectOverlay
+            }
+
+            // Center Loading / Unreachable state when URL is loaded
+            if activeURL != nil && controller.isLoading && controller.loadError == nil && !controller.isReconnectingHoldFrame {
                 VStack(spacing: 12) {
                     ProgressView()
                         .tint(.white)
-                    Text(L10n.t("正在启动桌面…", "Starting desktop…"))
+                    Text(L10n.t("正在连接桌面…", "Connecting desktop…"))
                         .font(.system(size: 14))
                         .foregroundStyle(Color.white.opacity(0.75))
                 }
                 .allowsHitTesting(false)
-            } else if controller.loadError != nil {
+            } else if activeURL != nil && controller.loadError != nil {
                 VStack(spacing: 14) {
                     Text(L10n.t("无法连接 \(displayBotName) 的屏幕", "Can't reach \(displayBotName)'s screen"))
                         .font(.system(size: 15))
                         .foregroundStyle(Color.white.opacity(0.9))
                         .multilineTextAlignment(.center)
-                    Button {
-                        controller.triggerReload()
-                    } label: {
-                        Text(L10n.t("重试", "Retry"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.15))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+                    HStack(spacing: 12) {
+                        Button {
+                            RokBotHaptics.tick()
+                            controller.triggerReload()
+                        } label: {
+                            Text(L10n.t("重试", "Retry"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.15))
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+
+                        if resolvedAgentId != nil && resolvedHTTP != nil {
+                            Button {
+                                RokBotHaptics.heavyClick()
+                                Task { await recoverDesktopBox() }
+                            } label: {
+                                Text(L10n.t("恢复桌面", "Recover"))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 9)
+                                    .background(Color.orange.opacity(0.28))
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(Color.orange.opacity(0.55), lineWidth: 0.75))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 28)
             }
 
-            // Minimal Floating SandHeader + Bottom DesktopActionBar
+            // Minimal Floating SandHeader + Bottom Key Strip + DesktopActionBar
             VStack(spacing: 0) {
                 sandHeader
 
@@ -477,23 +732,41 @@ struct VNCWebViewSheet: View {
                         .transition(.opacity)
                 }
 
-                if controller.loadError == nil {
+                if activeURL != nil && controller.loadError == nil {
+                    if controller.interactive && keyboardActive {
+                        vncKeyStrip
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                     desktopActionBar
                 }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: keyboardActive)
         }
         .preferredColorScheme(.dark)
-        .task(id: vncURL) {
+        .task(id: "\(resolvedAgentId ?? "")-\(wakingNonce)") {
             await refreshAvatarContext()
+            if activeURL == nil {
+                await runWakingFlow()
+            }
+        }
+        .onChange(of: controller.lastCopySelectionToken) { _, _ in
+            showToast(L10n.t("已复制选中内容到手机", "Copied selection to phone"))
         }
         .sheet(isPresented: $showHelpSheet) {
             usingComputerHelpSheet
         }
-        .alert(L10n.t("从手机粘贴", "Paste from phone"), isPresented: $showPastePrompt) {
+        .alert(
+            pastePromptTarget == .pasteAtCursor ? L10n.t("粘贴到光标处", "Paste at cursor") : L10n.t("从手机粘贴", "Paste from phone"),
+            isPresented: $showPastePrompt
+        ) {
             TextField(L10n.t("输入或粘贴文本", "Type or paste text"), text: $manualPasteText)
             Button(L10n.t("粘贴", "Paste")) {
                 if !manualPasteText.isEmpty {
-                    controller.sendClipboard(manualPasteText)
+                    if pastePromptTarget == .pasteAtCursor {
+                        controller.pasteText(manualPasteText)
+                    } else {
+                        controller.sendClipboard(manualPasteText)
+                    }
                     showToast(L10n.t("已粘贴到云电脑", "Pasted to computer"))
                 }
                 manualPasteText = ""
@@ -502,6 +775,50 @@ struct VNCWebViewSheet: View {
                 manualPasteText = ""
             }
         }
+    }
+
+    private var holdFrameReconnectOverlay: some View {
+        ZStack {
+            if let img = controller.holdFrameImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .blur(radius: 3)
+                    .overlay(Color.black.opacity(0.45).ignoresSafeArea())
+            } else {
+                Color.black.opacity(0.62).ignoresSafeArea()
+            }
+
+            HStack(spacing: 10) {
+                ProgressView()
+                    .scaleEffect(0.85)
+                    .tint(.white)
+                Text(L10n.t("正在重连桌面…", "Reconnecting desktop…"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button {
+                    RokBotHaptics.tick()
+                    controller.triggerReload()
+                } label: {
+                    Text(L10n.t("重试", "Retry"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(white: 0.14, opacity: 0.90))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+            .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+        }
+        .transition(.opacity)
     }
 
     private var sandHeader: some View {
@@ -521,12 +838,49 @@ struct VNCWebViewSheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.t("返回", "Back"))
 
-            HStack(spacing: 9) {
-                headerAvatar
-                Text(displayBotName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+            if switcherBots.count > 1 && resolvedHTTP != nil {
+                Menu {
+                    ForEach(switcherBots) { bot in
+                        let isCurrent = bot.id == resolvedAgentId
+                        Button {
+                            guard !isCurrent else { return }
+                            RokBotHaptics.tick()
+                            switchToBotComputer(bot)
+                        } label: {
+                            HStack {
+                                Text(bot.name)
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        headerAvatar
+                        Text(displayBotName)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.12))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
+                }
+                .accessibilityLabel(L10n.t("切换 Bot 云电脑", "Switch Bot computer"))
+            } else {
+                HStack(spacing: 9) {
+                    headerAvatar
+                    Text(displayBotName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 8)
@@ -600,46 +954,156 @@ struct VNCWebViewSheet: View {
         .padding(.bottom, 8)
     }
 
+    private var vncKeyStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                stripActionKey("Esc") {
+                    controller.sendStripKey(key: "Escape", code: "Escape")
+                }
+                stripActionKey("Tab") {
+                    controller.sendStripKey(key: "Tab", code: "Tab")
+                }
+
+                stripModifierKey("Ctrl", active: controller.modifiers.ctrl) {
+                    RokBotHaptics.tick()
+                    controller.modifiers.ctrl.toggle()
+                }
+                stripModifierKey("Alt", active: controller.modifiers.alt) {
+                    RokBotHaptics.tick()
+                    controller.modifiers.alt.toggle()
+                }
+                stripModifierKey("Cmd", active: controller.modifiers.meta) {
+                    RokBotHaptics.tick()
+                    controller.modifiers.meta.toggle()
+                }
+
+                stripActionKey("←", accessibility: "Arrow Left") {
+                    controller.sendStripKey(key: "ArrowLeft", code: "ArrowLeft")
+                }
+                stripActionKey("↑", accessibility: "Arrow Up") {
+                    controller.sendStripKey(key: "ArrowUp", code: "ArrowUp")
+                }
+                stripActionKey("↓", accessibility: "Arrow Down") {
+                    controller.sendStripKey(key: "ArrowDown", code: "ArrowDown")
+                }
+                stripActionKey("→", accessibility: "Arrow Right") {
+                    controller.sendStripKey(key: "ArrowRight", code: "ArrowRight")
+                }
+                stripActionKey("Del", accessibility: "Delete") {
+                    controller.sendStripKey(key: "Delete", code: "Delete")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
+        .background(Color.black.opacity(0.35))
+    }
+
+    private func stripActionKey(_ label: String, accessibility: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Color(white: 0.18, opacity: 0.94))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility ?? label)
+    }
+
+    private func stripModifierKey(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(active ? Color.black : .white)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(active ? Color.white : Color(white: 0.18, opacity: 0.94))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(active ? Color.white : Color.white.opacity(0.22), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var desktopActionBar: some View {
         HStack(spacing: 10) {
             if !controller.interactive {
                 Button {
+                    RokBotHaptics.tick()
                     controller.setViewOnly(false)
                 } label: {
-                    Text(L10n.t("取得控制权", "Take control"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 38)
-                        .background(Color(white: 0.16, opacity: 0.92))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 0.75))
+                    HStack(spacing: 6) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(L10n.t("仅观看 · 取得控制权", "Watch only · Take control"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 38)
+                    .background(controller.watchPillPulse ? Color.blue.opacity(0.85) : Color(white: 0.16, opacity: 0.92))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(
+                            controller.watchPillPulse ? Color.white : Color.white.opacity(0.22),
+                            lineWidth: controller.watchPillPulse ? 1.5 : 0.75
+                        )
+                    )
+                    .scaleEffect(controller.watchPillPulse ? 1.05 : 1.0)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.7), value: controller.watchPillPulse)
                 }
                 .buttonStyle(.plain)
             } else {
                 Menu {
                     Button {
-                        if controller.remoteClipboard.isEmpty {
-                            showToast(L10n.t("云电脑剪贴板为空", "Remote clipboard is empty"))
-                        } else {
-                            UIPasteboard.general.string = controller.remoteClipboard
-                            showToast(L10n.t("已复制到手机", "Copied to phone"))
-                        }
+                        controller.copySelection()
                     } label: {
-                        Label(L10n.t("复制到手机", "Copy to phone"), systemImage: "doc.on.doc")
+                        Label(L10n.t("复制选中内容 (Ctrl+C)", "Copy selection (Ctrl+C)"), systemImage: "selection.pin.in.out")
                     }
 
                     Button {
                         let text = UIPasteboard.general.string ?? ""
                         if text.isEmpty {
                             manualPasteText = ""
+                            pastePromptTarget = .pasteAtCursor
                             showPastePrompt = true
                         } else {
-                            controller.sendClipboard(text)
+                            controller.pasteText(text)
                             showToast(L10n.t("已粘贴到云电脑", "Pasted to computer"))
                         }
                     } label: {
-                        Label(L10n.t("从手机粘贴", "Paste from phone"), systemImage: "doc.on.clipboard")
+                        Label(L10n.t("粘贴到光标处 (Ctrl+V)", "Paste at cursor (Ctrl+V)"), systemImage: "doc.on.clipboard.fill")
+                    }
+
+                    Divider()
+
+                    Button {
+                        if controller.remoteClipboard.isEmpty {
+                            showToast(L10n.t("云电脑剪贴板为空", "Remote clipboard is empty"))
+                        } else {
+                            UIPasteboard.general.string = controller.remoteClipboard
+                            RokBotHaptics.confirm()
+                            showToast(L10n.t("已复制到手机", "Copied to phone"))
+                        }
+                    } label: {
+                        Label(L10n.t("同步云剪贴板到手机", "Copy remote clipboard"), systemImage: "doc.on.doc")
+                    }
+
+                    Button {
+                        let text = UIPasteboard.general.string ?? ""
+                        if text.isEmpty {
+                            manualPasteText = ""
+                            pastePromptTarget = .clipboardOnly
+                            showPastePrompt = true
+                        } else {
+                            controller.sendClipboard(text)
+                            showToast(L10n.t("已同步到云电脑剪贴板", "Synced to remote clipboard"))
+                        }
+                    } label: {
+                        Label(L10n.t("同步手机剪贴板", "Sync phone clipboard"), systemImage: "doc.on.clipboard")
                     }
                 } label: {
                     Image(systemName: "doc.on.clipboard")
@@ -657,7 +1121,9 @@ struct VNCWebViewSheet: View {
                     keyboardActive = false
                     if hasActiveHandoff {
                         controller.setViewOnly(true)
-                        onHandBack?()
+                        if let aid = resolvedAgentId ?? explicitAgentId {
+                            onHandBack?(aid)
+                        }
                         dismiss()
                     } else {
                         controller.setViewOnly(true)
@@ -674,39 +1140,8 @@ struct VNCWebViewSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                if keyboardActive {
-                    Button {
-                        controller.sendKey(key: "Escape", code: "Escape")
-                    } label: {
-                        Text("Esc")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
-                            .background(Color(white: 0.16, opacity: 0.92))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 0.75))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Escape")
-
-                    Button {
-                        controller.sendKey(key: "Tab", code: "Tab")
-                    } label: {
-                        Text("Tab")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
-                            .background(Color(white: 0.16, opacity: 0.92))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 0.75))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Tab")
-                }
-
                 Button {
+                    RokBotHaptics.tick()
                     keyboardActive.toggle()
                 } label: {
                     Image(systemName: "keyboard")
@@ -723,7 +1158,7 @@ struct VNCWebViewSheet: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 18)
+        .padding(.top, 14)
         .padding(.bottom, 12)
         .background(
             LinearGradient(
@@ -760,10 +1195,80 @@ struct VNCWebViewSheet: View {
         }
     }
 
+    private func switchToBotComputer(_ bot: AgentSummary) {
+        keyboardActive = false
+        resolvedAgentId = bot.id
+        resolvedAgent = bot
+        activeURL = nil
+        wakingPhase = .waking(state: "starting")
+        controller.resetForTargetSwitch(interactive: initialInteractive)
+        wakingNonce += 1
+    }
+
+    @MainActor
+    private func runWakingFlow() async {
+        guard let http = resolvedHTTP, let aid = resolvedAgentId, !aid.isEmpty else {
+            wakingPhase = .failed(message: L10n.t("缺少云电脑实例信息", "Missing computer info"))
+            return
+        }
+
+        wakingPhase = .waking(state: "starting")
+        guard let initialStatus = try? await http.ensureForeverBox(id: aid) else {
+            wakingPhase = .failed(message: L10n.t("无法唤醒 \(displayBotName) 的云电脑", "Failed to wake \(displayBotName)'s computer"))
+            return
+        }
+        var current = initialStatus
+        wakingPhase = .waking(state: current.state)
+
+        let startingStates: Set<String> = ["starting", "booting", "initializing", "stopped"]
+        var polls = 0
+        while startingStates.contains(current.state.lowercased()), polls < 12 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            guard let next = try? await http.getForeverBoxStatus(id: aid) else { break }
+            current = next
+            wakingPhase = .waking(state: current.state)
+            polls += 1
+        }
+
+        guard !Task.isCancelled else { return }
+        if current.state.lowercased() == "running",
+           let path = current.vncUrl,
+           let url = resolveVncURL(baseURL: await http.currentBaseURL(), path: path, viewOnly: !controller.interactive) {
+            let token = await http.currentToken()
+            VNCLaunchContextCache.shared.store(
+                url: url,
+                entry: VNCLaunchContextCache.Entry(
+                    agentId: aid,
+                    agent: resolvedAgent,
+                    globalStyle: resolvedGlobalStyle,
+                    http: http
+                )
+            )
+            activeToken = token
+            activeURL = url
+            wakingPhase = .ready
+        } else {
+            RokBotHaptics.reject()
+            wakingPhase = .failed(message: L10n.t("云电脑暂未就绪 (\(current.state))", "Computer not ready (\(current.state))"))
+        }
+    }
+
+    @MainActor
+    private func recoverDesktopBox() async {
+        guard !isRecovering, let http = resolvedHTTP, let aid = resolvedAgentId, !aid.isEmpty else { return }
+        isRecovering = true
+        activeURL = nil
+        wakingPhase = .waking(state: "recovering")
+        defer { isRecovering = false }
+
+        _ = try? await http.recoverForeverBox(id: aid)
+        wakingNonce += 1
+    }
+
     @MainActor
     private func refreshAvatarContext() async {
-        let cached = VNCLaunchContextCache.shared.entry(for: vncURL)
-        if let cached {
+        if let vncURL = activeURL, let cached = VNCLaunchContextCache.shared.entry(for: vncURL) {
             if resolvedAgentId == nil { resolvedAgentId = cached.agentId }
             if resolvedAgent == nil { resolvedAgent = cached.agent }
             if resolvedHTTP == nil { resolvedHTTP = cached.http }
@@ -771,26 +1276,28 @@ struct VNCWebViewSheet: View {
         }
 
         if let store = try? PersistenceStore(databaseURL: PersistenceStore.defaultDatabaseURL()) {
-            if cached == nil {
-                resolvedGlobalStyle = await store.loadGlobalAvatarStyle()
-            }
-            if resolvedAgent == nil,
-               let hostId = await store.loadHostProfile()?.hostId,
+            resolvedGlobalStyle = await store.loadGlobalAvatarStyle()
+            if let hostId = await store.loadHostProfile()?.hostId,
                let snap = await store.loadHomeSnapshot(hostId: hostId) {
-                let matched: AgentSummary?
-                if let aid = resolvedAgentId, !aid.isEmpty {
-                    matched = snap.agents.first(where: { $0.id == aid })
-                } else {
-                    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedTitle.isEmpty && trimmedTitle != "noVNC" {
-                        matched = snap.agents.first(where: { $0.name == trimmedTitle })
-                    } else {
-                        matched = nil
-                    }
+                if switcherBots.isEmpty {
+                    switcherBots = snap.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
                 }
-                if let matched {
-                    resolvedAgent = matched
-                    if resolvedAgentId == nil { resolvedAgentId = matched.id }
+                if resolvedAgent == nil {
+                    let matched: AgentSummary?
+                    if let aid = resolvedAgentId, !aid.isEmpty {
+                        matched = snap.agents.first(where: { $0.id == aid })
+                    } else {
+                        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedTitle.isEmpty && trimmedTitle != "noVNC" {
+                            matched = snap.agents.first(where: { $0.name == trimmedTitle })
+                        } else {
+                            matched = nil
+                        }
+                    }
+                    if let matched {
+                        resolvedAgent = matched
+                        if resolvedAgentId == nil { resolvedAgentId = matched.id }
+                    }
                 }
             }
         }
@@ -798,16 +1305,18 @@ struct VNCWebViewSheet: View {
         if let http = resolvedHTTP {
             let targetAgentId = resolvedAgentId
             async let settingsTask = try? http.getHostSettings()
-            async let agentTask: AgentSummary? = {
-                guard let aid = targetAgentId, !aid.isEmpty else { return nil }
-                if let fresh = try? await http.getAgent(id: aid) { return fresh }
-                return (try? await http.listAgents())?.first(where: { $0.id == aid })
-            }()
+            async let agentsListTask = try? http.listAgents()
             if let settings = await settingsTask {
                 resolvedGlobalStyle = settings.defaultBotAvatarStyle
             }
-            if let fresh = await agentTask {
-                resolvedAgent = fresh
+            if let list = await agentsListTask {
+                let visible = list.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
+                if !visible.isEmpty {
+                    switcherBots = visible
+                }
+                if let aid = targetAgentId, let fresh = visible.first(where: { $0.id == aid }) ?? list.first(where: { $0.id == aid }) {
+                    resolvedAgent = fresh
+                }
             }
         }
     }
@@ -1141,6 +1650,220 @@ struct VNCWebRepresentable: UIViewRepresentable {
             }
             controller?.isLoading = false
             controller?.loadError = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - BoxScreensaver (Instant Cloud Computer Waking View)
+
+private struct BoxScreensaver: View {
+    let botName: String
+    let agent: AgentSummary?
+    let agentId: String?
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient?
+    let wakingPhase: VNCWakingPhase
+    let isRecovering: Bool
+    let onRetry: () -> Void
+    let onRecover: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var statusMessage: String {
+        if isRecovering {
+            return L10n.t("正在恢复云电脑桌面…", "Recovering cloud computer…")
+        }
+        switch wakingPhase {
+        case .idle:
+            return L10n.t("准备唤醒云电脑…", "Preparing cloud computer…")
+        case .waking(let st):
+            switch st.lowercased() {
+            case "booting":
+                return L10n.t("正在引导桌面系统…", "Booting desktop…")
+            case "initializing":
+                return L10n.t("正在初始化图形画面…", "Initializing display…")
+            case "recovering":
+                return L10n.t("正在恢复云电脑桌面…", "Recovering desktop…")
+            default:
+                return L10n.t("正在唤醒云电脑…", "Waking cloud computer…")
+            }
+        case .ready:
+            return L10n.t("已就绪，正在连接画面…", "Ready — connecting display…")
+        case .failed(let msg):
+            return msg
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = wakingPhase { return true }
+        return false
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+                let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+                Canvas { ctx, size in
+                    let step: CGFloat = 34
+                    let driftX = CGFloat((t * 10.0).truncatingRemainder(dividingBy: Double(step)))
+                    let driftY = CGFloat((t * 6.0).truncatingRemainder(dividingBy: Double(step)))
+                    var grid = Path()
+                    var x = -step + driftX
+                    while x < size.width + step {
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: size.height))
+                        x += step
+                    }
+                    var y = -step + driftY
+                    while y < size.height + step {
+                        grid.move(to: CGPoint(x: 0, y: y))
+                        grid.addLine(to: CGPoint(x: size.width, y: y))
+                        y += step
+                    }
+                    ctx.stroke(grid, with: .color(Color.white.opacity(0.05)), lineWidth: 0.75)
+
+                    let center = CGPoint(x: size.width / 2, y: size.height / 2 - 20)
+                    let pulse = 1.0 + 0.08 * sin(t * 2.1)
+                    let glowRadius = 155.0 * pulse
+                    ctx.fill(
+                        Path(ellipseIn: CGRect(
+                            x: center.x - glowRadius,
+                            y: center.y - glowRadius,
+                            width: glowRadius * 2,
+                            height: glowRadius * 2
+                        )),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                (isFailed ? Color.red : Color(rokHex: "#38BDF8")).opacity(0.20),
+                                Color.clear,
+                            ]),
+                            center: center,
+                            startRadius: 12,
+                            endRadius: glowRadius
+                        )
+                    )
+                }
+            }
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white.opacity(0.07))
+                        .frame(width: 96, height: 96)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                        )
+
+                    if let agent {
+                        AgentAvatarView(
+                            agent: agent,
+                            size: 62,
+                            globalStyle: globalStyle,
+                            http: http
+                        )
+                    } else {
+                        RokBotLivingLogo(state: isFailed ? .error : .connecting, size: 64)
+                    }
+                }
+
+                Text(botName)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                HStack(spacing: 8) {
+                    if !isFailed {
+                        ProgressView()
+                            .scaleEffect(0.8)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.orange)
+                    }
+                    Text(statusMessage)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isFailed ? Color.white.opacity(0.92) : Color.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.09))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+
+                if isFailed && !isRecovering {
+                    HStack(spacing: 12) {
+                        Button(action: onRetry) {
+                            Label(L10n.t("重试", "Retry"), systemImage: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onRecover) {
+                            Label(L10n.t("恢复桌面", "Recover"), systemImage: "wrench.and.screwdriver")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .background(Color.orange.opacity(0.28))
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(Color.orange.opacity(0.55), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+    }
+}
+
+private struct VNCWatchClickHaloOverlay: View {
+    let point: VNCWatchClickPoint?
+    @State private var expanded = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let targetX: CGFloat = {
+                guard let point else { return geo.size.width / 2 }
+                if point.normalized {
+                    return CGFloat(min(1, max(0, point.x))) * geo.size.width
+                }
+                return CGFloat(min(Double(geo.size.width), max(0, point.x)))
+            }()
+            let targetY: CGFloat = {
+                guard let point else { return geo.size.height / 2 }
+                if point.normalized {
+                    return CGFloat(min(1, max(0, point.y))) * geo.size.height
+                }
+                return CGFloat(min(Double(geo.size.height), max(0, point.y)))
+            }()
+
+            ZStack {
+                Circle()
+                    .stroke(Color(rokHex: "#38BDF8").opacity(expanded ? 0.0 : 0.85), lineWidth: 2.5)
+                    .frame(width: expanded ? 86 : 18, height: expanded ? 86 : 18)
+                Circle()
+                    .fill(Color.white.opacity(expanded ? 0.0 : 0.25))
+                    .frame(width: expanded ? 48 : 10, height: expanded ? 48 : 10)
+            }
+            .position(x: targetX, y: targetY)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.55)) {
+                    expanded = true
+                }
+            }
         }
     }
 }

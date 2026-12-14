@@ -233,10 +233,20 @@ public final class AppSessionViewModel {
     public var isAutoPairing: Bool = false
     public var toastMessage: String?
 
+    // App-wide Voice Call state (persists across Home / Chat / Settings navigation)
+    public var voiceCallAgentId: String?
+    public var isVoiceCallPresented: Bool = false
+    public var isVoiceCallExpanded: Bool = true
+    public var voiceCallFeedbackAgentId: String?
+    public var voiceCallFeedbackReceipt: VoiceCallReceipt?
+    public private(set) var pendingOptimisticVoiceReceiptsByAgent: [String: [VoiceCallReceipt]] = [:]
+    public var onOptimisticVoiceReceiptCreated: (@MainActor (String, VoiceCallReceipt) -> Void)?
+
     public let http: RokBotHTTPClient
     public let secrets: any SecretStore
     public let store: PersistenceStore
     public let home: HomeViewModel
+    public let voiceCall: VoiceCallEngine
 
     private var mainSSE: SSEStreamClient?
     private var notifSSE: SSEStreamClient?
@@ -261,6 +271,7 @@ public final class AppSessionViewModel {
         self.secrets = resolvedSecrets
         self.store = resolvedStore
         self.home = HomeViewModel(http: resolvedHTTP, store: resolvedStore)
+        self.voiceCall = VoiceCallEngine(http: resolvedHTTP, store: resolvedStore)
 
         Task { [weak self] in
             await self?.bootstrap()
@@ -291,6 +302,7 @@ public final class AppSessionViewModel {
             self.hostProfile = savedHost
             self.isPaired = true
             await http.configure(baseURL: baseURL, token: token)
+            voiceCall.configure(hostId: savedHost.hostId)
             await syncCurrentAccountToStore(token: token)
             await evaluateOnboardingStatus(for: savedHost)
             await loadCachedHome(hostId: savedHost.hostId)
@@ -419,6 +431,7 @@ public final class AppSessionViewModel {
         self.profileDisplayName = resp.user?.displayName ?? resp.user?.username
         self.profileAvatarDataUrl = nil
         await http.configure(baseURL: canonicalOrigin, token: resp.token)
+        voiceCall.configure(hostId: profile.hostId)
         await syncCurrentAccountToStore(token: resp.token)
         await evaluateOnboardingStatus(for: profile)
         notificationWatermark = await store.loadNotificationWatermark(hostId: profile.hostId)
@@ -440,6 +453,7 @@ public final class AppSessionViewModel {
         }
 
         await stopStreams()
+        endVoiceCall(showFeedbackIfTurns: false)
         activeChatAgentId = nil
         pendingJumpEntryId = nil
         isSettingsPresented = false
@@ -473,6 +487,7 @@ public final class AppSessionViewModel {
         self.profileAvatarDataUrl = account.avatarDataUrl
 
         await http.configure(baseURL: baseURL, token: token)
+        voiceCall.configure(hostId: profile.hostId)
         await loadCachedHome(hostId: profile.hostId)
         await syncCurrentAccountToStore(token: token)
         await startStreams(profile: profile, baseURL: baseURL, token: token)
@@ -538,6 +553,7 @@ public final class AppSessionViewModel {
             try? await http.revokeThisDevice()
         }
         await stopStreams()
+        endVoiceCall(showFeedbackIfTurns: false)
         if let profile = hostProfile {
             if revokeOnHost {
                 let accountId = SavedAccount.makeId(hostUrl: profile.gatewayUrl, username: profile.user?.username ?? "")
@@ -1002,6 +1018,66 @@ public final class AppSessionViewModel {
                 toastMessage = nil
             }
         }
+    }
+
+    // MARK: - App-Wide Voice Call Controls
+
+    public func startVoiceCall(agentId: String) {
+        if let hostId = hostProfile?.hostId, !hostId.isEmpty {
+            voiceCall.configure(hostId: hostId)
+        }
+        if isVoiceCallPresented, voiceCallAgentId == agentId {
+            isVoiceCallExpanded = true
+            return
+        }
+        if isVoiceCallPresented, voiceCallAgentId != agentId {
+            endVoiceCall(showFeedbackIfTurns: false)
+        }
+        voiceCallAgentId = agentId
+        isVoiceCallExpanded = true
+        isVoiceCallPresented = true
+    }
+
+    public func minimizeVoiceCall() {
+        isVoiceCallExpanded = false
+    }
+
+    public func expandVoiceCall() {
+        guard isVoiceCallPresented else { return }
+        isVoiceCallExpanded = true
+    }
+
+    public func endVoiceCall(ending: String = "hung-up", showFeedbackIfTurns: Bool = true) {
+        let targetAgentId = voiceCallAgentId ?? voiceCall.activeAgentId
+        let hadTurns = !voiceCall.recordedTurns.isEmpty || !voiceCall.botTranscript.isEmpty || !voiceCall.userTranscript.isEmpty
+        var receipt: VoiceCallReceipt?
+        if voiceCall.isCallActive {
+            receipt = voiceCall.stopCall(ending: ending, recordReceipt: false)
+        } else {
+            receipt = voiceCall.lastCompletedReceipt
+        }
+        isVoiceCallPresented = false
+        isVoiceCallExpanded = true
+        voiceCallAgentId = nil
+
+        if let targetAgentId, let receipt, (receipt.durationMs > 0 || !receipt.turns.isEmpty) {
+            pendingOptimisticVoiceReceiptsByAgent[targetAgentId, default: []].append(receipt)
+            onOptimisticVoiceReceiptCreated?(targetAgentId, receipt)
+        }
+
+        if showFeedbackIfTurns, hadTurns, let targetAgentId {
+            voiceCallFeedbackAgentId = targetAgentId
+            voiceCallFeedbackReceipt = receipt
+        }
+    }
+
+    public func consumeOptimisticVoiceReceipts(for agentId: String) -> [VoiceCallReceipt] {
+        pendingOptimisticVoiceReceiptsByAgent.removeValue(forKey: agentId) ?? []
+    }
+
+    public func dismissVoiceCallFeedback() {
+        voiceCallFeedbackReceipt = nil
+        voiceCallFeedbackAgentId = nil
     }
 
     // MARK: - Outbox Retry Worker (UX_SPEC §9.3)

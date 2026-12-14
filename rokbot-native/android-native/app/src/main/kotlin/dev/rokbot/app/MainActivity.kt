@@ -33,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.ChatScreen
 import dev.rokbot.app.ui.components.LocalAvatarStyle
+import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
 import dev.rokbot.app.ui.detail.AvatarStyleScreen
 import dev.rokbot.app.ui.detail.BotDetailScreen
@@ -488,15 +489,26 @@ private fun RokBotNavHost(
             arguments = listOf(navArgument("agentId") { type = NavType.StringType })
         ) { entry ->
             val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
-            ChatScreen(
-                agentId = agentId,
-                repository = repository,
-                gatewayUrl = gatewayUrl,
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
                 onBack = { navController.popBackStack() },
-                onOpenBotDetail = { id ->
-                    navController.navigate("detail/${Uri.encode(id)}")
-                }
-            )
+                hapticsEnabled = hapticsEnabled
+            ) {
+                ChatScreen(
+                    agentId = agentId,
+                    repository = repository,
+                    gatewayUrl = gatewayUrl,
+                    onBack = { navController.popBackStack() },
+                    onOpenBotDetail = { id ->
+                        navController.navigate("detail/${Uri.encode(id)}")
+                    },
+                    onOpenBotChat = { id ->
+                        navController.navigate("chat/${Uri.encode(id)}")
+                    }
+                )
+            }
         }
 
         composable(
@@ -504,26 +516,34 @@ private fun RokBotNavHost(
             arguments = listOf(navArgument("agentId") { type = NavType.StringType })
         ) { entry ->
             val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
-            BotDetailScreen(
-                agentId = agentId,
-                repository = repository,
-                gatewayUrl = gatewayUrl,
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
                 onBack = { navController.popBackStack() },
-                onOpenChat = { newId ->
-                    navController.navigate("chat/${Uri.encode(newId)}") {
-                        popUpTo("home") { inclusive = false }
+                hapticsEnabled = hapticsEnabled
+            ) {
+                BotDetailScreen(
+                    agentId = agentId,
+                    repository = repository,
+                    gatewayUrl = gatewayUrl,
+                    onBack = { navController.popBackStack() },
+                    onOpenChat = { newId ->
+                        navController.navigate("chat/${Uri.encode(newId)}") {
+                            popUpTo("home") { inclusive = false }
+                        }
+                    },
+                    onOpenAvatarStyle = { id ->
+                        navController.navigate("avatar-style?agentId=${Uri.encode(id)}")
+                    },
+                    onOpenToolsPermissions = { id ->
+                        navController.navigate("connectors?agentId=${Uri.encode(id)}")
+                    },
+                    onDeleted = {
+                        navController.popBackStack("home", inclusive = false)
                     }
-                },
-                onOpenAvatarStyle = { id ->
-                    navController.navigate("avatar-style?agentId=${Uri.encode(id)}")
-                },
-                onOpenToolsPermissions = { id ->
-                    navController.navigate("connectors?agentId=${Uri.encode(id)}")
-                },
-                onDeleted = {
-                    navController.popBackStack("home", inclusive = false)
-                }
-            )
+                )
+            }
         }
 
         composable(
@@ -531,25 +551,33 @@ private fun RokBotNavHost(
             arguments = listOf(navArgument("anchor") { type = NavType.StringType; defaultValue = "" })
         ) { entry ->
             val anchor = entry.arguments?.getString("anchor")?.takeIf { it.isNotBlank() }
-            SettingsHomeScreen(
-                repository = repository,
-                gatewayUrl = gatewayUrl,
-                initialAnchor = anchor,
-                onClose = { navController.popBackStack() },
-                onOpenSubpage = { sub ->
-                    navController.navigate("settings/sub/${sub.route}")
-                },
-                onOpenConnectors = {
-                    navController.navigate("connectors?agentId=")
-                },
-                onOpenAvatarStyle = {
-                    navController.navigate("avatar-style?agentId=")
-                },
-                onOpenPairing = {
-                    navController.navigate("pairing?host=&username=&password=")
-                },
-                onSignedOut = onSignedOut
-            )
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
+                onBack = { navController.popBackStack() },
+                hapticsEnabled = hapticsEnabled
+            ) {
+                SettingsHomeScreen(
+                    repository = repository,
+                    gatewayUrl = gatewayUrl,
+                    initialAnchor = anchor,
+                    onClose = { navController.popBackStack() },
+                    onOpenSubpage = { sub ->
+                        navController.navigate("settings/sub/${sub.route}")
+                    },
+                    onOpenConnectors = {
+                        navController.navigate("connectors?agentId=")
+                    },
+                    onOpenAvatarStyle = {
+                        navController.navigate("avatar-style?agentId=")
+                    },
+                    onOpenPairing = {
+                        navController.navigate("pairing?host=&username=&password=")
+                    },
+                    onSignedOut = onSignedOut
+                )
+            }
         }
 
         composable(
@@ -557,11 +585,19 @@ private fun RokBotNavHost(
             arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
         ) { entry ->
             val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
-            ConnectorsScreen(
-                repository = repository,
-                initialAgentId = agentId,
-                onBack = { navController.popBackStack() }
-            )
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
+                onBack = { navController.popBackStack() },
+                hapticsEnabled = hapticsEnabled
+            ) {
+                ConnectorsScreen(
+                    repository = repository,
+                    initialAgentId = agentId,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(
@@ -569,11 +605,19 @@ private fun RokBotNavHost(
             arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
         ) { entry ->
             val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
-            AvatarStyleScreen(
-                repository = repository,
-                agentId = agentId,
-                onBack = { navController.popBackStack() }
-            )
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
+                onBack = { navController.popBackStack() },
+                hapticsEnabled = hapticsEnabled
+            ) {
+                AvatarStyleScreen(
+                    repository = repository,
+                    agentId = agentId,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
 
         composable(
@@ -588,18 +632,26 @@ private fun RokBotNavHost(
             val host = Uri.decode(entry.arguments?.getString("host").orEmpty()).takeIf { it.isNotBlank() }
             val user = Uri.decode(entry.arguments?.getString("username").orEmpty()).takeIf { it.isNotBlank() }
             val pass = Uri.decode(entry.arguments?.getString("password").orEmpty()).takeIf { it.isNotBlank() }
-            PairingScreen(
-                repository = repository,
-                isModal = true,
-                initialHost = host,
-                initialUsername = user,
-                initialPassword = pass,
-                onPairedSuccess = {
-                    navController.popBackStack()
-                },
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
                 onBack = { navController.popBackStack() },
-                onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
-            )
+                hapticsEnabled = hapticsEnabled
+            ) {
+                PairingScreen(
+                    repository = repository,
+                    isModal = true,
+                    initialHost = host,
+                    initialUsername = user,
+                    initialPassword = pass,
+                    onPairedSuccess = {
+                        navController.popBackStack()
+                    },
+                    onBack = { navController.popBackStack() },
+                    onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
+                )
+            }
         }
 
         composable(
@@ -608,16 +660,24 @@ private fun RokBotNavHost(
         ) { entry ->
             val route = entry.arguments?.getString("route").orEmpty()
             val back: () -> Unit = { navController.popBackStack() }
-            when (route) {
-                SettingsSubpageRoute.APPEARANCE.route -> AppearanceSubpage(repository, back)
-                SettingsSubpageRoute.LANGUAGE.route -> LanguageSubpage(repository, back)
-                SettingsSubpageRoute.TIMEZONE.route -> TimezoneSubpage(repository, back)
-                SettingsSubpageRoute.SOUND_PREVIEW.route -> SoundPreviewSubpage(repository, back)
-                SettingsSubpageRoute.HAPTICS.route -> HapticsSubpage(repository, back)
-                SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository, back)
-                SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository, back)
-                SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository, back)
-                SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository, back)
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            RokBotBackSwipeContainer(
+                onBack = back,
+                hapticsEnabled = hapticsEnabled
+            ) {
+                when (route) {
+                    SettingsSubpageRoute.APPEARANCE.route -> AppearanceSubpage(repository, back)
+                    SettingsSubpageRoute.LANGUAGE.route -> LanguageSubpage(repository, back)
+                    SettingsSubpageRoute.TIMEZONE.route -> TimezoneSubpage(repository, back)
+                    SettingsSubpageRoute.SOUND_PREVIEW.route -> SoundPreviewSubpage(repository, back)
+                    SettingsSubpageRoute.HAPTICS.route -> HapticsSubpage(repository, back)
+                    SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository, back)
+                    SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository, back)
+                    SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository, back)
+                    SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository, back)
+                }
             }
         }
         }

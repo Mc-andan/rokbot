@@ -92,6 +92,8 @@ import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.RokBotSandTokens
+import dev.rokbot.app.ui.theme.SandChatType
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
@@ -112,6 +114,68 @@ import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+data class LinkLiftResult(
+    val displayContent: String,
+    val urls: List<String>,
+    val omitEmptyBubble: Boolean
+)
+
+/**
+ * Strips a trailing external URL from [raw] when link preview cards will render below,
+ * and signals [omitEmptyBubble] when the message is a lone link.
+ */
+fun applyLinkLift(raw: String, isStreaming: Boolean): LinkLiftResult {
+    if (isStreaming || raw.isBlank() || (!raw.contains("http://") && !raw.contains("https://"))) {
+        return LinkLiftResult(displayContent = raw, urls = emptyList(), omitEmptyBubble = false)
+    }
+    val urls = extractExternalUrls(raw, maxCount = 3)
+    if (urls.isEmpty()) {
+        return LinkLiftResult(displayContent = raw, urls = emptyList(), omitEmptyBubble = false)
+    }
+    var trimmed = raw.trimEnd()
+    val lastUrl = urls.last()
+    val mdSelfLink = "[$lastUrl]($lastUrl)"
+    val stripped = when {
+        trimmed.endsWith(mdSelfLink) -> trimmed.removeSuffix(mdSelfLink).trimEnd()
+        trimmed.endsWith("<$lastUrl>") -> trimmed.removeSuffix("<$lastUrl>").trimEnd()
+        trimmed.endsWith(lastUrl) -> trimmed.removeSuffix(lastUrl).trimEnd()
+        else -> trimmed
+    }
+    return LinkLiftResult(
+        displayContent = stripped,
+        urls = urls,
+        omitEmptyBubble = stripped.isBlank()
+    )
+}
+
+/**
+ * Computes continuous asymmetric bubble corners:
+ * 20.dp outer corners, 8.dp tucked inner corners along the sender edge for multi-message runs.
+ */
+fun computeBubbleShape(
+    isUser: Boolean,
+    isSameRunAsPrev: Boolean,
+    isSameRunAsNext: Boolean
+): RoundedCornerShape {
+    val outer = 20.dp
+    val tucked = 8.dp
+    return if (isUser) {
+        RoundedCornerShape(
+            topStart = outer,
+            bottomStart = outer,
+            topEnd = if (isSameRunAsPrev) tucked else outer,
+            bottomEnd = if (isSameRunAsNext) tucked else outer
+        )
+    } else {
+        RoundedCornerShape(
+            topEnd = outer,
+            bottomEnd = outer,
+            topStart = if (isSameRunAsPrev) tucked else outer,
+            bottomStart = if (isSameRunAsNext) tucked else outer
+        )
+    }
+}
+
 @Composable
 fun MessageBubbleView(
     item: NormalizedChatItem.MessageBubble,
@@ -130,9 +194,14 @@ fun MessageBubbleView(
     quotedAuthor: String? = null,
     onClickQuote: (() -> Unit)? = null,
     onClickGroupMember: ((AgentSummary?, String) -> Unit)? = null,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    onClickAgentAttribution: ((peerAgentId: String, peerAgent: AgentSummary?, peerName: String) -> Unit)? = null,
+    isSameRunAsPrev: Boolean = false,
+    isSameRunAsNext: Boolean = false,
     showLinkPreviews: Boolean = true
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     val botTint = LocalBotTint.current
     val findHighlights = LocalChatFindHighlights.current
 
@@ -154,6 +223,31 @@ fun MessageBubbleView(
 
     val renderGroupAvatarGutter = (showGroupAuthor || isGroupChat) && !item.isUser
     val sendingAlpha = if (item.localStatus == "sending" || item.localStatus == "queued") 0.65f else 1f
+    val bubbleShape = remember(item.isUser, isSameRunAsPrev, isSameRunAsNext) {
+        computeBubbleShape(item.isUser, isSameRunAsPrev, isSameRunAsNext)
+    }
+
+    // Inter-Bot attribution target (fromAgent takes precedence, else toAgent)
+    val attributionInfo = remember(item.fromAgent, item.fromAgentName, item.toAgent, item.senderName, allAgents) {
+        val fromRef = item.fromAgent
+        val toRef = item.toAgent
+        when {
+            fromRef != null && fromRef.id.isNotBlank() -> {
+                val peer = allAgents.find { it.id == fromRef.id }
+                val name = peer?.name?.takeIf { it.isNotBlank() }
+                    ?: item.fromAgentName?.takeIf { it.isNotBlank() }
+                    ?: item.senderName?.takeIf { it.isNotBlank() }
+                    ?: fromRef.id
+                Triple(true, fromRef.id, peer to name)
+            }
+            toRef != null && toRef.id.isNotBlank() -> {
+                val peer = allAgents.find { it.id == toRef.id }
+                val name = peer?.name?.takeIf { it.isNotBlank() } ?: toRef.id
+                Triple(false, toRef.id, peer to name)
+            }
+            else -> null
+        }
+    }
 
     AuthorTintScope(speakerAgent = speakerBot, enabled = isGroupChat && !item.isUser && speakerBot != null) {
         val authorTint = LocalAuthorTint.current
@@ -172,7 +266,61 @@ fun MessageBubbleView(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
         ) {
-            // Muted / author-tinted sender name above the bubble (matching ref-07 1:1)
+            // Centered inter-bot attribution line ("消息来自 [xs avatar Bot]" / "联系了 [xs avatar Bot]")
+            if (attributionInfo != null) {
+                val (isFrom, peerId, peerPair) = attributionInfo
+                val (peerAgent, peerName) = peerPair
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        onClick = { onClickAgentAttribution?.invoke(peerId, peerAgent, peerName) },
+                        enabled = onClickAgentAttribution != null,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = sand.quaternaryFill
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = if (isFrom) tr("消息来自", "From") else tr("联系了", "Contacted"),
+                                color = colors.textMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (peerAgent != null) {
+                                AgentAvatar(
+                                    agent = peerAgent,
+                                    allAgents = allAgents,
+                                    gatewayUrl = gatewayUrl,
+                                    size = 16.dp,
+                                    showRunningDot = false
+                                )
+                            } else {
+                                RokBotLivingAvatar(
+                                    id = peerId,
+                                    size = 16.dp
+                                )
+                            }
+                            Text(
+                                text = peerName,
+                                color = colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Muted / author-tinted sender name above the bubble
             if (showGroupAuthor && !item.isUser && !authorDisplayName.isNullOrBlank()) {
                 Text(
                     text = authorDisplayName,
@@ -194,7 +342,6 @@ fun MessageBubbleView(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = if (item.isUser) Arrangement.End else Arrangement.Start,
-                // Bottom-left mini avatar alignment matching ref-07 1:1
                 verticalAlignment = if (renderGroupAvatarGutter) Alignment.Bottom else Alignment.Top
             ) {
                 if (renderGroupAvatarGutter) {
@@ -230,209 +377,303 @@ fun MessageBubbleView(
                     }
                 }
 
-                val bubbleMaxWidth = when {
-                    item.isUser -> 300.dp
-                    renderGroupAvatarGutter -> 304.dp
-                    else -> 336.dp
-                }
                 val hasQuote = !item.replyTo.isNullOrBlank() && !quotedPreview.isNullOrBlank()
                 val hasEditedBadge = item.editedAtMs != null && item.editedAtMs > 0L
-                val hasTextBubble = item.content.isNotBlank() || hasQuote || hasEditedBadge || item.attachments.isEmpty()
+                val linkLift = remember(item.content, item.isStreaming, showLinkPreviews) {
+                    if (showLinkPreviews) applyLinkLift(item.content, item.isStreaming)
+                    else LinkLiftResult(item.content, emptyList(), false)
+                }
+                val displayContent = linkLift.displayContent
+                val imageAttachments = remember(item.attachments) { item.attachments.filter { isImageAttachment(it) } }
+                val nonImageAttachments = remember(item.attachments) { item.attachments.filterNot { isImageAttachment(it) } }
 
-                Column(
-                    modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
+                val hasTextBubble = if (linkLift.omitEmptyBubble && !hasQuote && !hasEditedBadge) {
+                    false
+                } else {
+                    displayContent.isNotBlank() || hasQuote || hasEditedBadge || item.attachments.isEmpty() || item.isStreaming
+                }
+
+                BoxWithConstraints(
+                    modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth()
                 ) {
-                    // Render media attachments cleanly outside and above the text bubble (zero double black frame)
-                    if (item.attachments.isNotEmpty()) {
-                        Box(
-                            modifier = (if (!hasTextBubble) bubbleModifier else Modifier)
-                                .widthIn(max = bubbleMaxWidth)
-                                .alpha(sendingAlpha)
-                        ) {
-                            AttachmentListSection(
-                                attachments = item.attachments,
-                                agentId = agentId,
-                                gatewayUrl = gatewayUrl,
-                                repository = repository,
-                                onOpenImage = onOpenImage
+                    val gutterGatedMax = (maxWidth - 44.dp).coerceAtLeast(180.dp)
+                    val ninetyPctMax = maxWidth * 0.90f
+                    val bubbleMaxWidth = minOf(gutterGatedMax, ninetyPctMax)
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
+                    ) {
+                        // ReplyQuote OUTSIDE above bubble (4.dp gap, 252.dp maxWidth)
+                        if (hasQuote) {
+                            ReplyQuotePill(
+                                author = quotedAuthor,
+                                excerpt = quotedPreview!!,
+                                accentColor = if (botTint.enabled) botTint.strong else sand.blueAccent,
+                                onClick = onClickQuote,
+                                modifier = Modifier.widthIn(max = 252.dp)
                             )
+                            Spacer(Modifier.height(4.dp))
                         }
+
+                        // Non-image attachments (files, audio, video) outside above text bubble
+                        if (nonImageAttachments.isNotEmpty()) {
+                            Box(
+                                modifier = (if (!hasTextBubble && imageAttachments.isEmpty()) bubbleModifier else Modifier)
+                                    .widthIn(max = bubbleMaxWidth)
+                                    .alpha(sendingAlpha)
+                            ) {
+                                AttachmentListSection(
+                                    attachments = nonImageAttachments,
+                                    agentId = agentId,
+                                    gatewayUrl = gatewayUrl,
+                                    repository = repository,
+                                    onOpenImage = onOpenImage
+                                )
+                            }
+                            if (hasTextBubble) {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                        }
+
                         if (hasTextBubble) {
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
-
-                    if (hasTextBubble) {
-                        Surface(
-                            shape = RoundedCornerShape(RokBotRadius.bubble),
-                            color = bubbleColor,
-                            modifier = bubbleModifier
-                                .widthIn(max = bubbleMaxWidth)
-                                .alpha(sendingAlpha)
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                // Structured clickable ReplyQuotePill
-                                if (hasQuote) {
-                                    ReplyQuotePill(
-                                        author = quotedAuthor,
-                                        excerpt = quotedPreview!!,
-                                        isUserBubble = item.isUser,
-                                        textColor = textColor,
-                                        accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent,
-                                        onClick = onClickQuote
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                }
-
-                                if (item.content.isNotBlank()) {
-                                    if (item.isUser) {
-                                        val findQuery = findHighlights.query.trim()
-                                        val isActiveFind = findHighlights.activeEntryId == item.entryId
-                                        val userAnnotated = remember(
-                                            item.content, textColor, colors.blueAccent, allAgents, colors.isDark,
-                                            findQuery, isActiveFind, findHighlights.activeOccurrenceIndex
-                                        ) {
-                                            val base = formatUserMentions(
-                                                raw = item.content,
+                            if (item.isUser) {
+                                Surface(
+                                    shape = bubbleShape,
+                                    color = bubbleColor,
+                                    modifier = bubbleModifier
+                                        .widthIn(max = bubbleMaxWidth)
+                                        .alpha(sendingAlpha)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                        if (displayContent.isNotBlank()) {
+                                            val findQuery = findHighlights.query.trim()
+                                            val isActiveFind = findHighlights.activeEntryId == item.entryId
+                                            SandRichInlineText(
+                                                raw = displayContent,
+                                                style = SandChatType.body(textColor),
                                                 textColor = textColor,
-                                                mentionTint = colors.blueAccent,
                                                 allAgents = allAgents,
-                                                isDark = colors.isDark
+                                                gatewayUrl = gatewayUrl,
+                                                findQuery = findQuery,
+                                                isActiveFindEntry = isActiveFind,
+                                                activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                                onClickBotChip = onClickBotChip,
+                                                isUserBubble = true
                                             )
-                                            if (findQuery.isNotEmpty()) {
-                                                applyFindHighlights(base, findQuery, isActiveFind, findHighlights.activeOccurrenceIndex)
-                                            } else base
                                         }
-                                        Text(
-                                            text = userAnnotated,
-                                            fontSize = 16.sp,
-                                            lineHeight = 22.sp
-                                        )
-                                    } else {
-                                        RokBotMarkdown(
-                                            content = item.content,
-                                            textColor = textColor,
-                                            isStreaming = item.isStreaming,
-                                            entryId = item.entryId,
-                                            allAgents = allAgents,
-                                            isGroupChat = isGroupChat
-                                        )
+                                        if (hasEditedBadge) {
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                text = tr("已编辑", "Edited"),
+                                                color = textColor.copy(alpha = 0.6f),
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
                                     }
                                 }
+                            } else {
+                                // Assistant: extract GFM tables outside text bubble into standalone TableCard!
+                                val markdownSource = if (item.isStreaming && displayContent.isBlank()) "▍" else displayContent
+                                val parsedBlocks = remember(markdownSource) { RokBotMarkdownParser.parseBlocks(markdownSource) }
+                                val segments = remember(parsedBlocks) { RokBotMarkdownParser.segmentForBubbleAndTables(parsedBlocks) }
+                                val findQuery = findHighlights.query.trim()
+                                val isActiveFind = findHighlights.activeEntryId == item.entryId
 
-                                if (hasEditedBadge) {
-                                    Spacer(Modifier.height(3.dp))
+                                if (segments.isEmpty()) {
+                                    Surface(
+                                        shape = bubbleShape,
+                                        color = bubbleColor,
+                                        modifier = bubbleModifier
+                                            .widthIn(max = bubbleMaxWidth)
+                                            .alpha(sendingAlpha)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                            if (hasEditedBadge) {
+                                                Text(
+                                                    text = tr("已编辑", "Edited"),
+                                                    color = textColor.copy(alpha = 0.6f),
+                                                    fontSize = 10.5.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalAlignment = Alignment.Start
+                                    ) {
+                                        segments.forEachIndexed { segIdx, seg ->
+                                            val isLastSeg = segIdx == segments.lastIndex
+                                            when (seg) {
+                                                is RichSegment.BubbleBlocks -> {
+                                                    Surface(
+                                                        shape = bubbleShape,
+                                                        color = bubbleColor,
+                                                        modifier = (if (segIdx == 0) bubbleModifier else Modifier)
+                                                            .widthIn(max = bubbleMaxWidth)
+                                                            .alpha(sendingAlpha)
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                                            RokBotMarkdownBlocks(
+                                                                blocks = seg.blocks,
+                                                                textColor = textColor,
+                                                                isStreaming = item.isStreaming && isLastSeg,
+                                                                entryId = item.entryId,
+                                                                allAgents = allAgents,
+                                                                gatewayUrl = gatewayUrl,
+                                                                isGroupChat = isGroupChat,
+                                                                onClickBotChip = onClickBotChip
+                                                            )
+                                                            if (hasEditedBadge && isLastSeg) {
+                                                                Spacer(Modifier.height(3.dp))
+                                                                Text(
+                                                                    text = tr("已编辑", "Edited"),
+                                                                    color = textColor.copy(alpha = 0.6f),
+                                                                    fontSize = 10.5.sp
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                is RichSegment.StandaloneTable -> {
+                                                    StandaloneTableCard(
+                                                        table = seg.table,
+                                                        textColor = textColor,
+                                                        findQuery = findQuery,
+                                                        isActiveFindEntry = isActiveFind,
+                                                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
+                                                        modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // AfterBubbleImages OUTSIDE below bubble (6.dp gap)
+                        if (imageAttachments.isNotEmpty()) {
+                            if (hasTextBubble || nonImageAttachments.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Box(
+                                modifier = (if (!hasTextBubble) bubbleModifier else Modifier)
+                                    .widthIn(max = bubbleMaxWidth)
+                                    .alpha(sendingAlpha)
+                            ) {
+                                AttachmentListSection(
+                                    attachments = imageAttachments,
+                                    agentId = agentId,
+                                    gatewayUrl = gatewayUrl,
+                                    repository = repository,
+                                    onOpenImage = onOpenImage
+                                )
+                            }
+                        }
+
+                        // Link preview cards directly below bubble when message finished streaming
+                        if (showLinkPreviews && !item.isStreaming && linkLift.urls.isNotEmpty()) {
+                            MessageLinkPreviewsColumn(
+                                content = item.content,
+                                isStreaming = false,
+                                repository = repository,
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .widthIn(max = minOf(bubbleMaxWidth, 320.dp))
+                            )
+                        }
+
+                        if (item.reactions.isNotEmpty()) {
+                            MessageReactionBar(
+                                reactions = item.reactions,
+                                currentUserId = currentUserId,
+                                alignEnd = item.isUser,
+                                onToggle = onToggleReaction
+                            )
+                        }
+
+                        if (item.replyCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.bgSurface2,
+                                border = BorderStroke(RokBotSize.border, colors.border)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CallSplit,
+                                        contentDescription = null,
+                                        tint = if (botTint.enabled) botTint.strong else sand.blueAccent,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = tr("已编辑", "Edited"),
-                                        color = textColor.copy(alpha = 0.6f),
-                                        fontSize = 10.5.sp
+                                        text = tr("${item.replyCount} 条分支回复", "${item.replyCount} replies"),
+                                        color = colors.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // Link preview cards directly below bubble when message finished streaming
-                    if (showLinkPreviews && !item.isStreaming && item.content.contains("http")) {
-                        MessageLinkPreviewsColumn(
-                            content = item.content,
-                            isStreaming = false,
-                            repository = repository,
-                            modifier = Modifier
-                                .padding(top = 6.dp)
-                                .widthIn(max = if (item.isUser) 300.dp else 320.dp)
-                        )
-                    }
-
-                    if (item.reactions.isNotEmpty()) {
-                        MessageReactionBar(
-                            reactions = item.reactions,
-                            currentUserId = currentUserId,
-                            alignEnd = item.isUser,
-                            onToggle = onToggleReaction
-                        )
-                    }
-
-                    if (item.replyCount > 0) {
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            color = colors.bgSurface2,
-                            border = BorderStroke(RokBotSize.border, colors.border)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CallSplit,
-                                    contentDescription = null,
-                                    tint = if (botTint.enabled) botTint.strong else colors.blueAccent,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = tr("${item.replyCount} 条分支回复", "${item.replyCount} replies"),
-                                    color = colors.textSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                        when (item.localStatus) {
+                            "sending" -> {
+                                Row(
+                                    modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(tr("发送中…", "Sending…"), color = colors.textMuted, fontSize = 11.sp)
+                                }
                             }
-                        }
-                    }
-
-                    when (item.localStatus) {
-                        "sending" -> {
-                            Row(
-                                modifier = Modifier.padding(top = 3.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(tr("发送中…", "Sending…"), color = colors.textMuted, fontSize = 11.sp)
+                            "queued" -> {
+                                Row(
+                                    modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.warning,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(tr("等待网络…", "Queued…"), color = colors.warning, fontSize = 11.sp)
+                                }
                             }
-                        }
-                        "queued" -> {
-                            Row(
-                                modifier = Modifier.padding(top = 3.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = colors.warning,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(tr("等待网络…", "Queued…"), color = colors.warning, fontSize = 11.sp)
-                            }
-                        }
-                        "failed" -> {
-                            Row(
-                                modifier = Modifier
-                                    .padding(top = 4.dp, end = 4.dp)
-                                    .clickable(onClick = onRetry),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Warning,
-                                    contentDescription = null,
-                                    tint = colors.danger,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = tr("点按重试", "Tap to retry"),
-                                    color = colors.danger,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            "failed" -> {
+                                Row(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, end = 4.dp)
+                                        .clickable(onClick = onRetry),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = colors.danger,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = tr("点按重试", "Tap to retry"),
+                                        color = colors.danger,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
@@ -446,36 +687,34 @@ fun MessageBubbleView(
 private fun ReplyQuotePill(
     author: String?,
     excerpt: String,
-    isUserBubble: Boolean,
-    textColor: Color,
     accentColor: Color,
-    onClick: (() -> Unit)?
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
-    val bg = if (isUserBubble) textColor.copy(alpha = 0.14f) else RokBotPalette.bgSurface2
-    val barColor = if (isUserBubble) textColor.copy(alpha = 0.72f) else accentColor
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        modifier = Modifier
-            .fillMaxWidth()
+        shape = RoundedCornerShape(12.dp),
+        color = sand.quaternaryFill,
+        modifier = modifier
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
                     .height(if (!author.isNullOrBlank()) 28.dp else 18.dp)
-                    .background(barColor, RoundedCornerShape(2.dp))
+                    .background(accentColor, RoundedCornerShape(2.dp))
             )
-            Spacer(Modifier.width(7.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f, fill = false)) {
                 if (!author.isNullOrBlank()) {
                     Text(
                         text = author,
-                        color = textColor.copy(alpha = 0.85f),
+                        color = colors.textSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -484,8 +723,8 @@ private fun ReplyQuotePill(
                 }
                 Text(
                     text = excerpt,
-                    color = textColor.copy(alpha = 0.78f),
-                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1953,13 +2192,19 @@ fun FormCardView(
     item: NormalizedChatItem.FormCard,
     onRespondWidget: (String) -> Unit,
     onSubmitForm: (JsonObject) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRespondWidgetAsync: (suspend (String) -> Result<Unit>)? = null,
+    onSubmitFormAsync: (suspend (JsonObject) -> Result<Unit>)? = null,
+    onDismissAsync: (suspend () -> Result<Unit>)? = null
 ) {
     InteractiveFormCard(
         item = item,
         onRespondWidget = onRespondWidget,
         onSubmitForm = onSubmitForm,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        onRespondWidgetAsync = onRespondWidgetAsync,
+        onSubmitFormAsync = onSubmitFormAsync,
+        onDismissAsync = onDismissAsync
     )
 }
 

@@ -2,6 +2,7 @@ package dev.rokbot.app.data.repo
 
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
+import dev.rokbot.app.data.model.EntryAgentRef
 import dev.rokbot.app.data.model.EntryAuthor
 import dev.rokbot.app.data.model.PendingAction
 import dev.rokbot.app.data.model.SidebarSection
@@ -47,12 +48,32 @@ data class ApprovalAction(
     val labelEn: String
 )
 
+data class FormOptionSpec(
+    val id: String,
+    val label: String,
+    val value: String,
+    val description: String? = null
+)
+
+data class FormStepSpec(
+    val prompt: String,
+    val options: List<FormOptionSpec>,
+    val multiSelect: Boolean = false,
+    val allowCustom: Boolean = false,
+    val helpText: String? = null
+)
+
 data class FormFieldSpec(
     val id: String,
     val label: String,
     val type: String,
     val options: List<String> = emptyList(),
-    val required: Boolean = false
+    val required: Boolean = false,
+    val placeholder: String? = null,
+    val defaultValue: String? = null,
+    val minValue: Float? = null,
+    val maxValue: Float? = null,
+    val stepValue: Float? = null
 )
 
 interface NormalizedChatItem {
@@ -81,7 +102,10 @@ interface NormalizedChatItem {
         val feedback: String? = null,
         val branched: Boolean = false,
         val replyCount: Int = 0,
-        val editedAtMs: Long? = null
+        val editedAtMs: Long? = null,
+        val fromAgent: EntryAgentRef? = null,
+        val fromAgentName: String? = null,
+        val toAgent: EntryAgentRef? = null
     ) : NormalizedChatItem {
         override val key: String get() = "msg:$entryId"
     }
@@ -159,7 +183,14 @@ interface NormalizedChatItem {
         val fields: List<FormFieldSpec>,
         val resolved: Boolean,
         val resolvedSummary: String?,
-        override val isDeletable: Boolean = true
+        override val isDeletable: Boolean = true,
+        val title: String? = null,
+        val helpText: String? = null,
+        val multiSelect: Boolean = false,
+        val allowCustom: Boolean = false,
+        val optionItems: List<FormOptionSpec> = emptyList(),
+        val steps: List<FormStepSpec> = emptyList(),
+        val dismissed: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "form:$entryId"
     }
@@ -624,8 +655,9 @@ object TranscriptNormalizer {
                 }
                 "message" -> {
                     if (entry.role == "system") continue
-                    if (entry.fromAgent != null && entry.toAgent == null) continue
                     val isUser = entry.role == "user"
+                    val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+                    val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -646,12 +678,17 @@ object TranscriptNormalizer {
                             feedback = entry.feedback,
                             branched = entry.branched == true,
                             replyCount = resolvedReplyCount,
-                            editedAtMs = entry.editedAtMs
+                            editedAtMs = entry.editedAtMs,
+                            fromAgent = parsedFromAgent,
+                            fromAgentName = parsedFromName,
+                            toAgent = parsedToAgent
                         )
                     )
                 }
                 "agent-message" -> {
                     val isUser = entry.role == "user"
+                    val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+                    val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -672,7 +709,10 @@ object TranscriptNormalizer {
                             feedback = entry.feedback,
                             branched = entry.branched == true,
                             replyCount = resolvedReplyCount,
-                            editedAtMs = entry.editedAtMs
+                            editedAtMs = entry.editedAtMs,
+                            fromAgent = parsedFromAgent,
+                            fromAgentName = parsedFromName,
+                            toAgent = parsedToAgent
                         )
                     )
                 }
@@ -699,6 +739,8 @@ object TranscriptNormalizer {
                                 ?: msg?.get("caption")?.str
                                 ?: entry.content
                                 ?: ""
+                            val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: msg?.get("fromAgent"))
+                            val parsedToAgent = entry.toAgent ?: parseAgentRef(msg?.get("toAgent")).first
                             out.add(
                                 NormalizedChatItem.MessageBubble(
                                     entryId = entry.id,
@@ -719,7 +761,10 @@ object TranscriptNormalizer {
                                     feedback = entry.feedback,
                                     branched = entry.branched == true,
                                     replyCount = resolvedReplyCount,
-                                    editedAtMs = entry.editedAtMs
+                                    editedAtMs = entry.editedAtMs,
+                                    fromAgent = parsedFromAgent,
+                                    fromAgentName = parsedFromName,
+                                    toAgent = parsedToAgent
                                 )
                             )
                         }
@@ -772,19 +817,10 @@ object TranscriptNormalizer {
                     )
                 }
                 "form" -> {
-                    out.add(
-                        NormalizedChatItem.FormCard(
-                            entryId = entry.id,
-                            seq = entry.seq,
-                            timestampMs = entry.effectiveTimestampMs,
-                            formType = entry.formType ?: "widget",
-                            prompt = entry.prompt ?: "",
-                            options = emptyList(),
-                            fields = emptyList(),
-                            resolved = entry.resolved == true,
-                            resolvedSummary = null
-                        )
-                    )
+                    val wireType = entry.formType
+                        ?: entry.message?.get("type")?.str
+                        ?: if (entry.message?.get("form") != null) "user-form" else "widget"
+                    out.add(normalizeFormFromWire(entry, entry.message, wireType))
                 }
                 "handoff" -> {
                     out.add(
@@ -957,63 +993,164 @@ object TranscriptNormalizer {
         )
     }
 
+    private fun parseAgentRef(elem: JsonElement?): Pair<EntryAgentRef?, String?> {
+        if (elem == null) return null to null
+        return when (elem) {
+            is JsonPrimitive -> {
+                val id = elem.content.trim()
+                if (id.isBlank()) null to null else EntryAgentRef(kind = "agent", id = id) to null
+            }
+            is JsonObject -> {
+                val id = elem["id"]?.str?.trim()
+                    ?: elem["agentId"]?.str?.trim()
+                    ?: ""
+                val kind = elem["kind"]?.str?.trim()
+                val name = elem["name"]?.str?.trim()?.takeIf { it.isNotBlank() }
+                    ?: elem["displayName"]?.str?.trim()?.takeIf { it.isNotBlank() }
+                if (id.isBlank() && name == null) null to null
+                else EntryAgentRef(kind = kind ?: "agent", id = id.ifBlank { name.orEmpty() }) to name
+            }
+            else -> null to null
+        }
+    }
+
+    private fun parseOptionSpecs(arr: JsonArray?, idPrefix: String): List<FormOptionSpec> {
+        if (arr == null) return emptyList()
+        return arr.mapIndexedNotNull { idx, elem ->
+            when (elem) {
+                is JsonPrimitive -> {
+                    val s = elem.content
+                    FormOptionSpec(id = "$idPrefix-$idx-$s", label = s, value = s, description = null)
+                }
+                is JsonObject -> {
+                    val label = elem["label"]?.str ?: elem["title"]?.str ?: elem["value"]?.str ?: elem["id"]?.str ?: return@mapIndexedNotNull null
+                    val value = elem["value"]?.str ?: elem["id"]?.str ?: label
+                    val desc = elem["description"]?.str?.takeIf { it.isNotBlank() }
+                        ?: elem["subtitle"]?.str?.takeIf { it.isNotBlank() }
+                        ?: elem["helpText"]?.str?.takeIf { it.isNotBlank() }
+                    val optId = elem["id"]?.str ?: "$idPrefix-$idx-$value"
+                    FormOptionSpec(id = optId, label = label, value = value, description = desc)
+                }
+                else -> null
+            }
+        }
+    }
+
+    private fun parseStepSpecs(arr: JsonArray?): List<FormStepSpec> {
+        if (arr == null || arr.isEmpty()) return emptyList()
+        return arr.mapIndexedNotNull { sIdx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val prompt = obj["prompt"]?.str ?: obj["title"]?.str ?: obj["question"]?.str ?: ""
+            val opts = parseOptionSpecs(obj["options"] as? JsonArray, "s$sIdx")
+            val multi = obj["multiSelect"]?.boolVal == true
+            val allowCustom = obj["allowCustom"]?.boolVal == true
+            val help = obj["helpText"]?.str?.takeIf { it.isNotBlank() }
+                ?: obj["description"]?.str?.takeIf { it.isNotBlank() }
+            FormStepSpec(
+                prompt = prompt,
+                options = opts,
+                multiSelect = multi,
+                allowCustom = allowCustom,
+                helpText = help
+            )
+        }
+    }
+
     private fun normalizeFormFromWire(
         entry: TranscriptEntry,
         msg: JsonObject?,
         msgType: String
     ): NormalizedChatItem.FormCard {
-        if (msgType == "widget") {
-            val widgetObj = msg?.get("widget") as? JsonObject ?: msg
-            val prompt = widgetObj?.get("prompt")?.str ?: msg?.get("content")?.str ?: ""
-            val options = (widgetObj?.get("options") as? JsonArray)?.mapNotNull { elem ->
-                when (elem) {
-                    is JsonPrimitive -> elem.content
-                    is JsonObject -> elem["label"]?.str ?: elem["value"]?.str
+        val isUserForm = msgType == "user-form"
+        val container = if (isUserForm) {
+            msg?.get("form") as? JsonObject ?: msg
+        } else {
+            msg?.get("widget") as? JsonObject ?: msg
+        }
+        val title = container?.get("title")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("title")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.title?.takeIf { it.isNotBlank() }
+        val prompt = container?.get("prompt")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.prompt?.takeIf { it.isNotBlank() }
+            ?: title
+            ?: msg?.get("content")?.str
+            ?: ""
+        val helpText = container?.get("helpText")?.str?.takeIf { it.isNotBlank() }
+            ?: container?.get("description")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("helpText")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.subtitle?.takeIf { it.isNotBlank() }
+        val multiSelect = container?.get("multiSelect")?.boolVal
+            ?: msg?.get("multiSelect")?.boolVal
+            ?: false
+        val allowCustom = container?.get("allowCustom")?.boolVal
+            ?: msg?.get("allowCustom")?.boolVal
+            ?: false
+        val optionItems = parseOptionSpecs(container?.get("options") as? JsonArray, entry.id)
+        val steps = parseStepSpecs(container?.get("steps") as? JsonArray)
+        val fields = (container?.get("fields") as? JsonArray)?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val fid = obj["id"]?.str ?: obj["name"]?.str ?: return@mapNotNull null
+            val label = obj["label"]?.str ?: fid
+            val type = obj["type"]?.str ?: "text"
+            val opts = (obj["options"] as? JsonArray)?.mapNotNull { o ->
+                when (o) {
+                    is JsonPrimitive -> o.content
+                    is JsonObject -> o["label"]?.str ?: o["value"]?.str
                     else -> null
                 }
             } ?: emptyList()
-            val resolved = entry.respondedValue != null || entry.widgetDismissed == true
-            val summary = when {
-                entry.widgetDismissed == true -> "Dismissed"
-                entry.respondedValue != null -> entry.respondedValue.str ?: entry.respondedValue.toString()
-                else -> null
-            }
-            return NormalizedChatItem.FormCard(
-                entryId = entry.id,
-                seq = entry.seq,
-                timestampMs = entry.effectiveTimestampMs,
-                formType = "widget",
-                prompt = prompt,
-                options = options,
-                fields = emptyList(),
-                resolved = resolved,
-                resolvedSummary = summary
+            val req = obj["required"]?.boolVal == true
+            val placeholder = obj["placeholder"]?.str?.takeIf { it.isNotBlank() }
+            val defaultVal = obj["defaultValue"]?.str
+            val minVal = obj["min"]?.str?.toFloatOrNull() ?: obj["min"]?.intVal?.toFloat()
+            val maxVal = obj["max"]?.str?.toFloatOrNull() ?: obj["max"]?.intVal?.toFloat()
+            val stepVal = obj["step"]?.str?.toFloatOrNull() ?: obj["step"]?.intVal?.toFloat()
+            FormFieldSpec(
+                id = fid,
+                label = label,
+                type = type,
+                options = opts,
+                required = req,
+                placeholder = placeholder,
+                defaultValue = defaultVal,
+                minValue = minVal,
+                maxValue = maxVal,
+                stepValue = stepVal
             )
+        } ?: emptyList()
+
+        val dismissed = entry.widgetDismissed == true
+        val resolved = if (isUserForm) {
+            entry.formResolution != null || entry.resolved == true
         } else {
-            val formObj = msg?.get("form") as? JsonObject ?: msg
-            val prompt = formObj?.get("prompt")?.str ?: formObj?.get("title")?.str ?: msg?.get("content")?.str ?: ""
-            val fields = (formObj?.get("fields") as? JsonArray)?.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val fid = obj["id"]?.str ?: return@mapNotNull null
-                val label = obj["label"]?.str ?: fid
-                val type = obj["type"]?.str ?: "text"
-                val opts = (obj["options"] as? JsonArray)?.mapNotNull { it.str } ?: emptyList()
-                val req = obj["required"]?.boolVal == true
-                FormFieldSpec(fid, label, type, opts, req)
-            } ?: emptyList()
-            val resolved = entry.formResolution != null
-            return NormalizedChatItem.FormCard(
-                entryId = entry.id,
-                seq = entry.seq,
-                timestampMs = entry.effectiveTimestampMs,
-                formType = "user-form",
-                prompt = prompt,
-                options = emptyList(),
-                fields = fields,
-                resolved = resolved,
-                resolvedSummary = entry.formResolution?.toString()
-            )
+            entry.respondedValue != null || dismissed || entry.resolved == true
         }
+        val summary = when {
+            dismissed -> "Dismissed"
+            isUserForm -> entry.formResolution?.let { elem ->
+                (elem as? JsonPrimitive)?.content ?: elem.toString()
+            }
+            entry.respondedValue != null -> entry.respondedValue.str ?: entry.respondedValue.toString()
+            else -> null
+        }
+        return NormalizedChatItem.FormCard(
+            entryId = entry.id,
+            seq = entry.seq,
+            timestampMs = entry.effectiveTimestampMs,
+            formType = if (isUserForm) "user-form" else "widget",
+            prompt = prompt,
+            options = optionItems.map { it.label },
+            fields = fields,
+            resolved = resolved,
+            resolvedSummary = summary,
+            title = title,
+            helpText = helpText,
+            multiSelect = multiSelect,
+            allowCustom = allowCustom,
+            optionItems = optionItems,
+            steps = steps,
+            dismissed = dismissed
+        )
     }
 
     private fun defaultApprovalActions(): List<ApprovalAction> = listOf(

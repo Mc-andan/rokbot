@@ -218,36 +218,32 @@ fun MessageLongPressOverlay(
     var recents by remember { mutableStateOf(EmojiRecentsStore.load(context)) }
     LaunchedEffect(Unit) { entered = true }
 
-    // Milky frosted glass veil in light mode (orig-android-longpress-emoji.png 1:1), dark veil in dark mode
-    val scrimColor = if (colors.isDark) Color(0xFF0A0B0F) else Color(0xFFEFF1F5)
-    val scrimTarget = when {
-        colors.isDark -> 0.64f
-        SupportsBackdropBlur -> 0.72f
-        else -> 0.86f
-    }
+    // MessageLiftMenu scrim (#00000026 light / #00000080 dark) + 300ms enter / 250ms exit
+    val scrimColor = Color.Black
+    val scrimTarget = if (colors.isDark) 0x80 / 255f else 0x26 / 255f
     val scrimAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) scrimTarget else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 150 else 240),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 250 else 300),
         label = "overlay_scrim"
     )
     val liftScale by animateFloatAsState(
         targetValue = when {
-            !entered -> if (reducedMotion) 1f else 0.93f
-            exiting -> if (reducedMotion) 1f else 0.95f
-            else -> 1.02f
+            !entered -> if (reducedMotion) 1f else 0.94f
+            exiting -> if (reducedMotion) 1f else 0.96f
+            else -> 1.1f
         },
         animationSpec = if (reducedMotion) {
             tween(0)
         } else if (exiting) {
-            spring(dampingRatio = 0.90f, stiffness = 520f)
+            tween(250)
         } else {
-            RokBotMotion.TactileSpring
+            tween(300)
         },
         label = "overlay_lift"
     )
     val chromeAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) 1f else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 130 else 200),
+        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 250 else 300),
         label = "overlay_chrome"
     )
     val cardScale by animateFloatAsState(
@@ -255,9 +251,9 @@ fun MessageLongPressOverlay(
         animationSpec = if (reducedMotion) {
             tween(0)
         } else if (exiting) {
-            spring(dampingRatio = 0.90f, stiffness = 520f)
+            tween(250)
         } else {
-            RokBotMotion.SheetSpring
+            tween(300)
         },
         label = "overlay_card"
     )
@@ -266,7 +262,7 @@ fun MessageLongPressOverlay(
         if (exiting) return
         exiting = true
         scope.launch {
-            if (!reducedMotion) delay(150L)
+            if (!reducedMotion) delay(250L)
             after()
             onDismiss()
         }

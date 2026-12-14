@@ -10,6 +10,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,7 +21,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.rokbot.app.ui.components.BotHues
@@ -100,6 +105,112 @@ internal fun applyPluginThemeTokens(
     )
 }
 
+@Immutable
+data class SandPaletteTokens(
+    val isDark: Boolean,
+    val paper: Color,
+    val chrome: Color,
+    val bgCard: Color,
+    val quaternaryFill: Color,
+    val strokeSoft: Color,
+    val textTertiary: Color,
+    val userBubbleMonochrome: Color,
+    val blueAccent: Color
+)
+
+val LightSandPaletteTokens = SandPaletteTokens(
+    isDark = false,
+    paper = Color(0xFFFCFCFC),
+    chrome = Color(0xFFF7F7F7),
+    bgCard = Color(0x0B101000), // #1010000B (CSS RRGGBBAA)
+    quaternaryFill = Color(0x14747480), // #74748014
+    strokeSoft = Color(0x14000000),
+    textTertiary = Color(0x73141414),
+    userBubbleMonochrome = Color(0xFF0B0B0B),
+    blueAccent = Color(0xFF006CEB)
+)
+
+val DarkSandPaletteTokens = SandPaletteTokens(
+    isDark = true,
+    paper = Color(0xFF141414),
+    chrome = Color(0xFF1E1E1E),
+    bgCard = Color(0x0EF7EAEA), // #F7EAEA0E (CSS RRGGBBAA)
+    quaternaryFill = Color(0x2E767680), // #7676802E
+    strokeSoft = Color(0x1AFFFFFF),
+    textTertiary = Color(0x73F5F5F7),
+    userBubbleMonochrome = Color(0xFF5C5C5C),
+    blueAccent = Color(0xFF006CEB)
+)
+
+val SandLightColors: RokBotColors = LightRokBotColors.copy(
+    bgPaper = Color(0xFFFCFCFC),
+    bgHeader = Color(0xFFF7F7F7),
+    blueAccent = Color(0xFF006CEB),
+    pendingAccent = Color(0xFF006CEB),
+    userBubble = Color(0xFF0B0B0B),
+    userBubbleText = Color(0xFFFFFFFF),
+    assistantBubble = Color(0xFFF2F2F0)
+)
+
+val SandDarkColors: RokBotColors = DarkRokBotColors.copy(
+    bgPaper = Color(0xFF141414),
+    bgHeader = Color(0xFF1E1E1E),
+    blueAccent = Color(0xFF006CEB),
+    pendingAccent = Color(0xFF006CEB),
+    userBubble = Color(0xFF5C5C5C),
+    userBubbleText = Color(0xFFFFFFFF),
+    assistantBubble = Color(0xFF212020)
+)
+
+object SandChatType {
+    @Suppress("DEPRECATION")
+    private val noFontPad = PlatformTextStyle(includeFontPadding = false)
+
+    fun body(color: Color): TextStyle = TextStyle(
+        color = color,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    fun h1ToH3(color: Color): TextStyle = TextStyle(
+        color = color,
+        fontSize = 20.sp,
+        lineHeight = 25.sp,
+        fontWeight = FontWeight.SemiBold,
+        platformStyle = noFontPad
+    )
+
+    fun h4(color: Color): TextStyle = TextStyle(
+        color = color,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.SemiBold,
+        platformStyle = noFontPad
+    )
+
+    fun h5ToH6(color: Color): TextStyle = TextStyle(
+        color = color,
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.SemiBold,
+        platformStyle = noFontPad
+    )
+
+    fun codeBlock(color: Color): TextStyle = TextStyle(
+        color = color,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontFamily = FontFamily.Monospace,
+        platformStyle = noFontPad
+    )
+}
+
+val LocalSandTokens = staticCompositionLocalOf { LightSandPaletteTokens }
+val RokBotSandTokens: SandPaletteTokens
+    @Composable get() = LocalSandTokens.current
+
 val RokBotPalette: RokBotColors
     @Composable get() = LocalRokBotColors.current
 
@@ -119,9 +230,13 @@ fun RokBotTheme(
     val effectiveTokens = remember(bridgeTokens, themeTokens) {
         if (themeTokens.isNullOrEmpty()) bridgeTokens else bridgeTokens + themeTokens
     }
-    val baseColors = if (isDark) DarkRokBotColors else LightRokBotColors
+    val baseColors = if (isDark) SandDarkColors else SandLightColors
     val colors = remember(baseColors, effectiveTokens, isDark) {
         applyPluginThemeTokens(baseColors, effectiveTokens, isDark)
+    }
+    val sandTokens = remember(isDark, colors.blueAccent, colors.bgPaper) {
+        val baseSand = if (isDark) DarkSandPaletteTokens else LightSandPaletteTokens
+        baseSand.copy(paper = colors.bgPaper, blueAccent = colors.blueAccent)
     }
     val context = LocalContext.current
     val reducedMotion = remember(context) {
@@ -221,6 +336,7 @@ fun RokBotTheme(
 
     CompositionLocalProvider(
         LocalRokBotColors provides colors,
+        LocalSandTokens provides sandTokens,
         LocalReducedMotion provides reducedMotion,
         LocalBotTint provides defaultTint,
         LocalPluginThemeTokens provides effectiveTokens

@@ -1268,7 +1268,8 @@ class ChatRepository(
         agentId: String,
         promptText: String,
         attachments: List<DraftAttachment>,
-        replyTo: String? = null
+        replyTo: String? = null,
+        onOptimisticInserted: (() -> Unit)? = null
     ) {
         val nonce = UUID.randomUUID().toString()
         val outboxId = UUID.randomUUID().toString()
@@ -1301,6 +1302,7 @@ class ChatRepository(
             localStatus = "sending"
         )
         upsertLocalEntry(optimistic)
+        onOptimisticInserted?.invoke()
 
         var item = OutboxItemEntity(
             id = outboxId,

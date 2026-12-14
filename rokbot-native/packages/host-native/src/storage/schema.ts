@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS agents (
   name TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL DEFAULT 'assistant',
   avatar_path TEXT,
   avatar_version INTEGER NOT NULL DEFAULT 1,
@@ -523,6 +524,18 @@ CREATE TABLE IF NOT EXISTS plugins (
   updated_at_ms INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_memory (
+  agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_memory (
+  user_id TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
 `;
 
 function ensureColumn(db: Database.Database, table: string, column: string, ddl: string): void {
@@ -539,6 +552,7 @@ export function openSqlite(dbPath: string): Database.Database {
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA_SQL);
   ensureColumn(db, 'agents', 'avatar_style', "TEXT NOT NULL DEFAULT 'orb'");
+  ensureColumn(db, 'agents', 'instructions', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'connectors', 'catalog_id', 'TEXT');
   ensureColumn(db, 'connectors', 'category', "TEXT NOT NULL DEFAULT 'custom'");
   ensureColumn(db, 'connectors', 'tools_json', "TEXT NOT NULL DEFAULT '[]'");

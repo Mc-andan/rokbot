@@ -171,6 +171,7 @@ export class RpcRouter {
         if (!name) throw badRequest(`${method}: args.name: must be non-empty string`);
         const title = optStr(args, 'title', method) ?? '';
         const description = optStr(args, 'description', method) ?? '';
+        const instructions = optStr(args, 'instructions', method) ?? '';
         const avatarShape = optStr(args, 'avatarShape', method) ?? organicShapeFor(name);
         const avatarColor = optStr(args, 'avatarColor', method) ?? organicColorFor(name);
         const avatarStyle = normalizeAvatarStyle(optStr(args, 'avatarStyle', method));
@@ -182,6 +183,7 @@ export class RpcRouter {
           name,
           title,
           description,
+          instructions,
           role: 'assistant',
           avatarPath: null,
           avatarVersion: 1,
@@ -231,6 +233,7 @@ export class RpcRouter {
             name: `${src.name} Copy`,
             title: src.title,
             description: src.description,
+            instructions: src.instructions ?? '',
             avatarShape: src.avatarShape,
             avatarColor: src.avatarColor,
             avatarStyle: src.avatarStyle,
@@ -250,6 +253,7 @@ export class RpcRouter {
           if (profile.name !== undefined) patch.name = str(profile, 'name', `${method}.profile`, { min: 1, max: 120 });
           if (profile.title !== undefined) patch.title = str(profile, 'title', `${method}.profile`, { max: 200 });
           if (profile.description !== undefined) patch.description = str(profile, 'description', `${method}.profile`, { max: 1000 });
+          if (profile.instructions !== undefined) patch.instructions = str(profile, 'instructions', `${method}.profile`, { max: 32000 });
           if (profile.avatarShape !== undefined) patch.avatarShape = str(profile, 'avatarShape', `${method}.profile`, { min: 1, max: 40 });
           if (profile.avatarColor !== undefined) patch.avatarColor = str(profile, 'avatarColor', `${method}.profile`, { min: 1, max: 40 });
           if (profile.avatarStyle !== undefined) patch.avatarStyle = normalizeAvatarStyle(str(profile, 'avatarStyle', `${method}.profile`));

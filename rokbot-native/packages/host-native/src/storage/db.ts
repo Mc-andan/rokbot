@@ -55,6 +55,7 @@ export interface AgentRecord {
   name: string;
   title: string;
   description: string;
+  instructions?: string;
   role: string;
   avatarPath: string | null;
   avatarVersion: number;
@@ -417,6 +418,7 @@ export class HostDatabase {
   readonly dataDir: string;
   readonly dbPath: string;
   readonly agentsDir: string;
+  readonly userMemoryDir: string;
   readonly voiceCacheDir: string;
   readonly linkPreviewCacheDir: string;
   readonly snapshotEpoch: number = Date.now();
@@ -428,6 +430,8 @@ export class HostDatabase {
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.agentsDir = path.join(this.dataDir, 'agents');
     fs.mkdirSync(this.agentsDir, { recursive: true });
+    this.userMemoryDir = path.join(this.dataDir, 'user-memory');
+    fs.mkdirSync(this.userMemoryDir, { recursive: true });
     this.voiceCacheDir = path.join(this.dataDir, 'voice-cache');
     fs.mkdirSync(this.voiceCacheDir, { recursive: true });
     this.linkPreviewCacheDir = path.join(this.dataDir, 'link-preview-cache');
@@ -817,13 +821,13 @@ export class HostDatabase {
       this.db
         .prepare(
           `INSERT INTO agents (
-             id, owner_user_id, name, title, description, role,
+             id, owner_user_id, name, title, description, instructions, role,
              avatar_path, avatar_version, avatar_shape, avatar_color, avatar_style,
              is_active, is_running, is_composing_message, has_unread, unread_count,
              last_viewed_at_ms, last_activity_at_ms, awaiting_user_response_json, active_progress_json,
              notifications_enabled, notify_on_updates_enabled, is_hidden_from_sidebar, origin, is_group,
              voice_json, created_at_ms, updated_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           rec.id,
@@ -831,6 +835,7 @@ export class HostDatabase {
           rec.name,
           rec.title,
           rec.description,
+          rec.instructions ?? '',
           rec.role,
           rec.avatarPath,
           rec.avatarVersion,
@@ -874,7 +879,7 @@ export class HostDatabase {
     this.db
       .prepare(
         `UPDATE agents SET
-           name = ?, title = ?, description = ?, role = ?,
+           name = ?, title = ?, description = ?, instructions = ?, role = ?,
            avatar_path = ?, avatar_version = ?, avatar_shape = ?, avatar_color = ?, avatar_style = ?,
            is_active = ?, is_running = ?, is_composing_message = ?,
            has_unread = ?, unread_count = ?, last_viewed_at_ms = ?, last_activity_at_ms = ?,
@@ -887,6 +892,7 @@ export class HostDatabase {
         next.name,
         next.title,
         next.description,
+        next.instructions ?? '',
         next.role,
         next.avatarPath,
         next.avatarVersion,
@@ -1036,6 +1042,7 @@ export class HostDatabase {
       name: rec.name,
       title: rec.title,
       description: rec.description,
+      instructions: rec.instructions ?? '',
       role: rec.role,
       avatarDataUrl,
       avatarUrl: hasAvatarFile ? `/avatars/${rec.id}?v=${rec.avatarVersion}` : null,
@@ -1084,6 +1091,7 @@ export class HostDatabase {
       name: String(r.name),
       title: String(r.title ?? ''),
       description: String(r.description ?? ''),
+      instructions: typeof r.instructions === 'string' ? r.instructions : '',
       role: String(r.role ?? 'assistant'),
       avatarPath: typeof r.avatar_path === 'string' ? r.avatar_path : null,
       avatarVersion: Number(r.avatar_version ?? 1),
@@ -1922,6 +1930,84 @@ export class HostDatabase {
       | { settings_json: string }
       | undefined;
     return safeJsonParse<T>(r?.settings_json, fallback);
+  }
+
+  /* ----------------------------- Memory Stores ---------------------------- */
+
+  getAgentMemoryPath(agentId: string): string {
+    return path.join(this.agentsDir, agentId, 'memory', 'profile.md');
+  }
+
+  getUserMemoryPath(): string {
+    return path.join(this.userMemoryDir, 'profile.md');
+  }
+
+  getAgentMemory(agentId: string): { agentId: string; content: string; updatedAtMs: number } {
+    const row = this.db
+      .prepare('SELECT content, updated_at_ms FROM agent_memory WHERE agent_id = ?')
+      .get(agentId) as { content: string; updated_at_ms: number } | undefined;
+    if (row) {
+      return { agentId, content: row.content, updatedAtMs: Number(row.updated_at_ms) };
+    }
+    const diskPath = this.getAgentMemoryPath(agentId);
+    if (fs.existsSync(diskPath)) {
+      try {
+        const content = fs.readFileSync(diskPath, 'utf8');
+        const st = fs.statSync(diskPath);
+        return { agentId, content, updatedAtMs: Math.round(st.mtimeMs) };
+      } catch {
+        // ignore disk read errors
+      }
+    }
+    return { agentId, content: '', updatedAtMs: 0 };
+  }
+
+  setAgentMemory(agentId: string, content: string): { agentId: string; content: string; updatedAtMs: number } {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO agent_memory (agent_id, content, updated_at_ms) VALUES (?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET content = excluded.content, updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(agentId, content, now);
+    const diskPath = this.getAgentMemoryPath(agentId);
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    fs.writeFileSync(diskPath, content, 'utf8');
+    return { agentId, content, updatedAtMs: now };
+  }
+
+  getUserMemory(userId: string): { userId: string; content: string; updatedAtMs: number } {
+    const row = this.db
+      .prepare('SELECT content, updated_at_ms FROM user_memory WHERE user_id = ?')
+      .get(userId) as { content: string; updated_at_ms: number } | undefined;
+    if (row) {
+      return { userId, content: row.content, updatedAtMs: Number(row.updated_at_ms) };
+    }
+    const diskPath = this.getUserMemoryPath();
+    if (fs.existsSync(diskPath)) {
+      try {
+        const content = fs.readFileSync(diskPath, 'utf8');
+        const st = fs.statSync(diskPath);
+        return { userId, content, updatedAtMs: Math.round(st.mtimeMs) };
+      } catch {
+        // ignore disk read errors
+      }
+    }
+    return { userId, content: '', updatedAtMs: 0 };
+  }
+
+  setUserMemory(userId: string, content: string): { userId: string; content: string; updatedAtMs: number } {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO user_memory (user_id, content, updated_at_ms) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET content = excluded.content, updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(userId, content, now);
+    const diskPath = this.getUserMemoryPath();
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    fs.writeFileSync(diskPath, content, 'utf8');
+    return { userId, content, updatedAtMs: now };
   }
 
   setJsonScope(scope: string, val: unknown): void {

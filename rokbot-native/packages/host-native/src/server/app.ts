@@ -144,11 +144,13 @@ export class HostServer {
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly webDistDir: string;
+  private readonly fetchImpl?: FetchLike;
   private actualPort = 0;
 
   constructor(opts: HostServerOptions) {
     this.host = opts.host ?? '127.0.0.1';
     this.requestedPort = opts.port ?? 18990;
+    this.fetchImpl = opts.fetchImpl;
     this.webDistDir = path.resolve(
       opts.webDistDir ?? process.env.ROKBOT_WEB_DIST ?? path.join(PACKAGE_ROOT, '../web-ui/dist'),
     );
@@ -182,8 +184,10 @@ export class HostServer {
       this.connectors,
       this.cuaRelay,
       this.attachments,
+      opts.fetchImpl,
     );
     this.scheduler = new AutomationScheduler(this.db, this.bus);
+    this.kernel.setScheduler(this.scheduler);
     this.scheduler.setTriggerHandler(async (agentId, prompt) => {
       const ag = this.db.getAgentRecord(agentId);
       if (!ag) return;
@@ -196,7 +200,7 @@ export class HostServer {
       });
       await this.kernel.drainAgent(agentId);
     });
-    this.voice = new VoiceGateway(this.db, this.bus, this.kernel);
+    this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl);
     this.vnc = new VncProxy(this.boxManager);
     this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
       lookupFn: opts.linkPreviewLookupFn,
@@ -258,6 +262,7 @@ export class HostServer {
 
   async stop(): Promise<void> {
     this.scheduler.stop();
+    await this.kernel.stopAll();
     this.bus.closeAll();
     this.voice.closeAll();
     await new Promise<void>((resolve) => {
@@ -693,6 +698,7 @@ export class HostServer {
             voice: this.voice,
             linkPreview: this.linkPreview,
             rpc: this.rpc,
+            fetchImpl: this.fetchImpl,
           },
           origin,
         );

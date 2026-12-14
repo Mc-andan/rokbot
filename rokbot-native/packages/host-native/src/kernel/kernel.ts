@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
@@ -8,9 +9,10 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import type { CuaRelay } from './cua-relay.js';
+import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import type { ChatMessage, FetchLike, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
-import { signWebhookHmac } from './scheduler.js';
+import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, ToolRunner, type ToolExecutionResult } from './tools.js';
 
 export const WEBHOOK_EVENT_NAMES = [
@@ -255,6 +257,7 @@ export class AgentKernel {
   private readonly compactTimestamps = new Map<string, number[]>();
   private readonly pendingWebhooks = new Set<Promise<void>>();
   readonly tools: ToolRunner;
+  readonly prompts: PromptAssembler;
 
   constructor(
     private readonly db: HostDatabase,
@@ -266,10 +269,64 @@ export class AgentKernel {
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
   ) {
-    this.tools = new ToolRunner(db, boxManager, connectors, cuaRelay, (params) => this.sendAgentMessage(params));
+    this.prompts = new PromptAssembler(db);
+    this.tools = new ToolRunner(
+      db,
+      boxManager,
+      connectors,
+      cuaRelay,
+      (params) => this.sendAgentMessage(params),
+      {
+        fetchImpl: webhookFetchImpl,
+        sendToUserFn: ({ agentId, userId, content, requestId, author }) => {
+          const ag = this.db.getAgentRecord(agentId);
+          const ownerId = ag?.ownerUserId ?? userId;
+          const entry = this.db.appendTranscriptEntry(agentId, {
+            kind: 'send-message',
+            id: `send-${uuid().slice(0, 12)}`,
+            streaming: false,
+            ...(requestId ? { requestId } : {}),
+            ...(author ? { author } : {}),
+            message: { type: 'text', content },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish('transcript', { type: 'appended', agentId, entry }, { ownerUserId: ownerId, agentId });
+          return { ok: true, entryId: entry.id };
+        },
+        onTasksChanged: (agentId) => {
+          this.db.recomputeActiveProgress(agentId);
+          const ag = this.db.getAgentRecord(agentId);
+          if (ag) {
+            this.bus.publish(
+              'agent-upserted',
+              { activeAgentId: agentId, agent: this.db.toAgentSummary(ag, false) },
+              { ownerUserId: ag.ownerUserId, agentId },
+            );
+          }
+        },
+        runSubagentFn: (params) => this.runSubagent(params),
+      },
+    );
     this.db.onTaskCompleted = (agentId, task) => {
       this.emitWebhookEvent(agentId, 'task.completed', { agentId, task });
     };
+  }
+
+  setScheduler(scheduler: AutomationScheduler): void {
+    this.tools.setHooks({ scheduler });
+  }
+
+  isDemoLlmMode(): boolean {
+    return this.router.isDemoForced() || !this.router.hasRealConfiguredKey();
+  }
+
+  async stopAll(): Promise<void> {
+    for (const ac of this.activeAborts.values()) {
+      ac.abort();
+    }
+    this.activeAborts.clear();
+    await Promise.allSettled([...this.queues.values()]);
+    await this.drainWebhooks();
   }
 
   sendAgentMessage(params: {
@@ -952,12 +1009,93 @@ export class AgentKernel {
     return images.length > 0 ? { role: 'user', content, images } : { role: 'user', content };
   }
 
-  private buildChatHistory(conversationAgentId: string, speaker: AgentRecord): ChatMessage[] {
-    const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 40).entries;
+  private async syncTurnAttachmentsToBox(
+    conversationAgentId: string,
+    tail: TolerantTranscriptEntry[],
+  ): Promise<Array<{ name: string; hostPath: string; boxPath: string }>> {
+    if (process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1') return [];
+    const client = this.boxManager.getClientForAgent(conversationAgentId);
+    if (!client) return [];
+
+    const refs: RawAttachmentRef[] = [];
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const e = tail[i]!;
+      if (e.kind === 'user-attachment') {
+        const att = e as { file_path?: string; path?: string; file_name?: string; fileName?: string; name?: string };
+        const p = att.file_path ?? att.path ?? '';
+        if (p) refs.push({ path: p, name: att.file_name ?? att.fileName ?? att.name });
+      } else if (e.kind === 'message') {
+        const m = e as { role?: string } & Record<string, unknown>;
+        if (m.role === 'user') {
+          refs.push(...this.extractInlineMessageAttachments(m));
+          if (refs.length > 0) break;
+        }
+        if (m.role === 'assistant') break;
+      } else if (e.kind === 'send-message') {
+        break;
+      }
+    }
+    if (refs.length === 0) return [];
+
+    const synced: Array<{ name: string; hostPath: string; boxPath: string }> = [];
+    const seen = new Set<string>();
+    for (const ref of refs) {
+      const rawPath = ref.path.trim();
+      if (!rawPath || seen.has(rawPath)) continue;
+      seen.add(rawPath);
+      try {
+        const meta = this.attachments
+          ? this.attachments.resolveAttachmentFile(conversationAgentId, rawPath)
+          : { absPath: rawPath, size: fs.statSync(rawPath).size, name: ref.name || path.basename(rawPath) };
+        if (meta.size > 20 * 1024 * 1024) continue;
+        const displayName = ref.name || meta.name || path.basename(meta.absPath);
+        const safeBase = path.basename(displayName).replace(/[^A-Za-z0-9._-]/g, '_') || 'attachment.bin';
+        const boxPath = `/workspace/attachments/${safeBase}`;
+        const buf = fs.readFileSync(meta.absPath);
+        await client.writeFileChunk({
+          path: boxPath,
+          offset: 0,
+          data: buf.toString('base64'),
+          truncate: true,
+          mkdirs: true,
+          final: true,
+        });
+        synced.push({ name: displayName, hostPath: meta.absPath, boxPath });
+      } catch {
+        // non-fatal if boxd is offline or attachment missing
+      }
+    }
+    return synced;
+  }
+
+  private buildChatHistory(
+    conversationAgentId: string,
+    speaker: AgentRecord,
+    opts?: {
+      role?: PromptRole;
+      userId?: string;
+      voiceCallMode?: boolean;
+      syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
+    },
+  ): ChatMessage[] {
+    const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 100).entries;
+    const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
+    const boxAvailable = Boolean(this.boxManager.getClientForAgent(conversationAgentId));
+    const assembled = this.prompts.assemble({
+      role: opts?.role ?? 'parent',
+      speaker,
+      conversation,
+      userId: opts?.userId ?? speaker.ownerUserId,
+      isGroup: conversation.isGroup,
+      voiceCallMode: opts?.voiceCallMode,
+      boxAvailable,
+      syncedAttachments: opts?.syncedAttachments,
+    });
+
     const msgs: ChatMessage[] = [
       {
         role: 'system',
-        content: `You are ${speaker.name}. ${speaker.description || speaker.title || ''}`.trim(),
+        content: assembled.prompt,
       },
     ];
 
@@ -974,9 +1112,28 @@ export class AgentKernel {
       }
     }
 
+    const slice = tail.slice(startIdx);
+    const toolResultById = new Map<string, { output: unknown; isError: boolean }>();
+    for (const e of slice) {
+      if (e.kind === 'tool-result') {
+        const tr = e as { toolCallId?: string; output?: unknown; isError?: boolean };
+        if (tr.toolCallId) {
+          toolResultById.set(tr.toolCallId, { output: tr.output, isError: Boolean(tr.isError) });
+        }
+      }
+    }
+
+    const capToolContent = (raw: unknown): string => {
+      const s = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+      if (Buffer.byteLength(s, 'utf8') <= 8192) return s;
+      return `${s.slice(0, 8000)}\n...[truncated at 8 KB]`;
+    };
+
     let pendingRefs: RawAttachmentRef[] = [];
     let pendingBatchId: string | undefined;
     let pendingClientNonce: string | undefined;
+    let pendingToolCalls: ToolCall[] = [];
+    const emittedToolResultIds = new Set<string>();
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
@@ -986,9 +1143,55 @@ export class AgentKernel {
       pendingClientNonce = undefined;
     };
 
-    for (let i = startIdx; i < tail.length; i++) {
-      const e = tail[i]!;
+    const flushToolCalls = () => {
+      if (pendingToolCalls.length === 0) return;
+      const calls = pendingToolCalls;
+      pendingToolCalls = [];
+      msgs.push({ role: 'assistant', content: '', toolCalls: calls });
+      for (const tc of calls) {
+        const res = toolResultById.get(tc.id)!;
+        emittedToolResultIds.add(tc.id);
+        msgs.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          name: tc.name,
+          content: capToolContent(res.output),
+          isError: res.isError,
+        });
+      }
+    };
+
+    for (let i = 0; i < slice.length; i++) {
+      const e = slice[i]!;
       if ((e as { branched?: boolean }).branched) continue;
+
+      if (e.kind === 'tool-call') {
+        flushPending();
+        const tc = e as { toolCallId?: string; name?: string; input?: Record<string, unknown> };
+        if (tc.toolCallId && tc.name && toolResultById.has(tc.toolCallId)) {
+          pendingToolCalls.push({
+            id: tc.toolCallId,
+            name: tc.name,
+            arguments: tc.input && typeof tc.input === 'object' ? tc.input : {},
+          });
+        }
+        continue;
+      }
+
+      if (e.kind === 'tool-result') {
+        const tr = e as { toolCallId?: string; output?: unknown; isError?: boolean };
+        if (tr.toolCallId && emittedToolResultIds.has(tr.toolCallId)) {
+          continue;
+        }
+        // If tool-call was accumulated just before this, flush it now
+        if (pendingToolCalls.some((c) => c.id === tr.toolCallId)) {
+          flushToolCalls();
+          continue;
+        }
+        continue;
+      }
+
+      flushToolCalls();
 
       if (e.kind === 'user-attachment') {
         const att = e as {
@@ -1029,6 +1232,7 @@ export class AgentKernel {
           role: 'user' | 'assistant' | 'system';
           content: string;
           fromAgent?: { id?: string; name?: string };
+          author?: { id?: string; name?: string };
           batchId?: string;
           clientNonce?: string;
         } & Record<string, unknown>;
@@ -1053,7 +1257,9 @@ export class AgentKernel {
           msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
         } else if (m.role === 'assistant') {
           flushPending();
-          msgs.push({ role: m.role, content: m.content });
+          const authorName = m.author?.name?.trim();
+          const content = authorName && conversation.isGroup ? `[${authorName}]: ${m.content}` : m.content;
+          msgs.push({ role: m.role, content });
         }
         continue;
       }
@@ -1061,6 +1267,7 @@ export class AgentKernel {
       if (e.kind === 'send-message') {
         flushPending();
         const sm = e as {
+          author?: { id?: string; name?: string };
           message?: {
             type?: string;
             content?: string;
@@ -1087,17 +1294,46 @@ export class AgentKernel {
           } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
             const vals = sm.formResolution.values ?? sm.formResolution;
             msgs.push({ role: 'user', content: `[Selection] ${JSON.stringify(vals)}` });
+          } else if (sm.widgetDismissed || sm.formResolution?.status === 'dismissed') {
+            msgs.push({ role: 'user', content: '[User dismissed selection card]' });
           }
           continue;
         }
         const txt = sm.message?.content ?? sm.message?.text;
-        if (txt) msgs.push({ role: 'assistant', content: txt });
+        if (txt) {
+          const authorName = sm.author?.name?.trim();
+          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${txt}` : txt;
+          msgs.push({ role: 'assistant', content: formatted });
+        }
+        continue;
+      }
+
+      if (e.kind === 'voice-call') {
+        flushPending();
+        const vc = e as {
+          summary?: string;
+          turns?: Array<{ speaker?: string; text?: string }>;
+          durationMs?: number;
+        };
+        const turnLines = Array.isArray(vc.turns)
+          ? vc.turns
+              .filter((t) => typeof t?.text === 'string' && t.text.trim())
+              .slice(-12)
+              .map((t) => `${t.speaker === 'user' ? 'User' : speaker.name}: ${t.text!.trim()}`)
+          : [];
+        const summaryLine = vc.summary || `Voice call (${Math.round((vc.durationMs ?? 0) / 1000)}s)`;
+        const content =
+          turnLines.length > 0
+            ? `[Voice call receipt: ${summaryLine}]\n${turnLines.join('\n')}`
+            : `[Voice call receipt: ${summaryLine}]`;
+        msgs.push({ role: 'assistant', content });
         continue;
       }
 
       flushPending();
     }
 
+    flushToolCalls();
     flushPending();
     return msgs;
   }
@@ -1112,11 +1348,16 @@ export class AgentKernel {
     regeneratedFromEntryId?: string,
   ): Promise<Usage> {
     const convId = conversation.id;
-    const messages = this.buildChatHistory(convId, speaker);
+    const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
+    const syncedAttachments = await this.syncTurnAttachmentsToBox(convId, rawTail);
+    const messages = this.buildChatHistory(convId, speaker, {
+      userId,
+      syncedAttachments,
+    });
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
 
-    const maxSteps = 5;
+    const maxSteps = 16;
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) break;
 
@@ -1136,7 +1377,7 @@ export class AgentKernel {
       let sawUsage = false;
       for await (const { event, candidate } of this.router.streamWithFallback(speaker.id, {
         messages,
-        tools: this.tools.getToolsForAgent(convId),
+        tools: this.tools.getToolsForAgent(speaker.id),
         signal,
         metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
       })) {
@@ -1410,7 +1651,7 @@ export class AgentKernel {
           continue;
         }
 
-        const review = this.tools.checkAutoReview(convId, userId, tc.name, tc.arguments, requestId);
+        const review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
 
         if (review.blocked) {
           const tcEntry = this.db.appendTranscriptEntry(convId, {
@@ -1486,6 +1727,7 @@ export class AgentKernel {
                 arguments: tc.arguments,
                 requestId,
                 userId,
+                speakerId: speaker.id,
               }),
               expiresAtMs,
               now,
@@ -1525,7 +1767,11 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: tcEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
 
-        const execRes = await this.tools.execute(convId, userId, tc.name, tc.arguments);
+        const execRes = await this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
+          conversationAgentId: convId,
+          requestId,
+          author,
+        });
 
         const tcDone = this.db.updateTranscriptEntry(convId, {
           ...tcEntry,
@@ -1678,6 +1924,7 @@ export class AgentKernel {
         .run(status, params.decision, now, params.agentId, params.entryId);
     }
 
+    const prevAgent = this.db.getAgentRecord(params.agentId);
     const agent = this.db.updateAgentFields(params.agentId, { awaitingUserResponse: null });
     this.bus.publish(
       'transcript',
@@ -1685,23 +1932,27 @@ export class AgentKernel {
       { ownerUserId: agent?.ownerUserId, agentId: params.agentId },
     );
 
-    if (!expired && (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always')) {
-      const stored = aprRow?.tool_args_json
-        ? (JSON.parse(aprRow.tool_args_json) as {
-            toolCallId?: string;
-            toolName?: string;
-            arguments?: Record<string, unknown>;
-            requestId?: string;
-            userId?: string;
-          })
-        : null;
-      const realToolName = stored?.toolName ?? aprRow?.tool_name;
-      if (realToolName && realToolName !== 'request_approval' && agent) {
-        const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
-        const tcArgs = stored?.arguments ?? {};
-        const reqId = stored?.requestId ?? `req-${uuid().slice(0, 12)}`;
-        const userId = stored?.userId ?? agent.ownerUserId;
+    const stored = aprRow?.tool_args_json
+      ? (JSON.parse(aprRow.tool_args_json) as {
+          toolCallId?: string;
+          toolName?: string;
+          arguments?: Record<string, unknown>;
+          requestId?: string;
+          userId?: string;
+          speakerId?: string;
+        })
+      : null;
+    const realToolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
+    const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
+    const tcArgs = stored?.arguments ?? {};
+    const reqId = stored?.requestId ?? `req-${uuid().slice(0, 12)}`;
+    const userId = stored?.userId ?? agent?.ownerUserId ?? prevAgent?.ownerUserId ?? '';
+    const speakerId = stored?.speakerId ?? params.agentId;
 
+    let shouldResumeTurn = false;
+
+    if (!expired && (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always') && agent) {
+      if (realToolName && realToolName !== 'request_approval') {
         const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
           kind: 'tool-call',
           id: `tc-${uuid().slice(0, 12)}`,
@@ -1714,7 +1965,10 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
 
-        const execRes = await this.tools.execute(params.agentId, userId, realToolName, tcArgs);
+        const execRes = await this.tools.execute(speakerId, userId, realToolName, tcArgs, {
+          conversationAgentId: params.agentId,
+          requestId: reqId,
+        });
 
         const tcDone = this.db.updateTranscriptEntry(params.agentId, {
           ...tcEntry,
@@ -1734,37 +1988,55 @@ export class AgentKernel {
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
 
         await this.publishToolArtifacts(params.agentId, agent.ownerUserId, reqId, execRes);
-
-        const outSummary = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
-        const outcome = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'send-message',
-          id: `apr-done-${uuid().slice(0, 12)}`,
-          streaming: false,
-          requestId: reqId,
-          message: {
-            type: 'text',
-            content: `Approved (${params.decision}): executed ${realToolName}.\nResult: ${outSummary.slice(0, 1200)}`,
-          },
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: outcome }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
       } else {
-        const outcome = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'send-message',
-          id: `apr-done-${uuid().slice(0, 12)}`,
-          streaming: false,
-          message: {
-            type: 'text',
-            content: `Approved (${params.decision}): executed ${String(box.command ?? box.toolName ?? 'action')}.`,
-          },
+        const actionName = String(box.toolName ?? 'box_exec');
+        const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-call',
+          id: `tc-${uuid().slice(0, 12)}`,
+          toolCallId: tcId,
+          name: actionName,
+          input: { command: box.command },
+          status: 'done',
+          requestId: reqId,
           timestampMs: Date.now(),
         });
-        this.bus.publish(
-          'transcript',
-          { type: 'appended', agentId: params.agentId, entry: outcome },
-          { ownerUserId: agent?.ownerUserId, agentId: params.agentId },
-        );
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+        const trEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-result',
+          id: `tr-${uuid().slice(0, 12)}`,
+          toolCallId: tcId,
+          output: { approved: true, decision: params.decision, command: box.command ?? null },
+          isError: false,
+          requestId: reqId,
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
       }
+      shouldResumeTurn = true;
+    } else if (!expired && params.decision === 'deny' && agent) {
+      const deniedToolName = realToolName || String(box.toolName ?? 'tool');
+      const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
+        kind: 'tool-call',
+        id: `tc-${uuid().slice(0, 12)}`,
+        toolCallId: tcId,
+        name: deniedToolName,
+        input: tcArgs,
+        status: 'error',
+        requestId: reqId,
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+      const trEntry = this.db.appendTranscriptEntry(params.agentId, {
+        kind: 'tool-result',
+        id: `tr-${uuid().slice(0, 12)}`,
+        toolCallId: tcId,
+        output: { error: 'User denied approval', denied: true, decision: 'deny' },
+        isError: true,
+        requestId: reqId,
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+      shouldResumeTurn = true;
     }
 
     if (agent) {
@@ -1774,6 +2046,9 @@ export class AgentKernel {
         { activeAgentId: params.agentId, agent: this.db.toAgentSummary(latestAgent, false) },
         { ownerUserId: latestAgent.ownerUserId, agentId: params.agentId },
       );
+      if (shouldResumeTurn && !this.activeAborts.has(params.agentId) && !this.queues.has(params.agentId)) {
+        this.runFollowUpTurn(params.agentId, userId, '');
+      }
     }
   }
 
@@ -1802,6 +2077,14 @@ export class AgentKernel {
   dismissUserForm(agentId: string, entryId: string): void {
     const entry = this.db.getTranscriptEntry(agentId, entryId);
     if (!entry || entry.kind !== 'send-message') throw new HttpError(404, `form entry not found: ${entryId}`);
+    const prevResolution = (entry as { formResolution?: { status?: string } | null }).formResolution;
+    const wasDismissed =
+      prevResolution?.status === 'dismissed' || Boolean((entry as { widgetDismissed?: boolean }).widgetDismissed);
+    const prevRespondedVal = (entry as { respondedValue?: unknown }).respondedValue;
+    const wasResponded = prevResolution != null || (prevRespondedVal !== null && prevRespondedVal !== undefined);
+    const prevAgent = this.db.getAgentRecord(agentId);
+    const awaitingEntryId = (prevAgent?.awaitingUserResponse as { entryId?: string } | null)?.entryId;
+
     const updated = this.db.updateTranscriptEntry(agentId, {
       ...entry,
       formResolution: { status: 'dismissed', dismissedAtMs: Date.now() },
@@ -1810,6 +2093,9 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      if (!wasDismissed && !wasResponded && awaitingEntryId === entryId && !this.activeAborts.has(agentId) && !this.queues.has(agentId)) {
+        this.runFollowUpTurn(agentId, agent.ownerUserId, '[User dismissed selection card]');
+      }
     }
   }
 
@@ -1844,6 +2130,12 @@ export class AgentKernel {
   dismissWidget(agentId: string, entryId: string): void {
     const entry = this.db.getTranscriptEntry(agentId, entryId);
     if (!entry || entry.kind !== 'send-message') throw new HttpError(404, `widget entry not found: ${entryId}`);
+    const wasDismissed = Boolean((entry as { widgetDismissed?: boolean }).widgetDismissed);
+    const prevVal = (entry as { respondedValue?: unknown }).respondedValue;
+    const wasResponded = prevVal !== null && prevVal !== undefined;
+    const prevAgent = this.db.getAgentRecord(agentId);
+    const awaitingEntryId = (prevAgent?.awaitingUserResponse as { entryId?: string } | null)?.entryId;
+
     const updated = this.db.updateTranscriptEntry(agentId, {
       ...entry,
       widgetDismissed: true,
@@ -1852,6 +2144,141 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      if (!wasDismissed && !wasResponded && awaitingEntryId === entryId && !this.activeAborts.has(agentId) && !this.queues.has(agentId)) {
+        this.runFollowUpTurn(agentId, agent.ownerUserId, '[User dismissed selection card]');
+      }
+    }
+  }
+
+  /* ----------------------- Subagent & Voice Turns ----------------------- */
+
+  async runSubagent(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    subagentType: PromptRole;
+    maxSteps?: number;
+  }): Promise<{ ok: boolean; result: string; error?: string }> {
+    const speaker = this.db.getAgentRecord(params.parentAgentId) ?? this.db.getAgentRecord(params.conversationAgentId);
+    if (!speaker) {
+      return { ok: false, result: '', error: `unknown agent: ${params.parentAgentId}` };
+    }
+    const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
+    const assembled = this.prompts.assemble({
+      role: params.subagentType,
+      speaker,
+      conversation: conv,
+      userId: params.userId,
+      isGroup: false,
+      boxAvailable: Boolean(this.boxManager.getClientForAgent(conv.id)),
+    });
+    const messages: ChatMessage[] = [
+      { role: 'system', content: assembled.prompt },
+      { role: 'user', content: params.prompt },
+    ];
+    const tools = this.tools
+      .getToolsForAgent(speaker.id)
+      .filter((t) => t.name !== 'Task' && t.name !== 'emit_widget' && t.name !== 'emit_user_form');
+    const maxSteps = Math.max(1, Math.min(12, params.maxSteps ?? 8));
+    let finalText = '';
+
+    try {
+      for (let step = 0; step < maxSteps; step++) {
+        let textAccum = '';
+        const toolCalls: ToolCall[] = [];
+        for await (const { event } of this.router.streamWithFallback(speaker.id, {
+          messages,
+          tools,
+          metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
+        })) {
+          if (event.type === 'text') textAccum += event.delta;
+          else if (event.type === 'tool-call') toolCalls.push(event.call);
+        }
+        if (textAccum.trim()) finalText = textAccum.trim();
+        if (toolCalls.length === 0) break;
+
+        messages.push({ role: 'assistant', content: textAccum, toolCalls });
+        for (const tc of toolCalls) {
+          const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
+          if (review.blocked || review.required) {
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: review.reason ?? 'Tool requires interactive approval',
+              isError: true,
+            });
+            continue;
+          }
+          const execRes = await this.tools.execute(speaker.id, params.userId, tc.name, tc.arguments, {
+            conversationAgentId: conv.id,
+          });
+          messages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.name,
+            content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
+            isError: execRes.isError,
+          });
+        }
+      }
+      return { ok: true, result: finalText || 'Subagent task completed.' };
+    } catch (err) {
+      return { ok: false, result: '', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async runVoiceTurn(
+    agentId: string,
+    userId: string,
+    userText: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; ok: boolean }> {
+    const agent = this.db.getAgentRecord(agentId);
+    if (!agent) return { text: '', ok: false };
+    const messages = this.buildChatHistory(agentId, agent, {
+      role: 'parent',
+      userId,
+      voiceCallMode: true,
+    });
+    const voicePrompt = [
+      '[Voice call]',
+      "This is the user's active voice call request while the caller is on the line.",
+      'Answer directly in concise plain spoken text so the Host can read your reply aloud (NO markdown formatting, NO raw URLs).',
+      '',
+      `Caller just said: ${userText}`,
+    ].join('\n');
+    messages.push({ role: 'user', content: voicePrompt });
+
+    let textAccum = '';
+    try {
+      for await (const { event, candidate } of this.router.streamWithFallback(agentId, {
+        messages,
+        signal,
+        metadata: { agentId, botId: agent.id, botName: agent.name, voiceCall: true },
+      })) {
+        if (event.type === 'text') {
+          textAccum += event.delta;
+        } else if (event.type === 'usage') {
+          this.db.recordUsage({
+            userId,
+            agentId,
+            providerId: candidate.providerId,
+            profileId: candidate.profileId,
+            model: candidate.model,
+            kind: 'voice',
+            input: event.usage.input,
+            output: event.usage.output,
+            cacheRead: event.usage.cacheRead,
+            reasoning: event.usage.reasoning,
+          });
+        }
+      }
+      const cleaned = textAccum.trim();
+      return { text: cleaned, ok: cleaned.length > 0 };
+    } catch {
+      return { text: '', ok: false };
     }
   }
 
@@ -1860,17 +2287,45 @@ export class AgentKernel {
   inspectContext(agentId: string, includeItems = false, category = 'all') {
     const candidates = this.router.resolveCandidates(agentId);
     const contextWindowTokens = candidates[0]?.contextWindowTokens ?? 128_000;
-    const entries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
+    const allEntries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
+
+    let lastCompactionIdx = -1;
+    let lastCompactionAtMs: number | null = null;
+    for (let i = allEntries.length - 1; i >= 0; i--) {
+      if (allEntries[i]!.kind === 'context-compaction') {
+        lastCompactionIdx = i;
+        lastCompactionAtMs = allEntries[i]!.timestampMs ?? null;
+        break;
+      }
+    }
 
     let systemTokens = 180;
     let userTokens = 0;
     let assistantTokens = 0;
     let toolsTokens = 0;
     let reasoningTokens = 0;
-    let lastCompactionAtMs: number | null = null;
     const items: { id: string; kind: string; category: string; tokens: number; preview: string }[] = [];
 
-    for (const e of entries) {
+    if (lastCompactionIdx >= 0) {
+      const cmp = allEntries[lastCompactionIdx]!;
+      const sumText = String((cmp as { summary?: string }).summary ?? '');
+      const cmpTok = Math.max(1, Math.ceil(sumText.length / 4));
+      systemTokens += cmpTok;
+      if (includeItems && (category === 'all' || category === 'system')) {
+        items.push({
+          id: cmp.id ?? '',
+          kind: cmp.kind,
+          category: 'system',
+          tokens: cmpTok,
+          preview: JSON.stringify(cmp).slice(0, 120),
+        });
+      }
+    }
+
+    const activeEntries = lastCompactionIdx >= 0 ? allEntries.slice(lastCompactionIdx + 1) : allEntries;
+
+    for (const e of activeEntries) {
+      if ((e as { branched?: boolean }).branched) continue;
       const jsonSize = JSON.stringify(e).length;
       const tok = Math.max(1, Math.ceil(jsonSize / 4));
       let cat = 'other';
@@ -1895,9 +2350,6 @@ export class AgentKernel {
       } else if (e.kind === 'reasoning') {
         reasoningTokens += tok;
         cat = 'reasoning';
-      } else if (e.kind === 'context-compaction') {
-        lastCompactionAtMs = e.timestampMs ?? null;
-        cat = 'system';
       }
 
       if (includeItems && (category === 'all' || category === cat)) {
@@ -1926,13 +2378,13 @@ export class AgentKernel {
       },
       compaction: {
         lastCompactedAtMs: lastCompactionAtMs,
-        entryCount: entries.length,
+        entryCount: activeEntries.length,
       },
       ...(includeItems ? { items } : {}),
     };
   }
 
-  compactContext(agentId: string, force = true) {
+  async compactContext(agentId: string, force = true) {
     const now = Date.now();
     const recent = (this.compactTimestamps.get(agentId) ?? []).filter((t) => now - t < 10 * 60_000);
     if (recent.length >= 6) {
@@ -1952,7 +2404,53 @@ export class AgentKernel {
 
     const before = this.inspectContext(agentId, false);
     const entries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
-    const summary = `Compacted ${entries.length} entries (${before.usedTokens} tokens).`;
+    let summary = `Compacted ${entries.length} entries (${before.usedTokens} tokens).`;
+
+    if (!this.isDemoLlmMode() && entries.length > 0) {
+      try {
+        const snippetLines: string[] = [];
+        for (const e of entries.slice(-80)) {
+          if (e.kind === 'message') {
+            const m = e as { role?: string; content?: string };
+            if (m.content) snippetLines.push(`${m.role ?? 'user'}: ${m.content.slice(0, 500)}`);
+          } else if (e.kind === 'send-message') {
+            const sm = e as { message?: { content?: string; text?: string } };
+            const t = sm.message?.content ?? sm.message?.text;
+            if (t) snippetLines.push(`assistant: ${t.slice(0, 500)}`);
+          } else if (e.kind === 'tool-call') {
+            const tc = e as { name?: string };
+            if (tc.name) snippetLines.push(`tool-call: ${tc.name}`);
+          }
+        }
+        if (snippetLines.length > 0) {
+          let llmSummary = '';
+          for await (const { event } of this.router.streamWithFallback(
+            agentId,
+            {
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Summarize the conversation below into a concise structured handoff note covering: (1) user goals & preferences, (2) key decisions & verified facts/paths, (3) open tasks or blockers. Preserve the user language.',
+                },
+                { role: 'user', content: snippetLines.join('\n').slice(0, 24_000) },
+              ],
+              signal: AbortSignal.timeout(15_000),
+              metadata: { agentId, scenario: 'compaction' },
+            },
+            'compaction',
+          )) {
+            if (event.type === 'text') llmSummary += event.delta;
+          }
+          if (llmSummary.trim()) {
+            summary = llmSummary.trim();
+          }
+        }
+      } catch {
+        // Fall back gracefully when offline or compaction LLM fails
+      }
+    }
+
     const tokensAfter = Math.max(200, Math.ceil(summary.length / 4) + 180);
 
     const entry = this.db.appendTranscriptEntry(agentId, {

@@ -5,9 +5,11 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { EventBus } from '../events/bus.js';
 import type { AgentKernel } from '../kernel/kernel.js';
+import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
+import { synthesizeSpeechFromConfig, transcribeAudio } from './external-services.js';
 
 const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
@@ -162,6 +164,8 @@ export async function synthesizeSpeechAudio(opts: {
   voice?: string;
   speed?: number;
   signal?: AbortSignal;
+  dataDir?: string;
+  fetchImpl?: FetchLike;
 }): Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }> {
   const inputText = opts.text.trim() || ' ';
   const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
@@ -169,6 +173,22 @@ export async function synthesizeSpeechAudio(opts: {
     typeof opts.speed === 'number' && Number.isFinite(opts.speed)
       ? Math.round(Math.max(0.5, Math.min(2.0, opts.speed)) * 100) / 100
       : 1.0;
+
+  if (opts.dataDir) {
+    const cfgRes = await synthesizeSpeechFromConfig(opts.dataDir, {
+      text: inputText,
+      voice: opts.voice,
+      speed: resolvedSpeed,
+      signal: opts.signal,
+      fetchImpl: opts.fetchImpl,
+    });
+    if (cfgRes) {
+      return cfgRes;
+    }
+    if (opts.signal?.aborted) {
+      return { buffer: Buffer.alloc(0), contentType: 'audio/wav', isFallback: true };
+    }
+  }
 
   const ttsUrl = resolveTtsEndpointUrl();
   if (ttsUrl) {
@@ -444,6 +464,7 @@ export class VoiceGateway {
     private readonly db: HostDatabase,
     private readonly bus?: EventBus,
     private readonly kernel?: AgentKernel,
+    private readonly fetchImpl?: FetchLike,
   ) {}
 
   createSession(params: {
@@ -781,6 +802,8 @@ export class VoiceGateway {
       text: trimmed,
       voice: resolvedVoice.voiceId,
       speed: resolvedVoice.speed,
+      dataDir: this.db.dataDir,
+      fetchImpl: this.fetchImpl,
     });
     const mimeType: 'audio/mpeg' | 'audio/wav' =
       synth.contentType.includes('mpeg') || synth.contentType.includes('mp3') ? 'audio/mpeg' : 'audio/wav';
@@ -1313,7 +1336,7 @@ export class VoiceGateway {
                   item_id: committedItemId,
                   audio_end_ms: audioEndMs,
                 });
-                const userText = this.extractVoiceText(msg) || '语音对话输入';
+                const userText = this.extractVoiceText(msg);
                 enqueueTurn(committedItemId, userText, userPcm);
               }
             }
@@ -1336,7 +1359,7 @@ export class VoiceGateway {
         pendingAutoCommitDedup = false;
         turnCounter += 1;
         currentTurnItemId = `item-${callId}-${turnCounter}`;
-        const userText = this.extractVoiceText(msg) || '语音对话输入';
+        const userText = this.extractVoiceText(msg);
         enqueueTurn(itemId, userText, userPcm);
       } else if (type === 'input_audio_buffer.clear') {
         resetTurnAudioState();
@@ -1496,17 +1519,37 @@ export class VoiceGateway {
     const botName = agent?.name ?? 'RokBot';
     const ownerUserId = agent?.ownerUserId ?? session.userId;
 
-    let userCached = false;
+    let resolvedUserText = userText.trim();
+    let userWav: Buffer | null = null;
     if (userPcm && userPcm.length > 0) {
-      const userWav = encodePcm16ToWav(userPcm, SAMPLE_RATE, 1);
-      userCached = this.cacheTurnWav(session.agentId, 'user', userText, userWav);
+      userWav = encodePcm16ToWav(userPcm, SAMPLE_RATE, 1);
+      if (!resolvedUserText) {
+        const stt = await transcribeAudio(this.db.dataDir, {
+          audio: userWav,
+          mimeType: 'audio/wav',
+          filename: 'voice-turn.wav',
+          language: activeCall.voice.language,
+          fetchImpl: this.fetchImpl,
+        });
+        if (stt?.text) {
+          resolvedUserText = stt.text;
+        }
+      }
+    }
+    if (!resolvedUserText) {
+      resolvedUserText = '语音对话输入';
+    }
+
+    let userCached = false;
+    if (userWav) {
+      userCached = this.cacheTurnWav(session.agentId, 'user', resolvedUserText, userWav);
     }
 
     const userEntry = this.db.appendTranscriptEntry(session.agentId, {
       kind: 'message',
       id: `voice-u-${uuid().slice(0, 12)}`,
       role: 'user',
-      content: userText,
+      content: resolvedUserText,
       isStreaming: false,
       timestampMs: now,
     });
@@ -1516,7 +1559,37 @@ export class VoiceGateway {
       { ownerUserId, agentId: session.agentId },
     );
 
-    const replyText = this.buildVoiceReply(botName, userText);
+    const respId = `resp-${uuid().slice(0, 8)}`;
+    const outItemId = `out-${respId}`;
+    const respState = {
+      respId,
+      outItemId,
+      cancelled: false,
+      completed: false,
+      abortController: new AbortController(),
+    };
+    setActiveResponse?.(respState);
+
+    let replyText = '';
+    if (this.kernel && !this.kernel.isDemoLlmMode()) {
+      const llmRes = await this.kernel.runVoiceTurn(
+        session.agentId,
+        ownerUserId,
+        resolvedUserText,
+        respState.abortController.signal,
+      );
+      if (llmRes.ok && llmRes.text) {
+        replyText = llmRes.text;
+      }
+    }
+    if (!replyText) {
+      replyText = this.buildVoiceReply(botName, resolvedUserText);
+    }
+
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      return;
+    }
+
     const botTurnRecord: VoiceCallTurnRecord = {
       speaker: 'assistant',
       text: replyText,
@@ -1533,7 +1606,7 @@ export class VoiceGateway {
     });
 
     callTurns.push(
-      { speaker: 'user', text: userText, timestampMs: now, hasCachedAudio: userCached },
+      { speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached },
       botTurnRecord,
     );
 
@@ -1554,18 +1627,8 @@ export class VoiceGateway {
       );
     }
 
-    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: userText });
+    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: resolvedUserText });
 
-    const respId = `resp-${uuid().slice(0, 8)}`;
-    const outItemId = `out-${respId}`;
-    const respState = {
-      respId,
-      outItemId,
-      cancelled: false,
-      completed: false,
-      abortController: new AbortController(),
-    };
-    setActiveResponse?.(respState);
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
     sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
     sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
@@ -1577,6 +1640,8 @@ export class VoiceGateway {
       voice: activeCall.voice.voiceId,
       speed: activeCall.voice.speed,
       signal: respState.abortController.signal,
+      dataDir: this.db.dataDir,
+      fetchImpl: this.fetchImpl,
     });
 
     if (respState.cancelled || respState.abortController.signal.aborted) {

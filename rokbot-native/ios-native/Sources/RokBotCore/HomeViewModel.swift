@@ -401,7 +401,10 @@ public final class HomeViewModel {
 
     public func hideAgent(_ agentId: String) async throws {
         try await http.setAgentHiddenFromSidebar(id: agentId, hidden: true)
-        removeAgent(id: agentId)
+        if let idx = agents.firstIndex(where: { $0.id == agentId }) {
+            agents[idx].isHiddenFromSidebar = true
+            rebuildGroups()
+        }
     }
 
     public func deleteAgent(_ agentId: String) async throws {

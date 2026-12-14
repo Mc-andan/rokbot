@@ -7,7 +7,6 @@ struct HomeView: View {
     let onOpenAgent: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @State private var showNewSheet: Bool = false
     @State private var showNewBotForm: Bool = false
     @State private var showNewGroupForm: Bool = false
     @State private var showNewSectionForm: Bool = false
@@ -105,6 +104,7 @@ struct HomeView: View {
                                         // Standalone 3-column centered PinnedStrip (no header, no divider)
                                         PinnedStrip(
                                             agents: section.agents,
+                                            pinnedIds: home.settings.pinnedAgentIds,
                                             containerWidth: listWidth,
                                             home: home,
                                             session: session,
@@ -151,6 +151,7 @@ struct HomeView: View {
                             Spacer().frame(height: 88)
                         }
                         .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
+                        .animation(.interpolatingSpring(stiffness: 1000, damping: 63), value: home.settings.pinnedAgentIds)
                     }
                     .background(
                         GeometryReader { geo in
@@ -267,18 +268,18 @@ struct HomeView: View {
                         }
                     },
                     onOpenAgent: { agentId in
-                        isSearchActive = false
-                        searchQuery = ""
-                        searchFilter = .all
                         onOpenAgent(agentId)
                     },
                     onOpenMessageHit: { agentId, entryId in
-                        isSearchActive = false
-                        searchQuery = ""
-                        searchFilter = .all
                         session.pendingJumpEntryId = entryId
                         session.home.pendingJumpEntryId = entryId
                         onOpenAgent(agentId)
+                    },
+                    agentContextMenu: { agent in
+                        rowMenu(agent: agent, isPinned: home.isPinned(agent.id))
+                    },
+                    agentPreview: { agent in
+                        AgentChatPreview(agent: agent, session: session)
                     }
                 )
                 .transition(.opacity)
@@ -294,25 +295,6 @@ struct HomeView: View {
         }
         .onChange(of: session.home.agents.count) { _, _ in
             Task { await refreshFailedOutboxCount() }
-        }
-        .sheet(isPresented: $showNewSheet) {
-            NewActionSheet(
-                onNewBot: {
-                    showNewSheet = false
-                    showNewBotForm = true
-                },
-                onNewGroup: {
-                    showNewSheet = false
-                    showNewGroupForm = true
-                },
-                onNewSection: {
-                    showNewSheet = false
-                    newSectionPreselectedIds = []
-                    showNewSectionForm = true
-                }
-            )
-            .presentationDetents([.height(330)])
-            .presentationCornerRadius(RokBotRadius.sheet)
         }
         .sheet(isPresented: $showNewBotForm) {
             CreateBotSheet(home: home) { created in
@@ -561,12 +543,38 @@ struct HomeView: View {
                 }
             )
 
-            CircleIconButton(
-                systemName: "plus",
-                accessibilityLabel: L10n.t("新建", "New")
-            ) {
-                showNewSheet = true
+            Menu {
+                Button {
+                    RokBotHaptics.menuSelect()
+                    showNewBotForm = true
+                } label: {
+                    Label(L10n.t("新建 Bot", "New Bot"), systemImage: "sparkles")
+                }
+                Button {
+                    RokBotHaptics.menuSelect()
+                    showNewGroupForm = true
+                } label: {
+                    Label(L10n.t("新建群组", "New Group"), systemImage: "person.2")
+                }
+                Button {
+                    RokBotHaptics.menuSelect()
+                    newSectionPreselectedIds = []
+                    showNewSectionForm = true
+                } label: {
+                    Label(L10n.t("新建分组", "New Section"), systemImage: "rectangle.stack.badge.plus")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.06 : 0.04), radius: 6, y: 2)
+                    .contentShape(Circle())
             }
+            .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
+            .accessibilityLabel(L10n.t("新建", "New"))
         }
         .padding(.horizontal, RokBotPad.headerHorizontal)
         .padding(.vertical, RokBotPad.headerVertical)
@@ -663,14 +671,10 @@ struct HomeView: View {
             onToggleRead: {
                 Task { try? await home.toggleReadState(agent) }
             },
-            onHideOrDelete: {
-                if agent.isMain {
-                    Task {
-                        try? await home.hideAgent(agent.id)
-                        session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
-                    }
-                } else {
-                    deleteCandidate = agent
+            onHide: {
+                Task {
+                    try? await home.hideAgent(agent.id)
+                    session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
                 }
             }
         ) {
@@ -1089,8 +1093,48 @@ private struct HiddenBotsSection: View {
 
 // MARK: - Standalone PinnedStrip + Live Context Menu Chat Preview
 
+private struct PinnedCenteredGridLayout: Layout {
+    let columns: Int
+    let cellWidth: CGFloat
+    let rowSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let rowCount = (subviews.count + columns - 1) / columns
+        let rowHeight: CGFloat = 136
+        let totalHeight = CGFloat(rowCount) * rowHeight + CGFloat(max(0, rowCount - 1)) * rowSpacing
+        let width = proposal.width ?? (CGFloat(min(subviews.count, columns)) * cellWidth)
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let rowHeight: CGFloat = 136
+        var idx = 0
+        var row = 0
+        while idx < subviews.count {
+            let end = min(idx + columns, subviews.count)
+            let countInRow = end - idx
+            let rowWidth = CGFloat(countInRow) * cellWidth
+            let startX = bounds.minX + (bounds.width - rowWidth) / 2.0
+            let y = bounds.minY + CGFloat(row) * (rowHeight + rowSpacing)
+            for col in 0..<countInRow {
+                let x = startX + CGFloat(col) * cellWidth
+                subviews[idx + col].place(
+                    at: CGPoint(x: x, y: y),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: cellWidth, height: rowHeight)
+                )
+            }
+            idx = end
+            row += 1
+        }
+    }
+}
+
 private struct PinnedStrip<MenuContent: View>: View {
     let agents: [AgentSummary]
+    let pinnedIds: [String]
     let containerWidth: CGFloat
     let home: HomeViewModel
     let session: AppSessionViewModel
@@ -1098,32 +1142,23 @@ private struct PinnedStrip<MenuContent: View>: View {
     let onOpenAgent: (String) -> Void
     @ViewBuilder let menuContent: (AgentSummary) -> MenuContent
 
-    private var rows: [[AgentSummary]] {
-        stride(from: 0, to: agents.count, by: 3).map { idx in
-            Array(agents[idx..<min(idx + 3, agents.count)])
-        }
-    }
-
     var body: some View {
         let cellWidth = max(100, (containerWidth - 16) / 3.0)
-        VStack(spacing: 4) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 0) {
-                    ForEach(row) { agent in
-                        PinnedTile(
-                            agent: agent,
-                            members: home.memberAvatars(for: agent),
-                            isOffline: isOffline,
-                            cellWidth: cellWidth,
-                            session: session,
-                            onTap: { onOpenAgent(agent.id) },
-                            menuContent: { menuContent(agent) }
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
+        PinnedCenteredGridLayout(columns: 3, cellWidth: cellWidth, rowSpacing: 4) {
+            ForEach(agents) { agent in
+                PinnedTile(
+                    agent: agent,
+                    members: home.memberAvatars(for: agent),
+                    isOffline: isOffline,
+                    cellWidth: cellWidth,
+                    session: session,
+                    onTap: { onOpenAgent(agent.id) },
+                    menuContent: { menuContent(agent) }
+                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .animation(.interpolatingSpring(stiffness: 1000, damping: 63), value: pinnedIds)
         .padding(.horizontal, 8)
         .padding(.vertical, 12)
     }
@@ -1185,7 +1220,7 @@ private struct PinnedTile<MenuContent: View>: View {
 
                     if isUnread {
                         Circle()
-                            .fill(Color(rokHex: "#FF3B30"))
+                            .fill(p.blueAccent)
                             .frame(width: 10, height: 10)
                     }
                 }
@@ -1224,32 +1259,31 @@ private struct NotchedMainStarBadge: View {
 
 private struct PinnedTypingPill: View {
     @Environment(\.colorScheme) private var scheme
-    @State private var phase: Int = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        HStack(spacing: 3) {
-            ForEach(0..<3, id: \.self) { idx in
-                Circle()
-                    .fill(p.textPrimary)
-                    .frame(width: 5, height: 5)
-                    .opacity(phase == idx ? 1.0 : 0.32)
-                    .scaleEffect(phase == idx ? 1.15 : 0.88)
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(p.bgCard)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(p.border, lineWidth: 1))
-        .shadow(color: p.shadowAmbient, radius: 3, y: 1)
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 280_000_000)
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    phase = (phase + 1) % 3
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let wave: Double = reduceMotion
+                        ? (idx == 1 ? 0.65 : 0.45)
+                        : (0.5 + 0.5 * sin(t * 5.2 - Double(idx) * 0.95))
+                    Circle()
+                        .fill(p.textPrimary)
+                        .frame(width: 5, height: 5)
+                        .opacity(0.32 + 0.68 * wave)
+                        .scaleEffect(0.84 + 0.32 * wave)
+                        .offset(y: reduceMotion ? 0 : CGFloat(-1.4 * wave))
                 }
             }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(p.bgCard)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+            .shadow(color: p.shadowAmbient, radius: 3, y: 1)
         }
     }
 }
@@ -1366,7 +1400,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     let onOpen: () -> Void
     let onTogglePin: () -> Void
     let onToggleRead: () -> Void
-    let onHideOrDelete: () -> Void
+    let onHide: () -> Void
     @ViewBuilder let content: () -> Content
     @ViewBuilder let contextMenuContent: () -> MenuContent
     @ViewBuilder let previewContent: () -> PreviewContent
@@ -1377,7 +1411,10 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     @State private var axisLock: AxisLock? = nil
     @State private var rowWidth: CGFloat = 390
     @State private var fullSwipeArmed = false
+    @State private var trailingFullSwipeArmed = false
     @State private var trailingDetentFired = false
+    @State private var isHiding = false
+    @State private var isHeightCollapsed = false
 
     private enum AxisLock {
         case horizontal
@@ -1387,6 +1424,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     private let trailingLaneWidth: CGFloat = 78
     private var trailingOpenWidth: CGFloat { trailingLaneWidth * 2 } // 156pt
     private let trailingDetent: CGFloat = -78
+    private var trailingFullSwipeThreshold: CGFloat { max(210, rowWidth * 0.56) }
     private let leadingOpenWidth: CGFloat = 78
     private var leadingFullSwipeThreshold: CGFloat { max(180, rowWidth * 0.60) }
     private let fullSwipeHysteresis: CGFloat = 24
@@ -1395,10 +1433,12 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
         let p = RokBotPalette.forScheme(scheme)
         let trailingProgress = min(1.0, max(0.0, -offsetX / trailingOpenWidth))
         let leadingProgress = min(1.0, max(0.0, offsetX / leadingOpenWidth))
+        let trailingIconScale = RokBotSwipeCurve.iconScale(progress: trailingProgress, armed: trailingFullSwipeArmed)
+        let leadingIconScale = RokBotSwipeCurve.iconScale(progress: leadingProgress, armed: fullSwipeArmed)
 
         ZStack {
             // Leading (swipe-RIGHT): Read / Unread (#0A84FF, full-swipe at 60%)
-            if offsetX > 2 {
+            if offsetX > 2 && !isHiding {
                 HStack(spacing: 0) {
                     Button {
                         RokBotHaptics.confirm()
@@ -1411,6 +1451,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         VStack(spacing: 4) {
                             Image(systemName: agent.hasUnread ? "envelope.open.fill" : "envelope.badge.fill")
                                 .font(.system(size: 16, weight: .semibold))
+                                .scaleEffect(leadingIconScale)
                             Text(agent.hasUnread ? L10n.t("已读", "Read") : L10n.t("未读", "Unread"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
@@ -1425,54 +1466,60 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                 }
             }
 
-            // Trailing (swipe-LEFT): Pin (gray) + Hide/Delete (#E5484D) at 78pt full-height lanes (156pt)
+            // Trailing (swipe-LEFT): Pin (gray) + Hide (#E5484D) at 78pt full-height lanes (156pt), 160ms arm expansion
             if offsetX < -2 {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    Button {
-                        RokBotHaptics.confirm()
-                        withAnimation(RokBotMotion.swipe) {
-                            offsetX = 0
-                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                    if !isHiding {
+                        Button {
+                            RokBotHaptics.confirm()
+                            withAnimation(RokBotMotion.swipe) {
+                                offsetX = 0
+                                if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+                            }
+                            onTogglePin()
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: isPinned ? "pin.slash.fill" : "pin.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .scaleEffect(RokBotSwipeCurve.iconScale(progress: trailingProgress))
+                                Text(isPinned ? L10n.t("取消置顶", "Unpin") : L10n.t("置顶", "Pin"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(width: trailingFullSwipeArmed ? 0 : trailingLaneWidth, height: 80)
+                            .clipped()
+                            .background(Color(rokHex: "#8E8E93"))
+                            .opacity(trailingFullSwipeArmed ? 0 : trailingProgress)
                         }
-                        onTogglePin()
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: isPinned ? "pin.slash.fill" : "pin.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                            Text(isPinned ? L10n.t("取消置顶", "Unpin") : L10n.t("置顶", "Pin"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.white)
-                        .frame(width: trailingLaneWidth, height: 80)
-                        .background(Color(rokHex: "#8E8E93"))
-                        .opacity(trailingProgress)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     Button {
-                        RokBotHaptics.heavyClick()
-                        withAnimation(RokBotMotion.swipe) {
-                            offsetX = 0
-                            if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
-                        }
-                        onHideOrDelete()
+                        performHide()
                     } label: {
                         VStack(spacing: 4) {
-                            Image(systemName: agent.isMain ? "eye.slash.fill" : "trash.fill")
+                            Image(systemName: "eye.slash.fill")
                                 .font(.system(size: 16, weight: .semibold))
-                            Text(agent.isMain ? L10n.t("隐藏", "Hide") : L10n.t("删除", "Delete"))
+                                .scaleEffect(trailingIconScale)
+                            Text(L10n.t("隐藏", "Hide"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(.white)
-                        .frame(width: trailingLaneWidth, height: 80)
+                        .frame(
+                            width: (trailingFullSwipeArmed || isHiding)
+                                ? max(trailingLaneWidth, -offsetX)
+                                : max(trailingLaneWidth, -offsetX - trailingLaneWidth),
+                            height: 80
+                        )
                         .background(Color(rokHex: "#E5484D"))
                         .opacity(min(1.0, trailingProgress * 1.06))
                     }
                     .buttonStyle(.plain)
                 }
+                .animation(.easeOut(duration: 0.16), value: trailingFullSwipeArmed)
             }
 
             // Foreground row
@@ -1498,6 +1545,8 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
             }
             .offset(x: offsetX)
         }
+        .frame(height: isHeightCollapsed ? 0 : nil, alignment: .top)
+        .opacity(isHeightCollapsed ? 0 : 1)
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -1506,9 +1555,25 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
             }
         )
         .clipped()
+        .allowsHitTesting(!isHiding)
+        .onAppear {
+            if !agent.isHiddenFromSidebar {
+                isHiding = false
+                isHeightCollapsed = false
+            }
+        }
+        .onChange(of: agent.isHiddenFromSidebar) { _, hidden in
+            if !hidden {
+                isHiding = false
+                isHeightCollapsed = false
+                offsetX = 0
+                trailingFullSwipeArmed = false
+            }
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: 12, coordinateSpace: .local)
                 .onChanged { val in
+                    guard !isHiding else { return }
                     if axisLock == nil {
                         let dx = abs(val.translation.width)
                         let dy = abs(val.translation.height)
@@ -1535,24 +1600,40 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                     let raw = base + val.translation.width
                     let next: CGFloat
                     if raw < 0 {
-                        next = rokBotRubberBand(raw, limit: trailingOpenWidth)
+                        next = rokBotRubberBand(raw, limit: trailingFullSwipeThreshold + 24)
                         if next <= trailingDetent && !trailingDetentFired {
                             trailingDetentFired = true
-                            RokBotHaptics.selection()
+                            RokBotHaptics.detent()
                         } else if next > trailingDetent {
                             trailingDetentFired = false
+                        }
+                        if !trailingFullSwipeArmed && -next >= trailingFullSwipeThreshold {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                trailingFullSwipeArmed = true
+                            }
+                            RokBotHaptics.detent()
+                        } else if trailingFullSwipeArmed && -next < trailingFullSwipeThreshold - fullSwipeHysteresis {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                trailingFullSwipeArmed = false
+                            }
+                            RokBotHaptics.tick()
                         }
                         fullSwipeArmed = false
                     } else {
                         next = rokBotRubberBand(raw, limit: leadingFullSwipeThreshold + 28)
                         if !fullSwipeArmed && next >= leadingFullSwipeThreshold {
                             fullSwipeArmed = true
-                            RokBotHaptics.selection()
+                            RokBotHaptics.detent()
                         } else if fullSwipeArmed && next < leadingFullSwipeThreshold - fullSwipeHysteresis {
                             fullSwipeArmed = false
                             RokBotHaptics.tick()
                         }
                         trailingDetentFired = false
+                        if trailingFullSwipeArmed {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                trailingFullSwipeArmed = false
+                            }
+                        }
                     }
                     offsetX = next
                 }
@@ -1560,11 +1641,12 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                     let wasHorizontal = axisLock == .horizontal
                     let base = dragStartOffset ?? 0
                     let armed = fullSwipeArmed
+                    let trailingArmed = trailingFullSwipeArmed
                     axisLock = nil
                     dragStartOffset = nil
                     fullSwipeArmed = false
                     trailingDetentFired = false
-                    guard wasHorizontal else { return }
+                    guard wasHorizontal, !isHiding else { return }
 
                     let predicted = base + val.predictedEndTranslation.width
                     if armed || (offsetX >= leadingFullSwipeThreshold) || (offsetX > 36 && predicted >= leadingFullSwipeThreshold) {
@@ -1574,6 +1656,8 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                             offsetX = 0
                             if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
                         }
+                    } else if trailingArmed || (-offsetX >= trailingFullSwipeThreshold) {
+                        performHide()
                     } else if offsetX >= leadingOpenWidth * 0.55 {
                         withAnimation(RokBotMotion.swipe) {
                             offsetX = leadingOpenWidth
@@ -1581,11 +1665,13 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         }
                     } else if offsetX <= trailingDetent || (offsetX < -24 && predicted <= -trailingOpenWidth * 0.65) {
                         withAnimation(RokBotMotion.swipe) {
+                            trailingFullSwipeArmed = false
                             offsetX = -trailingOpenWidth
                             openSwipeAgentId = agent.id
                         }
                     } else {
                         withAnimation(RokBotMotion.swipe) {
+                            trailingFullSwipeArmed = false
                             offsetX = 0
                             if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
                         }
@@ -1593,10 +1679,96 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                 }
         )
         .onChange(of: openSwipeAgentId) { _, newId in
-            if newId != agent.id && offsetX != 0 {
+            if newId != agent.id && offsetX != 0 && !isHiding {
                 withAnimation(RokBotMotion.swipe) {
+                    trailingFullSwipeArmed = false
                     offsetX = 0
                 }
+            }
+        }
+    }
+
+    private func performHide() {
+        guard !isHiding else { return }
+        RokBotHaptics.detent()
+        if openSwipeAgentId == agent.id { openSwipeAgentId = nil }
+        trailingFullSwipeArmed = true
+        withAnimation(.easeInOut(duration: 0.22)) {
+            isHiding = true
+            offsetX = -max(rowWidth + 40, 440)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            withAnimation(.easeInOut(duration: 0.24)) {
+                isHeightCollapsed = true
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            onHide()
+        }
+    }
+}
+
+private struct TypingDots: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let wave: Double = reduceMotion
+                        ? (idx == 1 ? 0.7 : 0.45)
+                        : (0.5 + 0.5 * sin(t * 5.0 - Double(idx) * 0.9))
+                    Circle()
+                        .fill(p.blueAccent)
+                        .frame(width: 4.5, height: 4.5)
+                        .opacity(0.35 + 0.65 * wave)
+                        .scaleEffect(0.82 + 0.30 * wave)
+                }
+            }
+        }
+    }
+}
+
+private struct ActivityLabel: View {
+    let text: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startedAt = Date()
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        if reduceMotion {
+            Text(text)
+                .font(.system(size: RokBotType.listPreviewSize, weight: .medium))
+                .foregroundStyle(p.textSecondary)
+                .lineLimit(1)
+        } else {
+            TimelineView(.periodic(from: startedAt, by: RokBotMotion.shimmerPeriod / 60.0)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let rawPhase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
+                let steppedPhase = floor(rawPhase * 60.0) / 60.0
+                let origin = CGFloat(steppedPhase * 2.0 - 1.0)
+                let s0 = min(1.0, max(0.0, origin + 0.25))
+                let s1 = min(1.0, max(0.0, origin + 0.60))
+                let s2 = min(1.0, max(0.0, origin + 0.75))
+
+                Text(text)
+                    .font(.system(size: RokBotType.listPreviewSize, weight: .medium))
+                    .foregroundStyle(
+                        LinearGradient(
+                            stops: [
+                                .init(color: p.textSecondary.opacity(0.65), location: s0),
+                                .init(color: p.textPrimary.opacity(0.95), location: s1),
+                                .init(color: p.textSecondary.opacity(0.65), location: s2),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .lineLimit(1)
             }
         }
     }
@@ -1657,6 +1829,11 @@ private struct AgentListRow: View {
                         }
                         .font(.system(size: RokBotType.listPreviewSize))
                         .lineLimit(1)
+                    } else if groupKey == .running {
+                        HStack(spacing: 6) {
+                            TypingDots()
+                            ActivityLabel(text: rowPreview)
+                        }
                     } else {
                         Text(rowPreview)
                             .font(.system(size: RokBotType.listPreviewSize, weight: groupKey == .pending ? .medium : .regular))
@@ -1720,13 +1897,15 @@ private struct RoutineSearchHit: Identifiable {
     var id: String { "\(agent.id):\(automationId)" }
 }
 
-private struct HomeSearchOverlay: View {
+private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: View>: View {
     let session: AppSessionViewModel
     @Binding var query: String
     @Binding var filter: HomeSearchFilter
     let onClose: () -> Void
     let onOpenAgent: (String) -> Void
     let onOpenMessageHit: (String, String?) -> Void
+    @ViewBuilder let agentContextMenu: (AgentSummary) -> AgentMenuContent
+    @ViewBuilder let agentPreview: (AgentSummary) -> AgentPreviewContent
 
     @Environment(\.colorScheme) private var scheme
     @FocusState private var fieldFocused: Bool
@@ -1751,6 +1930,9 @@ private struct HomeSearchOverlay: View {
     @State private var routinesLoaded: Bool = false
     @State private var isLoadingRoutines: Bool = false
     @State private var retryNonce: Int = 0
+    @State private var hasAppearedOnce: Bool = false
+    @State private var lastServerRetryNonce: Int = -1
+    @State private var searchScrollId: String? = nil
 
     private var normalizedQuery: String { SearchScoring.normalize(query) }
     private var hasActiveQuery: Bool { !normalizedQuery.isEmpty }
@@ -1864,23 +2046,43 @@ private struct HomeSearchOverlay: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             // 1. Bots & Group chats (instant 0ms local matches)
+                            if filter == .all && !localAgents.isEmpty {
+                                searchSectionHeader(L10n.t("Bots", "Bots"), palette: p)
+                                    .id("sec-bots")
+                            }
                             ForEach(localAgents) { agent in
                                 searchAgentRow(agent: agent, palette: p)
+                                    .id("bot-\(agent.id)")
                             }
 
                             // 2. Server Message hits (direction-aware titles + bold highlights + tap-to-jump)
+                            if filter == .all && !displayedMessages.isEmpty {
+                                searchSectionHeader(L10n.t("消息", "Messages"), palette: p)
+                                    .id("sec-messages")
+                            }
                             ForEach(displayedMessages) { hit in
                                 searchMessageRow(hit: hit, palette: p)
+                                    .id("msg-\(hit.id)")
                             }
 
                             // 3. Server File / Media hits
+                            if filter == .all && !displayedFiles.isEmpty {
+                                searchSectionHeader(L10n.t("文件", "Files"), palette: p)
+                                    .id("sec-files")
+                            }
                             ForEach(displayedFiles) { hit in
                                 searchFileRow(hit: hit, palette: p)
+                                    .id("file-\(hit.id)")
                             }
 
                             // 4. Local Routines
+                            if filter == .all && !localRoutines.isEmpty {
+                                searchSectionHeader(L10n.t("定时任务", "Routines"), palette: p)
+                                    .id("sec-routines")
+                            }
                             ForEach(localRoutines) { rec in
                                 searchRoutineRow(record: rec, palette: p)
+                                    .id("routine-\(rec.id)")
                             }
 
                             // 5. Coverage / "Search older" continuation footer
@@ -1929,7 +2131,9 @@ private struct HomeSearchOverlay: View {
 
                             Spacer().frame(height: 92)
                         }
+                        .scrollTargetLayout()
                     }
+                    .scrollPosition(id: $searchScrollId, anchor: .top)
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
@@ -2008,8 +2212,11 @@ private struct HomeSearchOverlay: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                fieldFocused = true
+            if !hasAppearedOnce {
+                hasAppearedOnce = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    fieldFocused = true
+                }
             }
         }
         .task(id: "\(query)|\(filter.rawValue)|\(retryNonce)") {
@@ -2018,6 +2225,16 @@ private struct HomeSearchOverlay: View {
         .task(id: "routines|\(filter.rawValue)|\(hasActiveQuery)") {
             await loadRoutinesIfNeeded()
         }
+    }
+
+    private func searchSectionHeader(_ title: String, palette p: RokBotPalette) -> some View {
+        Text(title)
+            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+            .foregroundStyle(p.textMuted)
+            .textCase(nil)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
     }
 
     private func loadRoutinesIfNeeded() async {
@@ -2072,14 +2289,18 @@ private struct HomeSearchOverlay: View {
             }
         }
 
-        guard needsMessages || needsFiles else { return }
+        let queryNorm = SearchScoring.normalize(trimmed)
+        let shouldFetchMessages = needsMessages && (lastServerRetryNonce != retryNonce || answeredMessageQuery != queryNorm || messageError != nil)
+        let shouldFetchFiles = needsFiles && (lastServerRetryNonce != retryNonce || answeredFileQuery != queryNorm || fileError != nil)
+        lastServerRetryNonce = retryNonce
+        guard shouldFetchMessages || shouldFetchFiles else { return }
+
         if !trimmed.isEmpty {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
         }
 
-        let queryNorm = SearchScoring.normalize(trimmed)
-        if needsMessages {
+        if shouldFetchMessages {
             isLoadingMessages = true
             messageError = nil
             do {
@@ -2102,7 +2323,7 @@ private struct HomeSearchOverlay: View {
             isLoadingMessages = false
         }
 
-        if needsFiles {
+        if shouldFetchFiles {
             isLoadingFiles = true
             fileError = nil
             do {
@@ -2215,6 +2436,11 @@ private struct HomeSearchOverlay: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            agentContextMenu(agent)
+        } preview: {
+            agentPreview(agent)
+        }
     }
 
     private func searchMessageRow(hit: SearchAgentHit, palette p: RokBotPalette) -> some View {
@@ -2458,80 +2684,7 @@ private struct HomeSearchOverlay: View {
     }
 }
 
-// MARK: - New Sheet / Create Bot / Create Group / Section Sheets (ZERO folder icons!)
-
-private struct NewActionSheet: View {
-    let onNewBot: () -> Void
-    let onNewGroup: () -> Void
-    let onNewSection: () -> Void
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.t("新建", "New"))
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(p.textPrimary)
-                .padding(.top, 8)
-
-            RokBotCardGroup {
-                newRow(
-                    icon: "sparkles",
-                    title: L10n.t("新建 Bot", "New Bot"),
-                    subtitle: L10n.t("创建一个新的专属 AI 助手", "Create a new personal AI assistant"),
-                    palette: p,
-                    action: onNewBot
-                )
-                RokBotDivider()
-                newRow(
-                    icon: "person.2",
-                    title: L10n.t("新建群组", "New Group"),
-                    subtitle: L10n.t("拉多个 Bot 在同一群聊中协作", "Bring several Bots into one group chat"),
-                    palette: p,
-                    action: onNewGroup
-                )
-                RokBotDivider()
-                newRow(
-                    icon: "rectangle.stack.badge.plus",
-                    title: L10n.t("新建分组", "New Section"),
-                    subtitle: L10n.t("自定义 Bot 分组，按场景整理列表", "Organize Bots into custom groups"),
-                    palette: p,
-                    action: onNewSection
-                )
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .background(p.bgPaper.ignoresSafeArea())
-    }
-
-    private func newRow(icon: String, title: String, subtitle: String, palette p: RokBotPalette, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.system(size: 18))
-                    .foregroundStyle(p.textPrimary)
-                    .frame(width: 48, height: 48)
-                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(p.textPrimary)
-                    Text(subtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.textSecondary)
-                }
-                Spacer()
-                ChevronGlyph()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
+// MARK: - Notification Bell / Create Bot / Create Group / Section Sheets (ZERO folder icons!)
 
 /// Home top-bar bell: toggles session list grouping (`"lastMessage"` warm amber `p.warning` vs `"official"` monochrome `p.textPrimary`).
 /// Long-press opens `NotificationsCenterSheet` (`通知中心`).
@@ -2613,18 +2766,27 @@ private struct CreateBotSheet: View {
         Array(AvatarHelpers.allPalette.dropFirst(6).prefix(6)),
     ]
 
-    private var liveAvatarSize: CGFloat {
-        168.0 - (168.0 - 64.0) * keyboardProgress
-    }
+    private let restAvatarSize: CGFloat = 168
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
+        let collapseScale = RokBotAvatarCollapseMath.scaleFactor(
+            restSize: restAvatarSize,
+            collapsedSize: 64,
+            progress: keyboardProgress
+        )
+        let avatarContainerHeight = RokBotAvatarCollapseMath.containerHeight(
+            restSize: restAvatarSize,
+            collapsedSize: 64,
+            progress: keyboardProgress
+        )
         VStack(spacing: 0) {
             // Header
             HStack {
                 CircleIconButton(systemName: "xmark", accessibilityLabel: L10n.t("关闭", "Close")) {
                     dismiss()
                 }
+                .disabled(isCreating)
                 Spacer()
                 Text(L10n.t("新建 Bot", "New Bot"))
                     .font(.system(size: RokBotType.headerTitleSize, weight: RokBotType.headerTitleWeight))
@@ -2638,19 +2800,21 @@ private struct CreateBotSheet: View {
 
             ScrollView {
                 VStack(spacing: 18) {
-                    // Block 1: Live 168pt Avatar continuously shrinking to 64pt on keyboard open
+                    // Block 1: Live 168pt Avatar GPU-scaled to 64pt on keyboard open
                     RokBotLivingAvatar(
                         style: .orb,
                         seed: trimmedName.isEmpty ? "new-bot" : trimmedName,
                         name: trimmedName.isEmpty ? "Bot" : trimmedName,
                         shape: shape.rawValue,
                         accentHex: colorId,
-                        size: liveAvatarSize,
+                        size: restAvatarSize,
                         isActive: true
                     )
+                    .scaleEffect(collapseScale)
+                    .frame(width: restAvatarSize, height: avatarContainerHeight)
                     .animation(.spring(response: 0.34, dampingFraction: 0.82), value: shape)
                     .animation(.easeInOut(duration: 0.2), value: colorId)
-                    .animation(.spring(response: 0.32, dampingFraction: 0.86), value: keyboardProgress)
+                    .animation(.spring(response: 0.30, dampingFraction: 0.86), value: keyboardProgress)
                     .padding(.top, 4)
 
                     // Block 2: Centered 22pt semibold NameField directly below avatar
@@ -2659,8 +2823,13 @@ private struct CreateBotSheet: View {
                             .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .multilineTextAlignment(.center)
+                            .autocorrectionDisabled()
                             .focused($nameFocused)
                             .submitLabel(.done)
+                            .onSubmit {
+                                guard !trimmedName.isEmpty, !isCreating else { return }
+                                Task { await create() }
+                            }
                             .padding(.horizontal, 16)
                             .frame(height: 44)
                         Rectangle()
@@ -2788,11 +2957,12 @@ private struct CreateBotSheet: View {
             .background(p.bgPaper)
         }
         .background(p.bgPaper.ignoresSafeArea())
+        .interactiveDismissDisabled(isCreating)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-            let frac = min(1.0, max(0.35, frame.height / 300.0))
+            let progress = RokBotAvatarCollapseMath.keyboardProgress(forKeyboardHeight: frame.height)
             withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                keyboardProgress = frac
+                keyboardProgress = progress
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
@@ -2930,8 +3100,11 @@ private struct CreateGroupSheet: View {
     @State private var searchQuery = ""
     @State private var name = ""
     @State private var selectedIds: [String] = []
+    @State private var keyboardProgress: CGFloat = 0
     @State private var error: String?
     @State private var isCreating = false
+
+    private let restAvatarSize: CGFloat = 96
 
     private var allDirectBots: [AgentSummary] {
         home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
@@ -2959,10 +3132,12 @@ private struct CreateGroupSheet: View {
                             step = 1
                         }
                     }
+                    .disabled(isCreating)
                 } else {
                     CircleIconButton(systemName: "xmark", accessibilityLabel: L10n.t("关闭", "Close")) {
                         dismiss()
                     }
+                    .disabled(isCreating)
                 }
                 Spacer()
                 Text(step == 1
@@ -2993,6 +3168,7 @@ private struct CreateGroupSheet: View {
                         TextField(L10n.t("搜索 Bot…", "Search Bots…"), text: $searchQuery)
                             .font(.system(size: 15))
                             .foregroundStyle(p.textPrimary)
+                            .autocorrectionDisabled()
                         if !searchQuery.isEmpty {
                             Button { searchQuery = "" } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(p.textMuted)
@@ -3086,16 +3262,30 @@ private struct CreateGroupSheet: View {
                 }
                 .background(p.bgPaper)
             } else {
-                // Step 2: 96pt live overlapping group avatar + auto-focused 22pt NameField + sticky 48pt Create
+                // Step 2: 96pt live overlapping group avatar GPU-scaled to 64pt + auto-focused 22pt NameField + sticky 48pt Skip/Create
+                let isNameBlank = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let collapseScale = RokBotAvatarCollapseMath.scaleFactor(
+                    restSize: restAvatarSize,
+                    collapsedSize: 64,
+                    progress: keyboardProgress
+                )
+                let avatarContainerHeight = RokBotAvatarCollapseMath.containerHeight(
+                    restSize: restAvatarSize,
+                    collapsedSize: 64,
+                    progress: keyboardProgress
+                )
                 ScrollView {
                     VStack(spacing: 20) {
                         ChannelAvatarPreview(
                             members: selectedMembers,
                             totalCount: selectedIds.count,
-                            size: 96,
+                            size: restAvatarSize,
                             globalStyle: session.globalAvatarStyle,
                             http: session.http
                         )
+                        .scaleEffect(collapseScale)
+                        .frame(width: restAvatarSize, height: avatarContainerHeight)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: keyboardProgress)
                         .padding(.top, 18)
 
                         VStack(spacing: 6) {
@@ -3106,8 +3296,13 @@ private struct CreateGroupSheet: View {
                             .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .multilineTextAlignment(.center)
+                            .autocorrectionDisabled()
                             .focused($nameFocused)
                             .submitLabel(.done)
+                            .onSubmit {
+                                guard selectedIds.count >= 2, !isCreating else { return }
+                                Task { await create() }
+                            }
                             .padding(.horizontal, 16)
                             .frame(height: 44)
 
@@ -3140,15 +3335,23 @@ private struct CreateGroupSheet: View {
                         Task { await create() }
                     } label: {
                         HStack(spacing: 8) {
-                            if isCreating { ProgressView().tint(p.accentText) }
-                            Text(L10n.t("创建", "Create"))
+                            if isCreating {
+                                ProgressView()
+                                    .tint(isNameBlank ? p.textPrimary : p.accentText)
+                            }
+                            Text(isNameBlank ? L10n.t("跳过", "Skip") : L10n.t("创建", "Create"))
                                 .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(p.accentText)
+                                .foregroundStyle(isNameBlank ? p.textPrimary : p.accentText)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
-                        .background(p.accent)
+                        .background(isNameBlank ? p.bgSurface2 : p.accent)
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(isNameBlank ? p.border : Color.clear, lineWidth: 1)
+                        )
+                        .animation(.easeInOut(duration: 0.16), value: isNameBlank)
                     }
                     .buttonStyle(RokBotTactileButtonStyle())
                     .disabled(selectedIds.count < 2 || isCreating)
@@ -3160,6 +3363,19 @@ private struct CreateGroupSheet: View {
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
+        .interactiveDismissDisabled(isCreating)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
+            let progress = RokBotAvatarCollapseMath.keyboardProgress(forKeyboardHeight: frame.height)
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                keyboardProgress = progress
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                keyboardProgress = 0
+            }
+        }
     }
 
     private func create() async {

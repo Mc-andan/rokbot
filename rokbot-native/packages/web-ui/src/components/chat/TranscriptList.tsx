@@ -173,6 +173,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
+  const hasEntriesBucket = useChatStore((s) =>
+    Object.prototype.hasOwnProperty.call(s.entriesByAgent, agentId),
+  );
   const entries = useChatStore((s) => s.entriesByAgent[agentId] ?? EMPTY_ENTRIES);
   const nextBeforeSeq = useChatStore((s) => s.nextBeforeSeqByAgent[agentId] ?? null);
   const loadingInitial = useChatStore((s) => s.loadingInitialByAgent[agentId] ?? false);
@@ -684,6 +687,21 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       return;
     }
 
+    // When switching agents from SearchDialog, ChatPane's openChat effect runs after child effects.
+    // Avoid clearing pendingJumpEntryId before openChat populates entriesByAgent[agentId].
+    if (!hasEntriesBucket) {
+      const fallbackTimer = setTimeout(() => {
+        const state = useChatStore.getState();
+        const loaded = Object.prototype.hasOwnProperty.call(state.entriesByAgent, agentId);
+        const loading = state.loadingInitialByAgent[agentId] ?? false;
+        if (!loaded && !loading) {
+          jumpLoadAttemptsRef.current = { targetId: null, count: 0 };
+          useUiStore.getState().setPendingJumpEntryId(null);
+        }
+      }, 250);
+      return () => clearTimeout(fallbackTimer);
+    }
+
     if (nextBeforeSeq !== null && !loadingOlder) {
       if (jumpLoadAttemptsRef.current.targetId !== pendingJumpEntryId) {
         jumpLoadAttemptsRef.current = { targetId: pendingJumpEntryId, count: 0 };
@@ -702,6 +720,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, [
     pendingJumpEntryId,
     renderItems,
+    hasEntriesBucket,
     loadingInitial,
     loadingOlder,
     nextBeforeSeq,

@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.SheetSpring
@@ -246,6 +247,13 @@ fun MessageLongPressOverlay(
     val density = LocalDensity.current
     val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
+    val backSwipeLock = LocalBackSwipeLock.current
+    DisposableEffect(backSwipeLock) {
+        if (backSwipeLock != null) backSwipeLock.overlayLockCount += 1
+        onDispose {
+            if (backSwipeLock != null) backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+        }
+    }
 
     var entered by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }

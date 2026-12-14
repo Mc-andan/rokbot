@@ -50,6 +50,7 @@ object RokBotHaptics {
         play(view, predefined = EFFECT_TICK, fallback = HapticFeedbackConstants.CLOCK_TICK)
 
     fun selection(view: View) = tick(view)
+    fun detent(view: View) = tick(view)
     fun lightTap(view: View) = lightClick(view)
     fun swipeThreshold(view: View) = tick(view)
     fun switchToggle(view: View) = tick(view)
@@ -114,6 +115,7 @@ class BoundRokBotHaptics internal constructor(private val view: View) {
     fun menuSelect() = RokBotHaptics.menuSelect(view)
     fun tick() = RokBotHaptics.tick(view)
     fun selection() = RokBotHaptics.selection(view)
+    fun detent() = RokBotHaptics.detent(view)
     fun lightTap() = RokBotHaptics.lightTap(view)
     fun switchToggle() = RokBotHaptics.switchToggle(view)
     fun confirm() = RokBotHaptics.confirm(view)

@@ -988,6 +988,7 @@ private fun BotOrganicAvatarPane(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .holdBackSwipeWhileDragging()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -90,6 +90,8 @@ private struct ChatContentView: View {
     @State private var forceScrollTrigger: Int = 0
     @State private var overlayEntryId: String?
     @State private var jumpTargetId: String?
+    @State private var jumpPulseDelayNs: UInt64 = 0
+    @State private var jumpHighlightTask: Task<Void, Never>? = nil
     @State private var highlightedEntryId: String?
     @State private var exchangePeerAgentId: IdentifiableString?
 
@@ -626,18 +628,7 @@ private struct ChatContentView: View {
                                 }
                         )
                         .onChange(of: jumpTargetId) { _, target in
-                            guard let target else { return }
-                            withAnimation(.easeInOut(duration: 0.42)) {
-                                proxy.scrollTo(target, anchor: .center)
-                            }
-                            withAnimation(.easeIn(duration: 0.2)) { highlightedEntryId = target }
-                            jumpTargetId = nil
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                                withAnimation(.easeOut(duration: 0.4)) {
-                                    if highlightedEntryId == target { highlightedEntryId = nil }
-                                }
-                            }
+                            handleJumpTargetChange(target, proxy: proxy)
                         }
                         .onChange(of: vm.visibleEntries.count) { _, _ in
                             if isPinnedToBottom && !showFindBar && highlightedEntryId == nil {
@@ -869,7 +860,15 @@ private struct ChatContentView: View {
         .background(p.bgPaper.ignoresSafeArea())
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
-        .enableInteractivePopGesture()
+        .enableInteractivePopGesture(
+            enabled: overlayEntryId == nil
+                && !showVoiceCall
+                && lightboxSession == nil
+                && !showFindBar
+                && !showTaskProgressCard
+                && !isHoldDictating
+                && !isTableDragActive
+        )
         .onChange(of: isAgentActiveRunning) { wasRunning, nowRunning in
             recomputeActivityPacing()
             headerFinishedTask?.cancel()
@@ -940,6 +939,7 @@ private struct ChatContentView: View {
             }
             .onDisappear {
                 headerFinishedTask?.cancel()
+                jumpHighlightTask?.cancel()
                 endVoiceCall()
                 vm.onDisappear()
             }
@@ -1311,9 +1311,12 @@ private struct ChatContentView: View {
     }
 
     private func runAgentAppearTask() async {
+        let pushStartedAt = Date()
         if vm.agentId != agentId {
             endVoiceCall()
+            jumpHighlightTask?.cancel()
             jumpTargetId = nil
+            jumpPulseDelayNs = 0
             highlightedEntryId = nil
             vm.onDisappear()
             vm = ChatViewModel(agentId: agentId, session: session)
@@ -1322,7 +1325,9 @@ private struct ChatContentView: View {
         guard !Task.isCancelled, vm.agentId == agentId else { return }
         if !vm.isLoading && vm.agentId == agentId,
            let pending = vm.consumePendingJumpEntryId(for: agentId) {
-            await jumpToEntryId(pending, expectedAgentId: agentId)
+            isPinnedToBottom = false
+            vm.isReaderPinnedToBottom = false
+            await jumpToEntryId(pending, expectedAgentId: agentId, pushStartedAt: pushStartedAt)
         }
         if let fetched = try? await session.http.fetchSuggestionSettings() {
             guard !Task.isCancelled, vm.agentId == agentId else { return }
@@ -1332,7 +1337,53 @@ private struct ChatContentView: View {
         await session.refreshPluginRuntime(agentId: agentId)
     }
 
-    private func jumpToEntryId(_ eid: String, expectedAgentId: String? = nil) async {
+    private func resolvedScrollTargetId(for entryId: String) -> String {
+        let renderItems = buildRenderItems(from: vm.visibleEntries)
+        for item in renderItems {
+            switch item {
+            case .single(let e):
+                if e.id == entryId { return e.id }
+            case .toolGroup(_, let list):
+                if list.contains(where: { $0.id == entryId }) { return list[0].id }
+            case .approvalStack(_, let list):
+                if list.contains(where: { $0.id == entryId }) { return list[0].id }
+            }
+        }
+        return entryId
+    }
+
+    private func handleJumpTargetChange(_ target: String?, proxy: ScrollViewProxy) {
+        guard let target else { return }
+        let scrollId = resolvedScrollTargetId(for: target)
+        let pulseDelay = jumpPulseDelayNs
+        jumpPulseDelayNs = 0
+        isPinnedToBottom = false
+        vm.isReaderPinnedToBottom = false
+        withAnimation(.easeInOut(duration: 0.42)) {
+            proxy.scrollTo(scrollId, anchor: .center)
+        }
+        jumpTargetId = nil
+        jumpHighlightTask?.cancel()
+        jumpHighlightTask = Task {
+            if pulseDelay > 0 {
+                try? await Task.sleep(nanoseconds: pulseDelay)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.20)) {
+                    proxy.scrollTo(scrollId, anchor: .center)
+                }
+            }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                highlightedEntryId = target
+            }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.4)) {
+                if highlightedEntryId == target { highlightedEntryId = nil }
+            }
+        }
+    }
+
+    private func jumpToEntryId(_ eid: String, expectedAgentId: String? = nil, pushStartedAt: Date? = nil) async {
         let targetAgent = expectedAgentId ?? agentId
         guard !Task.isCancelled, !vm.isLoading, vm.agentId == agentId, agentId == targetAgent else { return }
         if !vm.visibleEntries.contains(where: { $0.id == eid }) {
@@ -1346,6 +1397,14 @@ private struct ChatContentView: View {
         }
         guard !Task.isCancelled, !vm.isLoading, vm.agentId == agentId, agentId == targetAgent else { return }
         if vm.visibleEntries.contains(where: { $0.id == eid }) {
+            if let pushStartedAt {
+                let pushSettleSeconds = 0.35
+                let elapsed = Date().timeIntervalSince(pushStartedAt)
+                let remainingPushNs = UInt64(max(0, pushSettleSeconds - elapsed) * 1_000_000_000)
+                jumpPulseDelayNs = remainingPushNs + 280_000_000
+            } else {
+                jumpPulseDelayNs = 0
+            }
             jumpTargetId = eid
         } else {
             session.showToast(L10n.t("未找到该消息", "Message not found"))
@@ -4199,6 +4258,7 @@ private struct TranscriptRowView: View {
                             .fill((botTint.enabled ? botTint.strong : p.blueAccent).opacity(isHighlighted ? 0.18 : 0))
                             .padding(-4)
                     )
+                    .animation(.easeInOut(duration: 0.24), value: isHighlighted)
                     .offset(x: dragX)
                 }
             }

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
+  Clock,
   FileAudio,
   FileText,
   FileVideo,
@@ -11,8 +13,10 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Users,
+  X,
 } from 'lucide-react';
-import type { AgentSummary } from '@rokbot/protocol';
+import type { AgentSummary, AutomationSummary } from '@rokbot/protocol';
 import { bi, formatListTime } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -20,7 +24,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { api, type SearchMediaItem } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
-type SearchTab = 'all' | 'messages' | 'files';
+type SearchTab = 'all' | 'bots' | 'groups' | 'messages' | 'files' | 'routines';
 type MediaKindFilter = 'all' | 'image' | 'video' | 'audio' | 'file';
 
 interface MessageHit {
@@ -30,10 +34,18 @@ interface MessageHit {
   timestampMs?: number;
 }
 
+type RoutineHit = AutomationSummary & {
+  triggerType?: 'cron' | 'webhook';
+  agentName?: string;
+};
+
 type NavigableItem =
   | { kind: 'bot'; agent: AgentSummary }
   | { kind: 'message'; hit: MessageHit }
-  | { kind: 'media'; item: SearchMediaItem };
+  | { kind: 'media'; item: SearchMediaItem }
+  | { kind: 'routine'; routine: RoutineHit };
+
+const TAB_ORDER: readonly SearchTab[] = ['all', 'bots', 'groups', 'messages', 'files', 'routines'];
 
 const MEDIA_FILTERS: ReadonlyArray<{ id: MediaKindFilter; zh: string; en: string }> = [
   { id: 'all', zh: '全部', en: 'All' },
@@ -52,51 +64,47 @@ function highlightText(text: string, rawQuery: string): React.ReactNode {
   if (parts.length <= 1) return text;
   return parts.map((part, idx) =>
     idx % 2 === 1 ? (
-      <mark key={idx} className="rok-search-mark">
+      <span key={idx} className="font-semibold text-[var(--rok-text-primary)]">
         {part}
-      </mark>
+      </span>
     ) : (
       <React.Fragment key={idx}>{part}</React.Fragment>
     ),
   );
 }
 
-function jumpToTranscriptEntry(agentId: string, entryId?: string): void {
-  if (!entryId || typeof window === 'undefined') return;
-  try {
-    window.sessionStorage?.setItem(
-      'rokbot:pendingJumpEntry',
-      JSON.stringify({ agentId, entryId, at: Date.now() }),
-    );
-  } catch {
-    // ignore storage errors
+/**
+ * Navigates to the agent conversation and queues `pendingJumpEntryId` in ui-store so
+ * `TranscriptList` paginates up to 12 older pages, scrolls centered, and pulses the entry.
+ */
+export function jumpToTranscriptEntry(agentId: string, entryId?: string): void {
+  useRosterStore.getState().selectAgent(agentId);
+  useUiStore.getState().setPendingJumpEntryId(entryId ?? null);
+}
+
+function normalizeMessageHits(raw: {
+  items?: Array<{ agentId?: string; entryId?: string; snippet?: string; timestampMs?: number }>;
+  matches?: Array<{ agentId?: string; entryId?: string; snippet?: string; timestampMs?: number }>;
+}): MessageHit[] {
+  const source = raw.items && raw.items.length > 0 ? raw.items : (raw.matches ?? []);
+  return source
+    .filter((m): m is MessageHit => typeof m.agentId === 'string' && m.agentId.length > 0)
+    .map((m) => ({
+      agentId: m.agentId,
+      entryId: m.entryId,
+      snippet: m.snippet,
+      timestampMs: m.timestampMs,
+    }));
+}
+
+function extractContinuationCursor(raw: {
+  nextCursor?: string;
+  coverage?: { kind?: string; continuation?: string };
+}): string | undefined {
+  if (raw.coverage?.kind === 'resumable' && raw.coverage.continuation) {
+    return raw.coverage.continuation;
   }
-  window.dispatchEvent(
-    new CustomEvent('rokbot:jump-to-entry', { detail: { agentId, entryId } }),
-  );
-  // Best-effort DOM scroll + highlight pulse if the entry is already rendered in transcript
-  let attempts = 0;
-  const tryScroll = () => {
-    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-      ? CSS.escape(entryId)
-      : entryId.replace(/"/g, '\\"');
-    const el =
-      document.querySelector(`[data-entry-id="${escaped}"]`) ??
-      document.querySelector(`[data-testid="entry-${escaped}"]`) ??
-      document.querySelector(`[data-testid="transcript-entry-${escaped}"]`);
-    if (el instanceof HTMLElement) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.remove('rok-anchor-highlight');
-      void el.offsetWidth;
-      el.classList.add('rok-anchor-highlight');
-      return;
-    }
-    attempts += 1;
-    if (attempts < 8) {
-      setTimeout(tryScroll, 120);
-    }
-  };
-  setTimeout(tryScroll, 80);
+  return raw.nextCursor || raw.coverage?.continuation || undefined;
 }
 
 export const SearchDialog: React.FC = () => {
@@ -111,12 +119,16 @@ export const SearchDialog: React.FC = () => {
   const [mediaKind, setMediaKind] = useState<MediaKindFilter>('all');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingMoreMedia, setLoadingMoreMedia] = useState(false);
+  const [loadingMoreMsgs, setLoadingMoreMsgs] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
   const [msgResults, setMsgResults] = useState<MessageHit[]>([]);
+  const [msgCursor, setMsgCursor] = useState<string | undefined>(undefined);
   const [fileResults, setFileResults] = useState<SearchMediaItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [fileCursor, setFileCursor] = useState<string | undefined>(undefined);
+  const [allRoutines, setAllRoutines] = useState<RoutineHit[]>([]);
+  const [routinesLoaded, setRoutinesLoaded] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -127,30 +139,142 @@ export const SearchDialog: React.FC = () => {
     return m;
   }, [agents]);
 
-  // Zero-latency local Bots & Groups quick-jump list
-  const matchingBots = useMemo(() => {
+  const visibleAgents = useMemo(
+    () => agents.filter((a) => !a.isHiddenFromSidebar),
+    [agents],
+  );
+
+  // Instant local Bots & Groups quick-jump filtering
+  const filterAgentsLocal = useCallback(
+    (pool: AgentSummary[], maxEmpty: number, maxQuery: number) => {
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        return [...pool]
+          .sort(
+            (a, b) =>
+              (b.lastMessageAt ?? b.updatedAtMs ?? 0) -
+              (a.lastMessageAt ?? a.updatedAtMs ?? 0),
+          )
+          .slice(0, maxEmpty);
+      }
+      return pool
+        .filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            (a.title ?? '').toLowerCase().includes(q) ||
+            (a.lastMessagePreview ?? '').toLowerCase().includes(q),
+        )
+        .slice(0, maxQuery);
+    },
+    [query],
+  );
+
+  const matchingBotsAll = useMemo(
+    () => filterAgentsLocal(visibleAgents, 8, 12),
+    [filterAgentsLocal, visibleAgents],
+  );
+
+  const matchingSingleBots = useMemo(
+    () =>
+      filterAgentsLocal(
+        visibleAgents.filter((a) => !a.isGroup),
+        20,
+        24,
+      ),
+    [filterAgentsLocal, visibleAgents],
+  );
+
+  const matchingGroups = useMemo(
+    () =>
+      filterAgentsLocal(
+        visibleAgents.filter((a) => Boolean(a.isGroup)),
+        20,
+        24,
+      ),
+    [filterAgentsLocal, visibleAgents],
+  );
+
+  const matchingRoutines = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const visible = agents.filter((a) => !a.isHiddenFromSidebar);
-    if (!q) {
-      return [...visible]
-        .sort((a, b) => (b.lastMessageAt ?? b.updatedAtMs ?? 0) - (a.lastMessageAt ?? a.updatedAtMs ?? 0))
-        .slice(0, 8);
+    if (!q) return allRoutines;
+    return allRoutines.filter((r) => {
+      const aName = (r.agentName ?? agentMap.get(r.agentId)?.name ?? '').toLowerCase();
+      const cronStr = (r.schedule?.cron || r.cron || '').toLowerCase();
+      return (
+        r.name.toLowerCase().includes(q) ||
+        r.prompt.toLowerCase().includes(q) ||
+        cronStr.includes(q) ||
+        aName.includes(q)
+      );
+    });
+  }, [allRoutines, query, agentMap]);
+
+  // Reset cached routines when dialog closes or retry is triggered
+  useEffect(() => {
+    if (!open) {
+      setRoutinesLoaded(false);
+      setAllRoutines([]);
     }
-    return visible
-      .filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          (a.title ?? '').toLowerCase().includes(q) ||
-          (a.lastMessagePreview ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 12);
-  }, [agents, query]);
+  }, [open]);
+
+  const fetchAllRoutines = useCallback(async (): Promise<{
+    items: RoutineHit[];
+    allFailed: boolean;
+  }> => {
+    if (visibleAgents.length === 0) return { items: [], allFailed: false };
+    const settled = await Promise.allSettled(
+      visibleAgents.map(async (ag) => {
+        const list = await api.getAgentAutomations(ag.id);
+        return (Array.isArray(list) ? list : []).map((r) => ({
+          ...r,
+          agentName: ag.name,
+        }));
+      }),
+    );
+    const items: RoutineHit[] = [];
+    let succeeded = 0;
+    for (const res of settled) {
+      if (res.status === 'fulfilled') {
+        succeeded += 1;
+        items.push(...res.value);
+      }
+    }
+    return { items, allFailed: succeeded === 0 };
+  }, [visibleAgents]);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setErrorMsg(null);
     const timer = setTimeout(() => {
       const q = query.trim();
+
+      if (tab === 'bots' || tab === 'groups') {
+        setLoading(false);
+        return;
+      }
+
+      if (tab === 'routines') {
+        if (routinesLoaded && retryTick === 0) {
+          setLoading(false);
+          return;
+        }
+        setLoading(true);
+        void fetchAllRoutines()
+          .then(({ items, allFailed }) => {
+            if (cancelled) return;
+            setAllRoutines(items);
+            setRoutinesLoaded(true);
+            if (allFailed && visibleAgents.length > 0) {
+              setErrorMsg(bi('搜索例行任务失败，请重试', 'Failed to load routines, please retry', lang));
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setLoading(false);
+          });
+        return;
+      }
+
       if (tab === 'files') {
         setLoading(true);
         void api
@@ -160,82 +284,226 @@ export const SearchDialog: React.FC = () => {
             limit: 30,
           })
           .then((r) => {
+            if (cancelled) return;
             setFileResults(r.items ?? []);
-            setNextCursor(r.nextCursor);
+            setFileCursor(r.nextCursor);
             setErrorMsg(null);
           })
           .catch((err) => {
+            if (cancelled) return;
             setFileResults([]);
-            setNextCursor(undefined);
+            setFileCursor(undefined);
             setErrorMsg(
               err instanceof Error
                 ? err.message
                 : bi('搜索文件失败，请重试', 'Failed to search files, please retry', lang),
             );
           })
-          .finally(() => setLoading(false));
-      } else {
+          .finally(() => {
+            if (!cancelled) setLoading(false);
+          });
+        return;
+      }
+
+      if (tab === 'messages') {
         if (!q) {
           setMsgResults([]);
+          setMsgCursor(undefined);
           setLoading(false);
           return;
         }
         setLoading(true);
         void api
-          .searchAgents(q, 30)
+          .searchMessages({ query: q, limit: 30 })
           .then((r) => {
-            setMsgResults(r.items ?? []);
+            if (cancelled) return;
+            setMsgResults(normalizeMessageHits(r));
+            setMsgCursor(extractContinuationCursor(r));
             setErrorMsg(null);
           })
           .catch((err) => {
+            if (cancelled) return;
             setMsgResults([]);
+            setMsgCursor(undefined);
             setErrorMsg(
               err instanceof Error
                 ? err.message
                 : bi('搜索消息失败，请重试', 'Failed to search messages, please retry', lang),
             );
           })
-          .finally(() => setLoading(false));
+          .finally(() => {
+            if (!cancelled) setLoading(false);
+          });
+        return;
       }
+
+      // tab === 'all'
+      if (!q) {
+        setMsgResults([]);
+        setMsgCursor(undefined);
+        setFileResults([]);
+        setFileCursor(undefined);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      const routinesPromise = routinesLoaded
+        ? Promise.resolve({ items: allRoutines, allFailed: false })
+        : fetchAllRoutines();
+
+      void Promise.allSettled([
+        api.searchMessages({ query: q, limit: 30 }),
+        api.searchMedia({ query: q, limit: 15 }),
+        routinesPromise,
+      ])
+        .then(([msgRes, fileRes, routineRes]) => {
+          if (cancelled) return;
+          if (msgRes.status === 'fulfilled') {
+            setMsgResults(normalizeMessageHits(msgRes.value));
+            setMsgCursor(extractContinuationCursor(msgRes.value));
+            setErrorMsg(null);
+          } else {
+            setMsgResults([]);
+            setMsgCursor(undefined);
+            setErrorMsg(
+              msgRes.reason instanceof Error
+                ? msgRes.reason.message
+                : bi('搜索消息失败，请重试', 'Failed to search messages, please retry', lang),
+            );
+          }
+
+          if (fileRes.status === 'fulfilled') {
+            setFileResults(fileRes.value.items ?? []);
+            setFileCursor(fileRes.value.nextCursor);
+          } else {
+            setFileResults([]);
+            setFileCursor(undefined);
+          }
+
+          if (routineRes.status === 'fulfilled') {
+            setAllRoutines(routineRes.value.items);
+            if (!routineRes.value.allFailed) {
+              setRoutinesLoaded(true);
+            }
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     }, 180);
-    return () => clearTimeout(timer);
-  }, [open, query, tab, mediaKind, retryTick, lang]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    open,
+    query,
+    tab,
+    mediaKind,
+    retryTick,
+    lang,
+    routinesLoaded,
+    allRoutines,
+    fetchAllRoutines,
+    visibleAgents.length,
+  ]);
+
+  const handleLoadMoreMessages = async () => {
+    const q = query.trim();
+    if (!q || !msgCursor || loadingMoreMsgs) return;
+    setLoadingMoreMsgs(true);
+    try {
+      const r = await api.searchMessages({ query: q, limit: 30, cursor: msgCursor });
+      const incoming = normalizeMessageHits(r);
+      setMsgResults((prev) => {
+        const seen = new Set(prev.map((m) => `${m.agentId}:${m.entryId ?? m.snippet ?? ''}`));
+        const next = [...prev];
+        for (const item of incoming) {
+          const key = `${item.agentId}:${item.entryId ?? item.snippet ?? ''}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(item);
+          }
+        }
+        return next;
+      });
+      setMsgCursor(extractContinuationCursor(r));
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : bi('加载更早消息失败', 'Failed to search older messages', lang),
+      );
+    } finally {
+      setLoadingMoreMsgs(false);
+    }
+  };
 
   const handleLoadMoreMedia = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
+    if (!fileCursor || loadingMoreMedia) return;
+    setLoadingMoreMedia(true);
     try {
       const r = await api.searchMedia({
         query: query.trim() || undefined,
         kinds: mediaKind === 'all' ? undefined : [mediaKind],
         limit: 30,
-        cursor: nextCursor,
+        cursor: fileCursor,
       });
       setFileResults((prev) => [...prev, ...(r.items ?? [])]);
-      setNextCursor(r.nextCursor);
+      setFileCursor(r.nextCursor);
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : bi('加载更多失败', 'Failed to load more', lang),
       );
     } finally {
-      setLoadingMore(false);
+      setLoadingMoreMedia(false);
     }
   };
+
+  const allTabFiles = useMemo(
+    () => (query.trim().length > 0 ? fileResults.slice(0, 6) : []),
+    [fileResults, query],
+  );
+  const allTabRoutines = useMemo(
+    () => (query.trim().length > 0 ? matchingRoutines.slice(0, 6) : []),
+    [matchingRoutines, query],
+  );
 
   // Build unified flat list for ↑/↓/Enter keyboard navigation
   const navigableItems: NavigableItem[] = useMemo(() => {
     if (tab === 'all') {
       return [
-        ...matchingBots.map((agent): NavigableItem => ({ kind: 'bot', agent })),
+        ...matchingBotsAll.map((agent): NavigableItem => ({ kind: 'bot', agent })),
         ...msgResults.map((hit): NavigableItem => ({ kind: 'message', hit })),
+        ...allTabFiles.map((item): NavigableItem => ({ kind: 'media', item })),
+        ...allTabRoutines.map((routine): NavigableItem => ({ kind: 'routine', routine })),
       ];
+    }
+    if (tab === 'bots') {
+      return matchingSingleBots.map((agent): NavigableItem => ({ kind: 'bot', agent }));
+    }
+    if (tab === 'groups') {
+      return matchingGroups.map((agent): NavigableItem => ({ kind: 'bot', agent }));
     }
     if (tab === 'messages') {
       return msgResults.map((hit): NavigableItem => ({ kind: 'message', hit }));
     }
+    if (tab === 'routines') {
+      return matchingRoutines.map((routine): NavigableItem => ({ kind: 'routine', routine }));
+    }
     return fileResults.map((item): NavigableItem => ({ kind: 'media', item }));
-  }, [tab, matchingBots, msgResults, fileResults]);
+  }, [
+    tab,
+    matchingBotsAll,
+    matchingSingleBots,
+    matchingGroups,
+    msgResults,
+    allTabFiles,
+    allTabRoutines,
+    matchingRoutines,
+    fileResults,
+  ]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -253,8 +521,15 @@ export const SearchDialog: React.FC = () => {
         selectAgent(entry.agent.id);
         setOpen(false);
       } else if (entry.kind === 'message') {
-        selectAgent(entry.hit.agentId);
         jumpToTranscriptEntry(entry.hit.agentId, entry.hit.entryId);
+        setOpen(false);
+      } else if (entry.kind === 'routine') {
+        selectAgent(entry.routine.agentId);
+        const ui = useUiStore.getState();
+        ui.setRightPanelTab('routines');
+        if (typeof window !== 'undefined' && window.innerWidth < 600) {
+          ui.setMobileView('detail');
+        }
         setOpen(false);
       } else {
         const item = entry.item;
@@ -280,7 +555,6 @@ export const SearchDialog: React.FC = () => {
           );
           setOpen(false);
         } else {
-          selectAgent(item.agentId);
           jumpToTranscriptEntry(item.agentId, item.entryId);
           setOpen(false);
         }
@@ -308,8 +582,7 @@ export const SearchDialog: React.FC = () => {
       }
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      const order: SearchTab[] = ['all', 'messages', 'files'];
-      const next = order[(order.indexOf(tab) + 1) % order.length]!;
+      const next = TAB_ORDER[(TAB_ORDER.indexOf(tab) + 1) % TAB_ORDER.length]!;
       setTab(next);
     } else if (e.key === 'Escape') {
       if (query.trim()) {
@@ -348,9 +621,158 @@ export const SearchDialog: React.FC = () => {
   }, [open, query, setOpen]);
 
   let runningRowIdx = 0;
-  const showScopeTabs = query.trim().length > 0 || tab !== 'all';
+
+  const renderBotRow = (bot: AgentSummary) => {
+    const rowIdx = runningRowIdx++;
+    const isActive = rowIdx === activeIndex;
+    const members = bot.isGroup
+      ? (bot.memberIds ?? [])
+          .map((id) => agentMap.get(id))
+          .filter((x): x is AgentSummary => Boolean(x))
+      : [];
+    return (
+      <button
+        key={bot.id}
+        type="button"
+        data-testid={`search-bot-hit-${bot.id}`}
+        data-active={isActive ? 'true' : 'false'}
+        onMouseEnter={() => setActiveIndex(rowIdx)}
+        onClick={() => activateItem({ kind: 'bot', agent: bot })}
+        className={`w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 text-left cursor-pointer transition ${
+          isActive
+            ? 'bg-[#1c1c1c0d] dark:bg-white/10'
+            : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
+        }`}
+      >
+        <RokBotLivingAvatar
+          id={bot.id}
+          name={bot.name}
+          avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
+          avatarShape={(bot as { avatarShape?: string }).avatarShape}
+          avatarColor={(bot as { avatarColor?: string }).avatarColor}
+          avatarUrl={bot.avatarUrl}
+          avatarDataUrl={bot.avatarDataUrl}
+          isGroup={bot.isGroup}
+          memberAgents={members}
+          size={28}
+        />
+        <div className="flex-1 min-w-0">
+          <div className="text-[13.5px] font-medium truncate text-[var(--rok-text-primary)]">
+            {highlightText(bot.name, query)}
+          </div>
+          <div className="text-[12px] text-[#8e8e93] truncate">
+            {highlightText(
+              bot.lastMessagePreview || bot.title || (bot.isGroup ? bi('群聊', 'Group', lang) : 'Bot'),
+              query,
+            )}
+          </div>
+        </div>
+        {(bot.hasUnread || (bot.unreadCount ?? 0) > 0) && (
+          <span className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0" />
+        )}
+      </button>
+    );
+  };
+
+  const renderFileRow = (item: SearchMediaItem, idx: number) => {
+    const rowIdx = runningRowIdx++;
+    const isActive = rowIdx === activeIndex;
+    return (
+      <div
+        key={`${item.agentId}-${item.entryId}-${idx}`}
+        data-testid={`search-file-hit-${item.entryId}`}
+        data-active={isActive ? 'true' : 'false'}
+        onMouseEnter={() => setActiveIndex(rowIdx)}
+        className={`py-2 px-2.5 flex items-center gap-3 rounded-[10px] transition ${
+          isActive
+            ? 'bg-[#1c1c1c0d] dark:bg-white/10'
+            : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => activateItem({ kind: 'media', item })}
+          className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+        >
+          <div className="w-8 h-8 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
+            {renderMediaIcon(item)}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[13.5px] font-medium truncate">
+              {highlightText(item.fileName, query)}
+            </div>
+            <div className="text-[11.5px] text-[#8e8e93] truncate">
+              {agentName(item.agentId)} · {item.mimeType || item.kind}
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            jumpToTranscriptEntry(item.agentId, item.entryId);
+            setOpen(false);
+          }}
+          className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer shrink-0"
+        >
+          {bi('定位会话', 'Jump', lang)}
+        </button>
+      </div>
+    );
+  };
+
+  const renderRoutineRow = (routine: RoutineHit) => {
+    const rowIdx = runningRowIdx++;
+    const isActive = rowIdx === activeIndex;
+    const isWebhook = routine.triggerType === 'webhook' || routine.schedule?.kind === 'webhook';
+    const scheduleText = isWebhook
+      ? 'Webhook'
+      : routine.schedule?.cron || routine.cron || '0 9 * * *';
+    return (
+      <button
+        key={`${routine.agentId}-${routine.id}`}
+        type="button"
+        data-testid={`search-routine-hit-${routine.id}`}
+        data-active={isActive ? 'true' : 'false'}
+        onMouseEnter={() => setActiveIndex(rowIdx)}
+        onClick={() => activateItem({ kind: 'routine', routine })}
+        className={`w-full py-2 px-2.5 flex items-center gap-2.5 text-left rounded-[10px] cursor-pointer transition ${
+          isActive
+            ? 'bg-[#1c1c1c0d] dark:bg-white/10'
+            : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
+        }`}
+      >
+        <div className="w-7 h-7 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
+          <Clock className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13.5px] font-medium truncate text-[var(--rok-text-primary)]">
+              {highlightText(routine.name, query)}
+            </span>
+            <span className="text-[11px] font-mono text-[#8e8e93] shrink-0">
+              {scheduleText}
+            </span>
+          </div>
+          <div className="text-[11.5px] text-[#8e8e93] truncate">
+            {routine.agentName || agentName(routine.agentId)}
+            {routine.prompt ? ` · ` : ''}
+            {routine.prompt ? highlightText(routine.prompt, query) : null}
+          </div>
+        </div>
+      </button>
+    );
+  };
 
   if (!open) return null;
+
+  const tabsMeta: ReadonlyArray<{ id: SearchTab; zh: string; en: string; icon: React.ReactNode }> = [
+    { id: 'all', zh: '全部', en: 'All', icon: <Sparkles className="w-3 h-3" /> },
+    { id: 'bots', zh: 'Bot', en: 'Bots', icon: <Bot className="w-3 h-3" /> },
+    { id: 'groups', zh: '群聊', en: 'Group chats', icon: <Users className="w-3 h-3" /> },
+    { id: 'messages', zh: '消息', en: 'Messages', icon: <MessageSquare className="w-3 h-3" /> },
+    { id: 'files', zh: '文件', en: 'Files', icon: <Layers className="w-3 h-3" /> },
+    { id: 'routines', zh: '例行任务', en: 'Routines', icon: <Clock className="w-3 h-3" /> },
+  ];
 
   return (
     <div
@@ -365,80 +787,67 @@ export const SearchDialog: React.FC = () => {
         aria-modal="true"
         aria-label={bi('搜索 Bot、文件和操作', 'Search Bots, files & actions', lang)}
         onKeyDown={handleKeyDown}
-        className="w-full max-w-[540px] max-h-[74vh] flex flex-col bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[18px] shadow-[0_18px_48px_rgba(28,28,28,0.18)] overflow-hidden"
+        className="rok-spring-pop w-full max-w-[560px] max-h-[74vh] flex flex-col bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[18px] shadow-[0_18px_48px_rgba(28,28,28,0.18)] overflow-hidden"
       >
-        {/* Borderless top search input */}
+        {/* Borderless top search input with explicit × clear button */}
         <div className="h-12 px-4 flex items-center gap-2.5 border-b border-[var(--rok-border-subtle)] shrink-0">
           <Search className="w-4 h-4 text-[#8e8e93] shrink-0" />
           <input
             ref={inputRef}
             data-testid="search-dialog-input"
-            type="search"
+            type="text"
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={bi('搜索 Bot、文件和操作', 'Search Bots, files & actions', lang)}
             className="flex-1 bg-transparent text-[14.5px] text-[var(--rok-text-primary)] outline-none placeholder:text-[#8e8e93]"
           />
-          {showScopeTabs && (
-            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[10.5px] font-mono text-[#8e8e93]">
-              Tab
-            </kbd>
+          {query.length > 0 && (
+            <button
+              type="button"
+              data-testid="search-clear-btn"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              aria-label={bi('清除搜索', 'Clear search', lang)}
+              className="w-5 h-5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer shrink-0 transition"
+            >
+              <X className="w-3 h-3" />
+            </button>
           )}
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[10.5px] font-mono text-[#8e8e93]">
+            Tab
+          </kbd>
         </div>
 
-        {/* Subtle scope tabs only when typing or switched */}
-        {showScopeTabs && (
-          <div className="px-3 pt-2 pb-1 flex items-center justify-between gap-2 flex-wrap border-b border-[var(--rok-border-subtle)]">
-            <div className="flex gap-1.5">
+        {/* Scope filter tabs */}
+        <div className="px-3 pt-2 pb-1.5 flex items-center justify-between gap-2 border-b border-[var(--rok-border-subtle)] overflow-x-auto rok-no-scrollbar shrink-0">
+          <div className="flex items-center gap-1">
+            {tabsMeta.map((t) => (
               <button
+                key={t.id}
                 type="button"
-                data-testid="search-tab-all"
-                onClick={() => setTab('all')}
-                className={`h-7 px-2.5 rounded-full text-[12px] font-medium flex items-center gap-1 cursor-pointer transition ${
-                  tab === 'all'
+                data-testid={`search-tab-${t.id}`}
+                onClick={() => setTab(t.id)}
+                className={`h-7 px-2.5 rounded-full text-[12px] font-medium flex items-center gap-1 cursor-pointer transition whitespace-nowrap shrink-0 ${
+                  tab === t.id
                     ? 'bg-[#1c1c1c14] dark:bg-white/15 text-[var(--rok-text-primary)] font-semibold'
                     : 'text-[#8e8e93] hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
                 }`}
               >
-                <Sparkles className="w-3 h-3" />
-                <span>{bi('全部', 'All', lang)}</span>
+                {t.icon}
+                <span>{bi(t.zh, t.en, lang)}</span>
               </button>
-              <button
-                type="button"
-                data-testid="search-tab-messages"
-                onClick={() => setTab('messages')}
-                className={`h-7 px-2.5 rounded-full text-[12px] font-medium flex items-center gap-1 cursor-pointer transition ${
-                  tab === 'messages'
-                    ? 'bg-[#1c1c1c14] dark:bg-white/15 text-[var(--rok-text-primary)] font-semibold'
-                    : 'text-[#8e8e93] hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
-                }`}
-              >
-                <MessageSquare className="w-3 h-3" />
-                <span>{bi('消息', 'Messages', lang)}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="search-tab-files"
-                onClick={() => setTab('files')}
-                className={`h-7 px-2.5 rounded-full text-[12px] font-medium flex items-center gap-1 cursor-pointer transition ${
-                  tab === 'files'
-                    ? 'bg-[#1c1c1c14] dark:bg-white/15 text-[var(--rok-text-primary)] font-semibold'
-                    : 'text-[#8e8e93] hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
-                }`}
-              >
-                <Layers className="w-3 h-3" />
-                <span>{bi('文件与媒体', 'Files & media', lang)}</span>
-              </button>
-            </div>
+            ))}
           </div>
-        )}
+        </div>
 
         {/* Media kind filter pills */}
         {tab === 'files' && (
           <div
             data-testid="search-media-kind-pills"
-            className="px-3 pt-2 flex items-center gap-1.5 flex-wrap"
+            className="px-3 pt-2 flex items-center gap-1.5 flex-wrap shrink-0"
           >
             {MEDIA_FILTERS.map((f) => (
               <button
@@ -463,7 +872,7 @@ export const SearchDialog: React.FC = () => {
           <div
             data-testid="search-error-banner"
             role="alert"
-            className="mx-3 mt-2 px-3 py-2 rounded-[12px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/30 text-[12.5px] text-[var(--rok-danger)] flex items-center justify-between gap-2"
+            className="mx-3 mt-2 px-3 py-2 rounded-[12px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/30 text-[12.5px] text-[var(--rok-danger)] flex items-center justify-between gap-2 shrink-0"
           >
             <span className="flex items-center gap-1.5 min-w-0 truncate">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -483,64 +892,40 @@ export const SearchDialog: React.FC = () => {
 
         <div className="p-2 overflow-y-auto flex-1 space-y-1">
           {/* Instant local Bots & Groups quick-jump section (top of All tab) */}
-          {tab === 'all' && matchingBots.length > 0 && (
+          {tab === 'all' && matchingBotsAll.length > 0 && (
             <div data-testid="search-bots-section" className="space-y-0.5">
               {query.trim().length > 0 && (
                 <div className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-[#8e8e93]">
                   {bi('Bot 与群聊', 'Bots & Groups', lang)}
                 </div>
               )}
-              {matchingBots.map((bot) => {
-                const rowIdx = runningRowIdx++;
-                const isActive = rowIdx === activeIndex;
-                const members = bot.isGroup
-                  ? (bot.memberIds ?? [])
-                      .map((id) => agentMap.get(id))
-                      .filter((x): x is AgentSummary => Boolean(x))
-                  : [];
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    data-testid={`search-bot-hit-${bot.id}`}
-                    data-active={isActive ? 'true' : 'false'}
-                    onMouseEnter={() => setActiveIndex(rowIdx)}
-                    onClick={() => activateItem({ kind: 'bot', agent: bot })}
-                    className={`w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 text-left cursor-pointer transition ${
-                      isActive
-                        ? 'bg-[#1c1c1c0d] dark:bg-white/10'
-                        : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
-                    }`}
-                  >
-                    <RokBotLivingAvatar
-                      id={bot.id}
-                      name={bot.name}
-                      avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
-                      avatarShape={(bot as { avatarShape?: string }).avatarShape}
-                      avatarColor={(bot as { avatarColor?: string }).avatarColor}
-                      avatarUrl={bot.avatarUrl}
-                      avatarDataUrl={bot.avatarDataUrl}
-                      isGroup={bot.isGroup}
-                      memberAgents={members}
-                      size={28}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13.5px] font-semibold truncate text-[var(--rok-text-primary)]">
-                        {highlightText(bot.name, query)}
-                      </div>
-                      <div className="text-[12px] text-[#8e8e93] truncate">
-                        {highlightText(
-                          bot.lastMessagePreview || bot.title || (bot.isGroup ? bi('群聊', 'Group', lang) : 'Bot'),
-                          query,
-                        )}
-                      </div>
-                    </div>
-                    {(bot.hasUnread || (bot.unreadCount ?? 0) > 0) && (
-                      <span className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0" />
-                    )}
-                  </button>
-                );
-              })}
+              {matchingBotsAll.map(renderBotRow)}
+            </div>
+          )}
+
+          {/* Dedicated Bots tab */}
+          {tab === 'bots' && (
+            <div data-testid="search-bots-tab-section" className="space-y-0.5">
+              {matchingSingleBots.length === 0 ? (
+                <div className="py-8 text-center text-[13px] text-[#8e8e93]">
+                  {bi('未找到匹配的 Bot', 'No matching Bots', lang)}
+                </div>
+              ) : (
+                matchingSingleBots.map(renderBotRow)
+              )}
+            </div>
+          )}
+
+          {/* Dedicated Group chats tab */}
+          {tab === 'groups' && (
+            <div data-testid="search-groups-tab-section" className="space-y-0.5">
+              {matchingGroups.length === 0 ? (
+                <div className="py-8 text-center text-[13px] text-[#8e8e93]">
+                  {bi('未找到匹配的群聊', 'No matching group chats', lang)}
+                </div>
+              ) : (
+                matchingGroups.map(renderBotRow)
+              )}
             </div>
           )}
 
@@ -566,38 +951,75 @@ export const SearchDialog: React.FC = () => {
                   </div>
                 )
               ) : (
-                <div className="space-y-0.5">
-                  {msgResults.map((item, idx) => {
-                    const rowIdx = runningRowIdx++;
-                    const isActive = rowIdx === activeIndex;
-                    return (
+                <>
+                  <div className="space-y-0.5">
+                    {msgResults.map((item, idx) => {
+                      const rowIdx = runningRowIdx++;
+                      const isActive = rowIdx === activeIndex;
+                      return (
+                        <button
+                          key={`${item.agentId}-${item.entryId ?? idx}`}
+                          type="button"
+                          data-testid={`search-msg-hit-${item.entryId ?? idx}`}
+                          data-active={isActive ? 'true' : 'false'}
+                          onMouseEnter={() => setActiveIndex(rowIdx)}
+                          onClick={() => activateItem({ kind: 'message', hit: item })}
+                          className={`w-full py-2 px-2.5 text-left rounded-[10px] cursor-pointer transition ${
+                            isActive
+                              ? 'bg-[#1c1c1c0d] dark:bg-white/10'
+                              : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[12px] text-[#8e8e93]">
+                            <span className="font-semibold text-[var(--rok-text-primary)] truncate">
+                              {agentName(item.agentId)}
+                            </span>
+                            <span className="shrink-0">{formatListTime(item.timestampMs, lang)}</span>
+                          </div>
+                          <p className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2 mt-0.5">
+                            {highlightText(item.snippet ?? '', query)}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {msgCursor && (
+                    <div className="pt-2 flex justify-center">
                       <button
-                        key={`${item.agentId}-${item.entryId ?? idx}`}
                         type="button"
-                        data-testid={`search-msg-hit-${item.entryId ?? idx}`}
-                        data-active={isActive ? 'true' : 'false'}
-                        onMouseEnter={() => setActiveIndex(rowIdx)}
-                        onClick={() => activateItem({ kind: 'message', hit: item })}
-                        className={`w-full py-2 px-2.5 text-left rounded-[10px] cursor-pointer transition ${
-                          isActive
-                            ? 'bg-[#1c1c1c0d] dark:bg-white/10'
-                            : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
-                        }`}
+                        data-testid="search-messages-load-more"
+                        disabled={loadingMoreMsgs}
+                        onClick={() => void handleLoadMoreMessages()}
+                        className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
-                        <div className="flex items-center justify-between text-[12px] text-[#8e8e93]">
-                          <span className="font-semibold text-[var(--rok-text-primary)] truncate">
-                            {agentName(item.agentId)}
-                          </span>
-                          <span className="shrink-0">{formatListTime(item.timestampMs, lang)}</span>
-                        </div>
-                        <p className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2 mt-0.5">
-                          {highlightText(item.snippet ?? '', query)}
-                        </p>
+                        {loadingMoreMsgs && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>{bi('搜索更早消息…', 'Search older...', lang)}</span>
                       </button>
-                    );
-                  })}
-                </div>
+                    </div>
+                  )}
+                </>
               )}
+            </div>
+          )}
+
+          {/* Files section in All tab (when query present and hits exist) */}
+          {tab === 'all' && query.trim().length > 0 && allTabFiles.length > 0 && (
+            <div data-testid="search-all-files-section" className="space-y-0.5">
+              <div className="px-2.5 pt-2 pb-0.5 text-[11px] font-medium text-[#8e8e93]">
+                {bi('文件与媒体', 'Files', lang)}
+              </div>
+              {allTabFiles.map(renderFileRow)}
+            </div>
+          )}
+
+          {/* Routines section in All tab (when query present and hits exist) */}
+          {tab === 'all' && query.trim().length > 0 && allTabRoutines.length > 0 && (
+            <div data-testid="search-all-routines-section" className="space-y-0.5">
+              <div className="px-2.5 pt-2 pb-0.5 text-[11px] font-medium text-[#8e8e93]">
+                {bi('例行任务', 'Routines', lang)}
+              </div>
+              {allTabRoutines.map(renderRoutineRow)}
             </div>
           )}
 
@@ -618,64 +1040,19 @@ export const SearchDialog: React.FC = () => {
               ) : (
                 <>
                   <div className="space-y-0.5">
-                    {fileResults.map((item, idx) => {
-                      const rowIdx = runningRowIdx++;
-                      const isActive = rowIdx === activeIndex;
-                      return (
-                        <div
-                          key={`${item.agentId}-${item.entryId}-${idx}`}
-                          data-testid={`search-file-hit-${item.entryId}`}
-                          data-active={isActive ? 'true' : 'false'}
-                          onMouseEnter={() => setActiveIndex(rowIdx)}
-                          className={`py-2 px-2.5 flex items-center gap-3 rounded-[10px] transition ${
-                            isActive
-                              ? 'bg-[#1c1c1c0d] dark:bg-white/10'
-                              : 'hover:bg-[#1c1c1c08] dark:hover:bg-white/6'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => activateItem({ kind: 'media', item })}
-                            className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
-                          >
-                            <div className="w-8 h-8 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
-                              {renderMediaIcon(item)}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="text-[13.5px] font-medium truncate">
-                                {highlightText(item.fileName, query)}
-                              </div>
-                              <div className="text-[11.5px] text-[#8e8e93] truncate">
-                                {agentName(item.agentId)} · {item.mimeType || item.kind}
-                              </div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              selectAgent(item.agentId);
-                              jumpToTranscriptEntry(item.agentId, item.entryId);
-                              setOpen(false);
-                            }}
-                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer shrink-0"
-                          >
-                            {bi('定位会话', 'Jump', lang)}
-                          </button>
-                        </div>
-                      );
-                    })}
+                    {fileResults.map(renderFileRow)}
                   </div>
 
-                  {nextCursor && (
+                  {fileCursor && (
                     <div className="pt-2 flex justify-center">
                       <button
                         type="button"
                         data-testid="search-media-load-more"
-                        disabled={loadingMore}
+                        disabled={loadingMoreMedia}
                         onClick={() => void handleLoadMoreMedia()}
                         className="h-8 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
-                        {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {loadingMoreMedia && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                         <span>{bi('加载更多', 'Load more', lang)}</span>
                       </button>
                     </div>
@@ -685,7 +1062,27 @@ export const SearchDialog: React.FC = () => {
             </div>
           )}
 
-          {tab === 'all' && matchingBots.length === 0 && !query.trim() && (
+          {/* Routines tab */}
+          {tab === 'routines' && (
+            <div data-testid="search-routines-section" className="space-y-0.5">
+              {loading ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#8e8e93]">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>{bi('搜索中…', 'Searching…', lang)}</span>
+                </div>
+              ) : matchingRoutines.length === 0 ? (
+                !errorMsg && (
+                  <div className="py-8 text-center text-[13px] text-[#8e8e93]">
+                    {bi('未找到匹配的例行任务', 'No matching routines', lang)}
+                  </div>
+                )
+              ) : (
+                matchingRoutines.map(renderRoutineRow)
+              )}
+            </div>
+          )}
+
+          {tab === 'all' && matchingBotsAll.length === 0 && !query.trim() && (
             <div className="py-8 text-center text-[13px] text-[#8e8e93]">
               {bi('输入关键词搜索 Bot、消息或文件', 'Type to search Bots, messages, or files', lang)}
             </div>

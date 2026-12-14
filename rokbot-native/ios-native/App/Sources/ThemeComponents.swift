@@ -8,47 +8,142 @@ import UIKit
 // MARK: - Unified Monochrome RokBot Capsule Toggle Style (Zero Teal, Haptics-Gated)
 
 struct RokBotMonochromeToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        RokBotSwitchControl(configuration: configuration)
+    }
+}
+
+private struct RokBotSwitchControl: View {
+    let configuration: ToggleStyleConfiguration
+
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.botTint) private var botTint
 
-    func makeBody(configuration: Configuration) -> some View {
+    @State private var dragFraction: CGFloat? = nil
+    @State private var isPressing: Bool = false
+    @State private var lastSideWasOn: Bool? = nil
+    @State private var scrollCancelled: Bool = false
+
+    private let trackWidth: CGFloat = 50
+    private let trackHeight: CGFloat = 28
+    private let thumbRestWidth: CGFloat = 22
+    private let thumbStretchedWidth: CGFloat = 26
+    private let thumbPadding: CGFloat = 3
+
+    var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let isOn = configuration.isOn
-        // Strictly monochrome: #141414 in light mode, #F5F5F7 in dark mode — zero teal!
-        let trackOn = scheme == .dark ? Color(rokHex: "#F5F5F7") : Color(rokHex: "#141414")
-        let thumbOn = scheme == .dark ? Color(rokHex: "#141414") : Color(rokHex: "#FFFFFF")
-        let trackColor = isOn ? trackOn : p.switchTrackOff
-        let thumbColor = isOn ? thumbOn : p.switchThumbOff
+        let fraction = dragFraction ?? (configuration.isOn ? 1.0 : 0.0)
+        let isVisualOn = fraction >= 0.5
+
+        let trackOn = botTint.enabled
+            ? botTint.strong
+            : (scheme == .dark ? Color(rokHex: "#F5F5F7") : Color(rokHex: "#141414"))
+        let thumbOn = botTint.enabled
+            ? botTint.onSolid
+            : (scheme == .dark ? Color(rokHex: "#141414") : Color(rokHex: "#FFFFFF"))
+        let trackColor = isVisualOn ? trackOn : p.switchTrackOff
+        let thumbColor = isVisualOn ? thumbOn : p.switchThumbOff
+
+        let thumbWidth = (isPressing || dragFraction != nil) ? thumbStretchedWidth : thumbRestWidth
+        let travel = trackWidth - (thumbPadding * 2) - thumbWidth
+        let thumbX = thumbPadding + fraction * travel
 
         HStack {
             configuration.label
-            Button {
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(trackColor)
+                    .frame(width: trackWidth, height: trackHeight)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(isVisualOn ? Color.clear : p.border, lineWidth: 1)
+                    )
+                    .animation(.easeInOut(duration: 0.14), value: isVisualOn)
+
+                Capsule(style: .continuous)
+                    .fill(thumbColor)
+                    .frame(width: thumbWidth, height: thumbRestWidth)
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
+                    .offset(x: thumbX)
+                    .animation(.spring(response: 0.18, dampingFraction: 0.72), value: thumbWidth)
+            }
+            .frame(width: trackWidth, height: trackHeight)
+            .opacity(isEnabled ? 1.0 : 0.5)
+            .contentShape(Rectangle().size(width: 56, height: 38))
+            .allowsHitTesting(isEnabled)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { val in
+                        guard isEnabled else { return }
+                        if scrollCancelled { return }
+                        if !isPressing {
+                            isPressing = true
+                            lastSideWasOn = configuration.isOn
+                        }
+                        if dragFraction == nil && abs(val.translation.height) > 8 && abs(val.translation.height) > abs(val.translation.width) {
+                            scrollCancelled = true
+                            isPressing = false
+                            lastSideWasOn = nil
+                            return
+                        }
+                        if abs(val.translation.width) >= 3 || dragFraction != nil {
+                            let next = RokBotSwitchMath.dragFraction(
+                                isInitiallyOn: configuration.isOn,
+                                translationX: val.translation.width,
+                                restTravel: trackWidth - (thumbPadding * 2) - thumbRestWidth
+                            )
+                            dragFraction = next
+                            if let crossed = RokBotSwitchMath.crossedMidpoint(
+                                previousIsOn: lastSideWasOn ?? configuration.isOn,
+                                fraction: next
+                            ) {
+                                lastSideWasOn = crossed
+                                RokBotHaptics.detent()
+                            }
+                        }
+                    }
+                    .onEnded { val in
+                        defer {
+                            scrollCancelled = false
+                            lastSideWasOn = nil
+                        }
+                        guard isEnabled, !scrollCancelled else {
+                            isPressing = false
+                            dragFraction = nil
+                            return
+                        }
+                        let restTravel = trackWidth - (thumbPadding * 2) - thumbRestWidth
+                        let wasDrag = dragFraction != nil && abs(val.translation.width) >= 4
+                        let targetOn = RokBotSwitchMath.resolvedTargetState(
+                            isInitiallyOn: configuration.isOn,
+                            dragFraction: dragFraction,
+                            translationX: val.translation.width,
+                            predictedEndTranslationX: val.predictedEndTranslation.width,
+                            restTravel: restTravel
+                        )
+                        if !wasDrag {
+                            RokBotHaptics.switchToggle()
+                        } else if let prev = lastSideWasOn, prev != targetOn {
+                            RokBotHaptics.detent()
+                        }
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                            isPressing = false
+                            dragFraction = nil
+                            configuration.isOn = targetOn
+                        }
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? L10n.t("已开启", "On") : L10n.t("已关闭", "Off"))
+            .accessibilityAction {
+                guard isEnabled else { return }
                 RokBotHaptics.switchToggle()
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
                     configuration.isOn.toggle()
                 }
-            } label: {
-                ZStack(alignment: isOn ? .trailing : .leading) {
-                    Capsule(style: .continuous)
-                        .fill(trackColor)
-                        .frame(width: 50, height: 28)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(isOn ? Color.clear : p.border, lineWidth: 1)
-                        )
-
-                    Circle()
-                        .fill(thumbColor)
-                        .frame(width: 22, height: 22)
-                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
-                        .padding(3)
-                }
-                .opacity(isEnabled ? 1.0 : 0.5)
-                .contentShape(Rectangle().size(width: 56, height: 38))
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(isOn ? L10n.t("已开启", "On") : L10n.t("已关闭", "Off"))
         }
     }
 }
@@ -2158,8 +2253,10 @@ struct QuickLookPreviewSheet: UIViewControllerRepresentable {
 /// Re-enables UIKit's `interactivePopGestureRecognizer` when `.navigationBarBackButtonHidden(true)`
 /// is active, while safely blocking edge-pop on the root view controller so the stack never freezes.
 struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
+    var isEnabled: Bool = true
+
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(isEnabled: isEnabled)
     }
 
     func makeUIViewController(context: Context) -> PopEnablerController {
@@ -2169,15 +2266,61 @@ struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: PopEnablerController, context: Context) {
+        context.coordinator.isEnabled = isEnabled
         uiViewController.ensurePopGestureEnabled()
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled: Bool
         weak var navigationController: UINavigationController?
 
+        init(isEnabled: Bool) {
+            self.isEnabled = isEnabled
+        }
+
+        private static func isHorizontallyScrollable(_ scrollView: UIScrollView) -> Bool {
+            scrollView.isScrollEnabled && scrollView.contentSize.width > scrollView.bounds.width + 1
+        }
+
+        private static func enclosingHorizontalScrollView(from view: UIView, stopAt rootView: UIView) -> UIScrollView? {
+            var current: UIView? = view
+            while let node = current {
+                if let sv = node as? UIScrollView, isHorizontallyScrollable(sv) {
+                    return sv
+                }
+                if node === rootView { break }
+                current = node.superview
+            }
+            return nil
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let nav = navigationController else { return false }
-            return nav.viewControllers.count > 1 && nav.presentedViewController == nil
+            guard isEnabled, let nav = navigationController else { return false }
+            guard nav.viewControllers.count > 1 && nav.presentedViewController == nil else { return false }
+            if let view = gestureRecognizer.view {
+                let touchPoint = gestureRecognizer.location(in: view)
+                if let hitView = view.hitTest(touchPoint, with: nil),
+                   let horizontalScroll = Self.enclosingHorizontalScrollView(from: hitView, stopAt: view),
+                   horizontalScroll.contentOffset.x > -horizontalScroll.adjustedContentInset.left + 0.5 {
+                    return false
+                }
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            guard isEnabled,
+                  let nav = navigationController,
+                  nav.viewControllers.count > 1,
+                  nav.presentedViewController == nil,
+                  let scrollView = otherGestureRecognizer.view as? UIScrollView,
+                  Self.isHorizontallyScrollable(scrollView) else {
+                return false
+            }
+            return scrollView.contentOffset.x <= -scrollView.adjustedContentInset.left + 0.5
         }
 
         func gestureRecognizer(
@@ -2210,14 +2353,14 @@ struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
             guard let nav = navigationController,
                   let pop = nav.interactivePopGestureRecognizer else { return }
             coordinator?.navigationController = nav
-            pop.isEnabled = true
+            pop.isEnabled = coordinator?.isEnabled ?? true
             pop.delegate = coordinator
         }
     }
 }
 
 extension View {
-    func enableInteractivePopGesture() -> some View {
-        background(InteractivePopGestureEnabler())
+    func enableInteractivePopGesture(enabled: Bool = true) -> some View {
+        background(InteractivePopGestureEnabler(isEnabled: enabled))
     }
 }

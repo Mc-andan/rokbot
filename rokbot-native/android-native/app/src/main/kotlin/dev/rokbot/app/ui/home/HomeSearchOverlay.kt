@@ -2,13 +2,17 @@ package dev.rokbot.app.ui.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -32,6 +37,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -88,6 +95,39 @@ internal data class RoutineSearchRecord(
     val agent: AgentSummary,
     val automation: AutomationItem
 )
+
+@Stable
+internal class HomeSearchCacheSnapshot {
+    var messageHits by mutableStateOf<List<SearchAgentHit>>(emptyList())
+    var messageCoverage by mutableStateOf<SearchCoverage?>(null)
+    var messageContinuation by mutableStateOf<String?>(null)
+    var answeredMessageQuery by mutableStateOf("")
+    var messageError by mutableStateOf<String?>(null)
+
+    var fileHits by mutableStateOf<List<SearchMediaHit>>(emptyList())
+    var fileCoverage by mutableStateOf<SearchCoverage?>(null)
+    var fileContinuation by mutableStateOf<String?>(null)
+    var answeredFileQuery by mutableStateOf("")
+    var fileError by mutableStateOf<String?>(null)
+
+    var routines by mutableStateOf<List<RoutineSearchRecord>>(emptyList())
+    var routinesLoaded by mutableStateOf(false)
+
+    fun clear() {
+        messageHits = emptyList()
+        messageCoverage = null
+        messageContinuation = null
+        answeredMessageQuery = ""
+        messageError = null
+        fileHits = emptyList()
+        fileCoverage = null
+        fileContinuation = null
+        answeredFileQuery = ""
+        fileError = null
+        routines = emptyList()
+        routinesLoaded = false
+    }
+}
 
 /**
  * Pure, locale-friendly search normalization, multi-term scoring, and highlight-span extraction
@@ -363,10 +403,13 @@ internal fun HomeSearchOverlay(
     onQueryChange: (String) -> Unit,
     filter: HomeSearchFilter,
     onFilterChange: (HomeSearchFilter) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    cacheSnapshot: HomeSearchCacheSnapshot = remember { HomeSearchCacheSnapshot() },
     onClose: () -> Unit,
     onOpenAgent: (agentId: String) -> Unit,
     onOpenMessageHit: (agentId: String, entryId: String?) -> Unit,
-    onOpenRoutine: (agentId: String) -> Unit
+    onOpenRoutine: (agentId: String) -> Unit,
+    onLongPressAgent: (agent: AgentSummary, anchorBoundsInWindow: Rect) -> Unit = { _, _ -> }
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -379,26 +422,11 @@ internal fun HomeSearchOverlay(
 
     val timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride }
 
-    // Server search state
-    var messageHits by remember { mutableStateOf<List<SearchAgentHit>>(emptyList()) }
-    var messageCoverage by remember { mutableStateOf<SearchCoverage?>(null) }
-    var messageContinuation by remember { mutableStateOf<String?>(null) }
-    var answeredMessageQuery by remember { mutableStateOf("") }
+    // Server search state backed by hoisted snapshot so returning from Chat preserves results & scroll
     var isLoadingMessages by remember { mutableStateOf(false) }
     var isLoadingOlderMessages by remember { mutableStateOf(false) }
-    var messageError by remember { mutableStateOf<String?>(null) }
-
-    var fileHits by remember { mutableStateOf<List<SearchMediaHit>>(emptyList()) }
-    var fileCoverage by remember { mutableStateOf<SearchCoverage?>(null) }
-    var fileContinuation by remember { mutableStateOf<String?>(null) }
-    var answeredFileQuery by remember { mutableStateOf("") }
     var isLoadingFiles by remember { mutableStateOf(false) }
     var isLoadingOlderFiles by remember { mutableStateOf(false) }
-    var fileError by remember { mutableStateOf<String?>(null) }
-
-    // Routines (lazily fetched once per search overlay session)
-    var routines by remember { mutableStateOf<List<RoutineSearchRecord>>(emptyList()) }
-    var routinesLoaded by remember { mutableStateOf(false) }
     var isLoadingRoutines by remember { mutableStateOf(false) }
 
     var retryNonce by remember { mutableIntStateOf(0) }
@@ -409,11 +437,13 @@ internal fun HomeSearchOverlay(
         onClose()
     })
 
-    // Auto-focus search input when overlay appears
+    // Auto-focus search input only on fresh open (returning from Chat with query/results preserves scroll)
     LaunchedEffect(Unit) {
-        delay(80)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
+        if (query.isEmpty() && cacheSnapshot.messageHits.isEmpty() && cacheSnapshot.fileHits.isEmpty()) {
+            delay(80)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
 
     // Dismiss software keyboard cleanly when user drags the result list
@@ -431,7 +461,7 @@ internal fun HomeSearchOverlay(
 
     // Lazy-load automations (routines) across active direct Bots
     LaunchedEffect(filter, query, state.agents.size) {
-        if (routinesLoaded) return@LaunchedEffect
+        if (cacheSnapshot.routinesLoaded) return@LaunchedEffect
         val needsRoutines = filter == HomeSearchFilter.ROUTINES ||
             (filter == HomeSearchFilter.ALL && query.isNotBlank())
         if (!needsRoutines) return@LaunchedEffect
@@ -446,12 +476,12 @@ internal fun HomeSearchOverlay(
                 }
             }.awaitAll().flatten()
         }
-        routines = collected
-        routinesLoaded = true
+        cacheSnapshot.routines = collected
+        cacheSnapshot.routinesLoaded = true
         isLoadingRoutines = false
     }
 
-    // Debounced 250ms server search pipeline with stale-query protection
+    // Debounced 250ms server search pipeline with stale-query protection + snapshot reuse
     LaunchedEffect(query, filter, retryNonce) {
         val trimmed = query.trim()
         val needsMessages = trimmed.isNotEmpty() && (filter == HomeSearchFilter.ALL || filter == HomeSearchFilter.MESSAGES)
@@ -459,48 +489,52 @@ internal fun HomeSearchOverlay(
             (trimmed.isEmpty() && filter == HomeSearchFilter.FILES)
 
         if (trimmed.isEmpty()) {
-            messageHits = emptyList()
-            messageCoverage = null
-            messageContinuation = null
-            messageError = null
-            answeredMessageQuery = ""
+            cacheSnapshot.messageHits = emptyList()
+            cacheSnapshot.messageCoverage = null
+            cacheSnapshot.messageContinuation = null
+            cacheSnapshot.messageError = null
+            cacheSnapshot.answeredMessageQuery = ""
             isLoadingMessages = false
             if (filter != HomeSearchFilter.FILES) {
-                fileHits = emptyList()
-                fileCoverage = null
-                fileContinuation = null
-                fileError = null
-                answeredFileQuery = ""
+                cacheSnapshot.fileHits = emptyList()
+                cacheSnapshot.fileCoverage = null
+                cacheSnapshot.fileContinuation = null
+                cacheSnapshot.fileError = null
+                cacheSnapshot.answeredFileQuery = ""
                 isLoadingFiles = false
             }
         }
 
         if (!needsMessages && !needsFiles) return@LaunchedEffect
 
+        val queryNorm = SearchScoring.normalize(trimmed)
+        val fetchMessagesNow = needsMessages && (retryNonce > 0 || cacheSnapshot.answeredMessageQuery != queryNorm)
+        val fetchFilesNow = needsFiles && (retryNonce > 0 || cacheSnapshot.answeredFileQuery != queryNorm)
+        if (!fetchMessagesNow && !fetchFilesNow) return@LaunchedEffect
+
         if (trimmed.isNotEmpty()) {
             delay(250)
         }
 
-        val queryNorm = SearchScoring.normalize(trimmed)
         coroutineScope {
-            val msgJob = if (needsMessages) {
+            val msgJob = if (fetchMessagesNow) {
                 async {
                     isLoadingMessages = true
-                    messageError = null
+                    cacheSnapshot.messageError = null
                     try {
                         val resp = repository.api.searchMessages(query = trimmed, limit = 30)
                         if (SearchScoring.isSameQuery(queryNorm, query)) {
-                            messageHits = SearchScoring.dedupMessageHits(emptyList(), resp.resolvedMatches)
-                            messageCoverage = resp.coverage
-                            messageContinuation = resp.effectiveContinuation
-                            answeredMessageQuery = queryNorm
+                            cacheSnapshot.messageHits = SearchScoring.dedupMessageHits(emptyList(), resp.resolvedMatches)
+                            cacheSnapshot.messageCoverage = resp.coverage
+                            cacheSnapshot.messageContinuation = resp.effectiveContinuation
+                            cacheSnapshot.answeredMessageQuery = queryNorm
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         if (SearchScoring.isSameQuery(queryNorm, query)) {
-                            messageError = e.message ?: "unavailable"
-                            answeredMessageQuery = queryNorm
+                            cacheSnapshot.messageError = e.message ?: "unavailable"
+                            cacheSnapshot.answeredMessageQuery = queryNorm
                         }
                     } finally {
                         isLoadingMessages = false
@@ -508,24 +542,24 @@ internal fun HomeSearchOverlay(
                 }
             } else null
 
-            val fileJob = if (needsFiles) {
+            val fileJob = if (fetchFilesNow) {
                 async {
                     isLoadingFiles = true
-                    fileError = null
+                    cacheSnapshot.fileError = null
                     try {
                         val resp = repository.api.searchMedia(query = trimmed.ifBlank { null }, limit = 40)
                         if (SearchScoring.isSameQuery(queryNorm, query)) {
-                            fileHits = SearchScoring.dedupFileHits(emptyList(), resp.resolvedMatches)
-                            fileCoverage = resp.coverage
-                            fileContinuation = resp.effectiveContinuation
-                            answeredFileQuery = queryNorm
+                            cacheSnapshot.fileHits = SearchScoring.dedupFileHits(emptyList(), resp.resolvedMatches)
+                            cacheSnapshot.fileCoverage = resp.coverage
+                            cacheSnapshot.fileContinuation = resp.effectiveContinuation
+                            cacheSnapshot.answeredFileQuery = queryNorm
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         if (SearchScoring.isSameQuery(queryNorm, query)) {
-                            fileError = e.message ?: "unavailable"
-                            answeredFileQuery = queryNorm
+                            cacheSnapshot.fileError = e.message ?: "unavailable"
+                            cacheSnapshot.answeredFileQuery = queryNorm
                         }
                     } finally {
                         isLoadingFiles = false
@@ -539,7 +573,7 @@ internal fun HomeSearchOverlay(
     }
 
     fun loadOlderMessages() {
-        val cursor = messageContinuation ?: return
+        val cursor = cacheSnapshot.messageContinuation ?: return
         val trimmed = query.trim()
         if (trimmed.isEmpty() || isLoadingOlderMessages) return
         val queryNorm = SearchScoring.normalize(trimmed)
@@ -548,9 +582,9 @@ internal fun HomeSearchOverlay(
             try {
                 val resp = repository.api.searchMessages(query = trimmed, limit = 30, continuation = cursor)
                 if (SearchScoring.isSameQuery(queryNorm, query)) {
-                    messageHits = SearchScoring.dedupMessageHits(messageHits, resp.resolvedMatches)
-                    messageCoverage = resp.coverage
-                    messageContinuation = resp.effectiveContinuation
+                    cacheSnapshot.messageHits = SearchScoring.dedupMessageHits(cacheSnapshot.messageHits, resp.resolvedMatches)
+                    cacheSnapshot.messageCoverage = resp.coverage
+                    cacheSnapshot.messageContinuation = resp.effectiveContinuation
                 }
             } catch (_: Throwable) {
                 // Keep existing results visible
@@ -561,7 +595,7 @@ internal fun HomeSearchOverlay(
     }
 
     fun loadOlderFiles() {
-        val cursor = fileContinuation ?: return
+        val cursor = cacheSnapshot.fileContinuation ?: return
         val trimmed = query.trim()
         if (isLoadingOlderFiles) return
         val queryNorm = SearchScoring.normalize(trimmed)
@@ -570,9 +604,9 @@ internal fun HomeSearchOverlay(
             try {
                 val resp = repository.api.searchMedia(query = trimmed.ifBlank { null }, limit = 40, continuation = cursor)
                 if (SearchScoring.isSameQuery(queryNorm, query)) {
-                    fileHits = SearchScoring.dedupFileHits(fileHits, resp.resolvedMatches)
-                    fileCoverage = resp.coverage
-                    fileContinuation = resp.effectiveContinuation
+                    cacheSnapshot.fileHits = SearchScoring.dedupFileHits(cacheSnapshot.fileHits, resp.resolvedMatches)
+                    cacheSnapshot.fileCoverage = resp.coverage
+                    cacheSnapshot.fileContinuation = resp.effectiveContinuation
                 }
             } catch (_: Throwable) {
                 // Keep existing results visible
@@ -594,10 +628,10 @@ internal fun HomeSearchOverlay(
         }
     }
 
-    val localRoutines by remember(routines, query, filter) {
+    val localRoutines by remember(cacheSnapshot.routines, query, filter) {
         derivedStateOf {
             if (filter == HomeSearchFilter.ROUTINES || (filter == HomeSearchFilter.ALL && query.isNotBlank())) {
-                SearchScoring.rankRoutines(routines, query)
+                SearchScoring.rankRoutines(cacheSnapshot.routines, query)
             } else emptyList()
         }
     }
@@ -605,15 +639,15 @@ internal fun HomeSearchOverlay(
     val agentsById = remember(state.agents) { state.agents.associateBy { it.id } }
     val normalizedLiveQuery = remember(query) { SearchScoring.normalize(query) }
     val hasActiveQuery = normalizedLiveQuery.isNotEmpty()
-    val messagesFresh = !hasActiveQuery || answeredMessageQuery == normalizedLiveQuery
-    val filesFresh = answeredFileQuery == normalizedLiveQuery
+    val messagesFresh = !hasActiveQuery || cacheSnapshot.answeredMessageQuery == normalizedLiveQuery
+    val filesFresh = cacheSnapshot.answeredFileQuery == normalizedLiveQuery
 
     val displayedMessages = if (hasActiveQuery && (filter == HomeSearchFilter.ALL || filter == HomeSearchFilter.MESSAGES)) {
-        messageHits
+        cacheSnapshot.messageHits
     } else emptyList()
 
     val displayedFiles = if ((filter == HomeSearchFilter.FILES) || (hasActiveQuery && filter == HomeSearchFilter.ALL)) {
-        fileHits
+        cacheSnapshot.fileHits
     } else emptyList()
 
     val totalResultCount = localAgents.size + displayedMessages.size + displayedFiles.size + localRoutines.size
@@ -621,7 +655,7 @@ internal fun HomeSearchOverlay(
         HomeSearchFilter.MESSAGES -> hasActiveQuery && (isLoadingMessages || !messagesFresh)
         HomeSearchFilter.FILES -> isLoadingFiles || !filesFresh
         HomeSearchFilter.ALL -> hasActiveQuery && (isLoadingMessages || isLoadingFiles || !messagesFresh || !filesFresh)
-        HomeSearchFilter.ROUTINES -> isLoadingRoutines && !routinesLoaded
+        HomeSearchFilter.ROUTINES -> isLoadingRoutines && !cacheSnapshot.routinesLoaded
         else -> false
     }
 
@@ -673,10 +707,10 @@ internal fun HomeSearchOverlay(
                         SearchEmptyOrErrorView(
                             filter = filter,
                             hasActiveQuery = hasActiveQuery,
-                            messageError = messageError,
-                            fileError = fileError,
-                            messageCoverage = messageCoverage,
-                            messageContinuation = messageContinuation,
+                            messageError = cacheSnapshot.messageError,
+                            fileError = cacheSnapshot.fileError,
+                            messageCoverage = cacheSnapshot.messageCoverage,
+                            messageContinuation = cacheSnapshot.messageContinuation,
                             isLoadingOlder = isLoadingOlderMessages,
                             onSearchOlder = { loadOlderMessages() },
                             onRetry = { retryNonce += 1 },
@@ -688,6 +722,7 @@ internal fun HomeSearchOverlay(
 
                     else -> {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .nestedScroll(dismissKeyboardOnDrag),
@@ -695,6 +730,11 @@ internal fun HomeSearchOverlay(
                         ) {
                             // 1. Bots & Group chats (instant 0ms local matches — first in All, resting list when blank)
                             if (localAgents.isNotEmpty()) {
+                                if (filter == HomeSearchFilter.ALL) {
+                                    item(key = "s_hdr_bots") {
+                                        SearchSectionHeader(title = tr("Bot", "Bots"))
+                                    }
+                                }
                                 items(
                                     items = localAgents,
                                     key = { "s_agent:${it.id}" }
@@ -709,6 +749,11 @@ internal fun HomeSearchOverlay(
                                         onClick = {
                                             keyboardController?.hide()
                                             onOpenAgent(agent.id)
+                                        },
+                                        onLongClick = { bounds ->
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
+                                            onLongPressAgent(agent, bounds)
                                         }
                                     )
                                 }
@@ -716,6 +761,11 @@ internal fun HomeSearchOverlay(
 
                             // 2. Server Message hits
                             if (displayedMessages.isNotEmpty()) {
+                                if (filter == HomeSearchFilter.ALL) {
+                                    item(key = "s_hdr_messages") {
+                                        SearchSectionHeader(title = tr("消息", "Messages"))
+                                    }
+                                }
                                 items(
                                     items = displayedMessages,
                                     key = { "s_msg:${it.agentId}:${it.entryId ?: it.seq ?: it.snippet.hashCode()}" }
@@ -739,6 +789,11 @@ internal fun HomeSearchOverlay(
 
                             // 3. Server File / Media hits
                             if (displayedFiles.isNotEmpty()) {
+                                if (filter == HomeSearchFilter.ALL) {
+                                    item(key = "s_hdr_files") {
+                                        SearchSectionHeader(title = tr("文件", "Files"))
+                                    }
+                                }
                                 items(
                                     items = displayedFiles,
                                     key = { "s_file:${it.agentId}:${it.entryId}:${it.path.ifBlank { it.fileName }}" }
@@ -762,6 +817,11 @@ internal fun HomeSearchOverlay(
 
                             // 4. Local Routines / Automations
                             if (localRoutines.isNotEmpty()) {
+                                if (filter == HomeSearchFilter.ALL) {
+                                    item(key = "s_hdr_routines") {
+                                        SearchSectionHeader(title = tr("定时任务", "Routines"))
+                                    }
+                                }
                                 items(
                                     items = localRoutines,
                                     key = { "s_routine:${it.agent.id}:${it.automation.id}" }
@@ -780,13 +840,13 @@ internal fun HomeSearchOverlay(
                             // 5. Coverage / Pagination footer ("Search older" or "Searched recent messages")
                             val showMsgCoverage = hasActiveQuery &&
                                 (filter == HomeSearchFilter.ALL || filter == HomeSearchFilter.MESSAGES) &&
-                                messageCoverage != null &&
-                                (messageCoverage?.kind == "resumable" || messageCoverage?.kind == "recent")
+                                cacheSnapshot.messageCoverage != null &&
+                                (cacheSnapshot.messageCoverage?.kind == "resumable" || cacheSnapshot.messageCoverage?.kind == "recent")
                             if (showMsgCoverage) {
                                 item(key = "s_msg_coverage") {
                                     SearchCoverageNoteRow(
-                                        coverage = messageCoverage!!,
-                                        hasContinuation = !messageContinuation.isNullOrBlank(),
+                                        coverage = cacheSnapshot.messageCoverage!!,
+                                        hasContinuation = !cacheSnapshot.messageContinuation.isNullOrBlank(),
                                         isLoading = isLoadingOlderMessages,
                                         onLoadOlder = { loadOlderMessages() }
                                     )
@@ -794,13 +854,13 @@ internal fun HomeSearchOverlay(
                             }
 
                             val showFileCoverage = (filter == HomeSearchFilter.FILES) &&
-                                fileCoverage != null &&
-                                (fileCoverage?.kind == "resumable" || fileCoverage?.kind == "recent")
+                                cacheSnapshot.fileCoverage != null &&
+                                (cacheSnapshot.fileCoverage?.kind == "resumable" || cacheSnapshot.fileCoverage?.kind == "recent")
                             if (showFileCoverage) {
                                 item(key = "s_file_coverage") {
                                     SearchCoverageNoteRow(
-                                        coverage = fileCoverage!!,
-                                        hasContinuation = !fileContinuation.isNullOrBlank(),
+                                        coverage = cacheSnapshot.fileCoverage!!,
+                                        hasContinuation = !cacheSnapshot.fileContinuation.isNullOrBlank(),
                                         isLoading = isLoadingOlderFiles,
                                         onLoadOlder = { loadOlderFiles() }
                                     )
@@ -808,7 +868,7 @@ internal fun HomeSearchOverlay(
                             }
 
                             // Resilient server fallback note when local Bots matched even though server search failed
-                            if (filter == HomeSearchFilter.ALL && hasActiveQuery && (messageError != null || fileError != null)) {
+                            if (filter == HomeSearchFilter.ALL && hasActiveQuery && (cacheSnapshot.messageError != null || cacheSnapshot.fileError != null)) {
                                 item(key = "s_partial_error") {
                                     Row(
                                         modifier = Modifier
@@ -1051,6 +1111,22 @@ private fun SearchFilterChipBar(
 }
 
 @Composable
+private fun SearchSectionHeader(title: String) {
+    val colors = RokBotPalette
+    Text(
+        text = title,
+        color = colors.textMuted,
+        fontSize = RokBotType.sectionLabelSize,
+        fontWeight = RokBotType.sectionLabelWeight,
+        maxLines = 1,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 4.dp)
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun SearchAgentResultRow(
     agent: AgentSummary,
     allAgents: List<AgentSummary>,
@@ -1058,7 +1134,8 @@ private fun SearchAgentResultRow(
     query: String,
     showTypeLabel: Boolean,
     timeZone: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (Rect) -> Unit
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -1070,11 +1147,16 @@ private fun SearchAgentResultRow(
             agent.description.ifBlank { agent.title }
         ).ifBlank { if (isZh) "AI 助手" else "AI assistant" }
     }
+    var anchorBounds by remember(agent.id) { mutableStateOf(Rect.Zero) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { onLongClick(anchorBounds) }
+            )
             .defaultMinSize(minHeight = 78.dp)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically

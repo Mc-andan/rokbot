@@ -816,6 +816,7 @@ public enum RokBotHapticPreset: String, Sendable, Equatable {
     case heavyClick
     case lightClick
     case tick
+    case detent
     case confirm
     case reject
 }
@@ -853,6 +854,7 @@ public enum RokBotHaptics {
     public static func menuSelect() { trigger(.lightClick) }
     public static func tick() { trigger(.tick) }
     public static func selection() { trigger(.tick) }
+    public static func detent() { trigger(.detent) }
     public static func swipeThreshold() { trigger(.tick) }
     public static func switchToggle() { trigger(.tick) }
     public static func bellToggle() { trigger(.tick) }
@@ -871,11 +873,93 @@ public enum RokBotHaptics {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .tick:
             UISelectionFeedbackGenerator().selectionChanged()
+        case .detent:
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.72)
         case .confirm:
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         case .reject:
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
 #endif
+    }
+}
+
+// MARK: - Phase B Interaction Math Helpers
+
+/// `[0.4, 0.86, 1.0]` swipe-action icon scale curve with armed pop.
+public enum RokBotSwipeCurve {
+    public static func iconScale(progress: CGFloat, armed: Bool = false) -> CGFloat {
+        if armed { return 1.12 }
+        let t = min(1.0, max(0.0, progress))
+        if t <= 0.5 {
+            return 0.4 + (0.86 - 0.4) * (t / 0.5)
+        }
+        return 0.86 + (1.0 - 0.86) * ((t - 0.5) / 0.5)
+    }
+}
+
+/// Pure drag-to-toggle fraction, detent threshold, and release target helpers for `RokBotSwitch`.
+public enum RokBotSwitchMath {
+    public static func dragFraction(
+        isInitiallyOn: Bool,
+        translationX: CGFloat,
+        restTravel: CGFloat = 22.0
+    ) -> CGFloat {
+        guard restTravel > 0 else { return isInitiallyOn ? 1.0 : 0.0 }
+        let base: CGFloat = isInitiallyOn ? 1.0 : 0.0
+        return min(1.0, max(0.0, base + translationX / restTravel))
+    }
+
+    /// Returns the new boolean side if `fraction` crossed the `0.5` midpoint relative to `previousIsOn`.
+    public static func crossedMidpoint(previousIsOn: Bool, fraction: CGFloat) -> Bool? {
+        let clamped = min(1.0, max(0.0, fraction))
+        let nextIsOn = clamped >= 0.5
+        return nextIsOn != previousIsOn ? nextIsOn : nil
+    }
+
+    public static func resolvedTargetState(
+        isInitiallyOn: Bool,
+        dragFraction: CGFloat?,
+        translationX: CGFloat,
+        predictedEndTranslationX: CGFloat,
+        restTravel: CGFloat = 22.0
+    ) -> Bool {
+        guard let dragFraction, abs(translationX) >= 4 else {
+            return !isInitiallyOn
+        }
+        let base: CGFloat = isInitiallyOn ? 1.0 : 0.0
+        let predicted = base + (restTravel > 0 ? predictedEndTranslationX / restTravel : 0)
+        if abs(predictedEndTranslationX - translationX) > 12 {
+            return predicted >= 0.5
+        }
+        return dragFraction >= 0.5
+    }
+}
+
+/// Pure GPU scale collapse math (`restSize -> 64pt`) synced to any keyboard height (`height > 0 ? 1 : 0`).
+public enum RokBotAvatarCollapseMath {
+    public static func keyboardProgress(forKeyboardHeight height: CGFloat) -> CGFloat {
+        height > 0 ? 1.0 : 0.0
+    }
+
+    public static func scaleFactor(
+        restSize: CGFloat,
+        collapsedSize: CGFloat = 64.0,
+        progress: CGFloat
+    ) -> CGFloat {
+        guard restSize > 0 else { return 1.0 }
+        let p = min(1.0, max(0.0, progress))
+        let targetScale = min(1.0, max(0.1, collapsedSize / restSize))
+        return 1.0 - (1.0 - targetScale) * p
+    }
+
+    public static func containerHeight(
+        restSize: CGFloat,
+        collapsedSize: CGFloat = 64.0,
+        progress: CGFloat
+    ) -> CGFloat {
+        guard restSize > 0 else { return collapsedSize }
+        let p = min(1.0, max(0.0, progress))
+        return restSize - (restSize - min(restSize, collapsedSize)) * p
     }
 }

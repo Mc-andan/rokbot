@@ -109,6 +109,7 @@ import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.ShimmerBox
+import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotPressScale
 import dev.rokbot.app.ui.components.rokBotSoftShadow
@@ -962,6 +963,7 @@ fun ComposerBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(32.dp)
+                            .holdBackSwipeWhileDragging()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1221,6 +1223,7 @@ fun ComposerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .holdBackSwipeWhileDragging()
                     .horizontalScroll(rememberScrollState())
                     .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2452,6 +2455,7 @@ private fun SuggestionsBarRow(
         Row(
             modifier = Modifier
                 .weight(1f)
+                .holdBackSwipeWhileDragging()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically

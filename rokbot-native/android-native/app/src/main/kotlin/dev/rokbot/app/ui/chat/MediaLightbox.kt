@@ -89,7 +89,9 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.SheetSpring
+import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
@@ -229,6 +231,13 @@ fun MediaLightboxDialog(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val backSwipeLock = LocalBackSwipeLock.current
+    DisposableEffect(backSwipeLock) {
+        if (backSwipeLock != null) backSwipeLock.overlayLockCount += 1
+        onDispose {
+            if (backSwipeLock != null) backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+        }
+    }
     val keyboardController = LocalSoftwareKeyboardController.current
     val bridge = LocalLightboxActionBridge.current
     val effectiveSend = onSendMessageAboutImage ?: bridge?.onSendMessageAboutImage
@@ -338,6 +347,7 @@ fun MediaLightboxDialog(
                 userScrollEnabled = !isCurrentZoomed && abs(dismissDragY.value) < 8f && !isDismissing,
                 modifier = Modifier
                     .fillMaxSize()
+                    .holdBackSwipeWhileDragging()
                     .graphicsLayer {
                         translationY = dismissDragY.value
                         scaleX = imageScale
@@ -612,7 +622,9 @@ fun MediaLightboxDialog(
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp),
-                            modifier = Modifier.padding(bottom = 12.dp)
+                            modifier = Modifier
+                                .holdBackSwipeWhileDragging()
+                                .padding(bottom = 12.dp)
                         ) {
                             itemsIndexed(images) { idx, thumb ->
                                 val selected = idx == pagerState.currentPage
@@ -795,6 +807,13 @@ private fun LightboxVideoPageContent(
 ) {
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
+    val backSwipeLock = LocalBackSwipeLock.current
+    DisposableEffect(backSwipeLock) {
+        if (backSwipeLock != null) backSwipeLock.overlayLockCount += 1
+        onDispose {
+            if (backSwipeLock != null) backSwipeLock.overlayLockCount = (backSwipeLock.overlayLockCount - 1).coerceAtLeast(0)
+        }
+    }
     var resolvedPair by remember(item.source) {
         mutableStateOf<Pair<String, Map<String, String>>?>(
             item.source.takeIf { it.isNotBlank() }?.let { it to item.headers }

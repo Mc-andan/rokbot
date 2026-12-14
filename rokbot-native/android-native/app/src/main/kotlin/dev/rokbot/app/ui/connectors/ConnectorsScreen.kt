@@ -564,6 +564,7 @@ private fun ConnectorDetailSheetContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .holdBackSwipeWhileDragging()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -935,7 +936,10 @@ private fun PluginSheetContent(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(field.label.resolve(isZh), color = colors.textSecondary, fontSize = 12.5.sp)
                             Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .holdBackSwipeWhileDragging()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 field.options.forEach { opt ->

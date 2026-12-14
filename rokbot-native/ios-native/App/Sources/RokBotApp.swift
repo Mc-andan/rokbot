@@ -96,6 +96,11 @@ private struct RootContentView: View {
                         path.removeAll()
                     }
                 }
+                .onChange(of: path) { _, nextPath in
+                    if nextPath.isEmpty && session.activeChatAgentId != nil {
+                        session.activeChatAgentId = nil
+                    }
+                }
                 .fullScreenCover(isPresented: $session.isSettingsPresented) {
                     SettingsView(session: session)
                 }

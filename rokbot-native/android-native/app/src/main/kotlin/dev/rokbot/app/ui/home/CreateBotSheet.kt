@@ -2,9 +2,11 @@ package dev.rokbot.app.ui.home
 
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -30,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -90,6 +94,11 @@ internal val CreateBotColors: List<Pair<String, Color>> =
 
 private const val COLOR_FOLD_MS = 220
 
+internal fun computeCreateBotRestAvatarSizeDp(availableHeightDp: Float): Float {
+    if (availableHeightDp <= 0f) return 168f
+    return (availableHeightDp - 400f).coerceIn(96f, 168f)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateBotSheet(
@@ -104,7 +113,6 @@ fun CreateBotSheet(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var name by remember { mutableStateOf("") }
     var shape by remember { mutableStateOf("blob") }
@@ -112,8 +120,45 @@ fun CreateBotSheet(
     var colorIndex by remember { mutableIntStateOf(defaultBlueIndex) }
     var creating by remember { mutableStateOf(false) }
 
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !creating }
+    )
+
     val activeSwatch = CreateBotSwatches.getOrElse(colorIndex) { CreateBotSwatches.first() }
     val activeColor = if (colors.isDark) activeSwatch.darkColor else activeSwatch.color
+    val canSubmit = name.trim().isNotEmpty() && !creating
+
+    fun submit() {
+        if (!canSubmit) return
+        creating = true
+        haptics.tick()
+        focusManager.clearFocus()
+        scope.launch {
+            runCatching {
+                repository.createBot(
+                    name = name.trim(),
+                    title = null,
+                    description = null,
+                    avatarShape = shape,
+                    avatarColor = activeSwatch.id,
+                    avatarStyle = BotAvatarStyle.orb.id
+                )
+            }.onSuccess { created ->
+                haptics.confirm()
+                creating = false
+                onCreated(created.id)
+            }.onFailure { err ->
+                creating = false
+                haptics.reject()
+                Toast.makeText(
+                    context,
+                    (if (isZh) "创建失败：" else "Create failed: ") + (err.message ?: "unknown"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!creating) onDismiss() },
@@ -122,6 +167,8 @@ fun CreateBotSheet(
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
+        BackHandler(enabled = creating) { /* Lock dismiss while creating */ }
+
         val dialogView = LocalView.current
         DisposableEffect(dialogView) {
             (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
@@ -131,18 +178,20 @@ fun CreateBotSheet(
             onDispose {}
         }
 
-        // Continuous IME-driven shrink: 168.dp -> 64.dp
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        // Continuous IME + scroll driven shrink: restSize (<= 168.dp) -> 64.dp
+        val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
+        val imeTargetPx = WindowInsets.imeAnimationTarget.getBottom(density).toFloat()
         var maxObservedImePx by remember { mutableFloatStateOf(with(density) { 260.dp.toPx() }) }
-        LaunchedEffect(imeBottomPx) {
-            if (imeBottomPx > maxObservedImePx) {
-                maxObservedImePx = imeBottomPx.toFloat()
+        LaunchedEffect(imeBottomPx, imeTargetPx) {
+            val peak = maxOf(imeBottomPx, imeTargetPx)
+            if (peak > maxObservedImePx) {
+                maxObservedImePx = peak
             }
         }
         val imeProgress = if (maxObservedImePx > 0f) {
-            (imeBottomPx.toFloat() / maxObservedImePx).coerceIn(0f, 1f)
+            (imeBottomPx / maxObservedImePx).coerceIn(0f, 1f)
         } else 0f
-        val avatarSize = lerp(168.dp, 64.dp, imeProgress)
+        val bodyScrollState = rememberScrollState()
 
         Column(
             modifier = Modifier
@@ -182,162 +231,188 @@ fun CreateBotSheet(
             }
 
             // Strictly 3 body blocks: 1. Live Avatar -> 2. Centered NameField -> 3. CharacterPicker
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Block 1: Live 168.dp -> 64.dp Fluid Orb #1 official Avatar
-                Box(
-                    modifier = Modifier
-                        .padding(top = lerp(12.dp, 4.dp, imeProgress), bottom = lerp(12.dp, 6.dp, imeProgress))
-                        .size(avatarSize),
-                    contentAlignment = Alignment.Center
-                ) {
-                    RokBotLivingAvatar(
-                        id = "new-bot-preview",
-                        style = BotAvatarStyle.orb,
-                        shapeKey = shape,
-                        baseColor = activeColor,
-                        size = avatarSize,
-                        isActive = creating
-                    )
+                val restSize = remember(maxHeight) {
+                    computeCreateBotRestAvatarSizeDp(maxHeight.value).dp
                 }
+                val scrollCollapseRangePx = with(density) { (restSize - 64.dp).toPx().coerceAtLeast(1f) }
+                val scrollProgress = (bodyScrollState.value.toFloat() / scrollCollapseRangePx).coerceIn(0f, 1f)
+                val collapseProgress = maxOf(imeProgress, scrollProgress).coerceIn(0f, 1f)
+                val slotSize = lerp(restSize, 64.dp, collapseProgress)
+                val gpuScale = (slotSize.value / 168f).coerceIn(0.35f, 1f)
 
-                // Block 2: Centered 22.sp semibold NameField directly below avatar
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (name.isEmpty()) {
-                        Text(
-                            text = tr("输入 Bot 名称", "Bot name"),
-                            color = colors.textMuted,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    BasicTextField(
-                        value = name,
-                        onValueChange = { if (!creating) name = it.take(48) },
-                        enabled = !creating,
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = colors.textPrimary,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        ),
-                        cursorBrush = SolidColor(colors.blueAccent),
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { focusManager.clearFocus() }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // Block 3: CharacterPicker (13 shapes 5/row 60x60/40dp + 2x6 12 GROK_BOT_COLORS 44/26/34dp 220ms fold)
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(animationSpec = tween(COLOR_FOLD_MS)),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .verticalScroll(bodyScrollState)
+                        .padding(horizontal = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // 13 shapes: 5 per row, 60x60.dp cell, 40.dp mark
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    // Block 1: Fixed 168.dp Fluid Orb #1 scaled on GPU while slot height animates restSize -> 64.dp
+                    Box(
+                        modifier = Modifier
+                            .padding(top = lerp(12.dp, 4.dp, collapseProgress), bottom = lerp(12.dp, 6.dp, collapseProgress))
+                            .size(slotSize),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CreateBotShapes.chunked(5).forEach { rowShapes ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                rowShapes.forEach { (key, zh, en) ->
-                                    ShapeGridCell(
-                                        shapeKey = key,
-                                        label = if (isZh) zh else en,
-                                        selected = shape == key,
-                                        tint = activeColor,
-                                        onClick = {
-                                            haptics.tick()
-                                            shape = key
-                                        }
-                                    )
-                                }
-                                repeat(5 - rowShapes.size) {
-                                    Spacer(Modifier.size(60.dp))
-                                }
-                            }
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(168.dp)
+                                .graphicsLayer {
+                                    scaleX = gpuScale
+                                    scaleY = gpuScale
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            RokBotLivingAvatar(
+                                id = "new-bot-preview",
+                                style = BotAvatarStyle.orb,
+                                shapeKey = shape,
+                                baseColor = activeColor,
+                                size = 168.dp,
+                                isActive = creating
+                            )
                         }
                     }
 
-                    // 2x6 spectrum-ordered 12 GROK_BOT_COLORS: 44.dp cell, 26.dp dot / 34.dp ring, 220ms fold
+                    // Block 2: Centered 22.sp semibold NameField directly below avatar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (name.isEmpty()) {
+                            Text(
+                                text = tr("输入 Bot 名称", "Bot name"),
+                                color = colors.textMuted,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        BasicTextField(
+                            value = name,
+                            onValueChange = { if (!creating) name = it.take(48) },
+                            enabled = !creating,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = colors.textPrimary,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            ),
+                            cursorBrush = SolidColor(colors.blueAccent),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { if (canSubmit) submit() else focusManager.clearFocus() }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Block 3: CharacterPicker (13 shapes 5/row 60x60/40dp + 2x6 12 GROK_BOT_COLORS 44/26/34dp 220ms fold)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .animateContentSize(animationSpec = tween(COLOR_FOLD_MS)),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CreateBotSwatches.chunked(6).forEachIndexed { rowIdx, rowSwatches ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                rowSwatches.forEachIndexed { colIdx, swatch ->
-                                    val idx = rowIdx * 6 + colIdx
-                                    val selected = idx == colorIndex
-                                    val swatchColor = if (colors.isDark) swatch.darkColor else swatch.color
-                                    val ringSize by animateDpAsState(
-                                        targetValue = if (selected) 34.dp else 26.dp,
-                                        animationSpec = tween(COLOR_FOLD_MS),
-                                        label = "swatch_ring"
-                                    )
-                                    val ringColor by animateColorAsState(
-                                        targetValue = if (selected) colors.textPrimary else Color.Transparent,
-                                        animationSpec = tween(COLOR_FOLD_MS),
-                                        label = "swatch_ring_color"
-                                    )
-                                    val interaction = remember(swatch.id) { MutableInteractionSource() }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .rokBotPressScale(pressedScale = 0.92f, interactionSource = interaction)
-                                            .clickable(
-                                                interactionSource = interaction,
-                                                indication = null
-                                            ) {
+                        // 13 shapes: 5 per row, 60x60.dp cell, borderless silhouette + carved halo ring
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CreateBotShapes.chunked(5).forEach { rowShapes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    rowShapes.forEach { (key, zh, en) ->
+                                        ShapeGridCell(
+                                            shapeKey = key,
+                                            label = if (isZh) zh else en,
+                                            selected = shape == key,
+                                            tint = activeColor,
+                                            carveColor = colors.bgHeader,
+                                            onClick = {
                                                 haptics.tick()
-                                                colorIndex = idx
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                                shape = key
+                                            }
+                                        )
+                                    }
+                                    repeat(5 - rowShapes.size) {
+                                        Spacer(Modifier.size(60.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2x6 spectrum-ordered 12 GROK_BOT_COLORS: 44.dp cell, 26.dp dot / 34.dp ring, 220ms fold
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CreateBotSwatches.chunked(6).forEachIndexed { rowIdx, rowSwatches ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    rowSwatches.forEachIndexed { colIdx, swatch ->
+                                        val idx = rowIdx * 6 + colIdx
+                                        val selected = idx == colorIndex
+                                        val swatchColor = if (colors.isDark) swatch.darkColor else swatch.color
+                                        val ringSize by animateDpAsState(
+                                            targetValue = if (selected) 34.dp else 26.dp,
+                                            animationSpec = tween(COLOR_FOLD_MS),
+                                            label = "swatch_ring"
+                                        )
+                                        val ringColor by animateColorAsState(
+                                            targetValue = if (selected) colors.textPrimary else Color.Transparent,
+                                            animationSpec = tween(COLOR_FOLD_MS),
+                                            label = "swatch_ring_color"
+                                        )
+                                        val interaction = remember(swatch.id) { MutableInteractionSource() }
                                         Box(
                                             modifier = Modifier
-                                                .size(ringSize)
-                                                .border(BorderStroke(2.dp, ringColor), CircleShape),
+                                                .size(44.dp)
+                                                .rokBotPressScale(pressedScale = 0.92f, interactionSource = interaction)
+                                                .clickable(
+                                                    interactionSource = interaction,
+                                                    indication = null
+                                                ) {
+                                                    haptics.tick()
+                                                    colorIndex = idx
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(CircleShape)
-                                                    .background(swatchColor)
-                                            )
+                                                    .size(ringSize)
+                                                    .border(BorderStroke(2.dp, ringColor), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(swatchColor)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -358,36 +433,8 @@ fun CreateBotSheet(
                         .padding(horizontal = 18.dp, vertical = 12.dp)
                 ) {
                     Button(
-                        onClick = {
-                            if (creating) return@Button
-                            creating = true
-                            haptics.tick()
-                            scope.launch {
-                                runCatching {
-                                    repository.createBot(
-                                        name = name.trim(),
-                                        title = null,
-                                        description = null,
-                                        avatarShape = shape,
-                                        avatarColor = activeSwatch.id,
-                                        avatarStyle = BotAvatarStyle.orb.id
-                                    )
-                                }.onSuccess { created ->
-                                    haptics.confirm()
-                                    creating = false
-                                    onCreated(created.id)
-                                }.onFailure { err ->
-                                    creating = false
-                                    haptics.reject()
-                                    Toast.makeText(
-                                        context,
-                                        (if (isZh) "创建失败：" else "Create failed: ") + (err.message ?: "unknown"),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        },
-                        enabled = name.trim().isNotEmpty() && !creating,
+                        onClick = { submit() },
+                        enabled = canSubmit,
                         shape = RoundedCornerShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accent,
@@ -421,33 +468,53 @@ private fun ShapeGridCell(
     label: String,
     selected: Boolean,
     tint: Color,
+    carveColor: Color,
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
-    val border by animateColorAsState(
-        targetValue = if (selected) tint else Color.Transparent,
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
         animationSpec = tween(COLOR_FOLD_MS),
-        label = "shape_cell_border"
+        label = "shape_halo_alpha"
+    )
+    val fillColor by animateColorAsState(
+        targetValue = if (selected) tint else colors.textSecondary.copy(alpha = 0.24f),
+        animationSpec = tween(COLOR_FOLD_MS),
+        label = "shape_fill"
     )
     val interaction = remember(shapeKey) { MutableInteractionSource() }
-    Surface(
-        onClick = onClick,
-        interactionSource = interaction,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) tint.copy(alpha = 0.14f) else colors.bgCard.copy(alpha = 0.65f),
-        border = BorderStroke(if (selected) 2.dp else RokBotSize.border, if (selected) border else colors.borderSubtle),
+    Box(
         modifier = Modifier
             .size(60.dp)
             .rokBotPressScale(pressedScale = 0.94f, interactionSource = interaction)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Canvas(modifier = Modifier.size(40.dp)) {
-                val path = buildCanonicalShapePath(shapeKey, size.minDimension)
-                if (selected) {
-                    drawPath(path, color = tint)
-                } else {
-                    drawPath(path, color = colors.textSecondary.copy(alpha = 0.18f))
-                    drawPath(path, color = colors.textSecondary.copy(alpha = 0.72f), style = Stroke(width = 1.6.dp.toPx()))
+        Canvas(modifier = Modifier.size(52.dp)) {
+            val haloRadius = size.minDimension / 2f - 1.5.dp.toPx()
+            if (ringAlpha > 0.01f) {
+                drawCircle(
+                    color = tint.copy(alpha = ringAlpha),
+                    radius = haloRadius,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = carveColor.copy(alpha = ringAlpha),
+                    radius = haloRadius - 2.dp.toPx(),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+            val markPx = 36.dp.toPx()
+            val inset = (size.minDimension - markPx) / 2f
+            val path = buildCanonicalShapePath(shapeKey, markPx)
+            translate(left = inset, top = inset) {
+                drawPath(path, color = fillColor)
+                if (!selected) {
+                    drawPath(path, color = colors.textSecondary.copy(alpha = 0.55f), style = Stroke(width = 1.2.dp.toPx()))
                 }
             }
         }

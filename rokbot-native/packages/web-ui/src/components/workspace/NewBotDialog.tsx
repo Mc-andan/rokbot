@@ -123,7 +123,10 @@ export const NewBotDialog: React.FC = () => {
   return (
     <Modal
       open={open}
-      onClose={() => setOpen(false)}
+      onClose={() => {
+        if (!saving) setOpen(false);
+      }}
+      closeDisabled={saving}
       title={bi('新建 Bot', 'New Bot', lang)}
       testId="new-bot-dialog"
     >
@@ -289,8 +292,11 @@ export const NewBotDialog: React.FC = () => {
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
-            onClick={() => setOpen(false)}
-            className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) setOpen(false);
+            }}
+            className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
           >
             {bi('取消', 'Cancel', lang)}
           </button>

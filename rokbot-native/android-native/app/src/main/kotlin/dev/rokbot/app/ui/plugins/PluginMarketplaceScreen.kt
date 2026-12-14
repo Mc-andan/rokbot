@@ -46,6 +46,7 @@ import dev.rokbot.app.ui.components.InsetDivider
 import dev.rokbot.app.ui.components.InsetGroup
 import dev.rokbot.app.ui.components.InsetNavRow
 import dev.rokbot.app.ui.components.SectionLabel
+import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.connectors.BUILTIN_CONNECTOR_CATALOG
 import dev.rokbot.app.ui.connectors.ConnectorSheet
@@ -461,6 +462,7 @@ internal fun UnifiedMarketplaceScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .holdBackSwipeWhileDragging()
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {

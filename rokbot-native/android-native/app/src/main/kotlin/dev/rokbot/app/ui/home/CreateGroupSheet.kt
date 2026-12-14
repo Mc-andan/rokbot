@@ -4,6 +4,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -100,14 +101,16 @@ fun CreateGroupSheet(
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     val focusManager = LocalFocusManager.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
     val candidates = remember(agents) { agents.filter { !it.isGroup && it.id.isNotBlank() } }
     var step by remember { mutableIntStateOf(1) } // 1 = member picker, 2 = preview + name
     var memberQuery by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<String>() }
     var creating by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !creating }
+    )
 
     val selectedAgents = remember(selectedIds.toList(), candidates) {
         selectedIds.mapNotNull { id -> candidates.find { it.id == id } }
@@ -124,6 +127,37 @@ fun CreateGroupSheet(
     val autoName = selectedAgents.take(3).joinToString(if (isZh) "、" else ", ") { it.name.ifBlank { it.id } }
     val canProceed = selectedIds.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS && !creating
 
+    fun submitGroup() {
+        if (!canProceed) return
+        creating = true
+        haptics.tick()
+        focusManager.clearFocus()
+        val members = selectedIds.toList()
+        scope.launch {
+            runCatching {
+                repository.createGroup(name.trim().ifBlank { null }, members)
+            }.onSuccess { created ->
+                haptics.confirm()
+                creating = false
+                val label = created.name.ifBlank { autoName.ifBlank { created.id } }
+                Toast.makeText(
+                    context,
+                    if (isZh) "已创建群组「$label」" else "Created group \"$label\"",
+                    Toast.LENGTH_SHORT
+                ).show()
+                onCreated(created.id)
+            }.onFailure { err ->
+                creating = false
+                haptics.reject()
+                Toast.makeText(
+                    context,
+                    (if (isZh) "创建群组失败：" else "Failed to create group: ") + (err.message ?: "unknown"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = { if (!creating) onDismiss() },
         sheetState = sheetState,
@@ -131,6 +165,7 @@ fun CreateGroupSheet(
         containerColor = colors.bgHeader,
         shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
     ) {
+        BackHandler(enabled = creating) { /* Lock dismiss while creating */ }
         val dialogView = LocalView.current
         DisposableEffect(dialogView) {
             (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
@@ -225,12 +260,19 @@ fun CreateGroupSheet(
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (memberQuery.isNotEmpty()) {
-                                    IconButton(onClick = { memberQuery = "" }) {
+                                    IconButton(onClick = {
+                                        haptics.tick()
+                                        memberQuery = ""
+                                    }) {
                                         Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
                                     }
                                 }
                             },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Search
+                            ),
                             shape = RoundedCornerShape(RokBotRadius.pill),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -402,10 +444,11 @@ fun CreateGroupSheet(
                                 cursorBrush = SolidColor(colors.blueAccent),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Words,
+                                    autoCorrectEnabled = false,
                                     imeAction = ImeAction.Done
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onDone = { focusManager.clearFocus() }
+                                    onDone = { if (canProceed) submitGroup() else focusManager.clearFocus() }
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -458,41 +501,22 @@ fun CreateGroupSheet(
                             Text(tr("下一步", "Next"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                         }
                     } else {
+                        val hasCustomName = name.trim().isNotEmpty()
+                        val ctaBg by animateColorAsState(
+                            targetValue = if (hasCustomName) colors.accent else colors.bgSurface2,
+                            label = "group_cta_bg"
+                        )
+                        val ctaFg by animateColorAsState(
+                            targetValue = if (hasCustomName) colors.accentText else colors.textPrimary,
+                            label = "group_cta_fg"
+                        )
                         Button(
-                            onClick = {
-                                if (!canProceed) return@Button
-                                creating = true
-                                haptics.tick()
-                                val members = selectedIds.toList()
-                                scope.launch {
-                                    runCatching {
-                                        repository.createGroup(name.trim().ifBlank { null }, members)
-                                    }.onSuccess { created ->
-                                        haptics.confirm()
-                                        creating = false
-                                        val label = created.name.ifBlank { autoName.ifBlank { created.id } }
-                                        Toast.makeText(
-                                            context,
-                                            if (isZh) "已创建群组「$label」" else "Created group \"$label\"",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        onCreated(created.id)
-                                    }.onFailure { err ->
-                                        creating = false
-                                        haptics.reject()
-                                        Toast.makeText(
-                                            context,
-                                            (if (isZh) "创建群组失败：" else "Failed to create group: ") + (err.message ?: "unknown"),
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                }
-                            },
+                            onClick = { submitGroup() },
                             enabled = canProceed,
                             shape = RoundedCornerShape(RokBotRadius.pill),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accent,
-                                contentColor = colors.accentText
+                                containerColor = ctaBg,
+                                contentColor = ctaFg
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -500,14 +524,18 @@ fun CreateGroupSheet(
                         ) {
                             if (creating) {
                                 CircularProgressIndicator(
-                                    color = colors.accentText,
+                                    color = ctaFg,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(tr("创建中…", "Creating…"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                             } else {
-                                Text(tr("创建", "Create"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text(
+                                    text = if (hasCustomName) tr("创建", "Create") else tr("跳过", "Skip"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp
+                                )
                             }
                         }
                     }

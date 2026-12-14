@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 interface ModalProps {
   open: boolean;
   onClose: () => void;
+  closeDisabled?: boolean;
   title?: string;
   maxWidthClass?: string;
   testId?: string;
@@ -13,6 +14,7 @@ interface ModalProps {
 export const Modal: React.FC<ModalProps> = ({
   open,
   onClose,
+  closeDisabled = false,
   title,
   maxWidthClass = 'max-w-md',
   testId,
@@ -23,12 +25,12 @@ export const Modal: React.FC<ModalProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        if (!closeDisabled) onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, closeDisabled]);
 
   if (!open) return null;
 
@@ -37,7 +39,7 @@ export const Modal: React.FC<ModalProps> = ({
       data-testid={testId}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[1px] sm:p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!closeDisabled && e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -53,9 +55,12 @@ export const Modal: React.FC<ModalProps> = ({
             </h2>
             <button
               type="button"
-              onClick={onClose}
+              disabled={closeDisabled}
+              onClick={() => {
+                if (!closeDisabled) onClose();
+              }}
               aria-label="关闭 / Close"
-              className="rok-circle-btn !w-8 !h-8"
+              className="rok-circle-btn !w-8 !h-8 disabled:opacity-40 disabled:cursor-not-allowed"
               data-testid={testId ? `${testId}-close` : undefined}
             >
               <X className="w-4 h-4 text-[var(--rok-text-primary)]" />

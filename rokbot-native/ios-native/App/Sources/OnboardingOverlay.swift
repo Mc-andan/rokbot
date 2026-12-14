@@ -30,19 +30,19 @@ struct OnboardingOverlay: View {
             id: 1,
             icon: "puzzlepiece.extension.fill",
             accentHex: "#8B5CF6",
-            titleZh: "连接应用与插件市场",
-            titleEn: "Connectors & Plugin Platform",
-            bodyZh: "在「连接应用」管理 MCP 与桌面 CUA 操控；在「插件市场」安装主题、工作区指标或编写自定义 JSON 插件。",
-            bodyEn: "Manage MCP & CUA desktop control in Connectors, and install live UI themes, metrics, or custom JSON plugins in Marketplace."
+            titleZh: "应用与插件市场",
+            titleEn: "Apps & Plugin Marketplace",
+            bodyZh: "在一个统一市场中管理连接应用、MCP、桌面 CUA 操控，以及主题与自定义扩展插件。",
+            bodyEn: "Manage connected apps, MCP, CUA desktop control, live UI themes, and custom extensions in one unified Marketplace."
         ),
         StepInfo(
             id: 2,
             icon: "bolt.horizontal.circle.fill",
             accentHex: "#10B981",
-            titleZh: "免费模型预设与 Webhook",
-            titleEn: "Free Models & Webhooks",
-            bodyZh: "设置 -> 模型支持 OpenRouter、Groq、Ollama 等一键接入；支持入站/出站 HMAC Webhook 自动触发。",
-            bodyEn: "Quick-connect free or local models like OpenRouter, Groq & Ollama in Settings, plus HMAC-signed inbound/outbound webhooks."
+            titleZh: "免费模型预设与例行任务",
+            titleEn: "Free Models & Routines",
+            bodyZh: "设置 -> 模型支持 OpenRouter、Groq、Ollama 等一键接入；支持定时计划与 Webhook 触发例行任务。",
+            bodyEn: "Quick-connect free or local models like OpenRouter, Groq & Ollama in Settings, plus scheduled and webhook-triggered routines."
         ),
         StepInfo(
             id: 3,
@@ -50,8 +50,8 @@ struct OnboardingOverlay: View {
             accentHex: "#F97316",
             titleZh: "多账号随时一键切换",
             titleEn: "Multi-Account Switcher",
-            bodyZh: "点击首页左上角头像或在设置中打开账号切换面板，跨 Host 与多账号无缝切换、互不干扰。",
-            bodyEn: "Tap your avatar on Home or open Account Settings to switch seamlessly across saved accounts and Hosts in one tap."
+            bodyZh: "点击首页左上角头像进入设置，长按头像或在设置顶部账号卡片中可跨 Host 与多账号无缝切换。",
+            bodyEn: "Tap your avatar on Home for Settings, or long-press it / open the Account card in Settings to switch across saved accounts and Hosts."
         ),
     ]
 

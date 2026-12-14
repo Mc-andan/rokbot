@@ -730,24 +730,62 @@ public actor RokBotHTTPClient {
         ]))
     }
 
-    public func createAgentAutomation(id: String, name: String, prompt: String, cron: String) async throws -> JSONValue {
+    public func createAgentAutomation(
+        id: String,
+        name: String,
+        prompt: String,
+        cron: String,
+        triggerType: String = "cron",
+        enabled: Bool = true
+    ) async throws -> JSONValue {
         try await rpc("createAgentAutomation", args: .object([
             "id": .string(id),
-            "name": .string(name),
-            "prompt": .string(prompt),
-            "cron": .string(cron),
+            "automation": .object([
+                "name": .string(name),
+                "triggerType": .string(triggerType),
+                "cron": .string(triggerType == "webhook" ? "" : cron),
+                "prompt": .string(prompt),
+                "enabled": .bool(enabled),
+            ]),
         ]))
     }
 
-    public func updateAgentAutomation(id: String, automationId: String, name: String, prompt: String, cron: String, enabled: Bool) async throws {
+    public func updateAgentAutomation(
+        id: String,
+        automationId: String,
+        name: String,
+        prompt: String,
+        cron: String,
+        enabled: Bool,
+        triggerType: String = "cron"
+    ) async throws {
         _ = try await rpc("updateAgentAutomation", args: .object([
             "id": .string(id),
-            "automationId": .string(automationId),
-            "name": .string(name),
-            "prompt": .string(prompt),
-            "cron": .string(cron),
-            "enabled": .bool(enabled),
+            "automation": .object([
+                "id": .string(automationId),
+                "name": .string(name),
+                "triggerType": .string(triggerType),
+                "cron": .string(triggerType == "webhook" ? "" : cron),
+                "prompt": .string(prompt),
+                "enabled": .bool(enabled),
+            ]),
         ]))
+    }
+
+    public func getAutomationWebhookCredential(id: String, automationId: String) async throws -> JSONValue {
+        try await rpc("getAutomationWebhookCredential", args: .object([
+            "id": .string(id),
+            "automationId": .string(automationId),
+        ]))
+    }
+
+    public func getAgentExchange(id: String, peerAgentId: String, limit: Int = 60) async throws -> [JSONValue] {
+        let res = try await rpc("getAgentExchange", args: .object([
+            "id": .string(id),
+            "peerAgentId": .string(peerAgentId),
+            "limit": .number(Double(limit)),
+        ]))
+        return res["entries"]?.array ?? res["items"]?.array ?? res.array ?? []
     }
 
     public func deleteAgentAutomation(id: String, automationId: String) async throws {

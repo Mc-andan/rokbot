@@ -99,11 +99,15 @@ private struct RootContentView: View {
                 .fullScreenCover(isPresented: $session.isSettingsPresented) {
                     SettingsView(session: session)
                 }
-                .fullScreenCover(isPresented: $session.isConnectorsPresented) {
-                    ConnectorsView(session: session)
+                .sheet(isPresented: $session.isConnectorsPresented) {
+                    UnifiedMarketplaceView(session: session)
+                        .presentationDetents([.fraction(0.95)])
+                        .presentationCornerRadius(RokBotRadius.sheet)
                 }
-                .fullScreenCover(isPresented: $session.isPluginsPresented) {
-                    PluginMarketplaceView(session: session)
+                .sheet(isPresented: $session.isPluginsPresented) {
+                    UnifiedMarketplaceView(session: session)
+                        .presentationDetents([.fraction(0.95)])
+                        .presentationCornerRadius(RokBotRadius.sheet)
                 }
                 .fullScreenCover(isPresented: $session.isAvatarStylePresented) {
                     AvatarStyleView(session: session, targetAgentId: session.avatarStyleTargetAgentId)

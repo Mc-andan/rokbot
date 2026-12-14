@@ -2,12 +2,97 @@ import RokBotCore
 import SwiftUI
 import UIKit
 
+// MARK: - Inline Bot Mention Link Helper (shared across MarkdownRenderer & User Bubbles)
+
+enum InlineBotMentionHelper {
+    static let scheme = "rokbot-mention"
+
+    static func resolveMentionedBots(in text: String, knownBots: [AgentSummary]) -> [AgentSummary] {
+        guard !knownBots.isEmpty, text.contains("@") else { return [] }
+        let sorted = knownBots.sorted { $0.name.count > $1.name.count }
+        var matched: [AgentSummary] = []
+        var seen = Set<String>()
+        let lower = text.lowercased()
+        for bot in sorted {
+            let needle = "@\(bot.name.lowercased())"
+            if !bot.name.isEmpty && lower.contains(needle) && seen.insert(bot.id).inserted {
+                matched.append(bot)
+            }
+        }
+        return matched
+    }
+
+    static func applyBotMentions(
+        to base: AttributedString,
+        knownBots: [AgentSummary],
+        isDark: Bool
+    ) -> AttributedString {
+        guard !knownBots.isEmpty else { return base }
+        let plain = String(base.characters)
+        guard plain.contains("@") else { return base }
+
+        var result = base
+        let sorted = knownBots.sorted { $0.name.count > $1.name.count }
+        var occupiedRanges: [Range<String.Index>] = []
+
+        // Match @everyone / @all first if present
+        for alias in ["@everyone", "@all"] {
+            var searchStart = plain.startIndex
+            while searchStart < plain.endIndex,
+                  let range = plain.range(of: alias, options: [.caseInsensitive], range: searchStart..<plain.endIndex) {
+                let isOccupied = occupiedRanges.contains { $0.overlaps(range) }
+                if !isOccupied,
+                   let lower = AttributedString.Index(range.lowerBound, within: result),
+                   let upper = AttributedString.Index(range.upperBound, within: result),
+                   lower < upper {
+                    occupiedRanges.append(range)
+                    result[lower..<upper].font = .system(size: 12.5, weight: .semibold)
+                    result[lower..<upper].foregroundColor = isDark ? Color(rokHex: "#93C5FD") : Color(rokHex: "#006CEB")
+                    result[lower..<upper].backgroundColor = (isDark ? Color(rokHex: "#2A92FE") : Color(rokHex: "#1084FE")).opacity(0.16)
+                    if let firstId = sorted.first?.id,
+                       let encoded = firstId.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+                       let url = URL(string: "\(scheme)://\(encoded)") {
+                        result[lower..<upper].link = url
+                    }
+                }
+                searchStart = range.upperBound
+            }
+        }
+
+        for bot in sorted where !bot.name.isEmpty {
+            let token = "@\(bot.name)"
+            var searchStart = plain.startIndex
+            while searchStart < plain.endIndex,
+                  let range = plain.range(of: token, options: [.caseInsensitive], range: searchStart..<plain.endIndex) {
+                let isOccupied = occupiedRanges.contains { $0.overlaps(range) }
+                if !isOccupied,
+                   let lower = AttributedString.Index(range.lowerBound, within: result),
+                   let upper = AttributedString.Index(range.upperBound, within: result),
+                   lower < upper {
+                    occupiedRanges.append(range)
+                    let hue = BotHueTokens.forAgent(bot, isDark: isDark)
+                    result[lower..<upper].font = .system(size: 12.5, weight: .semibold)
+                    result[lower..<upper].foregroundColor = hue.strong
+                    result[lower..<upper].backgroundColor = hue.pale
+                    if let encoded = bot.id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+                       let url = URL(string: "\(scheme)://\(encoded)") {
+                        result[lower..<upper].link = url
+                    }
+                }
+                searchStart = range.upperBound
+            }
+        }
+
+        return result
+    }
+}
+
 /// Cleanroom Markdown renderer powered by `MarkdownBlockParser`:
-/// - Full-width wrapped prose (`frame(maxWidth: .infinity, alignment: .leading)`) with zero right clipping
-/// - Standalone elevated horizontally scrollable GFM table cards
-/// - Headered syntax-highlighted copyable code blocks with language badge, animated checkmark & streaming unclosed-fence handling
-/// - Task list checkboxes, styled blockquotes, math display blocks, and collapsible Thinking accordion
-/// - Optional inline find highlights (`findQuery`, `isActiveFindEntry`, `activeFindOccurrence`) for `ChatFindBar`
+/// - `17/24` body prose, `20/25 semibold` H1-H3, `17/24 semibold` H4, `15/24 semibold` H5-H6
+/// - Minimal soft-wrapping `CodeBlock` (`quaternaryFill`, `r = 8`, no header bar, no border, top-right `34×34` copy icon)
+/// - Clean `Blockquote` (`3pt` bar, no box)
+/// - Standalone `TableCard` (`strokeSoft` rules, no zebra striping, `tabular-nums`, `26×4` bottom track)
+/// - Clickable `12pt` inline `[Bot]` mention chips + inline find highlights
 struct MarkdownRenderer: View {
     let text: String
     var textColor: Color
@@ -17,28 +102,36 @@ struct MarkdownRenderer: View {
     var findQuery: String = ""
     var isActiveFindEntry: Bool = false
     var activeFindOccurrence: Int = 0
+    var excludeTables: Bool = false
+    var knownBots: [AgentSummary] = []
+    var onTapBotMention: ((AgentSummary) -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let blocks = MarkdownBlockParser.parse(text)
+        let allBlocks = MarkdownBlockParser.parse(text)
+        let blocks = excludeTables ? allBlocks.filter {
+            if case .table = $0 { return false }
+            return true
+        } : allBlocks
+        let mentionedBots = InlineBotMentionHelper.resolveMentionedBots(in: text, knownBots: knownBots)
 
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let content):
-                    inlineText(content)
-                        .font(.system(size: headingSize(level), weight: .bold))
+                    inlineText(content, palette: p, fontSize: headingSize(level))
+                        .font(.system(size: headingSize(level), weight: .semibold))
                         .foregroundStyle(textColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, level <= 2 ? 4 : 2)
+                        .padding(.top, level <= 3 ? 4 : 2)
 
                 case .paragraph(_, let content):
-                    inlineText(content)
-                        .font(.system(size: 16))
-                        .lineSpacing(3)
+                    inlineText(content, palette: p, fontSize: 17)
+                        .font(.system(size: 17))
+                        .lineSpacing(4)
                         .foregroundStyle(textColor)
                         .tint(accentColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,11 +142,11 @@ struct MarkdownRenderer: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .top, spacing: 8) {
                                 Text("•")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 17, weight: .bold))
                                     .foregroundStyle(accentColor)
-                                inlineText(item)
-                                    .font(.system(size: 15.5))
-                                    .lineSpacing(2.5)
+                                inlineText(item, palette: p, fontSize: 17)
+                                    .font(.system(size: 17))
+                                    .lineSpacing(4)
                                     .foregroundStyle(textColor)
                                     .tint(accentColor)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,12 +161,14 @@ struct MarkdownRenderer: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .top, spacing: 8) {
                                 Text("\(item.number).")
-                                    .font(.system(size: 14.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                                    .monospacedDigit()
                                     .foregroundStyle(accentColor)
                                     .frame(minWidth: 20, alignment: .trailing)
-                                inlineText(item.content)
-                                    .font(.system(size: 15.5))
-                                    .lineSpacing(2.5)
+                                    .padding(.top, 1)
+                                inlineText(item.content, palette: p, fontSize: 17)
+                                    .font(.system(size: 17))
+                                    .lineSpacing(4)
                                     .foregroundStyle(textColor)
                                     .tint(accentColor)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,12 +183,12 @@ struct MarkdownRenderer: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .top, spacing: 9) {
                                 Image(systemName: item.isChecked ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .font(.system(size: 16, weight: .semibold))
                                     .foregroundStyle(item.isChecked ? accentColor : p.textMuted)
-                                    .padding(.top, 2)
-                                inlineText(item.content)
-                                    .font(.system(size: 15.5))
-                                    .lineSpacing(2.5)
+                                    .padding(.top, 3)
+                                inlineText(item.content, palette: p, fontSize: 17)
+                                    .font(.system(size: 17))
+                                    .lineSpacing(4)
                                     .strikethrough(item.isChecked, color: textColor.opacity(0.45))
                                     .foregroundStyle(item.isChecked ? textColor.opacity(0.65) : textColor)
                                     .tint(accentColor)
@@ -105,36 +200,30 @@ struct MarkdownRenderer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 case .quote(_, let content):
+                    // Clean blockquote: 3pt textTertiary bar, NO box
                     HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(accentColor.opacity(0.78))
-                            .frame(width: 3.5)
-                        inlineText(content)
-                            .font(.system(size: 15))
-                            .lineSpacing(3)
-                            .foregroundStyle(textColor.opacity(0.86))
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(p.textMuted.opacity(0.72))
+                            .frame(width: 3)
+                        inlineText(content, palette: p, fontSize: 16)
+                            .font(.system(size: 16))
+                            .lineSpacing(3.5)
+                            .foregroundStyle(textColor.opacity(0.84))
                             .tint(accentColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                    .background(surfaceColor.opacity(0.65))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(borderColor.opacity(0.6), lineWidth: 0.7)
-                    )
+                    .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 case .thematicBreak:
                     Rectangle()
                         .fill(borderColor)
-                        .frame(height: 1)
+                        .frame(height: 0.7)
                         .padding(.vertical, 4)
 
                 case .code(_, let lang, let code, let isUnclosed):
-                    CodeBlockCard(
+                    MinimalCodeBlockCard(
                         lang: lang,
                         code: code,
                         isStreaming: isUnclosed,
@@ -167,7 +256,7 @@ struct MarkdownRenderer: View {
                     )
 
                 case .table(_, let headers, let alignments, let rows):
-                    ElevatedMarkdownTableCard(
+                    StandaloneMarkdownTableCard(
                         headers: headers,
                         alignments: alignments,
                         rows: rows,
@@ -180,21 +269,42 @@ struct MarkdownRenderer: View {
                     )
                 }
             }
+
+            if !mentionedBots.isEmpty, let onTapBotMention {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(mentionedBots) { bot in
+                            InlineBotChipButton(bot: bot, onTap: { onTapBotMention(bot) })
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == InlineBotMentionHelper.scheme,
+               let host = url.host?.removingPercentEncoding,
+               let bot = knownBots.first(where: { $0.id == host }),
+               let onTapBotMention {
+                RokBotHaptics.lightClick()
+                onTapBotMention(bot)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     private func headingSize(_ level: Int) -> CGFloat {
         switch level {
-        case 1: return 20
-        case 2: return 18
-        case 3: return 16.5
-        default: return 15.5
+        case 1, 2, 3: return 20
+        case 4: return 17
+        default: return 15
         }
     }
 
-    private func inlineText(_ markdown: String) -> Text {
+    private func inlineText(_ markdown: String, palette p: RokBotPalette, fontSize: CGFloat) -> Text {
         var attr: AttributedString
         if let parsed = try? AttributedString(
             markdown: markdown,
@@ -203,6 +313,16 @@ struct MarkdownRenderer: View {
             attr = parsed
         } else {
             attr = AttributedString(markdown)
+        }
+        // Plain 0.93x inline code (no blue pill)
+        for run in attr.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                attr[run.range].font = .system(size: fontSize * 0.93, design: .monospaced)
+                attr[run.range].foregroundColor = p.textPrimary
+            }
+        }
+        if !knownBots.isEmpty {
+            attr = InlineBotMentionHelper.applyBotMentions(to: attr, knownBots: knownBots, isDark: p.isDark)
         }
         let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
@@ -214,6 +334,41 @@ struct MarkdownRenderer: View {
             )
         }
         return Text(attr)
+    }
+}
+
+struct InlineBotChipButton: View {
+    let bot: AgentSummary
+    let onTap: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let hue = BotHueTokens.forAgent(bot, isDark: scheme == .dark)
+        Button {
+            RokBotHaptics.lightClick()
+            onTap()
+        } label: {
+            HStack(spacing: 4) {
+                RokBotLivingAvatar(
+                    style: bot.explicitAvatarStyle ?? .orb,
+                    seed: bot.id,
+                    name: bot.name,
+                    shape: bot.avatarShape ?? "blob",
+                    accentHex: bot.avatarColor,
+                    size: 12,
+                    isActive: false
+                )
+                Text(bot.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(hue.strong)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(hue.pale)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -267,12 +422,10 @@ enum RokBotFindHighlightHelper {
             to: AttributedString(raw),
             query: q,
             isActiveEntry: isActiveEntry,
-            activeOccurrence: activeFindOccurrenceValue(activeOccurrence)
+            activeOccurrence: activeOccurrence
         )
         return Text(attr)
     }
-
-    private static func activeFindOccurrenceValue(_ v: Int) -> Int { v }
 }
 
 // MARK: - Collapsible Thinking Accordion
@@ -478,9 +631,9 @@ private enum LatexMathPrettyFormatter {
     }
 }
 
-// MARK: - Standalone Elevated GFM Table Card
+// MARK: - Standalone GFM Table Card (Hairline Rules, Zero Zebra Striping, 26x4 Bottom Track)
 
-private struct ElevatedMarkdownTableCard: View {
+struct StandaloneMarkdownTableCard: View {
     let headers: [String]
     let alignments: [MarkdownTableAlignment]
     let rows: [[String]]
@@ -492,55 +645,69 @@ private struct ElevatedMarkdownTableCard: View {
     var activeFindOccurrence: Int = 0
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                // Header Row
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
-                        inlineCell(cell)
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(palette.textPrimary)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 9)
-                            .frame(maxWidth: .infinity, alignment: textAlign(for: idx))
-                            .gridColumnAlignment(gridAlign(for: idx))
-                    }
-                }
-                .background(palette.tableHeaderBg)
-
-                // Body Rows
-                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                    Rectangle()
-                        .fill(palette.border)
-                        .frame(height: 0.7)
-                        .gridCellUnsizedAxes(.horizontal)
-
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    // Header Row
                     GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                        ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
                             inlineCell(cell)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(textColor)
-                                .tint(accentColor)
-                                .lineLimit(4)
-                                .fixedSize(horizontal: cell.count <= 24, vertical: true)
-                                .frame(maxWidth: cell.count > 24 ? 200 : nil, alignment: textAlign(for: cIdx))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+                                .font(.system(size: 13, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textPrimary)
+                                .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                                .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: idx))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .gridColumnAlignment(gridAlign(for: idx))
                         }
                     }
-                    .background(rIdx.isMultiple(of: 2) ? palette.bgCard : palette.bgSurface2.opacity(0.35))
+                    .background(palette.tableHeaderBg)
+
+                    // Body Rows (NO zebra striping; crisp hairline border rules)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Rectangle()
+                            .fill(palette.border)
+                            .frame(height: 0.7)
+                            .gridCellUnsizedAxes(.horizontal)
+
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                                inlineCell(cell)
+                                    .font(.system(size: 13))
+                                    .monospacedDigit()
+                                    .foregroundStyle(textColor)
+                                    .tint(accentColor)
+                                    .lineLimit(5)
+                                    .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                                    .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: cIdx))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                            }
+                        }
+                        .background(palette.bgCard)
+                    }
                 }
+                .padding(.trailing, 4)
             }
-            .padding(.trailing, 4)
+
+            // 26 x 4pt bottom scroll track cue
+            HStack {
+                Spacer()
+                Capsule()
+                    .fill(palette.textMuted.opacity(0.28))
+                    .frame(width: 26, height: 4)
+                Spacer()
+            }
+            .padding(.vertical, 5)
+            .background(palette.bgCard)
         }
         .background(palette.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.border, lineWidth: 1)
+                .stroke(palette.border, lineWidth: 0.7)
         )
-        .shadow(color: palette.shadowAmbient, radius: 6, y: 2)
     }
 
     private func gridAlign(for col: Int) -> HorizontalAlignment {
@@ -584,9 +751,9 @@ private struct ElevatedMarkdownTableCard: View {
     }
 }
 
-// MARK: - Headered Syntax-Highlighted Copyable Code Block
+// MARK: - Minimal Soft-Wrapping Code Block (`quaternaryFill`, r=8, No Header, No Border, 34x34 Copy Icon)
 
-private struct CodeBlockCard: View {
+private struct MinimalCodeBlockCard: View {
     let lang: String
     let code: String
     let isStreaming: Bool
@@ -598,84 +765,51 @@ private struct CodeBlockCard: View {
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.codeCommand)
-                    Text(lang.isEmpty ? "text" : lang.lowercased())
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
+        ZStack(alignment: .topTrailing) {
+            let highlighted = CleanroomSyntaxHighlighter.highlight(code: code, lang: lang, palette: palette)
+            let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? highlighted
+                : RokBotFindHighlightHelper.apply(
+                    to: highlighted,
+                    query: findQuery,
+                    isActiveEntry: isActiveFindEntry,
+                    activeOccurrence: activeFindOccurrence
+                )
+
+            Text(finalAttr)
+                .font(.system(size: 14, design: .monospaced))
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+                .padding(.leading, 12)
+                .padding(.trailing, 42)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIPasteboard.general.string = code
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                    copied = true
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(palette.bgCard.opacity(0.65))
-                .clipShape(Capsule())
-
-                if isStreaming {
-                    Circle()
-                        .fill(palette.blueAccent)
-                        .frame(width: 6, height: 6)
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        copied = false
+                    }
                 }
-
-                Spacer()
-
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    UIPasteboard.general.string = code
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                        copied = true
-                    }
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_600_000_000)
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            copied = false
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                        Text(copied ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(copied ? palette.success : palette.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.bgCard.opacity(0.65))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(palette.bgCodeHeader)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                let highlighted = CleanroomSyntaxHighlighter.highlight(code: code, lang: lang, palette: palette)
-                let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? highlighted
-                    : RokBotFindHighlightHelper.apply(
-                        to: highlighted,
-                        query: findQuery,
-                        isActiveEntry: isActiveFindEntry,
-                        activeOccurrence: activeFindOccurrence
-                    )
-                Text(finalAttr)
-                    .font(.system(size: 13, design: .monospaced))
-                    .lineSpacing(3)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .background(palette.bgCodeBlock)
+            .buttonStyle(.plain)
+            .accessibilityLabel(copied ? L10n.t("已复制", "Copied") : L10n.t("复制代码", "Copy code"))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.border, lineWidth: 1)
-        )
+        .background(palette.bgCodeBlock)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -695,7 +829,7 @@ private enum CleanroomSyntaxHighlighter {
 
     static func highlight(code: String, lang: String, palette p: RokBotPalette) -> AttributedString {
         var result = AttributedString(code)
-        result.foregroundColor = p.textPrimary
+        result.foregroundColor = p.textSecondary
 
         let stringColor = p.isDark ? Color(rokHex: "#86EFAC") : Color(rokHex: "#15803D")
         let keywordColor = p.isDark ? Color(rokHex: "#93C5FD") : Color(rokHex: "#1D4ED8")

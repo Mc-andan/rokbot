@@ -202,7 +202,9 @@ fun SettingsHomeScreen(
                                 Surface(
                                     shape = RoundedCornerShape(RokBotRadius.pill),
                                     color = if (isAdmin) colors.accent.copy(alpha = 0.12f) else colors.bgSurface2,
-                                    border = BorderStroke(RokBotSize.border, colors.border)
+                                    border = null,
+                                    shadowElevation = 0.dp,
+                                    tonalElevation = 0.dp
                                 ) {
                                     Text(
                                         text = if (isAdmin) tr("管理员", "Admin") else tr("成员", "Member"),

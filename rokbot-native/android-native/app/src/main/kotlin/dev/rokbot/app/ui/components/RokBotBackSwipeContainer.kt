@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.rokbot.app.ui.chat.LocalTableHorizontalDragLock
 import dev.rokbot.app.ui.theme.RokBotPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -102,10 +103,13 @@ fun RokBotBackSwipeContainer(
     val tableDragLock = LocalTableHorizontalDragLock.current ?: remember { mutableStateOf(false) }
     val currentOnBack by rememberUpdatedState(onBack)
 
-    val edgeHitSlopPx = with(density) { 24.dp.toPx() }
+    val edgeHitSlopPx = with(density) { 20.dp.toPx() }
     val activationPx = with(density) { 12.dp.toPx() }
+    val verticalFailPx = with(density) { 12.dp.toPx() }
     val velocityCommitPxPerSec = with(density) { 500.dp.toPx() }
-    val offsetPx = remember { Animatable(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val settleAnim = remember { Animatable(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     var isCompleting by remember { mutableStateOf(false) }
 
     val effectiveEnabled = enabled && !lockState.suppressed && !isCompleting
@@ -118,7 +122,7 @@ fun RokBotBackSwipeContainer(
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
-                .pointerInput(effectiveEnabled, edgeHitSlopPx, activationPx, velocityCommitPxPerSec, hapticsEnabled) {
+                .pointerInput(effectiveEnabled, edgeHitSlopPx, activationPx, verticalFailPx, velocityCommitPxPerSec, hapticsEnabled) {
                     if (!effectiveEnabled) return@pointerInput
                     val widthPx = size.width.toFloat().coerceAtLeast(1f)
                     val distanceThresholdPx = widthPx * 0.35f
@@ -139,7 +143,14 @@ fun RokBotBackSwipeContainer(
                             if (!change.pressed) break
                             if (tableDragLock?.value == true) {
                                 if (active) {
-                                    scope.launch { offsetPx.animateTo(0f, ChatCriticallyDampedSpring) }
+                                    val startVal = dragOffsetPx
+                                    settleJob?.cancel()
+                                    settleJob = scope.launch {
+                                        settleAnim.snapTo(startVal)
+                                        settleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
+                                            dragOffsetPx = value
+                                        }
+                                    }
                                 }
                                 return@awaitEachGesture
                             }
@@ -148,24 +159,25 @@ fun RokBotBackSwipeContainer(
                             if (!active) {
                                 totalDx += dx
                                 totalDy += dy
-                                if (abs(totalDy) > activationPx && abs(totalDy) > abs(totalDx)) {
+                                if (abs(totalDy) > verticalFailPx && abs(totalDy) >= abs(totalDx)) {
                                     return@awaitEachGesture
                                 }
                                 if (totalDx < -activationPx && abs(totalDx) > abs(totalDy)) {
                                     return@awaitEachGesture
                                 }
-                                if (totalDx >= activationPx && totalDx > abs(totalDy)) {
+                                if (totalDx >= activationPx && abs(totalDx) > abs(totalDy) * 1.35f) {
                                     active = true
+                                    settleJob?.cancel()
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     val startOffset = (totalDx - activationPx).coerceAtLeast(0f)
                                     lockState.activeProgress = (startOffset / widthPx).coerceIn(0f, 1f)
-                                    scope.launch { offsetPx.snapTo(startOffset) }
+                                    dragOffsetPx = startOffset
                                 }
                             } else {
                                 change.consume()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                val next = (offsetPx.value + dx).coerceIn(0f, widthPx)
+                                val next = (dragOffsetPx + dx).coerceIn(0f, widthPx)
                                 if (!detentFired && next >= distanceThresholdPx) {
                                     detentFired = true
                                     if (hapticsEnabled) RokBotHaptics.selection(view)
@@ -173,32 +185,41 @@ fun RokBotBackSwipeContainer(
                                     detentFired = false
                                 }
                                 lockState.activeProgress = (next / widthPx).coerceIn(0f, 1f)
-                                scope.launch { offsetPx.snapTo(next) }
+                                dragOffsetPx = next
                             }
                         }
 
                         if (active) {
                             val vx = velocityTracker.calculateVelocity().x
                             velocityTracker.resetTracking()
-                            val shouldCommit = offsetPx.value >= distanceThresholdPx || vx >= velocityCommitPxPerSec
+                            val currentOffset = dragOffsetPx
+                            val shouldCommit = currentOffset >= distanceThresholdPx || vx >= velocityCommitPxPerSec
                             if (shouldCommit) {
                                 isCompleting = true
-                                scope.launch {
-                                    offsetPx.animateTo(
+                                settleJob?.cancel()
+                                settleJob = scope.launch {
+                                    settleAnim.snapTo(currentOffset)
+                                    settleAnim.animateTo(
                                         targetValue = widthPx,
                                         animationSpec = ChatCriticallyDampedSpring,
                                         initialVelocity = vx.coerceAtLeast(0f)
-                                    )
+                                    ) {
+                                        dragOffsetPx = value
+                                    }
                                     lockState.activeProgress = 0f
                                     currentOnBack()
                                 }
                             } else {
-                                scope.launch {
-                                    offsetPx.animateTo(
+                                settleJob?.cancel()
+                                settleJob = scope.launch {
+                                    settleAnim.snapTo(currentOffset)
+                                    settleAnim.animateTo(
                                         targetValue = 0f,
                                         animationSpec = ChatCriticallyDampedSpring,
                                         initialVelocity = vx
-                                    )
+                                    ) {
+                                        dragOffsetPx = value
+                                    }
                                     lockState.activeProgress = 0f
                                 }
                             }
@@ -207,10 +228,10 @@ fun RokBotBackSwipeContainer(
                 }
         ) {
             val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            val progress = (offsetPx.value / containerWidthPx).coerceIn(0f, 1f)
+            val progress = (dragOffsetPx / containerWidthPx).coerceIn(0f, 1f)
             val parallaxPx = computeBackSwipeParallaxFraction(progress) * containerWidthPx
 
-            if (offsetPx.value > 0.5f) {
+            if (dragOffsetPx > 0.5f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -229,16 +250,16 @@ fun RokBotBackSwipeContainer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationX = offsetPx.value }
+                    .graphicsLayer { translationX = dragOffsetPx }
             ) {
                 content()
             }
 
-            if (offsetPx.value > 0.5f) {
+            if (dragOffsetPx > 0.5f) {
                 val shadowWidthPx = with(density) { 14.dp.toPx() }
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset((offsetPx.value - shadowWidthPx).roundToInt(), 0) }
+                        .graphicsLayer { translationX = dragOffsetPx - shadowWidthPx }
                         .width(14.dp)
                         .fillMaxHeight()
                         .background(

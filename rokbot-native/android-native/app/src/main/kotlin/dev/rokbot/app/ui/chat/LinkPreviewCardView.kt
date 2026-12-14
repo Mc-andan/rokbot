@@ -9,7 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -292,7 +292,7 @@ private fun RichLinkCardFace(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+            .clickable(onClick = onOpen)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (heroModel != null) {
@@ -392,7 +392,7 @@ private fun LinkCardFace(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+            .clickable(onClick = onOpen)
     ) {
         Row(
             modifier = Modifier
@@ -468,7 +468,7 @@ private fun LinkLoadPromptFace(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),

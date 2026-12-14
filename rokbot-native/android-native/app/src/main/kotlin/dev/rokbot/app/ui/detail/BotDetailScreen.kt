@@ -1292,7 +1292,9 @@ private fun RoutinesCrudSheet(
                                     },
                                     shape = RoundedCornerShape(RokBotRadius.pill),
                                     color = if (selected) colors.accent else colors.bgSurface2,
-                                    border = BorderStroke(RokBotSize.border, if (selected) colors.accent else colors.border)
+                                    border = null,
+                                    shadowElevation = 0.dp,
+                                    tonalElevation = 0.dp
                                 ) {
                                     Text(
                                         text = if (isZh) preset.labelZh else preset.labelEn,

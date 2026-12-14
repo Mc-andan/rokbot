@@ -2,6 +2,7 @@ package dev.rokbot.app.ui.components
 
 import android.util.Base64
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
@@ -41,18 +42,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +84,49 @@ import dev.rokbot.nativeapp.RokBotAvatarManager
 
 val LocalAvatarStyle = staticCompositionLocalOf { BotAvatarStyle.defaultStyle }
 
+fun Modifier.rokBotSoftShadow(
+    shapeRadiusDp: Dp = 22.dp,
+    isCircle: Boolean = false,
+    offsetY: Dp = 4.dp,
+    blurRadius: Dp = 22.dp,
+    alpha: Float = 0.07f
+): Modifier = this.drawWithCache {
+    val clampedAlpha = alpha.coerceIn(0f, 1f)
+    val blurPx = blurRadius.toPx()
+    val offsetYPx = offsetY.toPx()
+    val radiusPx = if (isCircle) size.minDimension / 2f else shapeRadiusDp.toPx()
+    val paint = android.graphics.Paint().apply {
+        isAntiAlias = true
+        color = Color.Black.copy(alpha = clampedAlpha).toArgb()
+        if (blurPx > 0.5f) {
+            maskFilter = android.graphics.BlurMaskFilter(blurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    onDrawBehind {
+        if (clampedAlpha <= 0f || size.width <= 0f || size.height <= 0f) return@onDrawBehind
+        drawIntoCanvas { canvas ->
+            if (isCircle && kotlin.math.abs(size.width - size.height) < 1f) {
+                canvas.nativeCanvas.drawCircle(
+                    size.width / 2f,
+                    size.height / 2f + offsetYPx,
+                    radiusPx,
+                    paint
+                )
+            } else {
+                canvas.nativeCanvas.drawRoundRect(
+                    0f,
+                    offsetYPx,
+                    size.width,
+                    size.height + offsetYPx,
+                    radiusPx,
+                    radiusPx,
+                    paint
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun CircleIconButton(
     icon: ImageVector,
@@ -100,12 +149,14 @@ fun CircleIconButton(
             onClick = onClick,
             interactionSource = interactionSource,
             shape = CircleShape,
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 2.dp,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .size(size)
                 .rokBotPressScale(pressedScale = 0.95f, interactionSource = interactionSource)
+                .rokBotSoftShadow(isCircle = true)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -145,6 +196,8 @@ fun AgentAvatar(
     size: Dp = RokBotSize.listAvatar,
     showRunningDot: Boolean = false,
     dimmed: Boolean = false,
+    livingState: BotLivingState? = null,
+    pokeTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -215,7 +268,9 @@ fun AgentAvatar(
                     avatarUrl = customAvatarUrl,
                     style = effectiveStyle,
                     size = size,
-                    isActive = isActive
+                    isActive = isActive,
+                    livingState = livingState,
+                    pokeTrigger = pokeTrigger
                 )
             }
         }
@@ -302,7 +357,9 @@ private fun BotAvatarLeaf(
     avatarUrl: String?,
     style: BotAvatarStyle,
     size: Dp,
-    isActive: Boolean
+    isActive: Boolean,
+    livingState: BotLivingState? = null,
+    pokeTrigger: Int = 0
 ) {
     val baseColor = remember(agent.id, agent.avatarColor) {
         parseAgentColor(agent.avatarColor) ?: AvatarHelpers.colorFor(agent.id)
@@ -320,6 +377,8 @@ private fun BotAvatarLeaf(
             baseColor = baseColor,
             size = size,
             isActive = isActive,
+            livingState = livingState,
+            pokeTrigger = pokeTrigger,
             modifier = Modifier.fillMaxSize()
         )
         if (!avatarUrl.isNullOrBlank() && coilModel != null) {
@@ -541,13 +600,14 @@ fun InsetGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = RokBotPalette
-    val borderColor = if (highlighted) colors.blueAccent else colors.border
-    val borderWidth = if (highlighted) 1.5.dp else RokBotSize.border
+    val borderStroke = if (highlighted) BorderStroke(1.5.dp, colors.blueAccent) else null
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
-        border = BorderStroke(borderWidth, borderColor)
+        border = borderStroke,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp
     ) {
         Column(content = content)
     }
@@ -862,20 +922,25 @@ fun RokBotMotion.rubberBand(offsetPx: Float, limitPx: Float): Float {
  */
 fun Modifier.rokBotPressScale(
     enabled: Boolean = true,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.97f,
     interactionSource: MutableInteractionSource? = null
 ): Modifier = composed {
     val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
     val resolvedInteraction = interactionSource ?: remember { MutableInteractionSource() }
     val isPressed by resolvedInteraction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (enabled && !reducedMotion && isPressed) pressedScale else 1f,
-        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
+        animationSpec = when {
+            reducedMotion -> snap()
+            isPressed -> tween(durationMillis = 90, easing = FastOutSlowInEasing)
+            else -> spring(dampingRatio = 0.76f, stiffness = 560f)
+        },
         label = "rokbot_press_scale"
     )
+    val cancelSlopPx = with(density) { 8.dp.toPx() }
     val trackingModifier = if (interactionSource == null && enabled) {
-        Modifier.pointerInput(resolvedInteraction) {
-            val touchSlop = viewConfiguration.touchSlop
+        Modifier.pointerInput(resolvedInteraction, cancelSlopPx) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val press = PressInteraction.Press(down.position)
@@ -889,7 +954,9 @@ fun Modifier.rokBotPressScale(
                         ended = true
                         break
                     }
-                    if ((change.position - down.position).getDistance() > touchSlop) {
+                    val dx = change.position.x - down.position.x
+                    val dy = change.position.y - down.position.y
+                    if (kotlin.math.hypot(dx, dy) > cancelSlopPx) {
                         resolvedInteraction.tryEmit(PressInteraction.Cancel(press))
                         ended = true
                         break
@@ -922,7 +989,7 @@ fun <T> RokBotSegmentedTabs(
     labelProvider: (T) -> String,
     modifier: Modifier = Modifier,
     containerColor: Color = RokBotPalette.bgSurface2,
-    indicatorColor: Color = RokBotPalette.bgCard,
+    indicatorColor: Color = RokBotPalette.glassSurface,
     selectedTextColor: Color = RokBotPalette.textPrimary,
     unselectedTextColor: Color = RokBotPalette.textSecondary
 ) {
@@ -936,7 +1003,9 @@ fun <T> RokBotSegmentedTabs(
         modifier = modifier,
         shape = RoundedCornerShape(RokBotRadius.pill),
         color = containerColor,
-        border = BorderStroke(RokBotSize.border, colors.border)
+        border = null,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -955,10 +1024,14 @@ fun <T> RokBotSegmentedTabs(
                     .offset(x = indicatorOffset)
                     .width(tabWidth)
                     .height(34.dp)
-                    .shadow(elevation = if (colors.isDark) 0.dp else 1.5.dp, shape = RoundedCornerShape(RokBotRadius.pill))
+                    .rokBotSoftShadow(
+                        shapeRadiusDp = RokBotRadius.pill,
+                        offsetY = 1.dp,
+                        blurRadius = 6.dp,
+                        alpha = if (colors.isDark) 0.18f else 0.06f
+                    )
                     .clip(RoundedCornerShape(RokBotRadius.pill))
                     .background(indicatorColor)
-                    .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(RokBotRadius.pill))
             )
 
             Row(

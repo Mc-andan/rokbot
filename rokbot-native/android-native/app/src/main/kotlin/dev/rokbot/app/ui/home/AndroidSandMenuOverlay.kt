@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SidebarSection
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -202,9 +203,10 @@ internal fun AndroidSandMenuOverlay(
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
-            color = if (colors.isDark) Color(0xFF242428) else Color(0xFFFCFCFC),
-            border = BorderStroke(0.8.dp, colors.border),
-            shadowElevation = 16.dp,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .offset { offset }
                 .width(maxAllowedWidth.coerceAtMost(276.dp).coerceAtLeast(248.dp))
@@ -216,6 +218,7 @@ internal fun AndroidSandMenuOverlay(
                     this.alpha = alpha
                     transformOrigin = TransformOrigin(0.5f, if (placedBelow) 0f else 1f)
                 }
+                .rokBotSoftShadow(shapeRadiusDp = 22.dp)
                 .pointerInput(Unit) {
                     detectTapGestures { /* consume taps inside menu */ }
                 }

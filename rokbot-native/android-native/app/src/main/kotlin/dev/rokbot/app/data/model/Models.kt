@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
@@ -168,11 +169,16 @@ data class AttachmentRef(
     val type: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val sizeBytes: Long? = null
+    val sizeBytes: Long? = null,
+    val transcript: String? = null,
+    val durationMs: Long? = null,
+    @SerialName("duration_ms") val durationMsSnake: Long? = null,
+    val peaks: List<Float>? = null
 ) {
     val resolvedPath: String? get() = path ?: filePathSnake ?: url ?: dataUrl
     val resolvedName: String get() = fileName ?: fileNameSnake ?: name ?: resolvedPath?.substringAfterLast('/') ?: "file"
     val resolvedMime: String? get() = mimeType ?: mimeTypeSnake ?: type
+    val resolvedDurationMs: Long? get() = durationMs ?: durationMsSnake
 }
 
 @Serializable
@@ -249,6 +255,9 @@ data class TranscriptEntry(
     val feedback: String? = null,
     // voice call receipt record (kind == "voice-call" or send-message voice-call-receipt)
     val call: VoiceCallRecord? = null,
+    // voice memo flag
+    @SerialName("voice_memo") val voiceMemo: Boolean = false,
+    @SerialName("voiceMemo") val voiceMemoCamel: Boolean = false,
     // edit / regenerate / thread metadata
     val editedAtMs: Long? = null,
     val regeneratedFromEntryId: String? = null,
@@ -286,7 +295,10 @@ data class TranscriptEntry(
                                     mimeType = obj["mimeType"]?.str ?: obj["mime_type"]?.str ?: obj["type"]?.str,
                                     width = obj["width"]?.intVal,
                                     height = obj["height"]?.intVal,
-                                    sizeBytes = obj["sizeBytes"]?.longVal
+                                    sizeBytes = obj["sizeBytes"]?.longVal,
+                                    transcript = obj["transcript"]?.str,
+                                    durationMs = obj["durationMs"]?.longVal ?: obj["duration_ms"]?.longVal,
+                                    peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal }
                                 )
                             )
                         }
@@ -309,6 +321,9 @@ internal val JsonElement.intVal: Int?
 
 internal val JsonElement.longVal: Long?
     get() = (this as? JsonPrimitive)?.longOrNull
+
+internal val JsonElement.floatVal: Float?
+    get() = (this as? JsonPrimitive)?.floatOrNull
 
 @Serializable
 data class TranscriptWindowResponse(

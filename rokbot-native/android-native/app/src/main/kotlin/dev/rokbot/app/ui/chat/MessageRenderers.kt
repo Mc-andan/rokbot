@@ -19,9 +19,12 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -196,6 +199,7 @@ fun MessageBubbleView(
     onClickGroupMember: ((AgentSummary?, String) -> Unit)? = null,
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
     onClickAgentAttribution: ((peerAgentId: String, peerAgent: AgentSummary?, peerName: String) -> Unit)? = null,
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null,
     isSameRunAsPrev: Boolean = false,
     isSameRunAsNext: Boolean = false,
     showLinkPreviews: Boolean = true
@@ -386,11 +390,15 @@ fun MessageBubbleView(
                 val displayContent = linkLift.displayContent
                 val imageAttachments = remember(item.attachments) { item.attachments.filter { isImageAttachment(it) } }
                 val nonImageAttachments = remember(item.attachments) { item.attachments.filterNot { isImageAttachment(it) } }
+                val hasAudioAttachment = remember(nonImageAttachments) { nonImageAttachments.any { isAudioAttachment(it) } }
+                val suppressVoiceMemoText = item.voiceMemo && hasAudioAttachment
 
-                val hasTextBubble = if (linkLift.omitEmptyBubble && !hasQuote && !hasEditedBadge) {
+                val hasTextBubble = if (suppressVoiceMemoText && !hasQuote && !hasEditedBadge) {
+                    false
+                } else if (linkLift.omitEmptyBubble && !hasQuote && !hasEditedBadge) {
                     false
                 } else {
-                    displayContent.isNotBlank() || hasQuote || hasEditedBadge || item.attachments.isEmpty() || item.isStreaming
+                    (!suppressVoiceMemoText && displayContent.isNotBlank()) || hasQuote || hasEditedBadge || item.attachments.isEmpty() || item.isStreaming
                 }
 
                 BoxWithConstraints(
@@ -428,7 +436,9 @@ fun MessageBubbleView(
                                     agentId = agentId,
                                     gatewayUrl = gatewayUrl,
                                     repository = repository,
-                                    onOpenImage = onOpenImage
+                                    onOpenImage = onOpenImage,
+                                    transcriptOverride = item.content.takeIf { it.isNotBlank() },
+                                    onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
                                 )
                             }
                             if (hasTextBubble) {
@@ -474,7 +484,7 @@ fun MessageBubbleView(
                                 }
                             } else {
                                 // Assistant: extract GFM tables outside text bubble into standalone TableCard!
-                                val markdownSource = if (item.isStreaming && displayContent.isBlank()) "▍" else displayContent
+                                val markdownSource = displayContent
                                 val parsedBlocks = remember(markdownSource) { RokBotMarkdownParser.parseBlocks(markdownSource) }
                                 val segments = remember(parsedBlocks) { RokBotMarkdownParser.segmentForBubbleAndTables(parsedBlocks) }
                                 val findQuery = findHighlights.query.trim()
@@ -486,6 +496,12 @@ fun MessageBubbleView(
                                         color = bubbleColor,
                                         modifier = bubbleModifier
                                             .widthIn(max = bubbleMaxWidth)
+                                            .animateContentSize(
+                                                animationSpec = tween(
+                                                    durationMillis = 200,
+                                                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                                                )
+                                            )
                                             .alpha(sendingAlpha)
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -512,6 +528,12 @@ fun MessageBubbleView(
                                                         color = bubbleColor,
                                                         modifier = (if (segIdx == 0) bubbleModifier else Modifier)
                                                             .widthIn(max = bubbleMaxWidth)
+                                                            .animateContentSize(
+                                                                animationSpec = tween(
+                                                                    durationMillis = 200,
+                                                                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                                                                )
+                                                            )
                                                             .alpha(sendingAlpha)
                                                     ) {
                                                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -543,7 +565,8 @@ fun MessageBubbleView(
                                                         findQuery = findQuery,
                                                         isActiveFindEntry = isActiveFind,
                                                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
-                                                        modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth)
+                                                        modifier = (if (segIdx == 0) bubbleModifier else Modifier)
+                                                            .widthIn(max = this@BoxWithConstraints.maxWidth)
                                                     )
                                                 }
                                             }
@@ -919,7 +942,8 @@ fun UserAttachmentTileView(
     agentId: String,
     gatewayUrl: String?,
     repository: ChatRepository,
-    onOpenImage: (String) -> Unit
+    onOpenImage: (String) -> Unit,
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
 ) {
     val ref = remember(item) {
         AttachmentRef(
@@ -938,7 +962,8 @@ fun UserAttachmentTileView(
                 agentId = agentId,
                 gatewayUrl = gatewayUrl,
                 repository = repository,
-                onOpenImage = onOpenImage
+                onOpenImage = onOpenImage,
+                onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
             )
         }
     }
@@ -950,7 +975,9 @@ private fun AttachmentListSection(
     agentId: String,
     gatewayUrl: String?,
     repository: ChatRepository,
-    onOpenImage: (String) -> Unit
+    onOpenImage: (String) -> Unit,
+    transcriptOverride: String? = null,
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
 ) {
     val colors = RokBotPalette
     var lightboxGallery by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
@@ -1031,10 +1058,18 @@ private fun AttachmentListSection(
         otherRefs.forEach { ref ->
             when {
                 isAudioAttachment(ref) -> {
-                    AudioWaveformBubble(
+                    val resolvedTranscript = ref.transcript?.takeIf { it.isNotBlank() }
+                        ?: transcriptOverride?.takeIf { it.isNotBlank() }
+                    VoiceMemoPellet(
                         ref = ref,
                         agentId = agentId,
-                        repository = repository
+                        repository = repository,
+                        transcript = resolvedTranscript,
+                        initialDurationMs = ref.resolvedDurationMs,
+                        peaks = ref.peaks,
+                        onOpenTranscript = onOpenVoiceMemoTranscript?.let { cb ->
+                            { cb(ref, resolvedTranscript) }
+                        }
                     )
                 }
                 isVideoAttachment(ref) -> {

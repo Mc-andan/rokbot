@@ -108,6 +108,7 @@ import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotPressScale
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -1073,18 +1074,20 @@ fun ComposerBar(
             }
 
             Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = colors.bgCard,
-                border = BorderStroke(RokBotSize.border, colors.border),
-                shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+                shape = RoundedCornerShape(23.dp),
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .rokBotSoftShadow(shapeRadiusDp = 23.dp)
                     .animateContentSize(animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f))
             ) {
                 Row(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 50.dp)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .defaultMinSize(minHeight = 46.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
                     // Leading + attach button (hidden in Edit Mode) with anchored floating popover
@@ -1186,9 +1189,6 @@ fun ComposerBar(
                                 awaitEachGesture {
                                     awaitFirstDown(pass = PointerEventPass.Initial)
                                     if (showAttachSheet) showAttachSheet = false
-                                    runCatching { focusRequester.requestFocus() }
-                                    keyboardController?.show()
-                                    focusImeNonce += 1
                                 }
                             }
                             .clickable(
@@ -1453,11 +1453,14 @@ private fun AttachPopoverCard(
 ) {
     val colors = RokBotPalette
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 8.dp else 12.dp,
-        modifier = Modifier.widthIn(min = 204.dp, max = 236.dp)
+        shape = RoundedCornerShape(22.dp),
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .widthIn(min = 204.dp, max = 236.dp)
+            .rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Column(modifier = Modifier.padding(vertical = 5.dp)) {
             AttachPopoverRow(
@@ -1802,21 +1805,24 @@ private fun DictationPillBar(
         label = "dictation_cancel_bg"
     )
     val pillBorderColor by animateColorAsState(
-        targetValue = if (cancelMix > 0.6f) colors.danger else colors.border,
+        targetValue = if (cancelMix > 0.6f) colors.danger else colors.glassStroke,
         label = "dictation_border"
     )
 
     Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = colors.bgCard,
+        shape = RoundedCornerShape(23.dp),
+        color = colors.glassSurface,
         border = BorderStroke(1.dp, pillBorderColor),
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .rokBotSoftShadow(shapeRadiusDp = 23.dp)
     ) {
         Row(
             modifier = Modifier
-                .defaultMinSize(minHeight = 50.dp)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .defaultMinSize(minHeight = 46.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left Cancel (×) button
@@ -2082,13 +2088,15 @@ private fun MentionSuggestionMenu(
     if (prefix != "@" && commandCandidates.isEmpty()) return
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(22.dp),
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp)
+            .rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Column {
             if (prefix == "@") {

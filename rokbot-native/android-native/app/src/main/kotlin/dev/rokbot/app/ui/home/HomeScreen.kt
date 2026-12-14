@@ -28,7 +28,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
@@ -107,8 +109,10 @@ import dev.rokbot.nativeapp.AppUpdater
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -372,7 +376,7 @@ fun HomeScreen(
                 )
                 for ((groupKey, itemsList) in sections) {
                     if (itemsList.isEmpty()) continue
-                    val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+                    val collapsed = state.sectionCollapsed[groupKey.name.lowercase()] == true
                     add(null) // stickyHeader
                     if (!collapsed) {
                         repeat(itemsList.size) { add(groupKey) }
@@ -380,10 +384,8 @@ fun HomeScreen(
                 }
             } else if (hasExplicitBotGroups) {
                 for (group in botSections) {
-                    val collapsed = repository.isCustomSectionCollapsed(
-                        sectionKey = "bot_${group.id}",
-                        defaultCollapsed = group.section?.collapsed == true
-                    )
+                    val secKey = "bot_${group.id}"
+                    val collapsed = (state.sectionCollapsed[secKey] ?: state.sectionCollapsed[group.id]) == true
                     add(null) // stickyHeader
                     if (!collapsed) {
                         if (group.agents.isEmpty() && group.section != null) {
@@ -566,6 +568,7 @@ fun HomeScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(bottom = bottomInset)
                                     ) {
+                                        val collapsedSections = state.sectionCollapsed
                                         if (!isStatusGroupedMode && pinnedAgents.isNotEmpty()) {
                                             item(key = "pinned_strip") {
                                                 PinnedStrip(
@@ -605,7 +608,7 @@ fun HomeScreen(
 
                                             for ((groupKey, itemsList, labels) in sections) {
                                                 if (itemsList.isEmpty()) continue
-                                                val collapsed = repository.isSectionCollapsed(groupKey, itemsList.size)
+                                                val collapsed = collapsedSections[groupKey.name.lowercase()] == true
 
                                                 stickyHeader(key = "hdr_${groupKey.name}") {
                                                     SectionGroupHeader(
@@ -700,10 +703,8 @@ fun HomeScreen(
                                         } else if (hasExplicitBotGroups) {
                                             val allCustomSections = state.hostSettings.sidebarSections
                                             for (group in botSections) {
-                                                val collapsed = repository.isCustomSectionCollapsed(
-                                                    sectionKey = "bot_${group.id}",
-                                                    defaultCollapsed = group.section?.collapsed == true
-                                                )
+                                                val secKey = "bot_${group.id}"
+                                                val collapsed = (collapsedSections[secKey] ?: collapsedSections[group.id]) == true
                                                 val customSec = group.section
                                                 val customIdx = if (customSec != null) {
                                                     allCustomSections.indexOfFirst { it.id == customSec.id }
@@ -1558,16 +1559,18 @@ private fun HomeTopBar(
         ) {
             Surface(
                 shape = CircleShape,
-                color = colors.bgCard,
-                border = BorderStroke(1.dp, colors.border),
-                shadowElevation = 2.dp,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .size(RokBotSize.circleButton)
                     .rokBotPressScale(pressedScale = 0.95f, interactionSource = avatarInteraction)
+                    .rokBotSoftShadow(isCircle = true)
                     .clip(CircleShape)
                     .combinedClickable(
                         interactionSource = avatarInteraction,
-                        indication = LocalIndication.current,
+                        indication = null,
                         onClick = onAvatarClick,
                         onLongClick = onAvatarLongClick
                     )
@@ -1762,9 +1765,11 @@ private fun UnreadJumpPill(
     }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(RokBotRadius.pill),
+        shape = CircleShape,
         color = bgColor,
-        shadowElevation = 4.dp
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
@@ -1929,8 +1934,8 @@ private fun SectionGroupHeader(
     val reducedMotion = LocalReducedMotion.current
     var showMenu by remember { mutableStateOf(false) }
     val rotation by animateFloatAsState(
-        targetValue = if (collapsed) -90f else 0f,
-        animationSpec = if (reducedMotion) snap() else RokBotMotion.TactileSpring,
+        targetValue = if (collapsed) 0f else 90f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = if (collapsed) 200 else 240),
         label = "chevron_rot"
     )
     val a11yLabel = if (isZh) {
@@ -1982,7 +1987,7 @@ private fun SectionGroupHeader(
                 }
                 Spacer(Modifier.width(4.dp))
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = if (collapsed) "Collapsed" else "Expanded",
                     tint = colors.textMuted,
                     modifier = Modifier
@@ -2148,7 +2153,7 @@ private fun PinnedStrip(
                             .clip(RoundedCornerShape(18.dp))
                             .combinedClickable(
                                 interactionSource = tileInteraction,
-                                indication = LocalIndication.current,
+                                indication = null,
                                 onClick = { onClickAgent(agent) },
                                 onLongClick = { onLongPressAgent(agent, anchorBounds) }
                             )
@@ -2263,11 +2268,17 @@ private fun PinnedTypingPill(
         p
     }
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.pill),
-        color = colors.bgCard,
-        border = BorderStroke(1.5.dp, colors.bgPaper),
-        shadowElevation = 2.dp,
-        modifier = modifier
+        shape = CircleShape,
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = modifier.rokBotSoftShadow(
+            shapeRadiusDp = 12.dp,
+            offsetY = 2.dp,
+            blurRadius = 8.dp,
+            alpha = 0.08f
+        )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -2316,7 +2327,9 @@ private fun HomeAgentRow(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val rbHaptics = rememberRokBotHaptics()
-    val dragOffset = remember(agent.id) { Animatable(0f) }
+    var dragPx by remember(agent.id) { mutableFloatStateOf(0f) }
+    val settleAnim = remember(agent.id) { Animatable(0f) }
+    var settleJob by remember(agent.id) { mutableStateOf<Job?>(null) }
     val rowHeightScale = remember(agent.id) { Animatable(1f) }
     var isDismissing by remember(agent.id) { mutableStateOf(false) }
     var rowWidthPx by remember { mutableFloatStateOf(0f) }
@@ -2326,6 +2339,8 @@ private fun HomeAgentRow(
     val maxTrailingSwipePx = with(density) { (laneWidthDp * 2).toPx() } // 156.dp
     val trailingOpenThresholdPx = with(density) { laneWidthDp.toPx() } // 78.dp
     val disarmHysteresisPx = with(density) { 24.dp.toPx() }
+    val activationOffsetPx = with(density) { 12.dp.toPx() }
+    val verticalFailOffsetPx = with(density) { 12.dp.toPx() }
     val rowHeightDp = 80.dp
 
     val currentOnSwipeOpenChange by rememberUpdatedState(onSwipeOpenChange)
@@ -2337,9 +2352,20 @@ private fun HomeAgentRow(
     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
     val mainBot = remember(agent.id, agent.origin) { isMainBot(agent) }
 
+    fun animateDragTo(target: Float, initialVelocity: Float = 0f) {
+        val start = dragPx
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            settleAnim.snapTo(start)
+            settleAnim.animateTo(target, HomeSwipeSpring, initialVelocity = initialVelocity) {
+                dragPx = value
+            }
+        }
+    }
+
     LaunchedEffect(isSwipeOpen) {
-        if (!isSwipeOpen && !isDismissing && dragOffset.targetValue != 0f) {
-            dragOffset.animateTo(0f, HomeSwipeSpring)
+        if (!isSwipeOpen && !isDismissing && dragPx != 0f) {
+            animateDragTo(0f)
         }
     }
 
@@ -2347,9 +2373,14 @@ private fun HomeAgentRow(
         if (isDismissing) return
         isDismissing = true
         rbHaptics.confirm()
-        scope.launch {
+        val start = dragPx
+        settleJob?.cancel()
+        settleJob = scope.launch {
             val targetX = if (rowWidthPx > 0f) -rowWidthPx else -with(density) { 420.dp.toPx() }
-            dragOffset.animateTo(targetX, tween(220))
+            settleAnim.snapTo(start)
+            settleAnim.animateTo(targetX, tween(220)) {
+                dragPx = value
+            }
             rowHeightScale.animateTo(0f, tween(240))
             action()
         }
@@ -2366,14 +2397,14 @@ private fun HomeAgentRow(
             .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
     ) {
         // Leading (Swipe RIGHT): Read / Unread (#0A84FF, fullSwipe at 60% width + 24.dp disarm hysteresis)
-        if (dragOffset.value > 1f) {
+        if (dragPx > 1f) {
             val fullSwipeThresholdPx = if (rowWidthPx > 0f) rowWidthPx * 0.60f else with(density) { 220.dp.toPx() }
-            val progress = (dragOffset.value / fullSwipeThresholdPx).coerceIn(0f, 1f)
-            val armed = dragOffset.value >= fullSwipeThresholdPx
+            val progress = (dragPx / fullSwipeThresholdPx).coerceIn(0f, 1f)
+            val armed = dragPx >= fullSwipeThresholdPx
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(with(density) { dragOffset.value.coerceAtLeast(0f).toDp() })
+                    .width(with(density) { dragPx.coerceAtLeast(0f).toDp() })
                     .fillMaxHeight()
                     .background(HOME_SWIPE_READ_BLUE),
                 contentAlignment = Alignment.CenterStart
@@ -2408,8 +2439,8 @@ private fun HomeAgentRow(
         }
 
         // Trailing (Swipe LEFT): Pin (gray) + Hide / Delete (red #E5484D) at 78.dp full-height lanes (156.dp)
-        if (dragOffset.value < -1f) {
-            val revealedPx = (-dragOffset.value).coerceAtLeast(0f)
+        if (dragPx < -1f) {
+            val revealedPx = (-dragPx).coerceAtLeast(0f)
             val revealedDp = with(density) { revealedPx.toDp() }
             val laneProgress = (revealedPx / maxTrailingSwipePx).coerceIn(0f, 1f)
             Row(
@@ -2426,7 +2457,7 @@ private fun HomeAgentRow(
                         .fillMaxHeight()
                         .background(if (colors.isDark) Color(0xFF636366) else Color(0xFF8E8E93))
                         .clickable(enabled = !isDismissing) {
-                            scope.launch { dragOffset.animateTo(0f, HomeSwipeSpring) }
+                            animateDragTo(0f)
                             onTogglePin()
                         },
                     contentAlignment = Alignment.Center
@@ -2494,88 +2525,105 @@ private fun HomeAgentRow(
         // Foreground row content: 80.dp height, 48.dp avatar, 10.dp unread red dot, marginH=12, padStart=8, padEnd=10, gap=14
         Row(
             modifier = Modifier
-                .offset { IntOffset(dragOffset.value.roundToInt(), 0) }
+                .graphicsLayer { translationX = dragPx }
                 .fillMaxSize()
                 .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
                 .background(colors.bgPaper)
-                .pointerInput(agent.id, rowWidthPx) {
-                    val velocityTracker = VelocityTracker()
-                    var rawDrag = 0f
-                    var leadingArmed = false
-                    var trailingDetentFired = false
+                .pointerInput(agent.id, rowWidthPx, activationOffsetPx, verticalFailOffsetPx) {
                     val fullSwipeThresholdPx = if (rowWidthPx > 0f) rowWidthPx * 0.60f else with(density) { 220.dp.toPx() }
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            if (isDismissing) return@detectHorizontalDragGestures
-                            rawDrag = dragOffset.value
-                            leadingArmed = dragOffset.value >= fullSwipeThresholdPx
-                            trailingDetentFired = dragOffset.value <= -trailingOpenThresholdPx
-                            currentOnSwipeOpenChange(true)
-                        },
-                        onDragEnd = {
-                            if (isDismissing) return@detectHorizontalDragGestures
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (isDismissing) return@awaitEachGesture
+                        val velocityTracker = VelocityTracker()
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var dragging = false
+                        var rawDrag = dragPx
+                        var leadingArmed = dragPx >= fullSwipeThresholdPx
+                        var trailingDetentFired = dragPx <= -trailingOpenThresholdPx
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (isDismissing) break
+
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            if (!dragging) {
+                                totalDx += dx
+                                totalDy += dy
+                                if (abs(totalDy) > verticalFailOffsetPx && abs(totalDy) >= abs(totalDx)) {
+                                    return@awaitEachGesture
+                                }
+                                if (abs(totalDx) >= activationOffsetPx && abs(totalDx) > abs(totalDy) * 1.35f) {
+                                    dragging = true
+                                    settleJob?.cancel()
+                                    currentOnSwipeOpenChange(true)
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    rawDrag = dragPx + totalDx
+                                    val visual = if (rawDrag >= 0f) {
+                                        RokBotMotion.rubberBand(rawDrag, fullSwipeThresholdPx)
+                                    } else {
+                                        -RokBotMotion.rubberBand(-rawDrag, maxTrailingSwipePx)
+                                    }
+                                    dragPx = visual
+                                }
+                            } else {
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                rawDrag += dx
+                                val visual = if (rawDrag >= 0f) {
+                                    RokBotMotion.rubberBand(rawDrag, fullSwipeThresholdPx)
+                                } else {
+                                    -RokBotMotion.rubberBand(-rawDrag, maxTrailingSwipePx)
+                                }
+                                if (!leadingArmed && visual >= fullSwipeThresholdPx) {
+                                    leadingArmed = true
+                                    rbHaptics.selection()
+                                } else if (leadingArmed && visual < fullSwipeThresholdPx - disarmHysteresisPx) {
+                                    leadingArmed = false
+                                    rbHaptics.tick()
+                                }
+                                if (!trailingDetentFired && visual <= -trailingOpenThresholdPx) {
+                                    trailingDetentFired = true
+                                    rbHaptics.selection()
+                                } else if (trailingDetentFired && visual > -trailingOpenThresholdPx * 0.85f) {
+                                    trailingDetentFired = false
+                                }
+                                dragPx = visual
+                            }
+                        }
+
+                        if (dragging && !isDismissing) {
                             val vx = velocityTracker.calculateVelocity().x
                             velocityTracker.resetTracking()
-                            val cur = dragOffset.value
+                            val cur = dragPx
                             if (cur > 0f) {
-                                // Leading (Swipe RIGHT): Read / Unread fullSwipe at 60% width + 24.dp disarm hysteresis
                                 val triggeredRead = leadingArmed && cur >= (fullSwipeThresholdPx - disarmHysteresisPx)
                                 if (triggeredRead) {
                                     rbHaptics.confirm()
                                     currentOnToggleRead()
                                 }
                                 currentOnSwipeOpenChange(false)
-                                scope.launch { dragOffset.animateTo(0f, HomeSwipeSpring, initialVelocity = vx) }
+                                animateDragTo(0f, initialVelocity = vx)
                             } else {
-                                // Trailing (Swipe LEFT): snap open to 156.dp or closed to 0.dp
                                 val shouldOpen = cur <= -trailingOpenThresholdPx || (cur <= -trailingOpenThresholdPx * 0.45f && vx < -550f)
                                 val target = if (shouldOpen) -maxTrailingSwipePx else 0f
                                 currentOnSwipeOpenChange(shouldOpen)
-                                scope.launch { dragOffset.animateTo(target, HomeSwipeSpring, initialVelocity = vx) }
+                                animateDragTo(target, initialVelocity = vx)
                             }
-                            leadingArmed = false
-                            trailingDetentFired = false
-                        },
-                        onDragCancel = {
-                            velocityTracker.resetTracking()
-                            leadingArmed = false
-                            trailingDetentFired = false
-                            currentOnSwipeOpenChange(false)
-                            scope.launch { dragOffset.animateTo(0f, HomeSwipeSpring) }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            if (isDismissing) return@detectHorizontalDragGestures
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            rawDrag += dragAmount
-                            val visual = if (rawDrag >= 0f) {
-                                RokBotMotion.rubberBand(rawDrag, fullSwipeThresholdPx)
-                            } else {
-                                -RokBotMotion.rubberBand(-rawDrag, maxTrailingSwipePx)
-                            }
-                            if (!leadingArmed && visual >= fullSwipeThresholdPx) {
-                                leadingArmed = true
-                                rbHaptics.selection()
-                            } else if (leadingArmed && visual < fullSwipeThresholdPx - disarmHysteresisPx) {
-                                leadingArmed = false
-                                rbHaptics.tick()
-                            }
-                            if (!trailingDetentFired && visual <= -trailingOpenThresholdPx) {
-                                trailingDetentFired = true
-                                rbHaptics.selection()
-                            } else if (trailingDetentFired && visual > -trailingOpenThresholdPx * 0.85f) {
-                                trailingDetentFired = false
-                            }
-                            scope.launch { dragOffset.snapTo(visual) }
                         }
-                    )
+                    }
                 }
                 .combinedClickable(
                     interactionSource = rowInteraction,
-                    indication = LocalIndication.current,
+                    indication = null,
                     onClick = {
-                        if (dragOffset.value != 0f) {
+                        if (dragPx != 0f) {
                             currentOnSwipeOpenChange(false)
-                            scope.launch { dragOffset.animateTo(0f, HomeSwipeSpring) }
+                            animateDragTo(0f)
                         } else {
                             onClick()
                         }
@@ -2920,12 +2968,14 @@ private fun HomeFloatingBottomBar(
             onClick = onConnectorsClick,
             interactionSource = connectInteraction,
             shape = CircleShape,
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 3.dp,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .size(44.dp)
                 .rokBotPressScale(pressedScale = 0.95f, interactionSource = connectInteraction)
+                .rokBotSoftShadow(isCircle = true)
                 .semantics { contentDescription = connectDesc }
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -2979,14 +3029,16 @@ private fun HomeFloatingBottomBar(
         Surface(
             onClick = onSearchClick,
             interactionSource = searchInteraction,
-            shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 3.dp,
+            shape = CircleShape,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .weight(1f)
                 .height(44.dp)
                 .rokBotPressScale(pressedScale = 0.97f, interactionSource = searchInteraction)
+                .rokBotSoftShadow(shapeRadiusDp = 22.dp)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp),

@@ -73,7 +73,10 @@ class HostEventStream(
     @Volatile
     private var lastEventId: String? = null
     @Volatile
-    private var lastNotificationId: String? = null
+    private var lastNotificationId: String? =
+        runCatching { Storage.getStringPref(context, PREF_LAST_NOTIF_ID, "") }.getOrNull()?.takeIf { it.isNotBlank() }
+    private val seenNotificationIdsLock = Any()
+    private val seenNotificationIds = LinkedHashSet<String>()
     @Volatile
     private var activeEventsCall: Call? = null
     @Volatile
@@ -134,6 +137,8 @@ class HostEventStream(
     fun resetSession() {
         lastEventId = null
         lastNotificationId = null
+        runCatching { Storage.setStringPref(context, PREF_LAST_NOTIF_ID, "") }
+        synchronized(seenNotificationIdsLock) { seenNotificationIds.clear() }
         _diskPressure.value = null
         triggerReconnect()
         activeNotifCall?.cancel()
@@ -297,9 +302,29 @@ class HostEventStream(
                             lastNotifPing = System.currentTimeMillis()
                             when (val out = parser.feedLine(line)) {
                                 is SseParserOutput.Frame -> {
-                                    out.frame.id?.let { lastNotificationId = it }
-                                    HostEventDecoder.decodeNotificationFrame(out.frame)?.let {
-                                        _notifications.emit(it)
+                                    out.frame.id?.takeIf { it.isNotBlank() }?.let { id ->
+                                        lastNotificationId = id
+                                        runCatching { Storage.setStringPref(context, PREF_LAST_NOTIF_ID, id) }
+                                    }
+                                    HostEventDecoder.decodeNotificationFrame(out.frame)?.let { item ->
+                                        val isDup = item.id.isNotBlank() && synchronized(seenNotificationIdsLock) {
+                                            if (item.id in seenNotificationIds) {
+                                                true
+                                            } else {
+                                                seenNotificationIds.add(item.id)
+                                                if (seenNotificationIds.size > 200) {
+                                                    val it = seenNotificationIds.iterator()
+                                                    if (it.hasNext()) {
+                                                        it.next()
+                                                        it.remove()
+                                                    }
+                                                }
+                                                false
+                                            }
+                                        }
+                                        if (!isDup) {
+                                            _notifications.emit(item)
+                                        }
                                     }
                                 }
                                 else -> Unit
@@ -344,5 +369,9 @@ class HostEventStream(
             cm.unregisterNetworkCallback(networkCallback)
             networkRegistered = false
         }
+    }
+
+    companion object {
+        private const val PREF_LAST_NOTIF_ID = "sse_last_notification_id"
     }
 }

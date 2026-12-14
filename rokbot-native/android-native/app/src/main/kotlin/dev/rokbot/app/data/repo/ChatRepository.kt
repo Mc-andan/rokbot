@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.InputStream
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
@@ -98,10 +99,11 @@ class ChatRepository(
     private val _deletedAgentEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val deletedAgentEvents: SharedFlow<String> = _deletedAgentEvents.asSharedFlow()
 
-    // In-memory stream coalescing buffer (16-32ms)
+    // Adaptive stream coalescing pacer (50ms..500ms, maxDutyCycle=0.5, relaxWeight=0.25)
     private val pendingEntriesLock = Any()
     private val pendingTranscriptMap = LinkedHashMap<String, TranscriptEntry>()
     private var coalesceFlushJob: Job? = null
+    private val streamFlushPacer = StreamFlushPacer()
     private var snapshotSaveJob: Job? = null
     private var retryJob: Job? = null
     private val agentTranscriptCache = ConcurrentHashMap<String, List<TranscriptEntry>>()
@@ -579,8 +581,11 @@ class ChatRepository(
                 db.sectionCollapseDao().observeSections(hostId).collect { list ->
                     val fromDb = list.associate { s -> s.sectionKey to s.collapsed }
                     if (fromDb.isNotEmpty()) {
-                        saveCollapsedMirror(hostId, fromDb)
-                        _homeState.update { it.copy(sectionCollapsed = fromDb) }
+                        _homeState.update { st ->
+                            val merged = mergeSectionCollapsed(st.sectionCollapsed, fromDb)
+                            saveCollapsedMirror(hostId, merged)
+                            st.copy(sectionCollapsed = merged)
+                        }
                     }
                 }
             }
@@ -672,9 +677,7 @@ class ChatRepository(
     }
 
     fun isSectionCollapsed(key: HomeGroupKey, count: Int): Boolean {
-        val stored = _homeState.value.sectionCollapsed[key.name.lowercase()]
-        if (stored != null) return stored
-        return key == HomeGroupKey.READ && count > 20
+        return _homeState.value.sectionCollapsed[key.name.lowercase()] == true
     }
 
     fun toggleSectionCollapsed(key: HomeGroupKey, currentCollapsed: Boolean) {
@@ -686,20 +689,23 @@ class ChatRepository(
     }
 
     fun toggleCustomSectionCollapsed(sectionKey: String, currentCollapsed: Boolean) {
-        val next = !currentCollapsed
+        val normalizedKey = sectionKey
         val hostId = currentHostId
+        var next = !currentCollapsed
         var nextMap: Map<String, Boolean> = emptyMap()
         _homeState.update { st ->
-            nextMap = st.sectionCollapsed + (sectionKey to next)
+            val current = st.sectionCollapsed[normalizedKey] ?: currentCollapsed
+            next = !current
+            nextMap = st.sectionCollapsed + (normalizedKey to next)
             st.copy(sectionCollapsed = nextMap)
         }
         saveCollapsedMirror(hostId, nextMap)
         scope.launch {
             db.sectionCollapseDao().upsertSection(
                 SectionCollapseEntity(
-                    collapseKey = HostKeyHelper.scopedKey(hostId, sectionKey),
+                    collapseKey = HostKeyHelper.scopedKey(hostId, normalizedKey),
                     hostId = hostId,
-                    sectionKey = sectionKey,
+                    sectionKey = normalizedKey,
                     collapsed = next
                 )
             )
@@ -947,12 +953,13 @@ class ChatRepository(
     }
 
     suspend fun markNotificationsReadAll() {
-        _homeState.update { it.copy(unreadNotificationCount = 0) }
+        markAllNotificationsRead()
         runCatching { api.markNotificationsReadAll() }
     }
 
     suspend fun clearNotifications(): Int {
         val before = _homeState.value
+        markAllNotificationsRead()
         _homeState.update { it.copy(notifications = emptyList(), unreadNotificationCount = 0) }
         return try {
             api.deleteNotifications()
@@ -1034,7 +1041,15 @@ class ChatRepository(
         return updated
     }
 
+    private fun lastNotificationReadAtKey(hostId: String): String = "last_notification_read_at_$hostId"
+
+    private fun getLastNotificationReadAt(hostId: String): Long {
+        return runCatching { Storage.getLongPref(context, lastNotificationReadAtKey(hostId), 0L) }.getOrDefault(0L)
+    }
+
     fun markAllNotificationsRead() {
+        val now = System.currentTimeMillis()
+        runCatching { Storage.setLongPref(context, lastNotificationReadAtKey(currentHostId), now) }
         _homeState.update { it.copy(unreadNotificationCount = 0) }
     }
 
@@ -1042,6 +1057,8 @@ class ChatRepository(
 
     suspend fun openChat(agentId: String) {
         activeAgentId = agentId
+        streamFlushPacer.reset()
+        markAllNotificationsRead()
         val agent = _homeState.value.agents.find { it.id == agentId }
         val lastViewedAt = agent?.lastViewedAt ?: 0L
 
@@ -1114,6 +1131,7 @@ class ChatRepository(
     fun closeChat() {
         activeAgentId = null
         coalesceFlushJob?.cancel()
+        streamFlushPacer.reset()
         api.cancelInlineCompletion()
     }
 
@@ -1706,11 +1724,18 @@ class ChatRepository(
     private fun observeNotifications() {
         scope.launch {
             eventStream.notifications.collect { notif ->
+                val lastReadAtMs = getLastNotificationReadAt(currentHostId)
                 _homeState.update { st ->
-                    val deduped = listOf(notif) + st.notifications.filterNot { it.id == notif.id }
+                    val existingIds = st.notifications.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
+                    val shouldCount = shouldCountUnreadNotification(notif, existingIds, lastReadAtMs)
+                    val deduped = if (notif.id.isNotBlank()) {
+                        listOf(notif) + st.notifications.filterNot { it.id == notif.id }
+                    } else {
+                        listOf(notif) + st.notifications
+                    }
                     st.copy(
                         notifications = deduped.take(100),
-                        unreadNotificationCount = st.unreadNotificationCount + 1
+                        unreadNotificationCount = if (shouldCount) st.unreadNotificationCount + 1 else st.unreadNotificationCount
                     )
                 }
             }
@@ -1852,14 +1877,16 @@ class ChatRepository(
 
     private fun scheduleCoalesceFlush(agentId: String) {
         if (coalesceFlushJob?.isActive == true) return
+        val intervalMs = streamFlushPacer.currentIntervalMs
         coalesceFlushJob = scope.launch {
-            delay(24L) // 16-32ms stream coalescing window
+            delay(intervalMs)
             flushTranscriptState(agentId)
         }
     }
 
     private fun flushTranscriptState(agentId: String) {
         if (activeAgentId != agentId) return
+        val startNs = System.nanoTime()
         val list: List<TranscriptEntry>
         synchronized(pendingEntriesLock) {
             list = pendingTranscriptMap.values.sortedBy { it.seq }
@@ -1872,6 +1899,8 @@ class ChatRepository(
                 normalizedItems = TranscriptNormalizer.normalizeTranscript(list, threadCounts = counts)
             )
         }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        streamFlushPacer.recordFlushDuration(elapsedMs)
     }
 
     private fun upsertLocalEntry(entry: TranscriptEntry) {
@@ -1914,4 +1943,62 @@ class ChatRepository(
         db.outboxDao().deleteForAgent(currentHostId, agentId)
         scheduleHomeSnapshotSave()
     }
+}
+
+internal class StreamFlushPacer(
+    private val minIntervalMs: Long = 50L,
+    private val maxIntervalMs: Long = 500L,
+    private val maxDutyCycle: Double = 0.5,
+    private val relaxWeight: Double = 0.25
+) {
+    var currentIntervalMs: Long = minIntervalMs
+        private set
+
+    fun recordFlushDuration(flushDurationMs: Long): Long {
+        val safeDur = flushDurationMs.coerceAtLeast(0L)
+        val targetFromDuty = (safeDur.toDouble() / maxDutyCycle).toLong().coerceIn(minIntervalMs, maxIntervalMs)
+        val blended = if (targetFromDuty >= currentIntervalMs) {
+            targetFromDuty
+        } else {
+            (currentIntervalMs + (targetFromDuty - currentIntervalMs) * relaxWeight).toLong()
+        }
+        currentIntervalMs = blended.coerceIn(minIntervalMs, maxIntervalMs)
+        return currentIntervalMs
+    }
+
+    fun reset() {
+        currentIntervalMs = minIntervalMs
+    }
+}
+
+internal fun mergeSectionCollapsed(
+    current: Map<String, Boolean>,
+    fromDb: Map<String, Boolean>
+): Map<String, Boolean> = current + fromDb
+
+internal fun lookupSectionCollapsed(
+    collapsed: Map<String, Boolean>,
+    key: String
+): Boolean = collapsed[key.lowercase()] == true || collapsed[key] == true
+
+internal fun parseNotificationTimestampMs(createdAt: String): Long? {
+    val clean = createdAt.trim()
+    if (clean.isEmpty()) return null
+    clean.toLongOrNull()?.let { raw ->
+        return if (raw in 1L..9_999_999_999L) raw * 1000L else raw
+    }
+    return runCatching { Instant.parse(clean).toEpochMilli() }.getOrNull()
+}
+
+internal fun shouldCountUnreadNotification(
+    notif: NotificationItem,
+    existingIds: Set<String>,
+    lastReadAtMs: Long
+): Boolean {
+    if (notif.id.isNotBlank() && notif.id in existingIds) return false
+    if (lastReadAtMs > 0L) {
+        val tsMs = parseNotificationTimestampMs(notif.createdAt)
+        if (tsMs != null && tsMs <= lastReadAtMs) return false
+    }
+    return true
 }

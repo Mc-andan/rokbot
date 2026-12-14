@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -18,11 +19,14 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -75,6 +79,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -149,6 +154,7 @@ import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -158,6 +164,7 @@ private const val STALE_OPEN_TASK_MS = 24L * 60L * 60L * 1000L
 private const val STALE_IN_PROGRESS_TASK_MS = 6L * 60L * 60L * 1000L
 private const val RECENT_SENT_TTL_MS = 10L * 60L * 1000L
 private const val MESSAGE_GROUP_WINDOW_MS = 5L * 60L * 1000L
+private const val MESSAGE_ACTIONS_LONG_PRESS_MS = 320L
 
 enum class ChatScrollMode {
     PINNED_BOTTOM,
@@ -465,19 +472,6 @@ class BotActivityPacingStateMachine {
             )
         }
 
-        if (wasActiveRun) {
-            wasActiveRun = false
-            celebratingUntilMs = now + 900L
-        }
-        if (celebratingUntilMs > now) {
-            val elapsed = if (runStartMs > 0L) ((now - runStartMs) / 1000L).coerceAtLeast(0L) else 0L
-            return Output(
-                visible = true,
-                expression = LivingBotExpression.CELEBRATING,
-                semanticLabel = SemanticActivityLabel("celebrating", "已完成", "All set", true),
-                elapsedSec = elapsed
-            )
-        }
         reset()
         return Output(
             visible = false,
@@ -615,6 +609,7 @@ fun ChatScreen(
     var selectTextContent by remember { mutableStateOf<String?>(null) }
     var fullScreenMessageContent by remember { mutableStateOf<String?>(null) }
     var activeVoiceReceipt by remember { mutableStateOf<NormalizedChatItem.VoiceCallReceipt?>(null) }
+    var activeVoiceMemoTarget by remember { mutableStateOf<VoiceMemoTranscriptTarget?>(null) }
     var activeGroupMemberTarget by remember { mutableStateOf<Pair<AgentSummary?, String>?>(null) }
     var activeAgentExchangeTarget by remember { mutableStateOf<Triple<String, AgentSummary?, String>?>(null) }
 
@@ -688,7 +683,10 @@ fun ChatScreen(
     }
 
     // Swipe-left whole-transcript timestamp peek + explicit scroll pinning state
-    val transcriptPeekOffset = remember { Animatable(0f) }
+    var transcriptPeekPx by remember { mutableFloatStateOf(0f) }
+    val peekSettleAnim = remember { Animatable(0f) }
+    var peekSettleJob by remember { mutableStateOf<Job?>(null) }
+    var isRowPointerActive by remember { mutableStateOf(false) }
     val peekThresholdPx = with(density) { 68.dp.toPx() }
     val maxPeekPx = with(density) { 88.dp.toPx() }
     val edgeExclusionPx = with(density) { 20.dp.toPx() }
@@ -1415,8 +1413,11 @@ fun ChatScreen(
             if (bubble != null && !bubble.isUser && !isLocal) add(OverlayActions.MarkUnread)
             if (bubble != null && !isLocal && !bubble.isStreaming) add(OverlayActions.BranchThread)
 
-            // Group 1: Copy / Select text / Read aloud / Copy image / Save media / Full screen
+            // Group 1: Copy / Select text / Read aloud / Copy image / Save media / Full screen / Copy link
             if (text.isNotBlank()) add(OverlayActions.Copy)
+            if (bubble != null && extractExternalUrls(bubble.content, maxCount = 1).isNotEmpty()) {
+                add(OverlayActions.CopyLink)
+            }
             if (bubble != null && text.isNotBlank()) add(OverlayActions.SelectText)
             if (bubble != null && text.isNotBlank()) add(OverlayActions.ReadAloud)
             if (media != null && isImageAttachment(media)) add(OverlayActions.CopyImage)
@@ -1585,6 +1586,34 @@ fun ChatScreen(
         )
     }
     val showActivityIndicator = pacingOutput.visible && !isMultiSelect
+    var finishedHeaderUntilMs by remember(agentId) { mutableLongStateOf(0L) }
+    var prevIsRunning by remember(agentId) { mutableStateOf(false) }
+    LaunchedEffect(agentId, isRunning, tailUserFailed, hasTurnErrorTail) {
+        if (prevIsRunning && !isRunning && !tailUserFailed && !hasTurnErrorTail) {
+            val until = System.currentTimeMillis() + 8000L
+            finishedHeaderUntilMs = until
+            delay(8000L)
+            if (finishedHeaderUntilMs == until) {
+                finishedHeaderUntilMs = 0L
+            }
+        } else if (isRunning) {
+            finishedHeaderUntilMs = 0L
+        }
+        prevIsRunning = isRunning
+    }
+    val headerLivingState = when {
+        hasTurnErrorTail && !isRunning -> BotLivingState.FAILED
+        hasPendingAction -> BotLivingState.BLOCKED
+        hasStreamingEntry -> BotLivingState.STREAMING
+        activeSubagentSpawning -> BotLivingState.SPAWNING
+        pacingOutput.expression == LivingBotExpression.THINKING -> BotLivingState.THINKING
+        pacingOutput.semanticLabel?.key == "search" -> BotLivingState.SEARCHING
+        isRunning -> BotLivingState.WORKING
+        finishedHeaderUntilMs > 0L -> BotLivingState.FINISHED
+        else -> BotLivingState.IDLE
+    }
+
+    val animatedArrivalIds = remember(agentId) { mutableStateMapOf<String, Boolean>() }
 
     // Track unviewed new arrivals while scrolled up in FREE mode
     LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, chatState.normalizedItems.size) {
@@ -1597,7 +1626,10 @@ fun ChatScreen(
         }
         val newlyArrived = items.filter { it.entryId !in knownEntryIds }
         if (newlyArrived.isNotEmpty()) {
-            newlyArrived.forEach { knownEntryIds.add(it.entryId) }
+            newlyArrived.forEach {
+                knownEntryIds.add(it.entryId)
+                animatedArrivalIds[it.entryId] = true
+            }
             if (scrollMode == ChatScrollMode.FREE) {
                 newlyArrived.forEach { arrival ->
                     val isUserLocal = (arrival as? NormalizedChatItem.MessageBubble)?.isUser == true &&
@@ -1639,7 +1671,7 @@ fun ChatScreen(
         showActivityIndicator,
         scrollMode
     ) {
-        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && (displayRowsReversed.isNotEmpty() || showActivityIndicator)) {
+        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && !isRowPointerActive && (displayRowsReversed.isNotEmpty() || showActivityIndicator)) {
             listState.scrollToItem(0, 0)
         }
     }
@@ -1667,13 +1699,6 @@ fun ChatScreen(
             }
         }
     }
-
-    val overlayShown = longPressTarget != null
-    val backdropBlur by animateDpAsState(
-        targetValue = if (overlayShown && SupportsBackdropBlur) 16.dp else 0.dp,
-        animationSpec = androidx.compose.animation.core.tween(220),
-        label = "overlay_backdrop_blur"
-    )
 
     val allDeletableIds = remember(chatState.normalizedItems) {
         chatState.normalizedItems
@@ -1732,8 +1757,7 @@ fun ChatScreen(
             ChatBackWrapper {
                 Scaffold(
                     containerColor = colors.bgPaper,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    modifier = if (backdropBlur > 0.dp) Modifier.blur(backdropBlur) else Modifier
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0)
                 ) { _ ->
                 Column(
                     modifier = Modifier.fillMaxSize()
@@ -1754,6 +1778,7 @@ fun ChatScreen(
                                 gatewayUrl = gatewayUrl,
                                 otherUnreadCount = otherUnreadCount,
                                 isRunning = isRunning,
+                                headerLivingState = headerLivingState,
                                 taskCapsuleEnabled = taskCapsuleEnabled,
                                 taskProgressSnapshot = taskProgressSnapshot,
                                 showTaskPopover = showTaskProgressPopover,
@@ -1846,7 +1871,8 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .pointerInput(isMultiSelect, edgeExclusionPx) {
                                 if (!isMultiSelect) {
-                                    val touchSlop = viewConfiguration.touchSlop
+                                    val activationPx = with(density) { 12.dp.toPx() }
+                                    val verticalFailPx = with(density) { 12.dp.toPx() }
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         if (down.position.x <= edgeExclusionPx ||
@@ -1865,7 +1891,14 @@ fun ChatScreen(
                                             if (!change.pressed) break
                                             if (tableDragLock?.value == true) {
                                                 if (peeking) {
-                                                    scope.launch { transcriptPeekOffset.animateTo(0f, ChatCriticallyDampedSpring) }
+                                                    val start = transcriptPeekPx
+                                                    peekSettleJob?.cancel()
+                                                    peekSettleJob = scope.launch {
+                                                        peekSettleAnim.snapTo(start)
+                                                        peekSettleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
+                                                            transcriptPeekPx = value
+                                                        }
+                                                    }
                                                 }
                                                 return@awaitEachGesture
                                             }
@@ -1874,30 +1907,38 @@ fun ChatScreen(
                                             if (!peeking) {
                                                 totalDx += dx
                                                 totalDy += dy
-                                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                                if (abs(totalDy) > verticalFailPx && abs(totalDy) >= abs(totalDx)) {
                                                     return@awaitEachGesture
                                                 }
-                                                if (totalDx > touchSlop && totalDx > abs(totalDy)) {
+                                                if (totalDx > activationPx && totalDx > abs(totalDy)) {
                                                     return@awaitEachGesture
                                                 }
-                                                if (totalDx < -touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                if (totalDx <= -activationPx && abs(totalDx) > abs(totalDy) * 1.35f) {
                                                     peeking = true
+                                                    peekSettleJob?.cancel()
                                                     change.consume()
-                                                    rawPeek = (-totalDx - touchSlop).coerceAtLeast(0f)
+                                                    rawPeek = (-totalDx - activationPx).coerceAtLeast(0f)
                                                     val rawDp = rawPeek / density.density
                                                     val visualPx = chatRubberBandDp(rawDp, 68f).coerceAtMost(88f) * density.density
-                                                    scope.launch { transcriptPeekOffset.snapTo(-visualPx.coerceAtMost(maxPeekPx)) }
+                                                    transcriptPeekPx = -visualPx.coerceAtMost(maxPeekPx)
                                                 }
                                             } else {
                                                 change.consume()
                                                 rawPeek = (rawPeek - dx).coerceAtLeast(0f)
                                                 val rawDp = rawPeek / density.density
                                                 val visualPx = chatRubberBandDp(rawDp, 68f).coerceAtMost(88f) * density.density
-                                                scope.launch { transcriptPeekOffset.snapTo(-visualPx.coerceAtMost(maxPeekPx)) }
+                                                transcriptPeekPx = -visualPx.coerceAtMost(maxPeekPx)
                                             }
                                         }
                                         if (peeking) {
-                                            scope.launch { transcriptPeekOffset.animateTo(0f, ChatCriticallyDampedSpring) }
+                                            val start = transcriptPeekPx
+                                            peekSettleJob?.cancel()
+                                            peekSettleJob = scope.launch {
+                                                peekSettleAnim.snapTo(start)
+                                                peekSettleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
+                                                    transcriptPeekPx = value
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1923,8 +1964,18 @@ fun ChatScreen(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
-                                if (showActivityIndicator) {
-                                    item(key = "living_bot_activity_row", contentType = "living_bot_activity") {
+                                item(key = "living_bot_activity_row", contentType = "living_bot_activity") {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showActivityIndicator,
+                                        enter = fadeIn(tween(220)) + scaleIn(
+                                            initialScale = 0.90f,
+                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
+                                        ),
+                                        exit = fadeOut(tween(140)) + scaleOut(
+                                            targetScale = 0.92f,
+                                            animationSpec = tween(140)
+                                        )
+                                    ) {
                                         LivingBotActivityRow(
                                             agent = agent,
                                             allAgents = homeState.agents,
@@ -2002,10 +2053,32 @@ fun ChatScreen(
                                                 if (qb.isUser) tr("你", "You")
                                                 else qb.senderName?.takeIf { it.isNotBlank() } ?: qb.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
                                             }
+                                            val shouldAnimateArrival = animatedArrivalIds[row.item.entryId] == true
+                                            val reducedMotion = LocalReducedMotion.current
+                                            val entranceProgress = remember(row.item.entryId, shouldAnimateArrival) {
+                                                Animatable(if (shouldAnimateArrival && !reducedMotion) 0f else 1f)
+                                            }
+                                            LaunchedEffect(row.item.entryId, shouldAnimateArrival) {
+                                                if (shouldAnimateArrival && !reducedMotion && entranceProgress.value < 1f) {
+                                                    entranceProgress.animateTo(
+                                                        targetValue = 1f,
+                                                        animationSpec = tween(
+                                                            durationMillis = 260,
+                                                            easing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+                                                        )
+                                                    )
+                                                    animatedArrivalIds.remove(row.item.entryId)
+                                                }
+                                            }
+                                            val entranceOffsetPx = with(density) { 12.dp.toPx() }
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(top = if (row.isSameRunAsPrev) 8.dp else 12.dp)
+                                                    .graphicsLayer {
+                                                        alpha = entranceProgress.value
+                                                        translationY = (1f - entranceProgress.value) * entranceOffsetPx
+                                                    }
                                             ) {
                                                 TranscriptEntryRowWrapper(
                                                     item = row.item,
@@ -2044,6 +2117,14 @@ fun ChatScreen(
                                                         RokBotHaptics.tick(hostView)
                                                         activeVoiceReceipt = receipt
                                                     },
+                                                    onOpenVoiceMemoTranscript = { ref, inlineTranscript ->
+                                                        RokBotHaptics.tick(hostView)
+                                                        activeVoiceMemoTarget = VoiceMemoTranscriptTarget(
+                                                            ref = ref,
+                                                            initialTranscript = inlineTranscript,
+                                                            durationMs = ref.resolvedDurationMs
+                                                        )
+                                                    },
                                                     onToggleReaction = { emoji -> toggleReaction(row.item.entryId, emoji) },
                                                     onDoubleTapLike = {
                                                         if (isReactable(row.item)) {
@@ -2052,8 +2133,9 @@ fun ChatScreen(
                                                         }
                                                     },
                                                     onRetryTurn = { retryTurn(row.item) },
-                                                    peekOffsetPx = transcriptPeekOffset.value,
+                                                    peekOffsetPx = transcriptPeekPx,
                                                     peekThresholdPx = peekThresholdPx,
+                                                    onPointerActiveChange = { active -> isRowPointerActive = active },
                                                     timeZone = timeZone,
                                                     edgeExclusionPx = edgeExclusionPx,
                                                     hapticsEnabled = homeState.hapticsEnabled,
@@ -2195,9 +2277,11 @@ fun ChatScreen(
                                                 scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
                                             }
                                         },
-                                        shape = RoundedCornerShape(RokBotRadius.pill),
+                                        shape = CircleShape,
                                         color = colors.blueAccent,
-                                        shadowElevation = 4.dp
+                                        shadowElevation = 0.dp,
+                                        tonalElevation = 0.dp,
+                                        modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2513,6 +2597,14 @@ fun ChatScreen(
                                     RokBotHaptics.confirm(hostView)
                                     Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
                                 }
+                                OverlayActions.CopyLink.id -> {
+                                    val url = extractExternalUrls(extractItemCopyText(liveItem), maxCount = 1).firstOrNull()
+                                    if (!url.isNullOrBlank()) {
+                                        copyToClipboard(context, url)
+                                        RokBotHaptics.confirm(hostView)
+                                        Toast.makeText(context, if (isZh) "已复制链接" else "Link copied", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                                 OverlayActions.SelectText.id -> {
                                     selectTextContent = extractItemCopyText(liveItem)
                                 }
@@ -2732,6 +2824,16 @@ fun ChatScreen(
                     receipt = receipt,
                     repository = repository,
                     onDismiss = { activeVoiceReceipt = null }
+                )
+            }
+
+            // Tap-to-transcript Voice Memo Sheet
+            activeVoiceMemoTarget?.let { memoTarget ->
+                VoiceMemoTranscriptSheet(
+                    target = memoTarget,
+                    agentId = agentId,
+                    repository = repository,
+                    onDismiss = { activeVoiceMemoTarget = null }
                 )
             }
 
@@ -3053,6 +3155,7 @@ private fun ChatTopBar(
     gatewayUrl: String?,
     otherUnreadCount: Int,
     isRunning: Boolean,
+    headerLivingState: BotLivingState = BotLivingState.IDLE,
     taskCapsuleEnabled: Boolean,
     taskProgressSnapshot: TaskProgressModel.AgentProgressSnapshot?,
     showTaskPopover: Boolean,
@@ -3099,13 +3202,15 @@ private fun ChatTopBar(
             Surface(
                 onClick = onBack,
                 interactionSource = backInteraction,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgGlass,
-                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                shadowElevation = 2.dp,
+                shape = CircleShape,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(RokBotSize.circleButton)
                     .rokBotPressScale(pressedScale = 0.95f, interactionSource = backInteraction)
+                    .rokBotSoftShadow(shapeRadiusDp = 22.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(start = 10.dp, end = 9.dp),
@@ -3140,12 +3245,14 @@ private fun ChatTopBar(
                 onClick = onBack,
                 interactionSource = backInteraction,
                 shape = CircleShape,
-                color = colors.bgGlass,
-                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                shadowElevation = 2.dp,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(RokBotSize.circleButton)
                     .rokBotPressScale(pressedScale = 0.95f, interactionSource = backInteraction)
+                    .rokBotSoftShadow(isCircle = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3169,13 +3276,16 @@ private fun ChatTopBar(
             Surface(
                 onClick = onOpenDetail,
                 interactionSource = detailInteraction,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgGlass,
-                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                shadowElevation = 2.dp,
+                shape = CircleShape,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .heightIn(min = RokBotSize.circleButton)
                     .rokBotPressScale(pressedScale = 0.96f, interactionSource = detailInteraction)
+                    .rokBotSoftShadow(shapeRadiusDp = 22.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
@@ -3198,7 +3308,8 @@ private fun ChatTopBar(
                             agent = agent,
                             allAgents = allAgents,
                             gatewayUrl = gatewayUrl,
-                            size = 28.dp
+                            size = 28.dp,
+                            livingState = headerLivingState
                         )
                     }
                     Spacer(Modifier.width(7.dp))
@@ -3257,20 +3368,23 @@ private fun ChatTopBar(
                 Surface(
                     onClick = onToggleTaskPopover,
                     interactionSource = taskInteraction,
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.bgCard.copy(alpha = 0.96f),
+                    shape = CircleShape,
+                    color = colors.glassSurface,
                     border = BorderStroke(
-                        if (showTaskPopover || isReviewOrBlocked) 1.dp else RokBotSize.border,
+                        1.dp,
                         when {
                             isReviewOrBlocked -> colors.warning
                             showTaskPopover -> colors.accent
-                            else -> colors.border
+                            else -> colors.glassStroke
                         }
                     ),
-                    shadowElevation = 2.dp,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
                     modifier = Modifier
                         .weight(1f, fill = false)
+                        .heightIn(min = RokBotSize.circleButton)
                         .rokBotPressScale(pressedScale = 0.96f, interactionSource = taskInteraction)
+                        .rokBotSoftShadow(shapeRadiusDp = 22.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 9.dp, end = 7.dp, top = 4.dp, bottom = 4.dp),
@@ -3347,12 +3461,14 @@ private fun ChatTopBar(
                 onClick = onOpenVoiceCall,
                 interactionSource = callInteraction,
                 shape = CircleShape,
-                color = colors.bgGlass,
-                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                shadowElevation = 2.dp,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(RokBotSize.circleButton)
                     .rokBotPressScale(pressedScale = 0.95f, interactionSource = callInteraction)
+                    .rokBotSoftShadow(isCircle = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3417,11 +3533,14 @@ private fun FloatingTaskProgressPopover(
     val headline = humanizeTaskStep(rawHeadline, isZh) ?: tr("正在推进任务", "Working on task")
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = 10.dp,
-        modifier = modifier.widthIn(min = 260.dp, max = 330.dp)
+        shape = RoundedCornerShape(22.dp),
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .widthIn(min = 260.dp, max = 330.dp)
+            .rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3775,130 +3894,6 @@ private fun humanizeTaskStep(raw: String?, isZh: Boolean): String? {
 }
 
 @Composable
-private fun LivingBotActivityMark(
-    agent: AgentSummary,
-    expression: LivingBotExpression,
-    hapticsEnabled: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val colors = RokBotPalette
-    val reducedMotion = LocalReducedMotion.current
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    val botHue = remember(agent.id, agent.avatarStyle, colors.isDark) {
-        BotHues.forAgent(agent, colors.isDark)
-    }
-    val pokeScale = remember { Animatable(1f) }
-    val pokeTilt = remember { Animatable(0f) }
-
-    val pulsePhase = if (reducedMotion) {
-        0f
-    } else {
-        val inf = rememberInfiniteTransition(label = "living_bot_mark")
-        val phase by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "living_phase"
-        )
-        phase
-    }
-
-    val breatheScale = if (reducedMotion) 1f else 1f + 0.03f * sin(pulsePhase)
-    val tiltDeg = when (expression) {
-        LivingBotExpression.THINKING -> if (reducedMotion) -4f else -5f + 2f * sin(pulsePhase)
-        LivingBotExpression.SPAWNING -> if (reducedMotion) 4f else 4f * cos(pulsePhase)
-        else -> 0f
-    }
-    val bgTint = when (expression) {
-        LivingBotExpression.TURN_FAILED -> colors.danger
-        LivingBotExpression.NEEDS_YOU -> colors.warning
-        LivingBotExpression.CELEBRATING -> botHue.strong
-        else -> botHue.strong
-    }
-
-    Box(
-        modifier = modifier
-            .size(28.dp)
-            .graphicsLayer {
-                scaleX = breatheScale * pokeScale.value
-                scaleY = breatheScale * pokeScale.value
-                rotationZ = tiltDeg + pokeTilt.value
-            }
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgTint)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (hapticsEnabled) RokBotHaptics.emojiPop(view)
-                scope.launch {
-                    pokeScale.snapTo(0.84f)
-                    pokeTilt.snapTo(-10f)
-                    launch { pokeScale.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 420f)) }
-                    pokeTilt.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 360f))
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(18.dp)) {
-            val w = size.width
-            val h = size.height
-            val eyeColor = Color.White
-            val eyeY = when (expression) {
-                LivingBotExpression.THINKING -> h * 0.40f
-                LivingBotExpression.TYPING -> h * 0.56f
-                else -> h * 0.48f
-            }
-            val eyeDx = when (expression) {
-                LivingBotExpression.THINKING -> w * 0.06f * sin(pulsePhase)
-                LivingBotExpression.WORKING -> w * 0.08f * cos(pulsePhase)
-                else -> 0f
-            }
-            val leftX = w * 0.30f + eyeDx
-            val rightX = w * 0.70f + eyeDx
-            when (expression) {
-                LivingBotExpression.TURN_FAILED -> {
-                    val r = w * 0.10f
-                    drawLine(eyeColor, Offset(leftX - r, eyeY - r), Offset(leftX + r, eyeY + r), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(eyeColor, Offset(leftX + r, eyeY - r), Offset(leftX - r, eyeY + r), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(eyeColor, Offset(rightX - r, eyeY - r), Offset(rightX + r, eyeY + r), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(eyeColor, Offset(rightX + r, eyeY - r), Offset(rightX - r, eyeY + r), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                }
-                LivingBotExpression.CELEBRATING -> {
-                    val r = w * 0.12f
-                    drawArc(eyeColor, startAngle = 190f, sweepAngle = 160f, useCenter = false, topLeft = Offset(leftX - r, eyeY - r * 0.5f), size = Size(r * 2f, r * 1.4f), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-                    drawArc(eyeColor, startAngle = 190f, sweepAngle = 160f, useCenter = false, topLeft = Offset(rightX - r, eyeY - r * 0.5f), size = Size(r * 2f, r * 1.4f), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-                }
-                LivingBotExpression.NEEDS_YOU -> {
-                    drawCircle(eyeColor, radius = w * 0.13f, center = Offset(leftX, eyeY))
-                    drawCircle(eyeColor, radius = w * 0.13f, center = Offset(rightX, eyeY))
-                    drawLine(eyeColor, Offset(w * 0.36f, h * 0.78f), Offset(w * 0.64f, h * 0.78f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                }
-                LivingBotExpression.TYPING -> {
-                    val bounce = if (reducedMotion) 0f else (sin(pulsePhase * 2f) * 0.5f + 0.5f)
-                    drawCircle(eyeColor, radius = w * 0.10f, center = Offset(leftX, eyeY))
-                    drawCircle(eyeColor, radius = w * 0.10f, center = Offset(rightX, eyeY))
-                    drawCircle(eyeColor.copy(alpha = 0.75f + 0.25f * bounce), radius = w * 0.06f, center = Offset(w * 0.5f, h * 0.78f))
-                }
-                LivingBotExpression.SPAWNING -> {
-                    drawCircle(eyeColor, radius = w * 0.11f, center = Offset(leftX, eyeY))
-                    drawCircle(eyeColor, radius = w * 0.11f, center = Offset(rightX, eyeY))
-                    drawCircle(eyeColor.copy(alpha = 0.7f), radius = w * 0.07f, center = Offset(w * 0.5f, h * 0.20f))
-                }
-                else -> {
-                    drawCircle(eyeColor, radius = w * 0.11f, center = Offset(leftX, eyeY))
-                    drawCircle(eyeColor, radius = w * 0.11f, center = Offset(rightX, eyeY))
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun LivingBotActivityRow(
     agent: AgentSummary,
     allAgents: List<AgentSummary>,
@@ -3912,6 +3907,9 @@ private fun LivingBotActivityRow(
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val reducedMotion = LocalReducedMotion.current
+    val view = LocalView.current
+    var pokeTrigger by remember { mutableIntStateOf(0) }
+    var textWidthPx by remember { mutableFloatStateOf(0f) }
 
     var phraseIndex by remember(expression) { mutableIntStateOf(0) }
     LaunchedEffect(expression, semanticLabel?.key) {
@@ -3948,20 +3946,21 @@ private fun LivingBotActivityRow(
         else -> phrase
     }
 
-    val shimmerX = if (reducedMotion) {
+    val shimmerProgress = if (reducedMotion) {
         0f
     } else {
         val transition = rememberInfiniteTransition(label = "living_bot_shimmer")
-        val pos by transition.animateFloat(
-            initialValue = -140f,
-            targetValue = 460f,
+        val p by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1550, easing = LinearEasing),
+                animation = tween(durationMillis = RokBotMotion.shimmerPeriodMs, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "shimmer_x"
+            label = "shimmer_progress"
         )
-        pos
+        // 60-step shimmer sweep
+        ((p * 60f).toInt().coerceIn(0, 59)) / 60f
     }
 
     val baseColor = when (expression) {
@@ -3974,30 +3973,68 @@ private fun LivingBotActivityRow(
         LivingBotExpression.NEEDS_YOU -> colors.warning.copy(alpha = 0.78f)
         else -> colors.textPrimary.copy(alpha = if (colors.isDark) 0.92f else 0.80f)
     }
-    val textBrush = remember(shimmerX, baseColor, highlightColor, reducedMotion) {
+    val textBrush = remember(shimmerProgress, textWidthPx, baseColor, highlightColor, reducedMotion) {
         if (reducedMotion) {
             null
         } else {
+            // 0%:40%, 25%:40%, 60%:100%, 75%:40%, 100%:40%
+            val peakWeight = when {
+                shimmerProgress < 0.25f -> 0.40f
+                shimmerProgress < 0.60f -> 0.40f + 0.60f * ((shimmerProgress - 0.25f) / 0.35f)
+                shimmerProgress < 0.75f -> 1.00f - 0.60f * ((shimmerProgress - 0.60f) / 0.15f)
+                else -> 0.40f
+            }
+            val w = textWidthPx.coerceAtLeast(120f)
+            val sweepCenter = -0.35f * w + shimmerProgress * (1.70f * w)
+            val bandHalf = (0.35f * w).coerceAtLeast(48f)
+            val peakColor = lerp(baseColor, highlightColor, peakWeight)
             Brush.linearGradient(
-                colors = listOf(baseColor, highlightColor, baseColor),
-                start = Offset(shimmerX - 96f, 0f),
-                end = Offset(shimmerX + 96f, 0f)
+                colors = listOf(baseColor, peakColor, baseColor),
+                start = Offset(sweepCenter - bandHalf, 0f),
+                end = Offset(sweepCenter + bandHalf, 0f)
             )
         }
     }
 
     val targetAgent = activeGroupMembers.firstOrNull() ?: agent
+    val livingState = when (expression) {
+        LivingBotExpression.THINKING -> BotLivingState.THINKING
+        LivingBotExpression.TYPING -> BotLivingState.STREAMING
+        LivingBotExpression.SPAWNING -> BotLivingState.SPAWNING
+        LivingBotExpression.NEEDS_YOU -> BotLivingState.BLOCKED
+        LivingBotExpression.TURN_FAILED -> BotLivingState.FAILED
+        LivingBotExpression.CELEBRATING -> BotLivingState.FINISHED
+        LivingBotExpression.WORKING -> when (semanticLabel?.key) {
+            "search" -> BotLivingState.SEARCHING
+            else -> BotLivingState.WORKING
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LivingBotActivityMark(
-            agent = targetAgent,
-            expression = expression,
-            hapticsEnabled = hapticsEnabled
-        )
+        Box(
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (hapticsEnabled) RokBotHaptics.emojiPop(view)
+                    pokeTrigger += 1
+                }
+        ) {
+            AgentAvatar(
+                agent = targetAgent,
+                allAgents = allAgents,
+                gatewayUrl = gatewayUrl,
+                size = 28.dp,
+                livingState = livingState,
+                pokeTrigger = pokeTrigger
+            )
+        }
         if (activeGroupMembers.size > 1) {
             Spacer(Modifier.width(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
@@ -4012,7 +4049,7 @@ private fun LivingBotActivityRow(
                 }
             }
         }
-        Spacer(Modifier.width(9.dp))
+        Spacer(Modifier.width(12.dp))
         Text(
             text = resolvedLabel,
             style = if (textBrush != null) {
@@ -4030,10 +4067,12 @@ private fun LivingBotActivityRow(
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .onSizeChanged { textWidthPx = it.width.toFloat() }
         )
         if (elapsedSec > 0L) {
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = "· ${elapsedSec}s",
                 color = colors.textMuted,
@@ -4316,10 +4355,12 @@ private fun MultiSelectBottomPill(
 ) {
     val colors = RokBotPalette
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.pill),
-        color = colors.bgCard.copy(alpha = 0.97f),
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = 10.dp
+        shape = CircleShape,
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -4390,11 +4431,13 @@ private fun TranscriptEntryRowWrapper(
     onClickBotChip: (AgentSummary) -> Unit = {},
     onClickAgentAttribution: (String, AgentSummary?, String) -> Unit = { _, _, _ -> },
     onOpenVoiceReceipt: (NormalizedChatItem.VoiceCallReceipt) -> Unit,
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null,
     onToggleReaction: (String) -> Unit,
     onDoubleTapLike: () -> Unit,
     onRetryTurn: () -> Unit,
     peekOffsetPx: Float,
     peekThresholdPx: Float,
+    onPointerActiveChange: (Boolean) -> Unit = {},
     timeZone: String?,
     edgeExclusionPx: Float,
     hapticsEnabled: Boolean,
@@ -4413,26 +4456,40 @@ private fun TranscriptEntryRowWrapper(
     val view = LocalView.current
     val density = LocalDensity.current
     val tableDragLock = LocalTableHorizontalDragLock.current
-    val quoteDragOffset = remember { Animatable(0f) }
+    var quoteDragPx by remember { mutableFloatStateOf(0f) }
+    val quoteSettleAnim = remember { Animatable(0f) }
+    var quoteSettleJob by remember { mutableStateOf<Job?>(null) }
     val quoteCuePx = with(density) { 6.dp.toPx() }
     val quoteThresholdPx = with(density) { 34.dp.toPx() }
     val quoteMaxLimitPx = with(density) { 54.dp.toPx() }
     var pressed by remember { mutableStateOf(false) }
     var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var bubbleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var lastTapUpTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapUpPos by remember { mutableStateOf(Offset.Zero) }
     val latestCanLongPress by rememberUpdatedState(canLongPress)
     val latestOnLongPress by rememberUpdatedState(onLongPress)
     val latestOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
     val latestOnSwipeQuote by rememberUpdatedState(onSwipeQuote)
+    val latestOnPointerActiveChange by rememberUpdatedState(onPointerActiveChange)
 
-    val pressScale by animateFloatAsState(
-        targetValue = when {
-            isLifted -> 1.02f
-            pressed -> 0.975f
-            else -> 1f
-        },
-        animationSpec = RokBotMotion.TactileSpring,
-        label = "press_lift_scale"
+    val bubblePressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
+        label = "bubble_press_scale"
     )
+    val bubblePressAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.85f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
+        label = "bubble_press_alpha"
+    )
+    val bubbleModifier = Modifier
+        .onGloballyPositioned { bubbleCoords = it }
+        .graphicsLayer {
+            scaleX = bubblePressScale
+            scaleY = bubblePressScale
+            alpha = bubblePressAlpha
+        }
     val highlightColor by animateColorAsState(
         targetValue = if (isHighlighted) colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else Color.Transparent,
         animationSpec = androidx.compose.animation.core.tween(320),
@@ -4447,8 +4504,6 @@ private fun TranscriptEntryRowWrapper(
             .clip(RoundedCornerShape(14.dp))
             .background(highlightColor)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
                 alpha = if (isLifted) 0f else 1f
             }
     ) {
@@ -4465,9 +4520,9 @@ private fun TranscriptEntryRowWrapper(
             )
         }
 
-        if (quoteDragOffset.value > quoteCuePx) {
-            val progress = ((quoteDragOffset.value - quoteCuePx) / (quoteThresholdPx - quoteCuePx).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            val pastThreshold = quoteDragOffset.value >= quoteThresholdPx
+        if (quoteDragPx > quoteCuePx) {
+            val progress = ((quoteDragPx - quoteCuePx) / (quoteThresholdPx - quoteCuePx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            val pastThreshold = quoteDragPx >= quoteThresholdPx
             val replyScale = 0.4f + 0.6f * progress
             Surface(
                 shape = CircleShape,
@@ -4495,7 +4550,7 @@ private fun TranscriptEntryRowWrapper(
 
         Row(
             modifier = Modifier
-                .offset { IntOffset((peekOffsetPx + quoteDragOffset.value).roundToInt(), 0) }
+                .graphicsLayer { translationX = peekOffsetPx + quoteDragPx }
                 .fillMaxWidth()
                 .alpha(if (isMultiSelect && !rowSelectable) 0.4f else 1f)
                 .then(
@@ -4505,7 +4560,8 @@ private fun TranscriptEntryRowWrapper(
                         Modifier
                             .pointerInput(item.key, item.isDeletable, edgeExclusionPx, hapticsEnabled) {
                                 if (!item.isDeletable) return@pointerInput
-                                val touchSlop = viewConfiguration.touchSlop
+                                val activationPx = with(density) { 12.dp.toPx() }
+                                val verticalFailPx = with(density) { 12.dp.toPx() }
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     if (down.position.x <= edgeExclusionPx ||
@@ -4525,7 +4581,14 @@ private fun TranscriptEntryRowWrapper(
                                         if (!change.pressed) break
                                         if (tableDragLock?.value == true) {
                                             if (draggingRight) {
-                                                scope.launch { quoteDragOffset.animateTo(0f, ChatCriticallyDampedSpring) }
+                                                val start = quoteDragPx
+                                                quoteSettleJob?.cancel()
+                                                quoteSettleJob = scope.launch {
+                                                    quoteSettleAnim.snapTo(start)
+                                                    quoteSettleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
+                                                        quoteDragPx = value
+                                                    }
+                                                }
                                             }
                                             return@awaitEachGesture
                                         }
@@ -4534,23 +4597,24 @@ private fun TranscriptEntryRowWrapper(
                                         if (!draggingRight) {
                                             totalDx += dx
                                             totalDy += dy
-                                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                            if (abs(totalDy) > verticalFailPx && abs(totalDy) >= abs(totalDx)) {
                                                 return@awaitEachGesture
                                             }
-                                            if (totalDx < -touchSlop && abs(totalDx) > abs(totalDy)) {
+                                            if (totalDx < -activationPx && abs(totalDx) > abs(totalDy)) {
                                                 return@awaitEachGesture
                                             }
-                                            if (totalDx > touchSlop && totalDx > abs(totalDy)) {
+                                            if (totalDx >= activationPx && abs(totalDx) > abs(totalDy) * 1.35f) {
                                                 draggingRight = true
+                                                quoteSettleJob?.cancel()
                                                 pressed = false
                                                 change.consume()
-                                                rawDrag = (totalDx - touchSlop).coerceAtLeast(0f)
+                                                rawDrag = (totalDx - activationPx).coerceAtLeast(0f)
                                                 val visual = (chatRubberBandDp(rawDrag / density.density, 54f) * density.density).coerceAtMost(quoteMaxLimitPx * 1.4f)
                                                 if (!detentFired && visual >= quoteThresholdPx) {
                                                     detentFired = true
                                                     if (hapticsEnabled) RokBotHaptics.lightClick(view)
                                                 }
-                                                scope.launch { quoteDragOffset.snapTo(visual) }
+                                                quoteDragPx = visual
                                             }
                                         } else {
                                             change.consume()
@@ -4560,57 +4624,105 @@ private fun TranscriptEntryRowWrapper(
                                                 detentFired = true
                                                 if (hapticsEnabled) RokBotHaptics.lightClick(view)
                                             }
-                                            scope.launch { quoteDragOffset.snapTo(visual) }
+                                            quoteDragPx = visual
                                         }
                                     }
                                     if (draggingRight) {
-                                        if (quoteDragOffset.value >= quoteThresholdPx) {
+                                        if (quoteDragPx >= quoteThresholdPx) {
                                             latestOnSwipeQuote()
                                         }
-                                        scope.launch { quoteDragOffset.animateTo(0f, ChatCriticallyDampedSpring) }
+                                        val start = quoteDragPx
+                                        quoteSettleJob?.cancel()
+                                        quoteSettleJob = scope.launch {
+                                            quoteSettleAnim.snapTo(start)
+                                            quoteSettleAnim.animateTo(0f, ChatCriticallyDampedSpring) {
+                                                quoteDragPx = value
+                                            }
+                                        }
                                     }
                                 }
                             }
                             .pointerInput(item.key) {
-                                // Ripple-free press tracking + double-tap-to-like ❤️ + long-press lift
-                                detectTapGestures(
-                                    onDoubleTap = {
-                                        latestOnDoubleTapLike()
-                                    },
-                                    onPress = {
-                                        if (!latestCanLongPress) return@detectTapGestures
-                                        val pressJob = scope.launch {
+                                val moveSlopPx = with(density) { 8.dp.toPx() }
+                                val doubleTapSlopPx = with(density) { 40.dp.toPx() }
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    val downPos = down.position
+                                    val downTime = down.uptimeMillis
+                                    latestOnPointerActiveChange(true)
+                                    var longPressFired = false
+                                    var movedOrCancelled = false
+                                    val holdJob = scope.launch {
+                                        if (latestCanLongPress) {
                                             delay(90L)
                                             pressed = true
+                                            delay(MESSAGE_ACTIONS_LONG_PRESS_MS - 90L)
+                                            if (latestCanLongPress) {
+                                                pressed = false
+                                                val coords = bubbleCoords?.takeIf { it.isAttached }
+                                                    ?: contentCoords?.takeIf { it.isAttached }
+                                                if (coords != null) {
+                                                    longPressFired = true
+                                                    RokBotHaptics.longPressTrigger(view)
+                                                    val pos = coords.positionInWindow()
+                                                    val origin = IntArray(2)
+                                                    view.rootView.getLocationOnScreen(origin)
+                                                    val left = pos.x + origin[0]
+                                                    val top = pos.y + origin[1]
+                                                    latestOnLongPress(
+                                                        Rect(
+                                                            left,
+                                                            top,
+                                                            left + coords.size.width,
+                                                            top + coords.size.height
+                                                        )
+                                                    )
+                                                }
+                                            }
                                         }
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            pressJob.cancel()
-                                            pressed = false
-                                        }
-                                    },
-                                    onLongPress = {
-                                        if (!latestCanLongPress) return@detectTapGestures
-                                        val coords = contentCoords ?: return@detectTapGestures
-                                        if (!coords.isAttached) return@detectTapGestures
-                                        pressed = false
-                                        RokBotHaptics.longPressTrigger(view)
-                                        val pos = coords.positionInWindow()
-                                        val origin = IntArray(2)
-                                        view.rootView.getLocationOnScreen(origin)
-                                        val left = pos.x + origin[0]
-                                        val top = pos.y + origin[1]
-                                        latestOnLongPress(
-                                            Rect(
-                                                left,
-                                                top,
-                                                left + coords.size.width,
-                                                top + coords.size.height
-                                            )
-                                        )
                                     }
-                                )
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (longPressFired) {
+                                                event.changes.forEach { it.consume() }
+                                                val ch = event.changes.firstOrNull { it.id == down.id }
+                                                if (ch == null || !ch.pressed) break
+                                                continue
+                                            }
+                                            val ch = event.changes.firstOrNull { it.id == down.id }
+                                            if (ch == null || !ch.pressed) {
+                                                val upTime = ch?.uptimeMillis ?: downTime
+                                                if (!movedOrCancelled && (upTime - downTime) < MESSAGE_ACTIONS_LONG_PRESS_MS) {
+                                                    if (lastTapUpTimeMs > 0L &&
+                                                        (upTime - lastTapUpTimeMs) < 260L &&
+                                                        (downPos - lastTapUpPos).getDistance() <= doubleTapSlopPx
+                                                    ) {
+                                                        lastTapUpTimeMs = 0L
+                                                        latestOnDoubleTapLike()
+                                                    } else {
+                                                        lastTapUpTimeMs = upTime
+                                                        lastTapUpPos = downPos
+                                                    }
+                                                }
+                                                break
+                                            }
+                                            val dx = ch.position.x - downPos.x
+                                            val dy = ch.position.y - downPos.y
+                                            if (hypot(dx, dy) > moveSlopPx || ch.isConsumed || (tableDragLock?.value == true)) {
+                                                movedOrCancelled = true
+                                                holdJob.cancel()
+                                                pressed = false
+                                                latestOnPointerActiveChange(false)
+                                                break
+                                            }
+                                        }
+                                    } finally {
+                                        holdJob.cancel()
+                                        pressed = false
+                                        latestOnPointerActiveChange(false)
+                                    }
+                                }
                             }
                     }
                 ),
@@ -4644,6 +4756,7 @@ private fun TranscriptEntryRowWrapper(
                     agentId = agentId,
                     gatewayUrl = gatewayUrl,
                     repository = repository,
+                    bubbleModifier = bubbleModifier,
                     currentUserId = currentUserId,
                     quotedPreview = quotedPreview,
                     quotedAuthor = quotedAuthor,
@@ -4652,6 +4765,7 @@ private fun TranscriptEntryRowWrapper(
                     onClickBotChip = onClickBotChip,
                     onClickAgentAttribution = onClickAgentAttribution,
                     onOpenVoiceReceipt = onOpenVoiceReceipt,
+                    onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript,
                     onToggleReaction = if (isMultiSelect) null else onToggleReaction,
                     onRetryFailed = onRetryFailed,
                     onRetryTurn = onRetryTurn,
@@ -4675,6 +4789,7 @@ private fun TranscriptItemBody(
     agentId: String,
     gatewayUrl: String?,
     repository: ChatRepository,
+    bubbleModifier: Modifier = Modifier,
     currentUserId: String,
     quotedPreview: String?,
     quotedAuthor: String?,
@@ -4683,6 +4798,7 @@ private fun TranscriptItemBody(
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
     onClickAgentAttribution: ((String, AgentSummary?, String) -> Unit)? = null,
     onOpenVoiceReceipt: (NormalizedChatItem.VoiceCallReceipt) -> Unit,
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null,
     onToggleReaction: ((String) -> Unit)?,
     onRetryFailed: () -> Unit,
     onRetryTurn: () -> Unit,
@@ -4709,6 +4825,7 @@ private fun TranscriptItemBody(
             onOpenImage = onOpenImage,
             currentUserId = currentUserId,
             onToggleReaction = onToggleReaction,
+            bubbleModifier = bubbleModifier,
             allAgents = allAgents,
             isGroupChat = isGroupChat,
             quotedPreview = quotedPreview,
@@ -4717,6 +4834,7 @@ private fun TranscriptItemBody(
             onClickGroupMember = onClickGroupMember,
             onClickBotChip = onClickBotChip,
             onClickAgentAttribution = onClickAgentAttribution,
+            onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript,
             showLinkPreviews = showLinkPreviews,
             isSameRunAsPrev = isSameRunAsPrev,
             isSameRunAsNext = isSameRunAsNext
@@ -4726,7 +4844,8 @@ private fun TranscriptItemBody(
             agentId = agentId,
             gatewayUrl = gatewayUrl,
             repository = repository,
-            onOpenImage = onOpenImage
+            onOpenImage = onOpenImage,
+            onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
         )
         is NormalizedChatItem.VoiceCallReceipt -> VoiceCallReceiptCard(
             item = item,
@@ -4801,10 +4920,12 @@ private fun TtsSpeakingPill(loading: Boolean, onStop: () -> Unit) {
     val colors = RokBotPalette
     Box(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
         Surface(
-            shape = RoundedCornerShape(RokBotRadius.pill),
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 4.dp
+            shape = CircleShape,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
         ) {
             Row(
                 modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),

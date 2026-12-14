@@ -36,6 +36,8 @@ data class RokBotColors(
     val pressOverlay: Color,
     val bgSidebar: Color,
     val bgGlass: Color,
+    val glassSurface: Color,
+    val glassStroke: Color,
     val borderSubtle: Color,
     val bgCodeBlock: Color,
     val bgCodeHeader: Color,
@@ -74,6 +76,8 @@ val LightRokBotColors = RokBotColors(
     pressOverlay = Color(0x2A141414),
     bgSidebar = Color(0xFFF5F5F7),
     bgGlass = Color(0xCCFFFFFF),
+    glassSurface = Color(0xFFFFFFFF),
+    glassStroke = Color(0x16141414),
     borderSubtle = Color(0x0F000000),
     bgCodeBlock = Color(0xFFF6F7F9),
     bgCodeHeader = Color(0xFFECEEF2),
@@ -90,7 +94,7 @@ val LightRokBotColors = RokBotColors(
 val DarkRokBotColors = RokBotColors(
     isDark = true,
     bgPaper = Color(0xFF141414),
-    bgCard = Color(0xFF1E1E22),
+    bgCard = Color(0xFF232327),
     bgSurface2 = Color(0xFF2C2C32),
     bgHeader = Color(0xFF1A1A1E),
     textPrimary = Color(0xFFF5F5F7),
@@ -112,6 +116,8 @@ val DarkRokBotColors = RokBotColors(
     pressOverlay = Color(0x2AF5F5F7),
     bgSidebar = Color(0xFF16161A),
     bgGlass = Color(0xCC1E1E24),
+    glassSurface = Color(0xFF2C2C2E),
+    glassStroke = Color(0x26FCFCFC),
     borderSubtle = Color(0x14FFFFFF),
     bgCodeBlock = Color(0xFF181A20),
     bgCodeHeader = Color(0xFF22252E),
@@ -206,7 +212,7 @@ object RokBotAvatarStyles {
 }
 
 object RokBotRadius {
-    val card: Dp = 18.dp
+    val card: Dp = 16.dp
     val input: Dp = 14.dp
     val pill: Dp = 22.dp
     val bubble: Dp = 20.dp
@@ -214,7 +220,7 @@ object RokBotRadius {
 }
 
 object RokBotSize {
-    val circleButton: Dp = 40.dp
+    val circleButton: Dp = 44.dp
     val rowMin: Dp = 52.dp
     val listAvatar: Dp = 56.dp
     val detailAvatar: Dp = 96.dp
@@ -267,7 +273,7 @@ object RokBotMotion {
     const val suggestionBarFadeMs: Int = 170
     const val chipFadeInMs: Int = 200
     const val chipStaggerMs: Int = 45
-    const val shimmerPeriodMs: Int = 1250
+    const val shimmerPeriodMs: Int = 2200
     const val busySpinMs: Int = 700
 }
 

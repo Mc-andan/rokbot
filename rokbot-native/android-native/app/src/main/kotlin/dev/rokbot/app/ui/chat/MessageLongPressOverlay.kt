@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -69,6 +70,7 @@ import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.SheetSpring
 import dev.rokbot.app.ui.components.TactileSpring
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -76,6 +78,7 @@ import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.Storage
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -218,53 +221,52 @@ fun MessageLongPressOverlay(
     var recents by remember { mutableStateOf(EmojiRecentsStore.load(context)) }
     LaunchedEffect(Unit) { entered = true }
 
-    // MessageLiftMenu scrim (#00000026 light / #00000080 dark) + 300ms enter / 250ms exit
+    // MessageLiftMenu scrim (#00000026 light / #00000080 dark) + spring enter (0.85, 380) / critically damped close (1.0, 460)
     val scrimColor = Color.Black
     val scrimTarget = if (colors.isDark) 0x80 / 255f else 0x26 / 255f
+    val enterSpring = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 380f) }
+    val exitSpring = remember { spring<Float>(dampingRatio = 1.0f, stiffness = 460f) }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) scrimTarget else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 250 else 300),
+        animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_scrim"
     )
     val liftScale by animateFloatAsState(
         targetValue = when {
             !entered -> if (reducedMotion) 1f else 0.94f
             exiting -> if (reducedMotion) 1f else 0.96f
-            else -> 1.1f
+            else -> 1.06f
         },
-        animationSpec = if (reducedMotion) {
-            tween(0)
-        } else if (exiting) {
-            tween(250)
-        } else {
-            tween(300)
-        },
+        animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_lift"
     )
     val chromeAlpha by animateFloatAsState(
         targetValue = if (entered && !exiting) 1f else 0f,
-        animationSpec = tween(if (reducedMotion) 0 else if (exiting) 250 else 300),
+        animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_chrome"
     )
     val cardScale by animateFloatAsState(
-        targetValue = if (entered && !exiting) 1f else 0.90f,
-        animationSpec = if (reducedMotion) {
-            tween(0)
-        } else if (exiting) {
-            tween(250)
-        } else {
-            tween(300)
-        },
+        targetValue = if (entered && !exiting) 1f else 0.92f,
+        animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_card"
     )
+    val bubbleTopProgress by animateFloatAsState(
+        targetValue = if (entered && !exiting) 1f else 0f,
+        animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
+        label = "overlay_bubble_top"
+    )
 
-    fun close(after: () -> Unit = {}) {
+    fun close(immediate: Boolean = false, after: () -> Unit = {}) {
         if (exiting) return
         exiting = true
-        scope.launch {
-            if (!reducedMotion) delay(250L)
-            after()
+        after()
+        if (immediate || reducedMotion) {
             onDismiss()
+        } else {
+            scope.launch {
+                delay(180L)
+                onDismiss()
+            }
         }
     }
 
@@ -272,7 +274,7 @@ fun MessageLongPressOverlay(
         RokBotHaptics.emojiPop(view)
         recents = EmojiRecentsStore.record(context, emoji)
         showPicker = false
-        close { onReact(emoji) }
+        close(immediate = true) { onReact(emoji) }
     }
 
     Dialog(
@@ -291,7 +293,11 @@ fun MessageLongPressOverlay(
                 w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
             }
         }
-        var dialogOrigin by remember { mutableStateOf(Offset.Zero) }
+        var dialogOrigin by remember {
+            val loc = IntArray(2)
+            dialogView.getLocationOnScreen(loc)
+            mutableStateOf(Offset(loc[0].toFloat(), loc[1].toFloat()))
+        }
         val localBounds = remember(target, dialogOrigin) {
             target.screenBounds.translate(-dialogOrigin.x, -dialogOrigin.y)
         }
@@ -351,7 +357,13 @@ fun MessageLongPressOverlay(
                                 transformOrigin = TransformOrigin(if (target.isUser) 1f else 0f, 0.5f)
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
-                            .clip(RoundedCornerShape(18.dp))
+                            .rokBotSoftShadow(
+                                shapeRadiusDp = 20.dp,
+                                offsetY = 4.dp,
+                                blurRadius = 17.dp,
+                                alpha = 0.20f
+                            )
+                            .clip(RoundedCornerShape(20.dp))
                             .drawWithContent {
                                 drawContent()
                                 val remainingPx = (bubbleScrollState.maxValue - bubbleScrollState.value).toFloat()
@@ -403,7 +415,7 @@ fun MessageLongPressOverlay(
                                 actions = actions,
                                 onAction = { id ->
                                     RokBotHaptics.menuSelect(view)
-                                    close { onAction(id) }
+                                    close(immediate = true) { onAction(id) }
                                 }
                             )
                         }
@@ -439,7 +451,8 @@ fun MessageLongPressOverlay(
                 val cardBlock = if (cardP.height > 0) cardP.height + gapPx else 0
                 val minTop = safeTopPx + emojiBlock
                 val maxTop = (height - safeBottomPx - cardBlock - bubbleP.height).coerceAtLeast(minTop)
-                val bubbleTop = localBounds.top.toInt().coerceIn(minTop, maxTop)
+                val fittedTop = localBounds.top.coerceIn(minTop.toFloat(), maxTop.toFloat())
+                val bubbleTop = (localBounds.top + (fittedTop - localBounds.top) * bubbleTopProgress).roundToInt()
                 val bubbleLeft = localBounds.left.toInt().coerceIn(0, (width - bubbleW).coerceAtLeast(0))
 
                 fun sideX(childW: Int): Int {
@@ -485,11 +498,12 @@ private fun EmojiReactionPillBar(
     val activeBg = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = 0.16f)
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.96f else 0.98f),
-        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.72f)),
-        shadowElevation = 16.dp,
-        tonalElevation = 0.dp
+        shape = CircleShape,
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 25.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -577,11 +591,14 @@ private fun FrostedActionCard(
             .filter { it.isNotEmpty() }
     }
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = colors.bgCard.copy(alpha = if (colors.isDark) 0.96f else 0.98f),
-        border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.72f)),
-        shadowElevation = 18.dp,
-        modifier = Modifier.width(248.dp)
+        shape = RoundedCornerShape(32.dp),
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .width(248.dp)
+            .rokBotSoftShadow(shapeRadiusDp = 32.dp)
     ) {
         Column(
             modifier = Modifier
@@ -839,6 +856,7 @@ object OverlayActions {
 
     // Group 1: Copy / Select / Media / Read
     val Copy = OverlayAction("copy", "复制", "Copy", Icons.Rounded.ContentCopy, group = 1)
+    val CopyLink = OverlayAction("copy_link", "复制链接", "Copy link", Icons.Rounded.Link, group = 1)
     val SelectText = OverlayAction("select_text", "选择文本", "Select text", Icons.Rounded.TextFields, group = 1)
     val ReadAloud = OverlayAction("read", "朗读", "Read aloud", Icons.AutoMirrored.Rounded.VolumeUp, group = 1)
     val CopyImage = OverlayAction("copy_image", "复制图片", "Copy image", Icons.Rounded.Image, group = 1)

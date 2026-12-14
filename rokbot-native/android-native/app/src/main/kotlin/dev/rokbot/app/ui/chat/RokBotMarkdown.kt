@@ -466,7 +466,7 @@ fun RokBotMarkdownBlocks(
             val isLast = idx == blocks.lastIndex
             when (block) {
                 is MarkdownBlock.Prose -> {
-                    val proseText = if (isStreaming && isLast) "${block.markdown} ▍" else block.markdown
+                    val proseText = block.markdown
                     val elements = remember(proseText) { RokBotMarkdownParser.parseProseElements(proseText) }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -1121,19 +1121,22 @@ fun StandaloneTableCard(
                         val primary = down.changes.firstOrNull { it.pressed } ?: continue
                         val start = primary.position
                         var lockedHere = false
-                        while (true) {
-                            val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            val ch = ev.changes.firstOrNull { it.id == primary.id }
-                            if (ch == null || !ch.pressed) {
-                                if (lockedHere) horizontalLock?.value = false
-                                break
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == primary.id }
+                                if (ch == null || !ch.pressed) {
+                                    break
+                                }
+                                val dx = abs(ch.position.x - start.x)
+                                val dy = abs(ch.position.y - start.y)
+                                if (!lockedHere && dx > slop * 0.5f && dx >= dy) {
+                                    lockedHere = true
+                                    horizontalLock?.value = true
+                                }
                             }
-                            val dx = abs(ch.position.x - start.x)
-                            val dy = abs(ch.position.y - start.y)
-                            if (!lockedHere && dx > slop * 0.5f && dx >= dy) {
-                                lockedHere = true
-                                horizontalLock?.value = true
-                            }
+                        } finally {
+                            if (lockedHere) horizontalLock?.value = false
                         }
                     }
                 }

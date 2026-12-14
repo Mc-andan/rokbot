@@ -42,7 +42,8 @@ object RokBotHaptics {
     fun emojiPop(view: View) = lightClick(view)
 
     /** Click for selecting an item in a menu / action card. */
-    fun menuSelect(view: View) = lightClick(view)
+    fun menuSelect(view: View) =
+        play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.CONTEXT_CLICK)
 
     /** Light tick for thresholds (swipe-to-quote), switch toggles and the bell. */
     fun tick(view: View) =
@@ -81,16 +82,17 @@ object RokBotHaptics {
     private fun play(view: View, predefined: Int, fallback: Int) {
         val ctx = view.context ?: return
         if (!isEnabled(ctx)) return
+        if (runCatching { view.performHapticFeedback(fallback) }.getOrDefault(false)) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val vib = vibrator(ctx)
             if (vib != null && vib.hasVibrator()) {
-                val ok = runCatching {
+                runCatching {
                     vib.vibrate(VibrationEffect.createPredefined(predefined))
-                }.isSuccess
-                if (ok) return
+                }
             }
         }
-        runCatching { view.performHapticFeedback(fallback) }
     }
 
     @Suppress("DEPRECATION")

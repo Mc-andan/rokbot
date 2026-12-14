@@ -1,10 +1,13 @@
 package dev.rokbot.app.ui.components
 
+import android.graphics.Matrix
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,12 +15,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -26,20 +29,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import android.graphics.Matrix
-import androidx.compose.ui.graphics.asComposePath
-import dev.rokbot.nativeapp.RokBotAvatarShapes
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.rokbot.app.ui.theme.AvatarHelpers
@@ -47,12 +48,77 @@ import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.RokBotAvatarShapes
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+enum class BotLivingState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    WORKING,
+    STREAMING,
+    SEARCHING,
+    WAITING,
+    SPAWNING,
+    BLOCKED,
+    DROWSY,
+    FINISHED,
+    FAILED
+}
+
+private data class EyeMetrics(
+    val scale: Float = 1f,
+    val cx: Float = 50f,
+    val cy: Float = 44f
+)
+
+private fun eyeMetricsForShape(shapeKey: String): EyeMetrics = when (shapeKey) {
+    "cloud", "flower", "clover" -> EyeMetrics(scale = 0.90f, cx = 50f, cy = 48f)
+    "hex" -> EyeMetrics(scale = 0.92f, cx = 50f, cy = 46f)
+    "heart" -> EyeMetrics(scale = 0.88f, cx = 48f, cy = 42f)
+    "star", "sparkle" -> EyeMetrics(scale = 0.80f, cx = 50f, cy = 48f)
+    "tablet" -> EyeMetrics(scale = 0.95f, cx = 50f, cy = 45f)
+    "wedge" -> EyeMetrics(scale = 0.86f, cx = 50f, cy = 52f)
+    "house" -> EyeMetrics(scale = 0.90f, cx = 50f, cy = 52f)
+    "teardrop" -> EyeMetrics(scale = 0.86f, cx = 50f, cy = 56f)
+    else -> EyeMetrics(scale = 1.0f, cx = 50f, cy = 44f)
+}
+
+/**
+ * Deterministic 260ms asymmetric blink envelope (`0..90ms` close, `90..260ms` open) over a
+ * seed-shuffled multi-interval cycle so bots blink organically rather than in lockstep.
+ */
+internal fun computeIrregularBlink(id: String, cycleProgress: Float): Float {
+    val seed = abs(id.hashCode())
+    val offset = (seed % 997) / 997f
+    val shifted = (cycleProgress + offset) % 1f
+    // Two irregular blink windows across a 7.2s cycle (at ~0.34 and ~0.81)
+    val cycleMs = 7200f
+    val blinkMs = 260f
+    val w1 = 0.34f + ((seed % 13) - 6) * 0.01f
+    val w2 = 0.81f + (((seed / 17) % 11) - 5) * 0.01f
+    val span = blinkMs / cycleMs
+    fun envelope(center: Float): Float {
+        val dt = shifted - center
+        if (dt < 0f || dt > span) return 0f
+        val local = dt / span // 0..1 over 260ms
+        val closeFrac = 90f / 260f
+        return if (local <= closeFrac) {
+            (local / closeFrac).coerceIn(0f, 1f)
+        } else {
+            val openT = ((local - closeFrac) / (1f - closeFrac)).coerceIn(0f, 1f)
+            // Smooth ease-out open
+            (1f - openT * openT).coerceIn(0f, 1f)
+        }
+    }
+    return maxOf(envelope(w1), envelope(w2))
+}
 
 /**
  * Pure Compose Canvas renderer for RokBot's 5 animated living Bot avatar styles,
@@ -66,51 +132,120 @@ fun RokBotLivingAvatar(
     baseColor: Color = AvatarHelpers.colorFor(id),
     size: Dp = RokBotSize.listAvatar,
     isActive: Boolean = false,
+    livingState: BotLivingState? = null,
+    pokeTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
     val reducedMotion = LocalReducedMotion.current
     val isDark = colors.isDark
+    val effectiveState = livingState ?: if (isActive) BotLivingState.WORKING else BotLivingState.IDLE
+    val activeFlag = effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.DROWSY
 
-    val phase = if (reducedMotion) {
-        0.4f
+    val cycleMs = when (effectiveState) {
+        BotLivingState.IDLE -> 7200
+        BotLivingState.DROWSY -> 5400
+        BotLivingState.FINISHED -> 3600
+        else -> 2200
+    }
+
+    val cycleNorm = if (reducedMotion) {
+        0.15f
     } else {
         val transition = rememberInfiniteTransition(label = "living_avatar_$id")
         val p by transition.animateFloat(
             initialValue = 0f,
-            targetValue = (2f * PI).toFloat(),
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (isActive) 1800 else 3600, easing = LinearEasing),
+                animation = tween(durationMillis = cycleMs, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "t"
+            label = "norm"
         )
         p
     }
+    val phase = cycleNorm * (2f * PI).toFloat()
 
-    // Periodic blink near the end of each cycle
-    val blink = if (reducedMotion || isActive) {
+    val blink = if (reducedMotion || (effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.LISTENING && effectiveState != BotLivingState.STREAMING)) {
         0f
     } else {
-        val norm = (phase / (2f * PI.toFloat())) % 1f
-        if (norm > 0.90f && norm < 0.96f) {
-            sin(((norm - 0.90f) / 0.06f) * PI.toFloat()).coerceIn(0f, 1f)
-        } else 0f
+        computeIrregularBlink(id, cycleNorm)
+    }
+
+    val pokeScale = remember { Animatable(1f) }
+    val pokeRotation = remember { Animatable(0f) }
+    val pokeOffsetY = remember { Animatable(0f) }
+    LaunchedEffect(pokeTrigger) {
+        if (pokeTrigger > 0 && !reducedMotion) {
+            when (pokeTrigger % 3) {
+                0 -> {
+                    // Spin
+                    pokeRotation.snapTo(0f)
+                    launch {
+                        pokeScale.snapTo(0.88f)
+                        pokeScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 460f))
+                    }
+                    pokeRotation.animateTo(360f, spring(dampingRatio = 0.72f, stiffness = 340f))
+                    pokeRotation.snapTo(0f)
+                }
+                1 -> {
+                    // Bounce
+                    pokeScale.snapTo(0.84f)
+                    pokeOffsetY.snapTo(-0.16f)
+                    launch { pokeScale.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 440f)) }
+                    pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 420f))
+                }
+                else -> {
+                    // Nod
+                    pokeOffsetY.snapTo(0.10f)
+                    pokeRotation.snapTo(-8f)
+                    launch { pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.58f, stiffness = 460f)) }
+                    pokeRotation.animateTo(0f, spring(dampingRatio = 0.60f, stiffness = 440f))
+                }
+            }
+        }
     }
 
     val palette = remember(baseColor, isDark) { buildAvatarPalette(baseColor, isDark) }
     val normalizedShape = remember(shapeKey) { normalizeShapeKey(shapeKey) }
+    val eyeColor = remember(baseColor) {
+        if (baseColor.luminance() > 0.62f) Color(0xFF141414) else Color(0xFFFCFCFC)
+    }
 
     Canvas(modifier = modifier.size(size)) {
         val s = this.size.minDimension
         if (s <= 0f) return@Canvas
         val t = phase.toDouble()
-        when (style) {
-            BotAvatarStyle.orb -> drawOrbStyle(s, normalizedShape, t, blink, isActive, palette, isDark)
-            BotAvatarStyle.chassis -> drawChassisStyle(s, normalizedShape, t, blink, isActive, palette, isDark)
-            BotAvatarStyle.antenna -> drawAntennaStyle(s, normalizedShape, t, blink, isActive, palette, isDark)
-            BotAvatarStyle.visor -> drawVisorStyle(s, normalizedShape, t, blink, isActive, palette, isDark)
-            BotAvatarStyle.pixel -> drawPixelStyle(s, normalizedShape, t, blink, isActive, palette, isDark)
+        withTransform({
+            translate(left = 0f, top = pokeOffsetY.value * s)
+            rotate(degrees = pokeRotation.value, pivot = Offset(s / 2f, s / 2f))
+            scale(scaleX = pokeScale.value, scaleY = pokeScale.value, pivot = Offset(s / 2f, s / 2f))
+        }) {
+            when (style) {
+                BotAvatarStyle.orb -> drawOrbStyle(
+                    s = s,
+                    shapeKey = normalizedShape,
+                    t = t,
+                    blink = blink,
+                    livingState = effectiveState,
+                    pal = palette,
+                    eyeColor = eyeColor
+                )
+                BotAvatarStyle.chassis -> drawChassisStyle(
+                    s = s,
+                    shapeKey = normalizedShape,
+                    t = t,
+                    blink = blink,
+                    isActive = activeFlag,
+                    livingState = effectiveState,
+                    pal = palette,
+                    isDark = isDark,
+                    eyeColor = eyeColor
+                )
+                BotAvatarStyle.antenna -> drawAntennaStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+                BotAvatarStyle.visor -> drawVisorStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+                BotAvatarStyle.pixel -> drawPixelStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+            }
         }
     }
 }
@@ -201,8 +336,8 @@ private data class AvatarShaderPalette(
 )
 
 private fun buildAvatarPalette(base: Color, isDark: Boolean): AvatarShaderPalette {
-    val top = lerp(base, Color.White, if (isDark) 0.28f else 0.24f)
-    val bot = lerp(base, Color(0xFF0A0F1C), 0.34f)
+    val top = lerp(base, Color.White, if (isDark) 0.22f else 0.18f)
+    val bot = lerp(base, Color(0xFF0A0F1C), 0.12f)
     val accent = lerp(base, Color.White, 0.56f)
     return AvatarShaderPalette(top = top, mid = base, bot = bot, accent = accent)
 }
@@ -242,33 +377,26 @@ private fun buildShapePath(shapeKey: String, sizePx: Float): Path =
     buildCanonicalShapePath(shapeKey, sizePx)
 
 private fun DrawScope.drawShapeBody(path: Path, s: Float, pal: AvatarShaderPalette, isDark: Boolean) {
-    val brush = Brush.verticalGradient(
-        colors = listOf(pal.top, pal.mid, pal.bot),
-        startY = s * 0.08f,
-        endY = s * 0.92f
+    val brush = Brush.linearGradient(
+        colors = listOf(pal.top, pal.mid),
+        start = Offset(0f, 0f),
+        end = Offset(s, s)
     )
     drawPath(path = path, brush = brush)
-    clipPath(path) {
-        drawPath(
-            path = path,
-            color = if (isDark) Color(0x38FFFFFF) else Color(0x2E0F172A),
-            style = Stroke(width = s * 0.024f)
-        )
-    }
 }
 
-private fun DrawScope.drawTiltedEye(
+private fun DrawScope.drawPillEye(
     cx: Float,
     cy: Float,
     w: Float,
     h: Float,
-    deg: Float,
-    scaleY: Float,
+    deg: Float = 0f,
+    scaleY: Float = 1f,
     color: Color = Color.White
 ) {
     withTransform({
         translate(left = cx, top = cy)
-        rotate(degrees = deg, pivot = Offset.Zero)
+        if (deg != 0f) rotate(degrees = deg, pivot = Offset.Zero)
         scale(scaleX = 1f, scaleY = scaleY.coerceAtLeast(0.08f), pivot = Offset.Zero)
     }) {
         drawRoundRect(
@@ -280,93 +408,194 @@ private fun DrawScope.drawTiltedEye(
     }
 }
 
+private fun DrawScope.drawLivingFace(
+    u: Float,
+    shapeKey: String,
+    t: Double,
+    blink: Float,
+    livingState: BotLivingState,
+    eyeColor: Color
+) {
+    val m = eyeMetricsForShape(shapeKey)
+    val w = 13f * m.scale * u
+    val h = 28.5f * m.scale * u
+    val gap = 32f * m.scale * u
+    val cx = m.cx * u
+    val cy = m.cy * u
+    val lx = cx - gap / 2f
+    val rx = cx + gap / 2f
+    val blinkSy = (1f - blink).coerceAtLeast(0.08f)
+
+    when (livingState) {
+        BotLivingState.IDLE -> {
+            drawPillEye(lx, cy, w, h, 0f, blinkSy, eyeColor)
+            drawPillEye(rx, cy, w, h, 0f, blinkSy, eyeColor)
+        }
+        BotLivingState.LISTENING -> {
+            val pulse = (1f + 0.04f * sin(t * 2.0)).toFloat()
+            drawPillEye(lx, cy, w, h * 1.06f * pulse, 0f, blinkSy, eyeColor)
+            drawPillEye(rx, cy, w, h * 1.06f * pulse, 0f, blinkSy, eyeColor)
+        }
+        BotLivingState.THINKING -> {
+            // 3 bouncing dots
+            val dotR = 4.8f * m.scale * u
+            for (i in -1..1) {
+                val bounce = (-abs(sin(t * 2.4 - i * 0.7)) * 7.5f * m.scale * u).toFloat()
+                drawCircle(
+                    color = eyeColor,
+                    radius = dotR,
+                    center = Offset(cx + i * 14f * m.scale * u, cy + bounce)
+                )
+            }
+        }
+        BotLivingState.WORKING -> {
+            val gx = (sin(t * 2.0) * 3.0f * m.scale * u).toFloat()
+            val gy = (cos(t * 4.0) * 1.4f * m.scale * u).toFloat()
+            drawPillEye(lx + gx, cy + gy, w, h * 0.92f, 0f, 1f, eyeColor)
+            drawPillEye(rx + gx, cy + gy, w, h * 0.92f, 0f, 1f, eyeColor)
+        }
+        BotLivingState.STREAMING -> {
+            val gy = (sin(t * 2.6) * 2.0f * m.scale * u).toFloat()
+            drawPillEye(lx, cy + gy, w, h, 0f, blinkSy, eyeColor)
+            drawPillEye(rx, cy + gy, w, h, 0f, blinkSy, eyeColor)
+        }
+        BotLivingState.SEARCHING -> {
+            // Radar sweep
+            val sweepX = (sin(t * 2.5) * 10f * m.scale * u).toFloat()
+            val radarR = 14f * m.scale * u
+            drawCircle(
+                color = eyeColor.copy(alpha = 0.28f),
+                radius = radarR,
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.4f * u)
+            )
+            drawCircle(
+                color = eyeColor,
+                radius = 4.6f * m.scale * u,
+                center = Offset(cx + sweepX, cy)
+            )
+        }
+        BotLivingState.WAITING -> {
+            // Orbiting indicator dots
+            val r = 13f * m.scale * u
+            for (i in 0..2) {
+                val a = t * 1.8 + i * (2.0 * PI / 3.0)
+                drawCircle(
+                    color = eyeColor.copy(alpha = 0.55f + 0.45f * ((i + 1) / 3f)),
+                    radius = 4.0f * m.scale * u,
+                    center = Offset(cx + (cos(a) * r).toFloat(), cy + (sin(a) * r).toFloat())
+                )
+            }
+        }
+        BotLivingState.SPAWNING -> {
+            // Gather inward
+            val frac = ((sin(t * 2.2) + 1.0) * 0.5).toFloat()
+            val spread = (16f - 8f * frac) * m.scale * u
+            for (i in 0..3) {
+                val a = i * (PI / 2.0) + t * 0.8
+                drawCircle(
+                    color = eyeColor,
+                    radius = 3.8f * m.scale * u,
+                    center = Offset(cx + (cos(a) * spread).toFloat(), cy + (sin(a) * spread).toFloat())
+                )
+            }
+        }
+        BotLivingState.BLOCKED -> {
+            // Confused asymmetric eyes
+            drawPillEye(lx, cy - 2f * u, w, h * 0.96f, 0f, 1f, eyeColor)
+            drawPillEye(rx, cy + 3f * u, w, h * 0.58f, 0f, 1f, eyeColor)
+        }
+        BotLivingState.DROWSY -> {
+            // Sleepy relaxed eyes
+            drawPillEye(lx, cy + 3f * u, w * 1.05f, h * 0.34f, 0f, 1f, eyeColor)
+            drawPillEye(rx, cy + 3f * u, w * 1.05f, h * 0.34f, 0f, 1f, eyeColor)
+        }
+        BotLivingState.FINISHED -> {
+            // Happy upward crescents
+            val arcW = 14f * m.scale * u
+            val arcH = 12f * m.scale * u
+            val strokeW = 3.8f * m.scale * u
+            drawArc(
+                color = eyeColor,
+                startAngle = 195f,
+                sweepAngle = 150f,
+                useCenter = false,
+                topLeft = Offset(lx - arcW / 2f, cy - arcH / 2f),
+                size = Size(arcW, arcH),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = eyeColor,
+                startAngle = 195f,
+                sweepAngle = 150f,
+                useCenter = false,
+                topLeft = Offset(rx - arcW / 2f, cy - arcH / 2f),
+                size = Size(arcW, arcH),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round)
+            )
+        }
+        BotLivingState.FAILED -> {
+            // Sad drooped pill eyes
+            drawPillEye(lx, cy + 2f * u, w * 0.96f, h * 0.62f, -16f, 1f, eyeColor)
+            drawPillEye(rx, cy + 2f * u, w * 0.96f, h * 0.62f, 16f, 1f, eyeColor)
+        }
+    }
+}
+
 private fun DrawScope.drawOrbStyle(
     s: Float,
     shapeKey: String,
     t: Double,
     blink: Float,
-    isActive: Boolean,
+    livingState: BotLivingState,
     pal: AvatarShaderPalette,
-    isDark: Boolean
+    eyeColor: Color
 ) {
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
-    val speed = if (isActive) 3.2 else 1.8
-    val wave = if (isActive) 0.05 else 0.032
-    val sx = (1.0 + wave * sin(t * speed)).toFloat()
-    val sy = (1.0 + wave * cos(t * speed * 1.15)).toFloat()
-    val tilt = (sin(t * speed * 0.7) * 2.0).toFloat()
+
+    val (sx, sy, tilt) = when (livingState) {
+        BotLivingState.IDLE -> Triple(1f, 1f, 0f)
+        BotLivingState.STREAMING -> Triple(
+            1f,
+            1f,
+            (sin(t * 2.2) * 3.0).toFloat()
+        )
+        BotLivingState.BLOCKED -> Triple(1f, 1f, -6f)
+        BotLivingState.DROWSY -> Triple(
+            (1.0 + 0.015 * sin(t)).toFloat(),
+            (1.0 - 0.015 * sin(t)).toFloat(),
+            0f
+        )
+        else -> Triple(
+            (1.0 + 0.024 * sin(t * 2.0)).toFloat(),
+            (1.0 + 0.024 * cos(t * 2.0)).toFloat(),
+            (sin(t * 1.4) * 2.0).toFloat()
+        )
+    }
 
     withTransform({
-        rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
-        scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
+        if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
+        if (sx != 1f || sy != 1f) scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Clean glossy 3D orb silhouette matching android-avatar-style.webp & android-bot-detail.webp:
-        // rich vertical 3D gradient + soft top-left glass specular + luminous inner sheen (no concentric rings or harsh dark rim).
-        val fluidCore = lerp(pal.top, Color.White, 0.36f)
-        val driftX = (cos(t * 1.1) * 3.5f * u).toFloat()
-        val driftY = (sin(t * 0.9) * 3.5f * u).toFloat()
-
+        // Clean luminous 2-stop 135 deg fluid gradient (no dark bottom shadow, no drifting core, no harsh specular, no inner stroke, no orbiting dot)
         clipPath(path) {
             drawRect(
                 brush = Brush.linearGradient(
-                    colors = listOf(pal.top, pal.mid, pal.bot),
-                    start = Offset(18f * u, 6f * u),
-                    end = Offset(82f * u, 94f * u)
+                    colors = listOf(pal.top, pal.mid),
+                    start = Offset(0f, 0f),
+                    end = Offset(s, s)
                 )
-            )
-            // Soft drifting translucent fluid highlight inside the organic silhouette
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to fluidCore.copy(alpha = 0.46f),
-                    0.54f to pal.top.copy(alpha = 0.18f),
-                    1.0f to Color.Transparent,
-                    center = Offset(44f * u + driftX, 38f * u + driftY),
-                    radius = 40f * u
-                ),
-                radius = 42f * u,
-                center = Offset(44f * u + driftX, 38f * u + driftY)
-            )
-            // Top-left glossy glass specular highlight clipped inside the silhouette
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to Color(0x62FFFFFF),
-                    0.72f to Color.Transparent,
-                    center = Offset(34f * u, 22f * u),
-                    radius = 26f * u
-                ),
-                radius = 26f * u,
-                center = Offset(34f * u, 22f * u)
-            )
-            // Subtle luminous inner edge sheen
-            drawPath(
-                path = path,
-                color = Color(0x36FFFFFF),
-                style = Stroke(width = 2.4f * u)
             )
         }
 
-        // Crisp -24 deg tilted white pill eyes (left taller, right slightly shorter) + natural blink
-        val eyeSy = (1f - blink).coerceAtLeast(0.1f)
-        val gx = if (isActive) (sin(t * 4.0) * 2.6 * u).toFloat() else 0f
-        val gy = if (isActive) -1.8f * u else 0f
-        drawTiltedEye(40.5f * u + gx, 52.5f * u + gy, 9.6f * u, 22.0f * u, -24f, eyeSy, Color.White)
-        drawTiltedEye(59.5f * u + gx, 48.2f * u + gy, 9.6f * u, 18.2f * u, -24f, eyeSy, Color.White)
-
-        // Smooth orbiting luminous highlight dot (no concentric track ring)
-        val satA = t * (if (isActive) 2.4 else 1.0) - 0.85
-        val satDist = 31f * u
-        val sxPos = 50f * u + (cos(satA) * satDist).toFloat()
-        val syPos = 50f * u + (sin(satA) * satDist).toFloat()
-        drawCircle(
-            color = Color.White.copy(alpha = 0.28f),
-            radius = 5.4f * u,
-            center = Offset(sxPos, syPos)
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.90f),
-            radius = 3.0f * u,
-            center = Offset(sxPos, syPos)
+        drawLivingFace(
+            u = u,
+            shapeKey = shapeKey,
+            t = t,
+            blink = blink,
+            livingState = livingState,
+            eyeColor = eyeColor
         )
     }
 }
@@ -377,25 +606,26 @@ private fun DrawScope.drawChassisStyle(
     t: Double,
     blink: Float,
     isActive: Boolean,
+    livingState: BotLivingState,
     pal: AvatarShaderPalette,
-    isDark: Boolean
+    isDark: Boolean,
+    eyeColor: Color
 ) {
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
-    val breath = (1.0 + sin(t * 2.6) * 0.024).toFloat()
-    val bob = (if (isActive) sin(t * 3.4) * s * 0.016 else sin(t * 2.0) * s * 0.01).toFloat()
-    val tilt = if (isActive) (sin(t * 2.4) * 3.2).toFloat() else 0f
+    val breath = if (livingState == BotLivingState.IDLE) 1f else (1.0 + sin(t * 2.2) * 0.018).toFloat()
+    val bob = if (livingState == BotLivingState.IDLE) 0f else (sin(t * 2.4) * s * 0.012).toFloat()
+    val tilt = if (livingState == BotLivingState.STREAMING || isActive) (sin(t * 2.0) * 2.6).toFloat() else 0f
 
     withTransform({
         translate(left = 0f, top = bob)
-        rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
-        scale(scaleX = breath, scaleY = breath, pivot = Offset(s / 2f, s / 2f))
+        if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
+        if (breath != 1f) scale(scaleX = breath, scaleY = breath, pivot = Offset(s / 2f, s / 2f))
     }) {
         drawShapeBody(path, s, pal, isDark)
         val bx = 74f * u
         val by = 22f * u
-        val beaconScale = if (isActive) (0.85 + abs(sin(t * 7.0)) * 0.45).toFloat()
-        else (1.0 + sin(t * 3.0) * 0.12).toFloat()
+        val beaconScale = if (isActive) (0.85 + abs(sin(t * 5.0)) * 0.35).toFloat() else 1f
         if (isActive) {
             val halo = ((t * 1.4) % 1.0).toFloat()
             drawCircle(
@@ -407,11 +637,14 @@ private fun DrawScope.drawChassisStyle(
         }
         drawCircle(color = pal.accent, radius = 4.2f * u * beaconScale, center = Offset(bx, by))
 
-        val gx = if (isActive) (sin(t * 4.0) * 2.8 * u).toFloat() else 0f
-        val gy = if (isActive) -2.0f * u else 0f
-        val sy = (1f - blink).coerceAtLeast(0.08f)
-        drawTiltedEye(40f * u + gx, 54f * u + gy, 10.2f * u, 23.5f * u, -26f, sy)
-        drawTiltedEye(60f * u + gx, 49f * u + gy, 10.2f * u, 19.0f * u, -26f, sy)
+        drawLivingFace(
+            u = u,
+            shapeKey = shapeKey,
+            t = t,
+            blink = blink,
+            livingState = livingState,
+            eyeColor = eyeColor
+        )
     }
 }
 
@@ -426,8 +659,8 @@ private fun DrawScope.drawAntennaStyle(
 ) {
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
-    val bob = (if (isActive) sin(t * 6.5) * s * 0.022 else sin(t * 2.4) * s * 0.01).toFloat()
-    val sway = (sin(t * (if (isActive) 7.0 else 2.6)) * 0.14).toFloat()
+    val bob = if (isActive) (sin(t * 3.5) * s * 0.018).toFloat() else 0f
+    val sway = if (isActive) (sin(t * 4.0) * 0.14).toFloat() else 0f
 
     withTransform({
         translate(left = 0f, top = bob)
@@ -436,7 +669,7 @@ private fun DrawScope.drawAntennaStyle(
         for (side in intArrayOf(-1, 1)) {
             val rootX = (50f + side * 14f) * u
             val rootY = 27f * u
-            val tipX = rootX + (side * 6f + sin(t * 3.0 + side).toFloat() * 2.2f + sway * 7f) * u
+            val tipX = rootX + (side * 6f + (if (isActive) sin(t * 3.0 + side).toFloat() * 2.2f else 0f) + sway * 7f) * u
             val tipY = (8f + abs(sway) * 2f) * u
             stemPath.reset()
             stemPath.moveTo(rootX, rootY)
@@ -476,7 +709,7 @@ private fun DrawScope.drawAntennaStyle(
             cornerRadius = CornerRadius(vh * 0.45f, vh * 0.45f)
         )
 
-        val gx = if (isActive) (sin(t * 4.5) * vw * 0.07).toFloat() else 0f
+        val gx = if (isActive) (sin(t * 3.5) * vw * 0.07).toFloat() else 0f
         val gy = if (isActive) -vh * 0.06f else 0f
         val eh = vh * 0.48f * (1f - blink).coerceAtLeast(0.1f)
         val ew = vw * 0.18f
@@ -510,7 +743,7 @@ private fun DrawScope.drawVisorStyle(
 ) {
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
-    val bob = (if (isActive) sin(t * 6.8) * s * 0.02 else sin(t * 2.0) * s * 0.01).toFloat()
+    val bob = if (isActive) (sin(t * 4.0) * s * 0.016).toFloat() else 0f
 
     withTransform({
         translate(left = 0f, top = bob)
@@ -575,7 +808,7 @@ private fun DrawScope.drawPixelStyle(
 ) {
     val u = s / 100f
     val path = buildShapePath(shapeKey, s)
-    val bob = if (isActive) (sin(t * 7.0) * s * 0.018).roundToInt().toFloat() else 0f
+    val bob = if (isActive) (sin(t * 4.5) * s * 0.015).roundToInt().toFloat() else 0f
 
     withTransform({
         translate(left = 0f, top = bob)

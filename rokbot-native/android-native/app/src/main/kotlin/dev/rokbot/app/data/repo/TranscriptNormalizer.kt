@@ -105,7 +105,8 @@ interface NormalizedChatItem {
         val editedAtMs: Long? = null,
         val fromAgent: EntryAgentRef? = null,
         val fromAgentName: String? = null,
-        val toAgent: EntryAgentRef? = null
+        val toAgent: EntryAgentRef? = null,
+        val voiceMemo: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "msg:$entryId"
     }
@@ -681,7 +682,10 @@ object TranscriptNormalizer {
                             editedAtMs = entry.editedAtMs,
                             fromAgent = parsedFromAgent,
                             fromAgentName = parsedFromName,
-                            toAgent = parsedToAgent
+                            toAgent = parsedToAgent,
+                            voiceMemo = entry.voiceMemo || entry.voiceMemoCamel ||
+                                (entry.message?.get("voice_memo")?.boolVal == true) ||
+                                (entry.message?.get("voiceMemo")?.boolVal == true)
                         )
                     )
                 }
@@ -712,7 +716,10 @@ object TranscriptNormalizer {
                             editedAtMs = entry.editedAtMs,
                             fromAgent = parsedFromAgent,
                             fromAgentName = parsedFromName,
-                            toAgent = parsedToAgent
+                            toAgent = parsedToAgent,
+                            voiceMemo = entry.voiceMemo || entry.voiceMemoCamel ||
+                                (entry.message?.get("voice_memo")?.boolVal == true) ||
+                                (entry.message?.get("voiceMemo")?.boolVal == true)
                         )
                     )
                 }
@@ -764,7 +771,10 @@ object TranscriptNormalizer {
                                     editedAtMs = entry.editedAtMs,
                                     fromAgent = parsedFromAgent,
                                     fromAgentName = parsedFromName,
-                                    toAgent = parsedToAgent
+                                    toAgent = parsedToAgent,
+                                    voiceMemo = entry.voiceMemo || entry.voiceMemoCamel ||
+                                        (msg?.get("voice_memo")?.boolVal == true) ||
+                                        (msg?.get("voiceMemo")?.boolVal == true)
                                 )
                             )
                         }

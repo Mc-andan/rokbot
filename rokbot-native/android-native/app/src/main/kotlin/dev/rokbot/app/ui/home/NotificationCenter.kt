@@ -35,6 +35,7 @@ import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.RokBotSwitch
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotPressScale
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
@@ -84,7 +85,10 @@ fun NotificationHistorySheet(
         refreshing = false
     }
 
-    LaunchedEffect(Unit) { refresh(silent = false) }
+    LaunchedEffect(Unit) {
+        repository.markAllNotificationsRead()
+        refresh(silent = false)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -329,6 +333,7 @@ fun NotificationHistorySheet(
                             isZh = isZh,
                             timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
                             onClick = {
+                                repository.markAllNotificationsRead()
                                 if (n.agentId.isNotBlank()) {
                                     haptics.menuSelect()
                                     onOpenAgent(n.agentId)
@@ -529,40 +534,24 @@ fun NotificationBellButton(
     ) {
         Surface(
             shape = CircleShape,
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
-            shadowElevation = 2.dp,
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.glassStroke),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .size(RokBotSize.circleButton)
                 .rokBotPressScale(pressedScale = 0.95f, interactionSource = bellInteraction)
+                .rokBotSoftShadow(isCircle = true)
                 .clip(CircleShape)
                 .combinedClickable(
                     interactionSource = bellInteraction,
-                    indication = LocalIndication.current,
+                    indication = null,
                     onClick = onClick,
                     onLongClick = onLongClick
                 )
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-            }
-        }
-        if (unreadCount > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(16.dp)
-                    .clip(CircleShape)
-                    .background(colors.warning),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (unreadCount > 9) "9+" else unreadCount.toString(),
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
             }
         }
     }
